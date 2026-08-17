@@ -349,7 +349,7 @@ func (e *GmailAttachmentEngine) processSingleMessage(
 	// Selective fields request for maximum speed & minimal memory footprint
 	msg, err := e.gmailSrv.Users.Messages.Get("me", msgID).
 		Format("full").
-		Fields("id,internalDate,labelIds,payload(headers,parts,filename,body)").
+		Fields("id,threadId,internalDate,labelIds,payload(headers,parts,filename,body)").
 		Do()
 
 	if err != nil {
@@ -429,10 +429,11 @@ func (e *GmailAttachmentEngine) processSingleMessage(
 	if msg.ThreadId != "" {
 		thread, tErr := e.gmailSrv.Users.Threads.Get("me", msg.ThreadId).
 			Format("full").
-			Fields("messages(id,internalDate,labelIds,payload(headers,parts,filename,body))").
 			Do()
 
-		if tErr == nil && thread != nil && len(thread.Messages) > 0 {
+		if tErr != nil {
+			e.log("WARNING", fmt.Sprintf("[Worker #%d] Konuşma zinciri (%s) alınamadı: %v", workerID, msg.ThreadId, tErr))
+		} else if thread != nil && len(thread.Messages) > 0 {
 			for _, m := range thread.Messages {
 				if m == nil {
 					continue
