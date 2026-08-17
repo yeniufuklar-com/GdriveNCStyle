@@ -79,5 +79,6 @@
   "label_gmail_allowed_ext": "📎 Allowed Attachment Extensions:",
   "label_gmail_process_label": "🏷️ Processed Gmail Label (Prevents re-processing):",
   "btn_start_gmail_save": "🚀 Start Saving Attachments to Drive",
-  "panel_header_gmail_tree": "Drive Folder Structure (Select target folder for attachments)"
+  "panel_header_gmail_tree": "Drive Folder Structure (Select target folder for attachments)",
+  "label_gmail_save_body_as_image": "🖼️ Save Email Body & All Replies as Image (PNG)"
 }

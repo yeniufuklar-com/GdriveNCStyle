@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"html"
 	"net/mail"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -29,6 +31,7 @@ type GmailAttachmentConfig struct {
 	NDaysBefore           int    `json:"n_days_before"`
 	EmailFilter           string `json:"email_filter"`
 	ProcessLabelName      string `json:"process_label_name"`
+	SaveBodyAsImage       bool   `json:"save_body_as_image"`
 }
 
 type GmailAttachmentEngine struct {
@@ -448,6 +451,31 @@ func (e *GmailAttachmentEngine) processSingleMessage(
 		}
 	}
 
+	// Save Email Body as PNG Image if requested (Saves into the EXACT SAME target Drive folder!)
+	if cfg.SaveBodyAsImage {
+		htmlBody, plainTextBody := extractEmailBody(msg.Payload)
+		if htmlBody != "" || plainTextBody != "" {
+			pngBytes, renderErr := renderEmailToPNG(msgDate, fromSender, subject, htmlBody, plainTextBody)
+			if renderErr != nil {
+				e.log("ERROR", fmt.Sprintf("[Worker #%d] E-posta içeriği resme dönüştürülemedi: %v", workerID, renderErr))
+			} else {
+				dateHourStr := msgDate.Format("2006-01-02 15:04")
+				senderName := extractSenderName(fromSender)
+				cleanSender := sanitizeFolderName(senderName)
+				pngFilename := fmt.Sprintf("[%s] E-Posta İçeriği - %s.png", dateHourStr, cleanSender)
+
+				upErr := e.uploadAttachmentToDrive(pngFilename, pngBytes, "image/png", mailTargetFolderID)
+				if upErr != nil {
+					e.log("ERROR", fmt.Sprintf("[Worker #%d] E-posta metin görseli Drive'a yüklenemedi ('%s'): %v", workerID, pngFilename, upErr))
+				} else {
+					savedAnyAttachment = true
+					e.savedFiles.Add(1)
+					e.log("INFO", fmt.Sprintf("[Worker #%d]  ↳ 🖼️ E-Posta Metin Görseli Drive'a Kaydedildi: '%s'", workerID, pngFilename))
+				}
+			}
+		}
+	}
+
 	// Mark message with Gmail Label
 	if labelID != "" && (savedAnyAttachment || len(attachments) == 0) {
 		_, modifyErr := e.gmailSrv.Users.Messages.Modify("me", msgID, &gmail.ModifyMessageRequest{
@@ -462,6 +490,151 @@ func (e *GmailAttachmentEngine) processSingleMessage(
 
 	e.processedCount.Add(1)
 	e.emitProgress(subject)
+}
+
+func extractSenderName(fromHeader string) string {
+	if fromHeader == "" {
+		return "Bilinmeyen Gönderen"
+	}
+	if parsed, err := mail.ParseAddress(fromHeader); err == nil && parsed.Name != "" {
+		return parsed.Name
+	}
+	if idx := strings.Index(fromHeader, "<"); idx > 0 {
+		return strings.TrimSpace(fromHeader[:idx])
+	}
+	return fromHeader
+}
+
+func extractEmailBody(part *gmail.MessagePart) (string, string) {
+	if part == nil {
+		return "", ""
+	}
+	var htmlBody, textBody string
+
+	var decodeBody = func(b *gmail.MessagePartBody) string {
+		if b == nil || b.Data == "" {
+			return ""
+		}
+		rawBytes, err := base64.URLEncoding.DecodeString(b.Data)
+		if err != nil {
+			rawBytes, err = base64.StdEncoding.DecodeString(b.Data)
+		}
+		if err != nil {
+			return ""
+		}
+		return string(rawBytes)
+	}
+
+	if part.MimeType == "text/html" {
+		htmlBody = decodeBody(part.Body)
+	} else if part.MimeType == "text/plain" {
+		textBody = decodeBody(part.Body)
+	}
+
+	for _, p := range part.Parts {
+		subHtml, subText := extractEmailBody(p)
+		if subHtml != "" && htmlBody == "" {
+			htmlBody = subHtml
+		}
+		if subText != "" && textBody == "" {
+			textBody = subText
+		}
+	}
+
+	return htmlBody, textBody
+}
+
+func renderEmailToPNG(msgDate time.Time, sender string, subject string, htmlBody string, plainTextBody string) ([]byte, error) {
+	tempDir := os.TempDir()
+	htmlFile, err := os.CreateTemp(tempDir, "gmail_body_*.html")
+	if err != nil {
+		return nil, fmt.Errorf("geçici HTML dosyası oluşturulamadı: %w", err)
+	}
+	htmlPath := htmlFile.Name()
+	defer os.Remove(htmlPath)
+
+	pngPath := htmlPath + ".png"
+	defer os.Remove(pngPath)
+
+	bodyHTML := htmlBody
+	if bodyHTML == "" {
+		escaped := html.EscapeString(plainTextBody)
+		bodyHTML = "<p style='white-space: pre-wrap;'>" + strings.ReplaceAll(escaped, "\n", "<br/>") + "</p>"
+	}
+
+	senderName := extractSenderName(sender)
+	avatarInitial := "M"
+	if len(senderName) > 0 {
+		avatarInitial = strings.ToUpper(string([]rune(senderName)[0]))
+	}
+
+	dateFormatted := msgDate.Format("2006-01-02 15:04")
+
+	templateHTML := `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #f8f9fa; margin: 0; padding: 20px; color: #202124; }
+  .email-card { background: #ffffff; border: 1px solid #dadce0; border-radius: 8px; padding: 24px; max-width: 860px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); margin: 0 auto; }
+  .subject { font-size: 18px; font-weight: bold; color: #1a73e8; margin-bottom: 16px; word-break: break-word; }
+  .header-row { display: flex; align-items: center; margin-bottom: 16px; border-bottom: 1px solid #f1f3f4; padding-bottom: 12px; }
+  .avatar { width: 44px; height: 44px; background: #1a73e8; color: #ffffff; font-weight: bold; font-size: 20px; border-radius: 50%; display: flex; align-items: center; justify-content: center; margin-right: 12px; flex-shrink: 0; }
+  .meta { flex: 1; }
+  .sender { font-weight: bold; font-size: 15px; color: #202124; }
+  .date { color: #5f6368; font-size: 13px; margin-top: 3px; }
+  .body-content { font-size: 14px; line-height: 1.6; color: #3c4043; word-break: break-word; margin-top: 16px; }
+</style>
+</head>
+<body>
+<div class="email-card">
+  <div class="subject">{{SUBJECT}}</div>
+  <div class="header-row">
+    <div class="avatar">{{AVATAR}}</div>
+    <div class="meta">
+      <div class="sender">{{SENDER}}</div>
+      <div class="date">📅 {{DATE}}</div>
+    </div>
+  </div>
+  <div class="body-content">
+    {{BODY}}
+  </div>
+</div>
+</body>
+</html>`
+
+	fullHTML := strings.ReplaceAll(templateHTML, "{{SUBJECT}}", html.EscapeString(subject))
+	fullHTML = strings.ReplaceAll(fullHTML, "{{AVATAR}}", avatarInitial)
+	fullHTML = strings.ReplaceAll(fullHTML, "{{SENDER}}", html.EscapeString(sender))
+	fullHTML = strings.ReplaceAll(fullHTML, "{{DATE}}", dateFormatted)
+	fullHTML = strings.ReplaceAll(fullHTML, "{{BODY}}", bodyHTML)
+
+	if _, wErr := htmlFile.WriteString(fullHTML); wErr != nil {
+		htmlFile.Close()
+		return nil, wErr
+	}
+	htmlFile.Close()
+
+	edgePath := `C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`
+	if _, stErr := os.Stat(edgePath); stErr != nil {
+		edgePath = `C:\Program Files\Microsoft\Edge\Application\msedge.exe`
+	}
+
+	cmd := exec.Command(edgePath,
+		"--headless=new",
+		"--disable-gpu",
+		"--hide-scrollbars",
+		"--screenshot="+pngPath,
+		"--window-size=960,1200",
+		htmlPath,
+	)
+	_ = cmd.Run()
+
+	pngBytes, readErr := os.ReadFile(pngPath)
+	if readErr != nil || len(pngBytes) == 0 {
+		return nil, fmt.Errorf("resim çıktısı okunamadı veya Edge headless çalıştırılamadı: %v", readErr)
+	}
+	return pngBytes, nil
 }
 
 func (e *GmailAttachmentEngine) emitProgress(currentSubject string) {

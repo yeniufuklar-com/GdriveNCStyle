@@ -44,6 +44,7 @@ const gmailNDaysBefore = document.getElementById('gmail-ndays-before');
 const gmailSenderFilter = document.getElementById('gmail-sender-filter');
 const gmailAllowedExt = document.getElementById('gmail-allowed-ext');
 const gmailProcessLabel = document.getElementById('gmail-process-label');
+const gmailSaveBodyAsImage = document.getElementById('gmail-save-body-as-image');
 const btnStartGmailSave = document.getElementById('btn-start-gmail-save');
 const gmailDriveTreePanel = document.getElementById('gmail-drive-tree-panel');
 const gmailDriveTreeContainer = document.getElementById('gmail-drive-tree-container');
@@ -190,7 +191,8 @@ const fallbackTranslations = {
         label_gmail_allowed_ext: "📎 İzin Verilen Ek Uzantıları:",
         label_gmail_process_label: "🏷️ İşlendi Gmail Etiketi (Tekrar işlenmemesi için eklenir):",
         btn_start_gmail_save: "🚀 Ekleri Drive'a Kaydetmeye Başla",
-        panel_header_gmail_tree: "Drive Klasör Yapısı (Eklerin kaydedileceği hedef klasörü seçin)"
+        panel_header_gmail_tree: "Drive Klasör Yapısı (Eklerin kaydedileceği hedef klasörü seçin)",
+        label_gmail_save_body_as_image: "🖼️ Mail İçeriğini ve Tüm Yanıtları Görsel (Resim - PNG) Olarak da Kaydet"
     }
 };
 
@@ -698,7 +700,8 @@ async function autoSaveConfig() {
         gmail_end_date: gmailEndDate ? gmailEndDate.value.trim() : '',
         gmail_ndays_before: gmailNDaysBefore ? parseInt(gmailNDaysBefore.value) || 30 : 30,
         gmail_email_filter: gmailSenderFilter ? gmailSenderFilter.value.trim() : '',
-        gmail_process_label_name: gmailProcessLabel ? gmailProcessLabel.value.trim() : "Drive'a Kaydedildi"
+        gmail_process_label_name: gmailProcessLabel ? gmailProcessLabel.value.trim() : "Drive'a Kaydedildi",
+        gmail_save_body_as_image: gmailSaveBodyAsImage ? gmailSaveBodyAsImage.checked : false
     };
 
     try {
@@ -1391,6 +1394,9 @@ async function loadInitialData() {
             if (cfg.gmail_process_label_name && gmailProcessLabel) {
                 gmailProcessLabel.value = cfg.gmail_process_label_name;
             }
+            if (typeof cfg.gmail_save_body_as_image !== 'undefined' && gmailSaveBodyAsImage) {
+                gmailSaveBodyAsImage.checked = cfg.gmail_save_body_as_image;
+            }
             if (cfg.active_tab) {
                 switchTab(cfg.active_tab);
             } else {
@@ -2065,7 +2071,8 @@ function setupGmailTabLogic() {
                 end_date: gmailEndDate.value.trim(),
                 n_days_before: parseInt(gmailNDaysBefore.value) || 30,
                 email_filter: gmailSenderFilter.value.trim(),
-                process_label_name: gmailProcessLabel.value.trim() || "Drive'a Kaydedildi"
+                process_label_name: gmailProcessLabel.value.trim() || "Drive'a Kaydedildi",
+                save_body_as_image: gmailSaveBodyAsImage ? gmailSaveBodyAsImage.checked : false
             };
 
             autoSaveConfig();
@@ -2080,6 +2087,10 @@ function setupGmailTabLogic() {
                 logAction('ERROR', `Gmail kaydetme başlatılamadı: ${err}`);
             }
         });
+    }
+
+    if (gmailSaveBodyAsImage) {
+        gmailSaveBodyAsImage.addEventListener('change', autoSaveConfig);
     }
 }
 

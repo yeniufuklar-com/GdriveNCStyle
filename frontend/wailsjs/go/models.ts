@@ -18,6 +18,7 @@ export namespace config {
 	    gmail_ndays_before: number;
 	    gmail_email_filter: string;
 	    gmail_process_label_name: string;
+	    gmail_save_body_as_image: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new AppConfig(source);
@@ -42,6 +43,7 @@ export namespace config {
 	        this.gmail_ndays_before = source["gmail_ndays_before"];
 	        this.gmail_email_filter = source["gmail_email_filter"];
 	        this.gmail_process_label_name = source["gmail_process_label_name"];
+	        this.gmail_save_body_as_image = source["gmail_save_body_as_image"];
 	    }
 	}
 
@@ -195,6 +197,7 @@ export namespace gmail {
 	    n_days_before: number;
 	    email_filter: string;
 	    process_label_name: string;
+	    save_body_as_image: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new GmailAttachmentConfig(source);
@@ -211,6 +214,7 @@ export namespace gmail {
 	        this.n_days_before = source["n_days_before"];
 	        this.email_filter = source["email_filter"];
 	        this.process_label_name = source["process_label_name"];
+	        this.save_body_as_image = source["save_body_as_image"];
 	    }
 	}
 

@@ -79,5 +79,6 @@
   "label_gmail_allowed_ext": "📎 Επιτρεπόμενες Επεκτάσεις Συνημμένων:",
   "label_gmail_process_label": "🏷️ Ετικέτα Επεξεργασμένου Gmail (Αποτρέπει την επανεπεξεργασία):",
   "btn_start_gmail_save": "🚀 Έναρξη Αποθήκευσης Συνημμένων στο Drive",
-  "panel_header_gmail_tree": "Δομή Φακέλων Drive (Επιλέξτε φάκελο προορισμού)"
+  "panel_header_gmail_tree": "Δομή Φακέλων Drive (Επιλέξτε φάκελο προορισμού)",
+  "label_gmail_save_body_as_image": "🖼️ Αποθήκευση Περιεχομένου Email & Απαντήσεων ως Εικόνα (PNG)"
 }

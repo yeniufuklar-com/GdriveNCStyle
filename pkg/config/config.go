@@ -24,6 +24,7 @@ type AppConfig struct {
 	GmailNDaysBefore           int      `json:"gmail_ndays_before"`
 	GmailEmailFilter           string   `json:"gmail_email_filter"`
 	GmailProcessLabelName      string   `json:"gmail_process_label_name"`
+	GmailSaveBodyAsImage       bool     `json:"gmail_save_body_as_image"`
 }
 
 const ConfigFileName = "config.json"

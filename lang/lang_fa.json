@@ -79,5 +79,6 @@
   "label_gmail_allowed_ext": "📎 پسوندهای مجاز پیوست:",
   "label_gmail_process_label": "🏷️ برچسب پردازش‌شده Gmail (از پردازش مجدد جلوگیری می‌کند):",
   "btn_start_gmail_save": "🚀 شروع ذخیره پیوست‌ها در Drive",
-  "panel_header_gmail_tree": "ساختار پوشه Drive (پوشه مقصد را انتخاب کنید)"
+  "panel_header_gmail_tree": "ساختار پوشه Drive (پوشه مقصد را انتخاب کنید)",
+  "label_gmail_save_body_as_image": "🖼️ ذخیره متن ایمیل و پاسخ‌ها به عنوان تصویر (PNG)"
 }
