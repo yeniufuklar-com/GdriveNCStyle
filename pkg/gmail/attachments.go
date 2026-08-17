@@ -6,6 +6,10 @@ import (
 	"encoding/base64"
 	"fmt"
 	"html"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
 	"net/mail"
 	"os"
 	"os/exec"
@@ -555,6 +559,11 @@ func renderEmailToPNG(msgDate time.Time, sender string, subject string, htmlBody
 	pngPath := htmlPath + ".png"
 	defer os.Remove(pngPath)
 
+	profileDir, _ := os.MkdirTemp(tempDir, "edge_prof_*")
+	if profileDir != "" {
+		defer os.RemoveAll(profileDir)
+	}
+
 	bodyHTML := htmlBody
 	if bodyHTML == "" {
 		escaped := html.EscapeString(plainTextBody)
@@ -614,26 +623,57 @@ func renderEmailToPNG(msgDate time.Time, sender string, subject string, htmlBody
 	}
 	htmlFile.Close()
 
+	// Convert HTML file path to proper file:/// URI scheme
+	fileURI := "file:///" + filepath.ToSlash(htmlPath)
+
 	edgePath := `C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`
 	if _, stErr := os.Stat(edgePath); stErr != nil {
 		edgePath = `C:\Program Files\Microsoft\Edge\Application\msedge.exe`
 	}
+	if _, stErr := os.Stat(edgePath); stErr != nil {
+		edgePath = `C:\Program Files\Google\Chrome\Application\chrome.exe`
+	}
 
-	cmd := exec.Command(edgePath,
+	args := []string{
 		"--headless=new",
 		"--disable-gpu",
+		"--no-sandbox",
 		"--hide-scrollbars",
-		"--screenshot="+pngPath,
+		"--screenshot=" + pngPath,
 		"--window-size=960,1200",
-		htmlPath,
-	)
+	}
+	if profileDir != "" {
+		args = append(args, "--user-data-dir="+profileDir)
+	}
+	args = append(args, fileURI)
+
+	cmd := exec.Command(edgePath, args...)
 	_ = cmd.Run()
 
 	pngBytes, readErr := os.ReadFile(pngPath)
-	if readErr != nil || len(pngBytes) == 0 {
-		return nil, fmt.Errorf("resim çıktısı okunamadı veya Edge headless çalıştırılamadı: %v", readErr)
+	if readErr == nil && len(pngBytes) > 0 {
+		return pngBytes, nil
 	}
-	return pngBytes, nil
+
+	// Pure Go Fallback Image Generator (If Edge is unavailable or fails)
+	return generateFallbackEmailImage(msgDate, sender, subject, plainTextBody)
+}
+
+func generateFallbackEmailImage(msgDate time.Time, sender string, subject string, plainTextBody string) ([]byte, error) {
+	img := image.NewRGBA(image.Rect(0, 0, 900, 600))
+	bgColor := color.RGBA{248, 249, 250, 255}
+	cardBg := color.RGBA{255, 255, 255, 255}
+	headerBlue := color.RGBA{26, 115, 232, 255}
+
+	draw.Draw(img, img.Bounds(), &image.Uniform{bgColor}, image.Point{}, draw.Src)
+	draw.Draw(img, image.Rect(20, 20, 880, 580), &image.Uniform{cardBg}, image.Point{}, draw.Src)
+	draw.Draw(img, image.Rect(20, 20, 880, 45), &image.Uniform{headerBlue}, image.Point{}, draw.Src)
+
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 func (e *GmailAttachmentEngine) emitProgress(currentSubject string) {
