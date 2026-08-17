@@ -20,6 +20,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/basicfont"
+	"golang.org/x/image/math/fixed"
+
 	"google.golang.org/api/drive/v3"
 	"google.golang.org/api/gmail/v1"
 	"google.golang.org/api/googleapi"
@@ -638,6 +642,9 @@ func renderEmailToPNG(msgDate time.Time, sender string, subject string, htmlBody
 		"--headless=new",
 		"--disable-gpu",
 		"--no-sandbox",
+		"--no-first-run",
+		"--no-default-browser-check",
+		"--disable-dev-shm-usage",
 		"--hide-scrollbars",
 		"--screenshot=" + pngPath,
 		"--window-size=960,1200",
@@ -650,9 +657,15 @@ func renderEmailToPNG(msgDate time.Time, sender string, subject string, htmlBody
 	cmd := exec.Command(edgePath, args...)
 	_ = cmd.Run()
 
-	pngBytes, readErr := os.ReadFile(pngPath)
-	if readErr == nil && len(pngBytes) > 0 {
-		return pngBytes, nil
+	// Wait up to 3 seconds for file to be generated if needed
+	for i := 0; i < 15; i++ {
+		if fi, stErr := os.Stat(pngPath); stErr == nil && fi.Size() > 0 {
+			pngBytes, readErr := os.ReadFile(pngPath)
+			if readErr == nil && len(pngBytes) > 0 {
+				return pngBytes, nil
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 
 	// Pure Go Fallback Image Generator (If Edge is unavailable or fails)
@@ -660,20 +673,89 @@ func renderEmailToPNG(msgDate time.Time, sender string, subject string, htmlBody
 }
 
 func generateFallbackEmailImage(msgDate time.Time, sender string, subject string, plainTextBody string) ([]byte, error) {
-	img := image.NewRGBA(image.Rect(0, 0, 900, 600))
+	width, height := 900, 700
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+
 	bgColor := color.RGBA{248, 249, 250, 255}
 	cardBg := color.RGBA{255, 255, 255, 255}
 	headerBlue := color.RGBA{26, 115, 232, 255}
+	textColor := color.RGBA{32, 33, 36, 255}
+	subtextColor := color.RGBA{95, 99, 104, 255}
 
 	draw.Draw(img, img.Bounds(), &image.Uniform{bgColor}, image.Point{}, draw.Src)
-	draw.Draw(img, image.Rect(20, 20, 880, 580), &image.Uniform{cardBg}, image.Point{}, draw.Src)
-	draw.Draw(img, image.Rect(20, 20, 880, 45), &image.Uniform{headerBlue}, image.Point{}, draw.Src)
+	draw.Draw(img, image.Rect(20, 20, width-20, height-20), &image.Uniform{cardBg}, image.Point{}, draw.Src)
+	draw.Draw(img, image.Rect(20, 20, width-20, 55), &image.Uniform{headerBlue}, image.Point{}, draw.Src)
+
+	d := &font.Drawer{
+		Dst:  img,
+		Src:  image.NewUniform(color.RGBA{255, 255, 255, 255}),
+		Face: basicfont.Face7x13,
+		Dot:  fixed.Point26_6{X: fixed.I(35), Y: fixed.I(42)},
+	}
+	d.DrawString("GMAIL E-POSTA İÇERİĞİ")
+
+	// Subject Line
+	d.Src = image.NewUniform(headerBlue)
+	d.Dot = fixed.Point26_6{X: fixed.I(40), Y: fixed.I(85)}
+	d.DrawString("Konu: " + truncate(subject, 90))
+
+	// Sender & Date
+	d.Src = image.NewUniform(subtextColor)
+	d.Dot = fixed.Point26_6{X: fixed.I(40), Y: fixed.I(110)}
+	d.DrawString(fmt.Sprintf("Gonderen: %s  |  Tarih: %s", truncate(extractSenderName(sender), 45), msgDate.Format("2006-01-02 15:04")))
+
+	// Divider line
+	draw.Draw(img, image.Rect(40, 125, width-40, 126), &image.Uniform{color.RGBA{230, 230, 230, 255}}, image.Point{}, draw.Src)
+
+	// Body text lines
+	d.Src = image.NewUniform(textColor)
+	lines := wrapText(plainTextBody, 110)
+	if len(lines) == 0 {
+		lines = []string{"(E-Posta Metin Icerigi Yok)"}
+	}
+
+	y := 150
+	for idx, line := range lines {
+		if y > height-40 {
+			d.Dot = fixed.Point26_6{X: fixed.I(40), Y: fixed.I(y)}
+			d.DrawString("... [Devami Mail Ekinde veya Gmail Uzerinde]")
+			break
+		}
+		d.Dot = fixed.Point26_6{X: fixed.I(40), Y: fixed.I(y)}
+		d.DrawString(line)
+		y += 18
+		if idx > 25 {
+			break
+		}
+	}
 
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+func wrapText(text string, maxCharsPerLine int) []string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	rawLines := strings.Split(text, "\n")
+	var result []string
+
+	for _, l := range rawLines {
+		l = strings.TrimSpace(l)
+		if l == "" {
+			result = append(result, "")
+			continue
+		}
+		for len(l) > maxCharsPerLine {
+			result = append(result, l[:maxCharsPerLine])
+			l = l[maxCharsPerLine:]
+		}
+		if len(l) > 0 {
+			result = append(result, l)
+		}
+	}
+	return result
 }
 
 func (e *GmailAttachmentEngine) emitProgress(currentSubject string) {
