@@ -55,6 +55,7 @@ type GmailAttachmentEngine struct {
 	totalMails     atomic.Int64
 	savedFiles     atomic.Int64
 	folderCache    sync.Map // key: "parentID::folderName" -> folderID string
+	processedMsgMap sync.Map // key: msgID -> bool
 
 	Logger       func(level string, msg string)
 	EventEmitter func(event string, data interface{})
@@ -424,9 +425,96 @@ func (e *GmailAttachmentEngine) processSingleMessage(
 		mailTargetFolderID = subFolderID
 	}
 
-	// Extract & Download Attachments
-	attachments := e.extractAttachmentsFromPayload(msg.Payload)
-	savedAnyAttachment := false
+	// Expand full thread to capture ALL replies (including text-only replies without attachments)
+	if msg.ThreadId != "" {
+		thread, tErr := e.gmailSrv.Users.Threads.Get("me", msg.ThreadId).
+			Format("full").
+			Fields("messages(id,internalDate,labelIds,payload(headers,parts,filename,body))").
+			Do()
+
+		if tErr == nil && thread != nil && len(thread.Messages) > 0 {
+			for _, m := range thread.Messages {
+				if m == nil {
+					continue
+				}
+				if _, loaded := e.processedMsgMap.LoadOrStore(m.Id, true); loaded {
+					continue
+				}
+				alreadyLabeled := false
+				if labelID != "" {
+					for _, lbl := range m.LabelIds {
+						if lbl == labelID {
+							alreadyLabeled = true
+							break
+						}
+					}
+				}
+				if alreadyLabeled {
+					continue
+				}
+				e.processMessageData(m, workerID, idx, totalCount, cfg, mailTargetFolderID, labelID, allowedExtMap)
+			}
+			e.processedCount.Add(1)
+			return
+		}
+	}
+
+	e.processMessageData(msg, workerID, idx, totalCount, cfg, mailTargetFolderID, labelID, allowedExtMap)
+	e.processedCount.Add(1)
+}
+
+func (e *GmailAttachmentEngine) downloadAttachmentData(msgID string, attachmentID string) ([]byte, error) {
+	attData, attErr := e.gmailSrv.Users.Messages.Attachments.Get("me", msgID, attachmentID).Do()
+	if attErr != nil {
+		return nil, attErr
+	}
+	rawBytes, decErr := base64.URLEncoding.DecodeString(attData.Data)
+	if decErr != nil {
+		rawBytes, decErr = base64.StdEncoding.DecodeString(attData.Data)
+	}
+	if decErr != nil {
+		return nil, decErr
+	}
+	return rawBytes, nil
+}
+
+func (e *GmailAttachmentEngine) processMessageData(
+	m *gmail.Message,
+	workerID int,
+	idx int,
+	totalCount int64,
+	cfg GmailAttachmentConfig,
+	mailTargetFolderID string,
+	labelID string,
+	allowedExtMap map[string]bool,
+) {
+	if m == nil || m.Payload == nil {
+		return
+	}
+
+	subject := extractHeader(m.Payload.Headers, "Subject")
+	if subject == "" {
+		subject = "Konusuz E-Posta"
+	}
+	fromSender := extractHeader(m.Payload.Headers, "From")
+	dateStr := extractHeader(m.Payload.Headers, "Date")
+
+	mDate := time.Now()
+	if dateStr != "" {
+		if parsedDate, pErr := mail.ParseDate(dateStr); pErr == nil {
+			mDate = parsedDate
+		}
+	} else if m.InternalDate > 0 {
+		mDate = time.UnixMilli(m.InternalDate)
+	}
+
+	if !e.minLocalCutoff.IsZero() && mDate.Before(e.minLocalCutoff) {
+		return
+	}
+
+	// 1. Extract & Download Attachments
+	attachments := e.extractAttachmentsFromPayload(m.Payload)
+	savedAny := false
 
 	for _, att := range attachments {
 		if e.checkPauseAndStop() {
@@ -439,73 +527,68 @@ func (e *GmailAttachmentEngine) processSingleMessage(
 			continue
 		}
 
-		// Download attachment data from Gmail API
-		attData, attErr := e.gmailSrv.Users.Messages.Attachments.Get("me", msgID, att.AttachmentID).Do()
+		rawBytes, attErr := e.downloadAttachmentData(m.Id, att.AttachmentID)
 		if attErr != nil {
 			e.log("ERROR", fmt.Sprintf("[Worker #%d] Ek verisi indirilemedi ('%s'): %v", workerID, att.Filename, attErr))
 			continue
 		}
 
-		rawBytes, decErr := base64.URLEncoding.DecodeString(attData.Data)
-		if decErr != nil {
-			// Fallback standard base64 decoding
-			rawBytes, decErr = base64.StdEncoding.DecodeString(attData.Data)
-		}
-		if decErr != nil {
-			e.log("ERROR", fmt.Sprintf("[Worker #%d] Ek Base64 çözülemedi ('%s'): %v", workerID, att.Filename, decErr))
-			continue
-		}
-
-		// Upload file to Google Drive folder
 		upErr := e.uploadAttachmentToDrive(att.Filename, rawBytes, att.MimeType, mailTargetFolderID)
 		if upErr != nil {
 			e.log("ERROR", fmt.Sprintf("[Worker #%d] Ek Drive'a yüklenemedi ('%s'): %v", workerID, att.Filename, upErr))
 		} else {
-			savedAnyAttachment = true
+			savedAny = true
 			e.savedFiles.Add(1)
 			e.log("INFO", fmt.Sprintf("[Worker #%d]  ↳ 📎 Ek Drive'a Kaydedildi: '%s' (%d bytes)", workerID, att.Filename, len(rawBytes)))
 		}
 	}
 
-	// Save Email Body as PNG Image if requested (Saves into the EXACT SAME target Drive folder!)
+	// 2. Save Email Body as PNG (if enabled)
 	if cfg.SaveBodyAsImage {
-		htmlBody, plainTextBody := extractEmailBody(msg.Payload)
-		if htmlBody != "" || plainTextBody != "" {
-			pngBytes, renderErr := renderEmailToPNG(msgDate, fromSender, subject, htmlBody, plainTextBody)
-			if renderErr != nil {
-				e.log("ERROR", fmt.Sprintf("[Worker #%d] E-posta içeriği resme dönüştürülemedi: %v", workerID, renderErr))
-			} else {
-				dateHourStr := msgDate.Format("2006-01-02 15:04")
-				senderName := extractSenderName(fromSender)
-				cleanSender := sanitizeFolderName(senderName)
-				pngFilename := fmt.Sprintf("[%s] E-Posta İçeriği - %s.png", dateHourStr, cleanSender)
+		htmlBody, plainTextBody := extractEmailBody(m.Payload)
+		pngBytes, renderErr := renderEmailToPNG(mDate, fromSender, subject, htmlBody, plainTextBody)
+		if renderErr != nil {
+			e.log("ERROR", fmt.Sprintf("[Worker #%d] E-posta içeriği resme dönüştürülemedi: %v", workerID, renderErr))
+		} else {
+			dateHourStr := mDate.Format("2006-01-02 15:04")
+			senderName := extractSenderName(fromSender)
+			cleanSender := sanitizeFolderName(senderName)
+			pngFilename := fmt.Sprintf("[%s] E-Posta İçeriği - %s.png", dateHourStr, cleanSender)
 
-				upErr := e.uploadAttachmentToDrive(pngFilename, pngBytes, "image/png", mailTargetFolderID)
-				if upErr != nil {
-					e.log("ERROR", fmt.Sprintf("[Worker #%d] E-posta metin görseli Drive'a yüklenemedi ('%s'): %v", workerID, pngFilename, upErr))
-				} else {
-					savedAnyAttachment = true
-					e.savedFiles.Add(1)
-					e.log("INFO", fmt.Sprintf("[Worker #%d]  ↳ 🖼️ E-Posta Metin Görseli Drive'a Kaydedildi: '%s'", workerID, pngFilename))
-				}
+			upErr := e.uploadAttachmentToDrive(pngFilename, pngBytes, "image/png", mailTargetFolderID)
+			if upErr != nil {
+				e.log("ERROR", fmt.Sprintf("[Worker #%d] E-posta metin görseli Drive'a yüklenemedi ('%s'): %v", workerID, pngFilename, upErr))
+			} else {
+				savedAny = true
+				e.savedFiles.Add(1)
+				e.log("INFO", fmt.Sprintf("[Worker #%d]  ↳ 🖼️ E-Posta Metin Görseli Drive'a Kaydedildi: '%s'", workerID, pngFilename))
 			}
 		}
 	}
 
-	// Mark message with Gmail Label
-	if labelID != "" && (savedAnyAttachment || len(attachments) == 0) {
-		_, modifyErr := e.gmailSrv.Users.Messages.Modify("me", msgID, &gmail.ModifyMessageRequest{
-			AddLabelIds: []string{labelID},
-		}).Do()
-		if modifyErr != nil {
-			e.log("WARNING", fmt.Sprintf("[Worker #%d] E-posta etiketlenemedi (%s): %v", workerID, msgID, modifyErr))
+	// 3. Mark message as labeled
+	if labelID != "" {
+		err := e.addLabelToMessage(m.Id, labelID)
+		if err != nil {
+			e.log("ERROR", fmt.Sprintf("[Worker #%d] E-postaya etiket eklenemedi: %v", workerID, err))
 		} else {
-			e.log("DEBUG", fmt.Sprintf("[Worker #%d] E-posta '%s' etiketiyle işaretlendi.", workerID, cfg.ProcessLabelName))
+			e.log("DEBUG", fmt.Sprintf("[Worker #%d] E-posta 'Ekler Kaydedildi' etiketiyle işaretlendi.", workerID))
 		}
 	}
 
-	e.processedCount.Add(1)
-	e.emitProgress(subject)
+	if savedAny {
+		e.emitProgress(subject)
+	}
+}
+
+func (e *GmailAttachmentEngine) addLabelToMessage(msgID string, labelID string) error {
+	if labelID == "" {
+		return nil
+	}
+	_, err := e.gmailSrv.Users.Messages.Modify("me", msgID, &gmail.ModifyMessageRequest{
+		AddLabelIds: []string{labelID},
+	}).Do()
+	return err
 }
 
 func extractSenderName(fromHeader string) string {
