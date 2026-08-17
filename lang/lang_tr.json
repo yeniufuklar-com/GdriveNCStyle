@@ -86,5 +86,6 @@
   "sort_name_asc": "📅 İsim (A ➔ Z / Eski Tarih Üstte)",
   "sort_date_desc": "🕒 Değiştirilme (En Yeni Üstte)",
   "sort_date_asc": "🕒 Değiştirilme (En Eski Üstte)",
-  "panel_header_compare_tree": "Drive Klasör Yapısı (Karşılaştırılacak hedef klasörü seçin)"
+  "panel_header_compare_tree": "Drive Klasör Yapısı (Karşılaştırılacak hedef klasörü seçin)",
+  "caution_file_extension": "dikkat"
 }

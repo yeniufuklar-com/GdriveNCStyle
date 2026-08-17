@@ -30,6 +30,7 @@ type SyncEngine struct {
 	totalTasks     atomic.Int64
 	processedBytes atomic.Int64
 	totalBytes     atomic.Int64
+	CautionSuffix  string
 
 	Logger       func(level string, msg string)
 	EventEmitter func(event string, data interface{})
@@ -377,18 +378,27 @@ func (s *SyncEngine) processTask(ctx context.Context, workerID int, task Downloa
 	}
 
 	var res *http.Response
+	isAbusive := false
 	if task.ExportMimeType != "" {
 		s.log("DEBUG", fmt.Sprintf("[Worker #%d] Google Workspace Export isteği gönderiliyor (ID: %s, Export MIME: %s)...", workerID, task.FileID, task.ExportMimeType))
 		res, err = s.srv.Files.Export(task.FileID, task.ExportMimeType).Download()
 	} else {
 		s.log("DEBUG", fmt.Sprintf("[Worker #%d] Drive API get_media isteği gönderiliyor (ID: %s)...", workerID, task.FileID))
 		res, err = s.srv.Files.Get(task.FileID).Download()
+		if err != nil && (strings.Contains(err.Error(), "cannotDownloadAbusiveFile") || strings.Contains(err.Error(), "malware") || strings.Contains(err.Error(), "abuse")) {
+			s.log("WARNING", fmt.Sprintf("[Worker #%d] '%s' dosyası Google tarafından güvenlik riski/zararlı yazılım olarak işaretlenmiş. AcknowledgeAbuse ile güvenli modda indiriliyor...", workerID, task.FileName))
+			res, err = s.srv.Files.Get(task.FileID).AcknowledgeAbuse(true).Download()
+			if err == nil {
+				isAbusive = true
+			}
+		}
 	}
 	if err != nil {
 		out.Close()
 		_ = os.Remove(tmpPath)
-		if strings.Contains(err.Error(), "insufficient") || strings.Contains(err.Error(), "403") {
-			s.log("ERROR", fmt.Sprintf("[Worker #%d] Google Drive İzin Hatası! token.json siliniyor...", workerID))
+		// DÜZELTME 1: Token silme işlemi SADECE gerçek yetki eksikliği (invalid_grant / insufficientPermissions) durumlarında yapılır, dosya engellemelerinde YAPILMAZ!
+		if strings.Contains(err.Error(), "invalid_grant") || strings.Contains(err.Error(), "insufficientPermissions") {
+			s.log("ERROR", fmt.Sprintf("[Worker #%d] Google Drive Oturum/Yetki Hatası! token.json siliniyor...", workerID))
 			_ = os.Remove("token.json")
 		}
 		s.log("ERROR", fmt.Sprintf("[Worker #%d] '%s' indirilirken API hatası: %v", workerID, task.LocalPath, err))
@@ -405,20 +415,31 @@ func (s *SyncEngine) processTask(ctx context.Context, workerID int, task Downloa
 		return
 	}
 
+	// DÜZELTME 2: Google tarafından virüs/malware uyarısı verilen dosyalara özel dil uzantısı (.dikkat / .attention vb.) eklenir
+	targetLocalPath := task.LocalPath
+	if isAbusive {
+		suffix := s.CautionSuffix
+		if suffix == "" {
+			suffix = "dikkat"
+		}
+		targetLocalPath = task.LocalPath + "." + suffix
+		s.log("WARNING", fmt.Sprintf("[Worker #%d] ⚠️ Güvenlik Uyarılı Dosya: Uzantısına '.%s' eklenerek kaydedildi -> '%s'", workerID, suffix, targetLocalPath))
+	}
+
 	// Rename .tmp to final path
-	if err := os.Rename(tmpPath, task.LocalPath); err != nil {
-		s.log("ERROR", fmt.Sprintf("[Worker #%d] Geçici dosya taşınamadı ('%s' -> '%s'): %v", workerID, tmpPath, task.LocalPath, err))
+	if err := os.Rename(tmpPath, targetLocalPath); err != nil {
+		s.log("ERROR", fmt.Sprintf("[Worker #%d] Geçici dosya taşınamadı ('%s' -> '%s'): %v", workerID, tmpPath, targetLocalPath, err))
 		return
 	}
 
 	// Preserve Drive modification time on local file
 	if task.DriveMtime != "" {
 		if driveTime, parseErr := time.Parse(time.RFC3339, task.DriveMtime); parseErr == nil {
-			_ = os.Chtimes(task.LocalPath, driveTime, driveTime)
+			_ = os.Chtimes(targetLocalPath, driveTime, driveTime)
 		}
 	}
 
-	s.log("INFO", fmt.Sprintf("'%s' başarıyla indirildi.", task.LocalPath))
+	s.log("INFO", fmt.Sprintf("'%s' başarıyla indirildi.", targetLocalPath))
 	s.processedBytes.Add(task.DriveSize)
 	newCount := s.processedCount.Add(1)
 	s.emit("sync:progress", map[string]interface{}{

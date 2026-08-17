@@ -313,6 +313,29 @@ func (a *App) GetFolderDetails(folderID string) (*gdrive.DriveItem, error) {
 	return details, err
 }
 
+func getCautionSuffixByLang(lang string) string {
+	switch lang {
+	case "en":
+		return "attention"
+	case "de":
+		return "achtung"
+	case "es":
+		return "atencion"
+	case "fr":
+		return "attention"
+	case "ru":
+		return "vnimanie"
+	case "ar":
+		return "intibah"
+	case "el":
+		return "prosoxi"
+	case "fa":
+		return "tavajjoh"
+	default:
+		return "dikkat"
+	}
+}
+
 // StartSync starts parallel streaming sync with folder targets preserving relative paths (GDrive -> Local)
 func (a *App) StartSync(targets []gdrive.FolderTarget, localBasePath string) string {
 	if !a.EnsureAuthenticated() {
@@ -328,6 +351,13 @@ func (a *App) StartSync(targets []gdrive.FolderTarget, localBasePath string) str
 	if (a.syncEngine != nil && a.syncEngine.IsRunning()) || (a.uploadEngine != nil && a.uploadEngine.IsRunning()) {
 		return "Bir işlem (indirme veya yükleme) zaten çalışıyor."
 	}
+
+	cfg, err := config.LoadConfig()
+	cautionSuffix := "dikkat"
+	if err == nil && cfg.SelectedLanguage != "" {
+		cautionSuffix = getCautionSuffixByLang(cfg.SelectedLanguage)
+	}
+	a.syncEngine.CautionSuffix = cautionSuffix
 
 	a.LogToUI("INFO", fmt.Sprintf("GDrive -> Lokal Senkronizasyon başlatılıyor... Seçilen Klasör Sayısı: %d, Yerel Yol: '%s'", len(targets), localBasePath))
 	a.syncEngine.StartSync(a.ctx, targets, localBasePath, 6)

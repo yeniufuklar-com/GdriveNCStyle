@@ -86,5 +86,6 @@
   "sort_name_asc": "📅 По имени (А ➔ Я / Сначала старые даты)",
   "sort_date_desc": "🕒 По дате изменения (Сначала новые)",
   "sort_date_asc": "🕒 По дате изменения (Сначала старые)",
-  "panel_header_compare_tree": "Структура Папок Drive (Выберите папку для сравнения)"
+  "panel_header_compare_tree": "Структура Папок Drive (Выберите папку для сравнения)",
+  "caution_file_extension": "vnimanie"
 }

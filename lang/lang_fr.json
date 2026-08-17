@@ -86,5 +86,6 @@
   "sort_name_asc": "📅 Nom (A ➔ Z / Date la plus ancienne en premier)",
   "sort_date_desc": "🕒 Modifié (Plus récent en premier)",
   "sort_date_asc": "🕒 Modifié (Plus ancien en premier)",
-  "panel_header_compare_tree": "Structure de Dossiers Drive (Sélectionner le dossier à comparer)"
+  "panel_header_compare_tree": "Structure de Dossiers Drive (Sélectionner le dossier à comparer)",
+  "caution_file_extension": "attention"
 }
