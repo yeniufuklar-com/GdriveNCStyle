@@ -80,5 +80,11 @@
   "label_gmail_process_label": "🏷️ برچسب پردازش‌شده Gmail (از پردازش مجدد جلوگیری می‌کند):",
   "btn_start_gmail_save": "🚀 شروع ذخیره پیوست‌ها در Drive",
   "panel_header_gmail_tree": "ساختار پوشه Drive (پوشه مقصد را انتخاب کنید)",
-  "label_gmail_save_body_as_image": "🖼️ ذخیره متن ایمیل و پاسخ‌ها به عنوان تصویر (PNG)"
+  "label_gmail_save_body_as_image": "🖼️ ذخیره متن ایمیل و پاسخ‌ها به عنوان تصویر (PNG)",
+  "label_sort_by": "مرتب‌سازی:",
+  "sort_name_desc": "📅 نام (ی ➔ الف / تاریخ جدیدتر ابتدا)",
+  "sort_name_asc": "📅 نام (الف ➔ ی / تاریخ قدیمی‌تر ابتدا)",
+  "sort_date_desc": "🕒 زمان تغییر (جدیدترین ابتدا)",
+  "sort_date_asc": "🕒 زمان تغییر (قدیمی‌ترین ابتدا)",
+  "panel_header_compare_tree": "ساختار پوشه Drive (پوشه را برای مقایسه انتخاب کنید)"
 }

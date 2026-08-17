@@ -80,5 +80,11 @@
   "label_gmail_process_label": "🏷️ Verarbeitetes Gmail-Label (Verhindert erneute Verarbeitung):",
   "btn_start_gmail_save": "🚀 Anhänge in Drive Speichern Starten",
   "panel_header_gmail_tree": "Drive-Ordnerstruktur (Zielordner für Anhänge auswählen)",
-  "label_gmail_save_body_as_image": "🖼️ E-Mail-Inhalt & Alle Antworten als Bild (PNG) speichern"
+  "label_gmail_save_body_as_image": "🖼️ E-Mail-Inhalt & Alle Antworten als Bild (PNG) speichern",
+  "label_sort_by": "Sortieren:",
+  "sort_name_desc": "📅 Name (Z ➔ A / Neuestes Datum zuerst)",
+  "sort_name_asc": "📅 Name (A ➔ Z / Ältestes Datum zuerst)",
+  "sort_date_desc": "🕒 Geändert (Neueste zuerst)",
+  "sort_date_asc": "🕒 Geändert (Älteste zuerst)",
+  "panel_header_compare_tree": "Drive-Ordnerstruktur (Zielordner zum Vergleichen auswählen)"
 }

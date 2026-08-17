@@ -80,5 +80,11 @@
   "label_gmail_process_label": "🏷️ Étiquette Gmail Traitée (Évite le retraitement):",
   "btn_start_gmail_save": "🚀 Démarrer l'Enregistrement des Pièces Jointes sur Drive",
   "panel_header_gmail_tree": "Structure de Dossiers Drive (Sélectionner le dossier cible)",
-  "label_gmail_save_body_as_image": "🖼️ Enregistrer le Contenu de l'E-mail et Réponses en Image (PNG)"
+  "label_gmail_save_body_as_image": "🖼️ Enregistrer le Contenu de l'E-mail et Réponses en Image (PNG)",
+  "label_sort_by": "Trier:",
+  "sort_name_desc": "📅 Nom (Z ➔ A / Date la plus récente en premier)",
+  "sort_name_asc": "📅 Nom (A ➔ Z / Date la plus ancienne en premier)",
+  "sort_date_desc": "🕒 Modifié (Plus récent en premier)",
+  "sort_date_asc": "🕒 Modifié (Plus ancien en premier)",
+  "panel_header_compare_tree": "Structure de Dossiers Drive (Sélectionner le dossier à comparer)"
 }

@@ -80,5 +80,11 @@
   "label_gmail_process_label": "🏷️ Processed Gmail Label (Prevents re-processing):",
   "btn_start_gmail_save": "🚀 Start Saving Attachments to Drive",
   "panel_header_gmail_tree": "Drive Folder Structure (Select target folder for attachments)",
-  "label_gmail_save_body_as_image": "🖼️ Save Email Body & All Replies as Image (PNG)"
+  "label_gmail_save_body_as_image": "🖼️ Save Email Body & All Replies as Image (PNG)",
+  "label_sort_by": "Sort by:",
+  "sort_name_desc": "📅 Name (Z ➔ A / Newest Date First)",
+  "sort_name_asc": "📅 Name (A ➔ Z / Oldest Date First)",
+  "sort_date_desc": "🕒 Modified (Newest First)",
+  "sort_date_asc": "🕒 Modified (Oldest First)",
+  "panel_header_compare_tree": "Drive Folder Structure (Select target folder for comparison)"
 }

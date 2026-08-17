@@ -80,5 +80,11 @@
   "label_gmail_process_label": "🏷️ تسمية Gmail المعالجة (تمنع إعادة المعالجة):",
   "btn_start_gmail_save": "🚀 بدء حفظ المرفقات في Drive",
   "panel_header_gmail_tree": "شجرة مجلدات Drive (حدد المجلد المستهدف للمرفقات)",
-  "label_gmail_save_body_as_image": "🖼️ حفظ محتوى البريد والردود كصورة (PNG)"
+  "label_gmail_save_body_as_image": "🖼️ حفظ محتوى البريد والردود كصورة (PNG)",
+  "label_sort_by": "ترتيب:",
+  "sort_name_desc": "📅 حسب الاسم (ي ➔ أ / الأحدث أولاً)",
+  "sort_name_asc": "📅 حسب الاسم (أ ➔ ي / الأقدم أولاً)",
+  "sort_date_desc": "🕒 تاريخ التعديل (الأحدث أولاً)",
+  "sort_date_asc": "🕒 تاريخ التعديل (الأقدم أولاً)",
+  "panel_header_compare_tree": "شجرة مجلدات Drive (حدد المجلد للمقارنة)"
 }

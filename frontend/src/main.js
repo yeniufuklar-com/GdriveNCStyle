@@ -192,9 +192,71 @@ const fallbackTranslations = {
         label_gmail_process_label: "🏷️ İşlendi Gmail Etiketi (Tekrar işlenmemesi için eklenir):",
         btn_start_gmail_save: "🚀 Ekleri Drive'a Kaydetmeye Başla",
         panel_header_gmail_tree: "Drive Klasör Yapısı (Eklerin kaydedileceği hedef klasörü seçin)",
-        label_gmail_save_body_as_image: "🖼️ Mail İçeriğini ve Tüm Yanıtları Görsel (Resim - PNG) Olarak da Kaydet"
+        label_gmail_save_body_as_image: "🖼️ Mail İçeriğini ve Tüm Yanıtları Görsel (Resim - PNG) Olarak da Kaydet",
+        label_sort_by: "Sırala:",
+        sort_name_desc: "📅 İsim (Z ➔ A / Yeni Tarih Üstte)",
+        sort_name_asc: "📅 İsim (A ➔ Z / Eski Tarih Üstte)",
+        sort_date_desc: "🕒 Değiştirilme (En Yeni Üstte)",
+        sort_date_asc: "🕒 Değiştirilme (En Eski Üstte)",
+        panel_header_compare_tree: "Drive Klasör Yapısı (Karşılaştırılacak hedef klasörü seçin)"
     }
 };
+
+let driveTreeSortOrder = localStorage.getItem('drive_tree_sort_order') || 'name_desc';
+
+function sortDriveItems(items, sortOrder = driveTreeSortOrder) {
+    if (!items || !Array.isArray(items) || items.length === 0) return items || [];
+    const copy = [...items];
+    copy.sort((a, b) => {
+        if (a.is_folder !== b.is_folder) {
+            return a.is_folder ? -1 : 1;
+        }
+        const nameA = a.name || '';
+        const nameB = b.name || '';
+        if (sortOrder === 'name_asc') {
+            return nameA.localeCompare(nameB, undefined, { numeric: true, sensitivity: 'base' });
+        } else if (sortOrder === 'name_desc') {
+            return nameB.localeCompare(nameA, undefined, { numeric: true, sensitivity: 'base' });
+        } else if (sortOrder === 'date_desc') {
+            const timeA = a.modified_time ? new Date(a.modified_time).getTime() : 0;
+            const timeB = b.modified_time ? new Date(b.modified_time).getTime() : 0;
+            if (timeB !== timeA) return timeB - timeA;
+            return nameB.localeCompare(nameA, undefined, { numeric: true, sensitivity: 'base' });
+        } else if (sortOrder === 'date_asc') {
+            const timeA = a.modified_time ? new Date(a.modified_time).getTime() : 0;
+            const timeB = b.modified_time ? new Date(b.modified_time).getTime() : 0;
+            if (timeA !== timeB) return timeA - timeB;
+            return nameA.localeCompare(nameB, undefined, { numeric: true, sensitivity: 'base' });
+        }
+        return 0;
+    });
+    return copy;
+}
+
+function setupSortControls() {
+    const sortSelects = document.querySelectorAll('.drive-tree-sort-select');
+    sortSelects.forEach(select => {
+        select.value = driveTreeSortOrder;
+        select.addEventListener('change', (e) => {
+            driveTreeSortOrder = e.target.value;
+            localStorage.setItem('drive_tree_sort_order', driveTreeSortOrder);
+            sortSelects.forEach(s => s.value = driveTreeSortOrder);
+
+            if (compareDriveTreePanel && compareDriveTreePanel.style.display !== 'none') {
+                loadCompareDriveFolderTree(configuredRootID);
+            }
+            if (targetDriveTreePanel && targetDriveTreePanel.style.display !== 'none') {
+                loadTargetDriveFolderTree(configuredRootID);
+            }
+            if (gmailDriveTreePanel && gmailDriveTreePanel.style.display !== 'none') {
+                loadGmailDriveFolderTree('root');
+            }
+            if (currentActiveTab === 'download') {
+                loadDriveTree(configuredRootID);
+            }
+        });
+    });
+}
 
 // Format very long folder and file names by taking start and end characters with 5 dots '.....'
 function formatDisplayName(name, maxLen = 42) {
@@ -218,6 +280,7 @@ document.addEventListener('DOMContentLoaded', () => {
     setupEventListeners();
     setupContextMenuAndShortcuts();
     setupWailsEvents();
+    setupSortControls();
     loadInitialData();
     setupCompareTabLogic();
     setupGmailTabLogic();
@@ -1129,7 +1192,8 @@ async function expandTargetFolderNode(nodeElement, parentID) {
         togglerText(nodeElement, '▼');
         childrenContainer.style.display = 'block';
 
-        subfolders.forEach(item => {
+        const sorted = sortDriveItems(subfolders);
+        sorted.forEach(item => {
             const childNode = createTargetTreeNode(item.id, item.name, false);
             childrenContainer.appendChild(childNode);
         });
@@ -1571,7 +1635,8 @@ async function expandFolderNode(nodeElement, parentID) {
         togglerText(nodeElement, '▼');
         childrenContainer.style.display = 'block';
 
-        items.forEach(item => {
+        const sorted = sortDriveItems(items);
+        sorted.forEach(item => {
             const childNode = createTreeNode(item.id, item.name, false, item.is_folder, item.size, item.mime_type);
             childrenContainer.appendChild(childNode);
         });
@@ -2048,7 +2113,8 @@ async function expandCompareTargetFolderNode(nodeElement, parentID) {
         togglerText(nodeElement, '▼');
         childrenContainer.style.display = 'block';
 
-        subfolders.forEach(item => {
+        const sorted = sortDriveItems(subfolders);
+        sorted.forEach(item => {
             const childNode = createCompareTargetTreeNode(item.id, item.name, false);
             childrenContainer.appendChild(childNode);
         });
@@ -2202,7 +2268,8 @@ async function expandGmailTargetFolderNode(nodeElement, parentID) {
         togglerText(nodeElement, '▼');
         childrenContainer.style.display = 'block';
 
-        subfolders.forEach(item => {
+        const sorted = sortDriveItems(subfolders);
+        sorted.forEach(item => {
             const childNode = createGmailTargetTreeNode(item.id, item.name, false);
             childrenContainer.appendChild(childNode);
         });

@@ -80,5 +80,11 @@
   "label_gmail_process_label": "🏷️ İşlendi Gmail Etiketi (Tekrar işlenmemesi için eklenir):",
   "btn_start_gmail_save": "🚀 Ekleri Drive'a Kaydetmeye Başla",
   "panel_header_gmail_tree": "Drive Klasör Yapısı (Eklerin kaydedileceği hedef klasörü seçin)",
-  "label_gmail_save_body_as_image": "🖼️ Mail İçeriğini ve Tüm Yanıtları Görsel (Resim - PNG) Olarak da Kaydet"
+  "label_gmail_save_body_as_image": "🖼️ Mail İçeriğini ve Tüm Yanıtları Görsel (Resim - PNG) Olarak da Kaydet",
+  "label_sort_by": "Sırala:",
+  "sort_name_desc": "📅 İsim (Z ➔ A / Yeni Tarih Üstte)",
+  "sort_name_asc": "📅 İsim (A ➔ Z / Eski Tarih Üstte)",
+  "sort_date_desc": "🕒 Değiştirilme (En Yeni Üstte)",
+  "sort_date_asc": "🕒 Değiştirilme (En Eski Üstte)",
+  "panel_header_compare_tree": "Drive Klasör Yapısı (Karşılaştırılacak hedef klasörü seçin)"
 }

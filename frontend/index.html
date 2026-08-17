@@ -49,8 +49,17 @@
                 </div>
 
                 <div class="tree-panel">
-                    <div class="panel-header">
+                    <div class="panel-header" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
                         <span data-i18n="panel_header_drive_tree">Google Drive Klasör Yapısı (İndirmek için kutucuğa tıklayın)</span>
+                        <label style="font-size: 12px; display: flex; align-items: center; gap: 4px; color: var(--text-muted); margin-bottom: 0;">
+                            <span data-i18n="label_sort_by">Sırala:</span>
+                            <select class="drive-tree-sort-select form-control" style="padding: 2px 6px; font-size: 12px; height: 28px; border-radius: 4px; display: inline-block; width: auto;">
+                                <option value="name_desc" data-i18n="sort_name_desc">📅 İsim (Z ➔ A / Yeni Tarih Üstte)</option>
+                                <option value="name_asc" data-i18n="sort_name_asc">📅 İsim (A ➔ Z / Eski Tarih Üstte)</option>
+                                <option value="date_desc" data-i18n="sort_date_desc">🕒 Değiştirilme (En Yeni Üstte)</option>
+                                <option value="date_asc" data-i18n="sort_date_asc">🕒 Değiştirilme (En Eski Üstte)</option>
+                            </select>
+                        </label>
                     </div>
                     <div id="tree-container" class="tree-container">
                         <div class="tree-loading" data-i18n="status_loading_folders">Drive servisine bağlanılıyor...</div>
@@ -85,9 +94,20 @@
 
                     <!-- Live Drive Target Folder Tree Selector -->
                     <div id="target-drive-tree-panel" class="tree-panel target-tree-panel" style="display: none;">
-                        <div class="panel-header">
+                        <div class="panel-header" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
                             <span data-i18n="panel_header_target_tree">Canlı Drive Klasör Ağacı (Yüklenecek hedef klasörün ismine tıklayın)</span>
-                            <button id="btn-close-target-tree" class="btn btn-sm btn-outline" data-i18n="btn_close">Kapat ✕</button>
+                            <div style="display: flex; align-items: center; gap: 8px;">
+                                <label style="font-size: 12px; display: flex; align-items: center; gap: 4px; color: var(--text-muted); margin-bottom: 0;">
+                                    <span data-i18n="label_sort_by">Sırala:</span>
+                                    <select class="drive-tree-sort-select form-control" style="padding: 2px 6px; font-size: 12px; height: 28px; border-radius: 4px; display: inline-block; width: auto;">
+                                        <option value="name_desc" data-i18n="sort_name_desc">📅 İsim (Z ➔ A / Yeni Tarih Üstte)</option>
+                                        <option value="name_asc" data-i18n="sort_name_asc">📅 İsim (A ➔ Z / Eski Tarih Üstte)</option>
+                                        <option value="date_desc" data-i18n="sort_date_desc">🕒 Değiştirilme (En Yeni Üstte)</option>
+                                        <option value="date_asc" data-i18n="sort_date_asc">🕒 Değiştirilme (En Eski Üstte)</option>
+                                    </select>
+                                </label>
+                                <button id="btn-close-target-tree" class="btn btn-sm btn-outline" data-i18n="btn_close">Kapat ✕</button>
+                            </div>
                         </div>
                         <div id="target-tree-container" class="tree-container">
                             <div class="tree-loading" data-i18n="status_loading_folders">Drive klasörleri yükleniyor...</div>
@@ -145,9 +165,20 @@
 
                 <!-- Live Target Drive Folder Selector for Compare Tab -->
                 <div id="compare-drive-tree-panel" class="tree-panel target-tree-panel" style="display: none;">
-                    <div class="panel-header">
-                        <span>Drive Klasör Yapısı (Karşılaştırılacak hedef klasörü seçin)</span>
-                        <button id="btn-close-compare-drive-tree" class="btn btn-sm btn-outline">Kapat ✕</button>
+                    <div class="panel-header" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
+                        <span data-i18n="panel_header_compare_tree">Drive Klasör Yapısı (Karşılaştırılacak hedef klasörü seçin)</span>
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <label style="font-size: 12px; display: flex; align-items: center; gap: 4px; color: var(--text-muted); margin-bottom: 0;">
+                                <span data-i18n="label_sort_by">Sırala:</span>
+                                <select class="drive-tree-sort-select form-control" style="padding: 2px 6px; font-size: 12px; height: 28px; border-radius: 4px; display: inline-block; width: auto;">
+                                    <option value="name_desc" data-i18n="sort_name_desc">📅 İsim (Z ➔ A / Yeni Tarih Üstte)</option>
+                                    <option value="name_asc" data-i18n="sort_name_asc">📅 İsim (A ➔ Z / Eski Tarih Üstte)</option>
+                                    <option value="date_desc" data-i18n="sort_date_desc">🕒 Değiştirilme (En Yeni Üstte)</option>
+                                    <option value="date_asc" data-i18n="sort_date_asc">🕒 Değiştirilme (En Eski Üstte)</option>
+                                </select>
+                            </label>
+                            <button id="btn-close-compare-drive-tree" class="btn btn-sm btn-outline" data-i18n="btn_close">Kapat ✕</button>
+                        </div>
                     </div>
                     <div id="compare-drive-tree-container" class="tree-container">
                         <div class="tree-loading">Drive klasörleri yükleniyor...</div>
@@ -285,9 +316,20 @@
 
                 <!-- Target Drive Folder Tree Selector for Gmail Tab -->
                 <div id="gmail-drive-tree-panel" class="tree-panel target-tree-panel" style="display: none;">
-                    <div class="panel-header">
+                    <div class="panel-header" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
                         <span data-i18n="panel_header_gmail_tree">Drive Klasör Yapısı (Eklerin kaydedileceği hedef klasörü seçin)</span>
-                        <button id="btn-close-gmail-drive-tree" class="btn btn-sm btn-outline" data-i18n="btn_close">Kapat ✕</button>
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <label style="font-size: 12px; display: flex; align-items: center; gap: 4px; color: var(--text-muted); margin-bottom: 0;">
+                                <span data-i18n="label_sort_by">Sırala:</span>
+                                <select class="drive-tree-sort-select form-control" style="padding: 2px 6px; font-size: 12px; height: 28px; border-radius: 4px; display: inline-block; width: auto;">
+                                    <option value="name_desc" data-i18n="sort_name_desc">📅 İsim (Z ➔ A / Yeni Tarih Üstte)</option>
+                                    <option value="name_asc" data-i18n="sort_name_asc">📅 İsim (A ➔ Z / Eski Tarih Üstte)</option>
+                                    <option value="date_desc" data-i18n="sort_date_desc">🕒 Değiştirilme (En Yeni Üstte)</option>
+                                    <option value="date_asc" data-i18n="sort_date_asc">🕒 Değiştirilme (En Eski Üstte)</option>
+                                </select>
+                            </label>
+                            <button id="btn-close-gmail-drive-tree" class="btn btn-sm btn-outline" data-i18n="btn_close">Kapat ✕</button>
+                        </div>
                     </div>
                     <div id="gmail-drive-tree-container" class="tree-container">
                         <div class="tree-loading" data-i18n="status_loading_folders">Drive klasörleri yükleniyor...</div>

@@ -80,5 +80,11 @@
   "label_gmail_process_label": "🏷️ Etiqueta de Gmail Procesada (Evita volver a procesar):",
   "btn_start_gmail_save": "🚀 Comenzar a Guardar Adjuntos en Drive",
   "panel_header_gmail_tree": "Estructura de Carpetas de Drive (Seleccione carpeta de destino)",
-  "label_gmail_save_body_as_image": "🖼️ Guardar Contenido de Correo y Respuestas como Imagen (PNG)"
+  "label_gmail_save_body_as_image": "🖼️ Guardar Contenido de Correo y Respuestas como Imagen (PNG)",
+  "label_sort_by": "Ordenar:",
+  "sort_name_desc": "📅 Nombre (Z ➔ A / Fecha más reciente primero)",
+  "sort_name_asc": "📅 Nombre (A ➔ Z / Fecha más antigua primero)",
+  "sort_date_desc": "🕒 Modificado (Más reciente primero)",
+  "sort_date_asc": "🕒 Modificado (Más antiguo primero)",
+  "panel_header_compare_tree": "Estructura de Carpetas de Drive (Seleccione carpeta para comparar)"
 }

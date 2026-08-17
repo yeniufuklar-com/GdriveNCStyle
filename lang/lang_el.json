@@ -80,5 +80,11 @@
   "label_gmail_process_label": "🏷️ Ετικέτα Επεξεργασμένου Gmail (Αποτρέπει την επανεπεξεργασία):",
   "btn_start_gmail_save": "🚀 Έναρξη Αποθήκευσης Συνημμένων στο Drive",
   "panel_header_gmail_tree": "Δομή Φακέλων Drive (Επιλέξτε φάκελο προορισμού)",
-  "label_gmail_save_body_as_image": "🖼️ Αποθήκευση Περιεχομένου Email & Απαντήσεων ως Εικόνα (PNG)"
+  "label_gmail_save_body_as_image": "🖼️ Αποθήκευση Περιεχομένου Email & Απαντήσεων ως Εικόνα (PNG)",
+  "label_sort_by": "Ταξινόμηση:",
+  "sort_name_desc": "📅 Όνομα (Ω ➔ Α / Νεότερη Ημερομηνία Πρώτα)",
+  "sort_name_asc": "📅 Όνομα (Α ➔ Ω / Παλαιότερη Ημερομηνία Πρώτα)",
+  "sort_date_desc": "🕒 Τροποποίηση (Νεότερα Πρώτα)",
+  "sort_date_asc": "🕒 Τροποποίηση (Παλαιότερα Πρώτα)",
+  "panel_header_compare_tree": "Δομή Φακέλων Drive (Επιλέξτε φάκελο για σύγκριση)"
 }
