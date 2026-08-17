@@ -1,0 +1,102 @@
+package config
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+)
+
+type AppConfig struct {
+	DriveFolderID              string   `json:"drive_folder_id"`
+	LocalSyncPath              string   `json:"local_sync_path"`
+	EnableFileLogging          bool     `json:"enable_file_logging"`
+	UploadTargetDriveID        string   `json:"upload_target_drive_id"`
+	UploadTargetDriveName      string   `json:"upload_target_drive_name"`
+	UploadLocalPaths           []string `json:"upload_local_paths"`
+	ActiveTab                  string   `json:"active_tab"`
+	SelectedLanguage           string   `json:"selected_language"`
+	GmailTargetDriveFolderID   string   `json:"gmail_target_drive_folder_id"`
+	GmailTargetDriveFolderName string   `json:"gmail_target_drive_folder_name"`
+	GmailGroupingType          string   `json:"gmail_grouping_type"`
+	GmailAllowedExtensions     string   `json:"gmail_allowed_extensions"`
+	GmailStartDate             string   `json:"gmail_start_date"`
+	GmailEndDate               string   `json:"gmail_end_date"`
+	GmailNDaysBefore           int      `json:"gmail_ndays_before"`
+	GmailEmailFilter           string   `json:"gmail_email_filter"`
+	GmailProcessLabelName      string   `json:"gmail_process_label_name"`
+}
+
+const ConfigFileName = "config.json"
+
+func getConfigFilePath() string {
+	exe, err := os.Executable()
+	if err == nil {
+		return filepath.Join(filepath.Dir(exe), ConfigFileName)
+	}
+	return ConfigFileName
+}
+
+func LoadConfig() (*AppConfig, error) {
+	cfg := &AppConfig{
+		DriveFolderID:              "",
+		LocalSyncPath:              "",
+		EnableFileLogging:          true,
+		UploadTargetDriveID:        "root",
+		UploadTargetDriveName:      "Google Drive Kök (root)",
+		UploadLocalPaths:           make([]string, 0),
+		ActiveTab:                  "download",
+		SelectedLanguage:           "tr",
+		GmailTargetDriveFolderID:   "",
+		GmailTargetDriveFolderName: "Gelen Maillerim",
+		GmailGroupingType:          "subject_grouped",
+		GmailAllowedExtensions:     "doc;docx;txt;pdf;xls;xlsx;jpg;jpeg;png;zip;rar;mp3;mp4;psd;crd;gz;xlsm",
+		GmailStartDate:             "",
+		GmailEndDate:               "",
+		GmailNDaysBefore:           30,
+		GmailEmailFilter:           "",
+		GmailProcessLabelName:      "Drive'a Kaydedildi",
+	}
+
+	configPath := getConfigFilePath()
+	if _, err := os.Stat(configPath); os.IsNotExist(err) {
+		return cfg, nil
+	}
+
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return cfg, err
+	}
+
+	err = json.Unmarshal(data, cfg)
+	if err != nil {
+		return cfg, err
+	}
+
+	if cfg.UploadLocalPaths == nil {
+		cfg.UploadLocalPaths = make([]string, 0)
+	}
+	if cfg.UploadTargetDriveID == "" {
+		cfg.UploadTargetDriveID = "root"
+		cfg.UploadTargetDriveName = "Google Drive Kök (root)"
+	}
+	if cfg.SelectedLanguage == "" {
+		cfg.SelectedLanguage = "tr"
+	}
+
+	return cfg, nil
+}
+
+func SaveConfig(cfg *AppConfig) error {
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+
+	configPath := getConfigFilePath()
+	dir := filepath.Dir(configPath)
+	if dir != "" && dir != "." {
+		_ = os.MkdirAll(dir, 0755)
+	}
+
+	return os.WriteFile(configPath, data, 0644)
+}

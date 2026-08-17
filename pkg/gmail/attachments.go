@@ -1,0 +1,678 @@
+package gmail
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"fmt"
+	"net/mail"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"google.golang.org/api/drive/v3"
+	"google.golang.org/api/gmail/v1"
+	"google.golang.org/api/googleapi"
+)
+
+type GmailAttachmentConfig struct {
+	TargetDriveFolderID   string `json:"target_drive_folder_id"`
+	TargetDriveFolderName string `json:"target_drive_folder_name"`
+	GroupingType          string `json:"grouping_type"` // "subject_grouped" or "date_grouped"
+	AllowedExtensions     string `json:"allowed_extensions"`
+	StartDate             string `json:"start_date"` // YYYY-MM-DD
+	EndDate               string `json:"end_date"`   // YYYY-MM-DD
+	NDaysBefore           int    `json:"n_days_before"`
+	EmailFilter           string `json:"email_filter"`
+	ProcessLabelName      string `json:"process_label_name"`
+}
+
+type GmailAttachmentEngine struct {
+	gmailSrv       *gmail.Service
+	driveSrv       *drive.Service
+	mu             sync.Mutex
+	isRunning      atomic.Bool
+	isPaused       atomic.Bool
+	stopRequested  atomic.Bool
+	processedCount atomic.Int64
+	totalMails     atomic.Int64
+	savedFiles     atomic.Int64
+	folderCache    sync.Map // key: "parentID::folderName" -> folderID string
+
+	Logger       func(level string, msg string)
+	EventEmitter func(event string, data interface{})
+}
+
+func NewGmailAttachmentEngine(gmailSrv *gmail.Service, driveSrv *drive.Service, logger func(string, string), eventEmitter func(string, interface{})) *GmailAttachmentEngine {
+	return &GmailAttachmentEngine{
+		gmailSrv:     gmailSrv,
+		driveSrv:     driveSrv,
+		Logger:       logger,
+		EventEmitter: eventEmitter,
+	}
+}
+
+func (e *GmailAttachmentEngine) UpdateServices(gmailSrv *gmail.Service, driveSrv *drive.Service) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.gmailSrv = gmailSrv
+	e.driveSrv = driveSrv
+}
+
+func (e *GmailAttachmentEngine) IsRunning() bool {
+	return e.isRunning.Load()
+}
+
+func (e *GmailAttachmentEngine) IsPaused() bool {
+	return e.isPaused.Load()
+}
+
+func (e *GmailAttachmentEngine) Pause() {
+	if e.isRunning.Load() {
+		e.isPaused.Store(true)
+		e.log("INFO", "Gmail ek kaydetme işlemi duraklatıldı.")
+	}
+}
+
+func (e *GmailAttachmentEngine) Resume() {
+	if e.isRunning.Load() {
+		e.isPaused.Store(false)
+		e.log("INFO", "Gmail ek kaydetme işlemi devam ettiriliyor.")
+	}
+}
+
+func (e *GmailAttachmentEngine) Stop() {
+	if e.isRunning.Load() {
+		e.stopRequested.Store(true)
+		e.isPaused.Store(false)
+		e.log("INFO", "Gmail ek kaydetme durdurma isteği gönderildi...")
+	}
+}
+
+func (e *GmailAttachmentEngine) checkPauseAndStop() bool {
+	for e.isPaused.Load() && !e.stopRequested.Load() {
+		time.Sleep(100 * time.Millisecond)
+	}
+	return e.stopRequested.Load()
+}
+
+func (e *GmailAttachmentEngine) log(level string, msg string) {
+	if e.Logger != nil {
+		e.Logger(level, msg)
+	}
+}
+
+func (e *GmailAttachmentEngine) emit(event string, data interface{}) {
+	if e.EventEmitter != nil {
+		e.EventEmitter(event, data)
+	}
+}
+
+type messageTask struct {
+	Index int
+	ID    string
+}
+
+func (e *GmailAttachmentEngine) StartSaveAttachments(ctx context.Context, cfg GmailAttachmentConfig) {
+	if e.isRunning.Swap(true) {
+		e.log("WARNING", "Gmail ek kaydetme işlemi zaten çalışıyor.")
+		return
+	}
+
+	e.isPaused.Store(false)
+	e.stopRequested.Store(false)
+	e.processedCount.Store(0)
+	e.totalMails.Store(0)
+	e.savedFiles.Store(0)
+	e.folderCache = sync.Map{}
+
+	go func() {
+		defer func() {
+			e.isRunning.Store(false)
+			e.isPaused.Store(false)
+			e.emit("gmail:finished", map[string]interface{}{
+				"processed_mails": e.processedCount.Load(),
+				"total_mails":     e.totalMails.Load(),
+				"saved_files":     e.savedFiles.Load(),
+				"stopped":         e.stopRequested.Load(),
+			})
+		}()
+
+		if e.gmailSrv == nil || e.driveSrv == nil {
+			e.log("ERROR", "Gmail veya Google Drive servisi başlatılamadı. Lütfen kimlik doğrulamasını kontrol edin.")
+			return
+		}
+
+		// 1. Resolve Target Drive Folder ID
+		targetRootID := cfg.TargetDriveFolderID
+		if targetRootID == "" || targetRootID == "root" {
+			targetFolderName := cfg.TargetDriveFolderName
+			if targetFolderName == "" {
+				targetFolderName = "Gelen Maillerim"
+			}
+			folderID, err := e.getOrCreateDriveFolder(e.driveSrv, targetFolderName, "root")
+			if err != nil {
+				e.log("ERROR", fmt.Sprintf("Hedef Drive ana klasörü '%s' oluşturulamadı: %v", targetFolderName, err))
+				return
+			}
+			targetRootID = folderID
+		}
+
+		// 2. Resolve Grouping Base Folder
+		var groupingBaseID string
+		var err error
+		if cfg.GroupingType == "date_grouped" {
+			groupingBaseID, err = e.getOrCreateDriveFolder(e.driveSrv, "Tarihe Göre", targetRootID)
+		} else {
+			groupingBaseID, err = e.getOrCreateDriveFolder(e.driveSrv, "Konu Başlığına Göre", targetRootID)
+		}
+		if err != nil {
+			e.log("ERROR", fmt.Sprintf("Gruplama klasörü oluşturulamadı: %v", err))
+			return
+		}
+
+		// 3. Resolve Process Label in Gmail
+		var labelID string
+		if cfg.ProcessLabelName != "" {
+			labelID, err = e.getOrCreateGmailLabel(cfg.ProcessLabelName)
+			if err != nil {
+				e.log("WARNING", fmt.Sprintf("Gmail etiketi '%s' alınamadı/oluşturulamadı: %v", cfg.ProcessLabelName, err))
+			} else {
+				e.log("INFO", fmt.Sprintf("Gmail işlem etiketi hazır: '%s'", cfg.ProcessLabelName))
+			}
+		}
+
+		// 4. Parse Dates & Build Search Query
+		queryParts := []string{"has:attachment"}
+
+		// Exclude already labeled messages at server level for maximum search speed
+		if cfg.ProcessLabelName != "" && labelID != "" {
+			cleanLabel := strings.ReplaceAll(cfg.ProcessLabelName, " ", "-")
+			queryParts = append(queryParts, fmt.Sprintf("-label:%s", cleanLabel))
+		}
+
+		var startDate time.Time
+		if cfg.StartDate != "" {
+			if t, err := time.Parse("2006-01-02", cfg.StartDate); err == nil {
+				startDate = t
+			}
+		} else if cfg.NDaysBefore > 0 {
+			startDate = time.Now().AddDate(0, 0, -cfg.NDaysBefore)
+		}
+
+		if !startDate.IsZero() {
+			queryParts = append(queryParts, fmt.Sprintf("after:%s", startDate.Format("2006/01/02")))
+		}
+
+		if cfg.EndDate != "" {
+			if t, err := time.Parse("2006-01-02", cfg.EndDate); err == nil {
+				nextDay := t.AddDate(0, 0, 1)
+				queryParts = append(queryParts, fmt.Sprintf("before:%s", nextDay.Format("2006/01/02")))
+			}
+		}
+
+		if cfg.EmailFilter != "" {
+			emails := splitAndTrim(cfg.EmailFilter, ";,")
+			var fromList []string
+			for _, em := range emails {
+				fromList = append(fromList, fmt.Sprintf("from:\"%s\"", em))
+			}
+			if len(fromList) > 0 {
+				queryParts = append(queryParts, fmt.Sprintf("(%s)", strings.Join(fromList, " OR ")))
+			}
+		}
+
+		gmailQuery := strings.Join(queryParts, " ")
+		e.log("INFO", fmt.Sprintf("Gmail arama sorgusu çalıştırılıyor: '%s'", gmailQuery))
+
+		// 5. Allowed extensions map
+		allowedExtMap := make(map[string]bool)
+		extList := splitAndTrim(cfg.AllowedExtensions, ";, ")
+		for _, ext := range extList {
+			cleanExt := strings.ToLower(strings.TrimPrefix(ext, "."))
+			if cleanExt != "" {
+				allowedExtMap[cleanExt] = true
+			}
+		}
+		if len(allowedExtMap) > 0 {
+			e.log("INFO", fmt.Sprintf("İzin verilen dosya uzantıları: %s", strings.Join(extList, ", ")))
+		}
+
+		// 6. Fetch matching message IDs
+		var messageIDs []string
+		pageToken := ""
+		for {
+			if e.checkPauseAndStop() {
+				e.log("WARNING", "İşlem kullanıcı tarafından durduruldu.")
+				return
+			}
+
+			call := e.gmailSrv.Users.Messages.List("me").Q(gmailQuery).PageToken(pageToken).MaxResults(100)
+			resp, err := call.Do()
+			if err != nil {
+				if isScopeError(err) {
+					_ = os.Remove("token.json")
+					e.log("ERROR", "❌ Google Yetkilendirme Hatası: Mevcut OAuth oturumunuzda Gmail erişim izinleri eksik!")
+					e.log("WARNING", "⚠️ Eski token.json otomatik olarak silindi. Lütfen 'Ekleri Drive'a Kaydetmeye Başla' butonuna tekrar tıklayın. Açılacak tarayıcı ekranında Gmail izinlerini verin.")
+				} else {
+					e.log("ERROR", fmt.Sprintf("Gmail mesaj listeleme hatası: %v", err))
+				}
+				break
+			}
+
+			for _, m := range resp.Messages {
+				messageIDs = append(messageIDs, m.Id)
+			}
+
+			pageToken = resp.NextPageToken
+			if pageToken == "" {
+				break
+			}
+		}
+
+		totalCount := int64(len(messageIDs))
+		e.totalMails.Store(totalCount)
+		e.log("INFO", fmt.Sprintf("Toplam %d adet ek içeren işlenecek e-posta bulundu. Paralel motor ile işleme başlanıyor...", totalCount))
+
+		e.emit("gmail:start", map[string]interface{}{
+			"total_mails": totalCount,
+		})
+
+		if totalCount == 0 {
+			e.log("INFO", "Belirtilen filtrelere uyan işlenecek yeni e-posta bulunamadı.")
+			return
+		}
+
+		// 7. Concurrent Worker Pool Processing (5 Parallel Workers)
+		numWorkers := 5
+		if int(totalCount) < numWorkers {
+			numWorkers = int(totalCount)
+		}
+
+		taskChan := make(chan messageTask, totalCount)
+		for idx, msgID := range messageIDs {
+			taskChan <- messageTask{Index: idx + 1, ID: msgID}
+		}
+		close(taskChan)
+
+		var wg sync.WaitGroup
+		for w := 1; w <= numWorkers; w++ {
+			wg.Add(1)
+			go func(workerID int) {
+				defer wg.Done()
+				for task := range taskChan {
+					if e.checkPauseAndStop() {
+						return
+					}
+					e.processSingleMessage(ctx, workerID, task.Index, totalCount, task.ID, cfg, groupingBaseID, labelID, allowedExtMap)
+				}
+			}(w)
+		}
+
+		wg.Wait()
+
+		e.log("INFO", fmt.Sprintf("Gmail ek kaydetme işlemi tamamlandı. Toplam %d e-posta işlendi, %d adet ek Drive'a başarıyla kaydedildi.",
+			e.processedCount.Load(), e.savedFiles.Load()))
+	}()
+}
+
+func (e *GmailAttachmentEngine) processSingleMessage(
+	ctx context.Context,
+	workerID int,
+	idx int,
+	totalCount int64,
+	msgID string,
+	cfg GmailAttachmentConfig,
+	groupingBaseID string,
+	labelID string,
+	allowedExtMap map[string]bool,
+) {
+	// Selective fields request for maximum speed & minimal memory footprint
+	msg, err := e.gmailSrv.Users.Messages.Get("me", msgID).
+		Format("full").
+		Fields("id,internalDate,labelIds,payload(headers,parts,filename,body)").
+		Do()
+
+	if err != nil {
+		e.log("ERROR", fmt.Sprintf("[Worker #%d] [%d/%d] E-posta (%s) detayları alınamadı: %v", workerID, idx, totalCount, msgID, err))
+		e.processedCount.Add(1)
+		return
+	}
+
+	// Double-check if already labeled
+	if labelID != "" {
+		for _, lbl := range msg.LabelIds {
+			if lbl == labelID {
+				subjectHeader := extractHeader(msg.Payload.Headers, "Subject")
+				e.log("INFO", fmt.Sprintf("[Worker #%d] [%d/%d] Zaten işlenmiş (Etiketli), atlandı -> '%s'", workerID, idx, totalCount, truncate(subjectHeader, 45)))
+				e.processedCount.Add(1)
+				e.emitProgress(subjectHeader)
+				return
+			}
+		}
+	}
+
+	subject := extractHeader(msg.Payload.Headers, "Subject")
+	if subject == "" {
+		subject = "Konusuz E-Posta"
+	}
+	fromSender := extractHeader(msg.Payload.Headers, "From")
+	dateStr := extractHeader(msg.Payload.Headers, "Date")
+
+	msgDate := time.Now()
+	if dateStr != "" {
+		if parsedDate, pErr := mail.ParseDate(dateStr); pErr == nil {
+			msgDate = parsedDate
+		}
+	} else if msg.InternalDate > 0 {
+		msgDate = time.UnixMilli(msg.InternalDate)
+	}
+
+	e.log("INFO", fmt.Sprintf("[Worker #%d] [%d/%d] E-Posta İşleniyor -> '%s' (Gönderen: %s, Tarih: %s)", workerID, idx, totalCount, truncate(subject, 40), truncate(fromSender, 30), msgDate.Format("2006-01-02")))
+
+	// Determine Target Subfolder in Google Drive (Uses 0ms In-Memory Cache)
+	cleanSubj := sanitizeFolderName(subject)
+	datePrefix := fmt.Sprintf("[%s] ", msgDate.Format("2006-01-02"))
+	finalFolderTitle := datePrefix + cleanSubj
+
+	var mailTargetFolderID string
+	if cfg.GroupingType == "date_grouped" {
+		dateFolderName := msgDate.Format("2006-01-02")
+		dateFolderID, dfErr := e.getOrCreateDriveFolder(e.driveSrv, dateFolderName, groupingBaseID)
+		if dfErr != nil {
+			e.log("ERROR", fmt.Sprintf("Tarih klasörü (%s) oluşturulamadı: %v", dateFolderName, dfErr))
+			e.processedCount.Add(1)
+			return
+		}
+		subFolderID, sfErr := e.getOrCreateDriveFolder(e.driveSrv, cleanSubj, dateFolderID)
+		if sfErr != nil {
+			e.log("ERROR", fmt.Sprintf("Konu klasörü (%s) oluşturulamadı: %v", cleanSubj, sfErr))
+			e.processedCount.Add(1)
+			return
+		}
+		mailTargetFolderID = subFolderID
+	} else {
+		subFolderID, sfErr := e.getOrCreateDriveFolder(e.driveSrv, finalFolderTitle, groupingBaseID)
+		if sfErr != nil {
+			e.log("ERROR", fmt.Sprintf("Konu klasörü (%s) oluşturulamadı: %v", finalFolderTitle, sfErr))
+			e.processedCount.Add(1)
+			return
+		}
+		mailTargetFolderID = subFolderID
+	}
+
+	// Extract & Download Attachments
+	attachments := e.extractAttachmentsFromPayload(msg.Payload)
+	savedAnyAttachment := false
+
+	for _, att := range attachments {
+		if e.checkPauseAndStop() {
+			break
+		}
+
+		ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(att.Filename), "."))
+		if len(allowedExtMap) > 0 && !allowedExtMap[ext] {
+			e.log("DEBUG", fmt.Sprintf("[Worker #%d] Ek uzantısı izin verilmeyenler listesinde, atlandı: '%s'", workerID, att.Filename))
+			continue
+		}
+
+		// Download attachment data from Gmail API
+		attData, attErr := e.gmailSrv.Users.Messages.Attachments.Get("me", msgID, att.AttachmentID).Do()
+		if attErr != nil {
+			e.log("ERROR", fmt.Sprintf("[Worker #%d] Ek verisi indirilemedi ('%s'): %v", workerID, att.Filename, attErr))
+			continue
+		}
+
+		rawBytes, decErr := base64.URLEncoding.DecodeString(attData.Data)
+		if decErr != nil {
+			// Fallback standard base64 decoding
+			rawBytes, decErr = base64.StdEncoding.DecodeString(attData.Data)
+		}
+		if decErr != nil {
+			e.log("ERROR", fmt.Sprintf("[Worker #%d] Ek Base64 çözülemedi ('%s'): %v", workerID, att.Filename, decErr))
+			continue
+		}
+
+		// Upload file to Google Drive folder
+		upErr := e.uploadAttachmentToDrive(att.Filename, rawBytes, att.MimeType, mailTargetFolderID)
+		if upErr != nil {
+			e.log("ERROR", fmt.Sprintf("[Worker #%d] Ek Drive'a yüklenemedi ('%s'): %v", workerID, att.Filename, upErr))
+		} else {
+			savedAnyAttachment = true
+			e.savedFiles.Add(1)
+			e.log("INFO", fmt.Sprintf("[Worker #%d]  ↳ 📎 Ek Drive'a Kaydedildi: '%s' (%d bytes)", workerID, att.Filename, len(rawBytes)))
+		}
+	}
+
+	// Mark message with Gmail Label
+	if labelID != "" && (savedAnyAttachment || len(attachments) == 0) {
+		_, modifyErr := e.gmailSrv.Users.Messages.Modify("me", msgID, &gmail.ModifyMessageRequest{
+			AddLabelIds: []string{labelID},
+		}).Do()
+		if modifyErr != nil {
+			e.log("WARNING", fmt.Sprintf("[Worker #%d] E-posta etiketlenemedi (%s): %v", workerID, msgID, modifyErr))
+		} else {
+			e.log("DEBUG", fmt.Sprintf("[Worker #%d] E-posta '%s' etiketiyle işaretlendi.", workerID, cfg.ProcessLabelName))
+		}
+	}
+
+	e.processedCount.Add(1)
+	e.emitProgress(subject)
+}
+
+func (e *GmailAttachmentEngine) emitProgress(currentSubject string) {
+	e.emit("gmail:progress", map[string]interface{}{
+		"processed_mails": e.processedCount.Load(),
+		"total_mails":     e.totalMails.Load(),
+		"saved_files":     e.savedFiles.Load(),
+		"current_subject": currentSubject,
+	})
+}
+
+type attachmentInfo struct {
+	Filename     string
+	AttachmentID string
+	MimeType     string
+	Size         int64
+}
+
+func (e *GmailAttachmentEngine) extractAttachmentsFromPayload(payload *gmail.MessagePart) []attachmentInfo {
+	var list []attachmentInfo
+	if payload == nil {
+		return list
+	}
+
+	if payload.Filename != "" && payload.Body != nil && payload.Body.AttachmentId != "" {
+		list = append(list, attachmentInfo{
+			Filename:     payload.Filename,
+			AttachmentID: payload.Body.AttachmentId,
+			MimeType:     payload.MimeType,
+			Size:         payload.Body.Size,
+		})
+	}
+
+	for _, part := range payload.Parts {
+		list = append(list, e.extractAttachmentsFromPayload(part)...)
+	}
+
+	return list
+}
+
+func (e *GmailAttachmentEngine) uploadAttachmentToDrive(filename string, data []byte, mimeType string, parentFolderID string) error {
+	if mimeType == "" {
+		mimeType = "application/octet-stream"
+	}
+
+	baseName := strings.TrimSuffix(filename, filepath.Ext(filename))
+	ext := filepath.Ext(filename)
+	safeName := strings.ReplaceAll(filename, "'", "\\'")
+
+	// Check existing file in target folder
+	q := fmt.Sprintf("name='%s' and '%s' in parents and trashed=false", safeName, parentFolderID)
+	listRes, err := e.driveSrv.Files.List().Q(q).Fields("files(id, name, size)").PageSize(10).Do()
+	if err == nil && len(listRes.Files) > 0 {
+		exactMatch := false
+		for _, f := range listRes.Files {
+			if f.Size == int64(len(data)) {
+				exactMatch = true
+				break
+			}
+		}
+		if exactMatch {
+			e.log("INFO", fmt.Sprintf("  ↳ '%s' dosyası Drive'da birebir aynı boyutta mevcut, atlandı.", filename))
+			return nil
+		}
+
+		// Auto-rename if different size exists
+		counter := 1
+		for {
+			candidateName := fmt.Sprintf("%s (%d)%s", baseName, counter, ext)
+			safeCand := strings.ReplaceAll(candidateName, "'", "\\'")
+			candQ := fmt.Sprintf("name='%s' and '%s' in parents and trashed=false", safeCand, parentFolderID)
+			candRes, _ := e.driveSrv.Files.List().Q(candQ).Fields("files(id)").PageSize(1).Do()
+			if candRes == nil || len(candRes.Files) == 0 {
+				filename = candidateName
+				break
+			}
+			counter++
+		}
+	}
+
+	fileMeta := &drive.File{
+		Name:    filename,
+		Parents: []string{parentFolderID},
+	}
+
+	_, createErr := e.driveSrv.Files.Create(fileMeta).
+		Media(bytes.NewReader(data), googleapi.ContentType(mimeType)).
+		Fields("id").
+		Do()
+
+	return createErr
+}
+
+// getOrCreateDriveFolder uses an in-memory thread-safe cache for 0ms folder lookups
+func (e *GmailAttachmentEngine) getOrCreateDriveFolder(srv *drive.Service, folderName string, parentID string) (string, error) {
+	cacheKey := parentID + "::" + folderName
+	if val, ok := e.folderCache.Load(cacheKey); ok {
+		return val.(string), nil
+	}
+
+	safeName := strings.ReplaceAll(folderName, "'", "\\'")
+	query := fmt.Sprintf("name='%s' and mimeType='application/vnd.google-apps.folder' and trashed=false", safeName)
+	if parentID != "" && parentID != "root" {
+		query += fmt.Sprintf(" and '%s' in parents", parentID)
+	} else {
+		query += " and 'root' in parents"
+	}
+
+	res, err := srv.Files.List().Q(query).Fields("files(id, name)").PageSize(5).Do()
+	if err == nil && len(res.Files) > 0 {
+		fID := res.Files[0].Id
+		e.folderCache.Store(cacheKey, fID)
+		return fID, nil
+	}
+
+	fileMeta := &drive.File{
+		Name:     folderName,
+		MimeType: "application/vnd.google-apps.folder",
+	}
+	if parentID != "" && parentID != "root" {
+		fileMeta.Parents = []string{parentID}
+	}
+
+	created, createErr := srv.Files.Create(fileMeta).Fields("id").Do()
+	if createErr != nil {
+		return "", createErr
+	}
+
+	e.folderCache.Store(cacheKey, created.Id)
+	return created.Id, nil
+}
+
+func isScopeError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "insufficient") || strings.Contains(msg, "scope") || strings.Contains(msg, "403")
+}
+
+func (e *GmailAttachmentEngine) getOrCreateGmailLabel(labelName string) (string, error) {
+	res, err := e.gmailSrv.Users.Labels.List("me").Do()
+	if err == nil {
+		for _, lbl := range res.Labels {
+			if strings.EqualFold(lbl.Name, labelName) {
+				return lbl.Id, nil
+			}
+		}
+	} else if isScopeError(err) {
+		_ = os.Remove("token.json")
+		return "", fmt.Errorf("OAuth izinleri yetersiz (Gmail izni eksik). token.json silindi, lütfen tekrar deneyin: %w", err)
+	}
+
+	newLabel := &gmail.Label{
+		Name:                  labelName,
+		LabelListVisibility:   "labelShow",
+		MessageListVisibility: "show",
+	}
+
+	created, createErr := e.gmailSrv.Users.Labels.Create("me", newLabel).Do()
+	if createErr != nil {
+		if isScopeError(createErr) {
+			_ = os.Remove("token.json")
+		}
+		return "", createErr
+	}
+	return created.Id, nil
+}
+
+func extractHeader(headers []*gmail.MessagePartHeader, name string) string {
+	for _, h := range headers {
+		if strings.EqualFold(h.Name, name) {
+			return h.Value
+		}
+	}
+	return ""
+}
+
+func sanitizeFolderName(name string) string {
+	rePrefix := regexp.MustCompile(`(?i)^(re|fwd|fw|ynt|ilt|wd|wg):\s*`)
+	clean := rePrefix.ReplaceAllString(name, "")
+	reInvalid := regexp.MustCompile(`[<>:"/\\|?*]`)
+	clean = reInvalid.ReplaceAllString(clean, "_")
+	clean = strings.TrimSpace(clean)
+	if clean == "" {
+		clean = "Konusuz"
+	}
+	if len(clean) > 80 {
+		clean = clean[:80]
+	}
+	return clean
+}
+
+func splitAndTrim(s string, seps string) []string {
+	f := func(c rune) bool {
+		return strings.ContainsRune(seps, c)
+	}
+	raw := strings.FieldsFunc(s, f)
+	var out []string
+	for _, r := range raw {
+		trimmed := strings.TrimSpace(r)
+		if trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func truncate(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen] + "..."
+}

@@ -1,0 +1,2180 @@
+import {
+    GetConfig,
+    SaveConfig,
+    SelectFolderDialog,
+    EnsureAuthenticated,
+    GetSubfolders,
+    GetDriveItems,
+    GetFolderDetails,
+    StartSync,
+    StartUpload,
+    PauseSync,
+    ResumeSync,
+    StopSync,
+    GetSyncState,
+    StartGmailAttachmentSave,
+    PauseGmailAttachmentSave,
+    ResumeGmailAttachmentSave,
+    StopGmailAttachmentSave,
+    GetGmailSaveState,
+    LogFromUI,
+    GetLanguageFile,
+    GetLocalDirectoryContents,
+    CompareFolders
+} from '../wailsjs/go/main/App.js';
+
+import { EventsOn, WindowSetTitle } from '../wailsjs/runtime/runtime.js';
+
+// DOM Elements - Language & Navigation
+const langSelector = document.getElementById('lang-selector');
+const tabBtnDownload = document.getElementById('tab-btn-download');
+const tabBtnUpload = document.getElementById('tab-btn-upload');
+const tabPanelDownload = document.getElementById('tab-panel-download');
+const tabPanelUpload = document.getElementById('tab-panel-upload');
+
+// DOM Elements - Gmail Tab (Gmail -> Drive Attachment Saver)
+const tabBtnGmail = document.getElementById('tab-btn-gmail');
+const tabPanelGmail = document.getElementById('tab-panel-gmail');
+const gmailTargetFolderInput = document.getElementById('gmail-target-folder-input');
+const gmailTargetFolderIDInput = document.getElementById('gmail-target-folder-id');
+const btnBrowseGmailDrive = document.getElementById('btn-browse-gmail-drive');
+const gmailStartDate = document.getElementById('gmail-start-date');
+const gmailEndDate = document.getElementById('gmail-end-date');
+const gmailNDaysBefore = document.getElementById('gmail-ndays-before');
+const gmailSenderFilter = document.getElementById('gmail-sender-filter');
+const gmailAllowedExt = document.getElementById('gmail-allowed-ext');
+const gmailProcessLabel = document.getElementById('gmail-process-label');
+const btnStartGmailSave = document.getElementById('btn-start-gmail-save');
+const gmailDriveTreePanel = document.getElementById('gmail-drive-tree-panel');
+const gmailDriveTreeContainer = document.getElementById('gmail-drive-tree-container');
+const btnCloseGmailDriveTree = document.getElementById('btn-close-gmail-drive-tree');
+
+// DOM Elements - Download Tab (GDrive -> Local)
+const treeContainer = document.getElementById('tree-container');
+const localPathInput = document.getElementById('local-path-input');
+const treeStatus = document.getElementById('tree-status');
+const btnChangeRoot = document.getElementById('btn-change-root');
+const btnRefreshTree = document.getElementById('btn-refresh-tree');
+const btnSelectAll = document.getElementById('btn-select-all');
+const btnDeselectAll = document.getElementById('btn-deselect-all');
+const btnBrowseLocal = document.getElementById('btn-browse-local');
+const btnStartSync = document.getElementById('btn-start-sync');
+
+// DOM Elements - Upload Tab (Local -> GDrive)
+const uploadTargetDriveIDInput = document.getElementById('upload-target-drive-id');
+const uploadTargetDriveInput = document.getElementById('upload-target-drive-input');
+const btnBrowseTargetDriveFolder = document.getElementById('btn-browse-target-drive-folder');
+const targetDriveFolderStatus = document.getElementById('target-drive-folder-status');
+const targetDriveTreePanel = document.getElementById('target-drive-tree-panel');
+const targetTreeContainer = document.getElementById('target-tree-container');
+const btnCloseTargetTree = document.getElementById('btn-close-target-tree');
+
+const uploadLocalPathInput = document.getElementById('upload-local-path-input');
+const btnBrowseUploadLocal = document.getElementById('btn-browse-upload-local');
+const uploadPathsList = document.getElementById('upload-paths-list');
+const btnClearUploadPaths = document.getElementById('btn-clear-upload-paths');
+const btnStartUpload = document.getElementById('btn-start-upload');
+
+// DOM Elements - Progress Bar
+const syncProgressCard = document.getElementById('sync-progress-card');
+const progressPercent = document.getElementById('progress-percent');
+const progressBarFill = document.getElementById('progress-bar-fill');
+const progressCurrentFile = document.getElementById('progress-current-file');
+
+// DOM Elements - Modal Inspector & Context Menu
+const folderInspectorModal = document.getElementById('folder-inspector-modal');
+const modalPathTitle = document.getElementById('modal-path-title');
+const modalTreeContainer = document.getElementById('modal-tree-container');
+const btnCloseModal = document.getElementById('btn-close-modal');
+const btnApplyModalSelection = document.getElementById('btn-apply-modal-selection');
+const modalSelectedSummary = document.getElementById('modal-selected-summary');
+
+const modalContextMenu = document.getElementById('modal-context-menu');
+const ctxSelectAll = document.getElementById('ctx-select-all');
+const ctxDeselectAll = document.getElementById('ctx-deselect-all');
+const ctxToggleSelect = document.getElementById('ctx-toggle-select');
+
+// DOM Elements - Shared Controls & Log Console
+const enableLoggingCheckbox = document.getElementById('enable-logging-checkbox');
+const syncStatus = document.getElementById('sync-status');
+const logConsole = document.getElementById('log-console');
+
+const btnSaveSettings = document.getElementById('btn-save-settings');
+const btnPauseSync = document.getElementById('btn-pause-sync');
+const btnStopSync = document.getElementById('btn-stop-sync');
+const btnClearLog = document.getElementById('btn-clear-log');
+
+// Versioning (Major.Minor)
+const APP_VERSION = '1.0';
+
+// State
+let configuredRootID = 'root';
+let uploadLocalPaths = [];
+let uploadPathSelections = {}; // path -> { files: count, folders: count }
+let uploadItemCustomStates = {}; // rootPath -> { itemPath: boolean | 'partial' } Memory state
+let uploadItemCustomDefaults = {}; // rootPath -> boolean (default state for new unrendered items)
+let activeInspectPath = '';
+let uploadTargetDriveName = 'Google Drive Kök (root)';
+let activeTab = 'download';
+let currentLang = 'tr';
+let translations = {};
+
+// Progress State
+let totalFilesToProcess = 0;
+let processedFilesCount = 0;
+
+// Embedded Translation Fallback Map
+const fallbackTranslations = {
+    tr: {
+        app_title: "Google Drive Senkronize Aracı",
+        tab_download: "GDrive'dan Lokale",
+        tab_upload: "Lokalden GDrive'a",
+        btn_change_root: "Drive Kökünü Değiştir...",
+        btn_refresh_tree: "Klasörleri Yenile",
+        btn_select_all: "Tümünü Seç",
+        btn_deselect_all: "Seçimleri Kaldır",
+        btn_remove: "Kaldır",
+        btn_inspect: "İçeriği Seç...",
+        status_ready: "Hazır",
+        status_loading_folders: "Klasörler yükleniyor...",
+        status_folder_list_loaded: "Klasör listesi yüklendi.",
+        status_folder_list_failed: "Klasörler yüklenemedi.",
+        panel_header_drive_tree: "Google Drive Klasör Yapısı (İndirmek için kutucuğa tıklayın)",
+        label_local_sync_path: "Yerel Hedef Senkronizasyon Yolu (Diskiniz):",
+        btn_browse: "Gözat...",
+        btn_start_sync: "Seçilenleri İndir (GDrive -> Lokal)",
+        label_target_drive_folder: "Google Drive Hedef Klasörü:",
+        btn_browse_target_drive: "Drive'dan Değiştir / Seç...",
+        panel_header_target_tree: "Canlı Drive Klasör Ağacı (Yüklenecek hedef klasörün ismine tıklayın)",
+        btn_close: "Kapat ✕",
+        label_upload_local_folders: "Yüklenecek Klasörler ve Dosyalar:",
+        btn_add_local_folder: "Yerel Klasör Ekle...",
+        panel_header_upload_list: "Yüklenecek Klasörler ve Dosyalar Listesi",
+        btn_clear_list: "Listeyi Temizle",
+        msg_no_local_folders: "Henüz yerel klasör eklenmedi. \"Yerel Klasör Ekle\" butonuna basarak klasör seçin.",
+        btn_start_upload: "Seçilenleri Drive'a Yükle (Lokal -> GDrive)",
+        label_enable_file_logging: "Dosya Log Kaydı Tut (Çalışma dizinindeki logs/ klasörüne)",
+        btn_save_settings: "Ayarları Kaydet",
+        btn_pause: "Duraklat",
+        btn_resume: "Devam Et",
+        btn_stop: "Durdur",
+        btn_clear_log: "Logları Temizle",
+        panel_header_log_console: "İşlem Günlüğü (Live Console)",
+        status_idle: "Durum: Beklemede",
+        msg_app_started: "Uygulama başlatıldı.",
+        msg_config_saved: "Tüm yapılandırma ayarları ve klasör seçimleri kaydedildi!",
+        msg_select_at_least_one_folder: "Lütfen senkronize etmek için en az bir klasör seçin.",
+        msg_specify_local_path: "Lütfen yerel senkronizasyon yolunu belirtin.",
+        msg_confirm_stop: "İşlemi durdurmak istediğinize emin misiniz?",
+        msg_sync_finished: "Senkronizasyon başarıyla tamamlandı!",
+        msg_sync_stopped: "Senkronizasyon durduruldu.",
+        msg_upload_finished: "Google Drive yükleme işlemi başarıyla tamamlandı!",
+        msg_upload_stopped: "Yükleme işlemi durduruldu.",
+        modal_title_inspector: "Klasör ve Dosya Seçici",
+        btn_confirm_selection: "Seçimi Uygula",
+        progress_title: "İşlem İlerlemesi",
+        progress_processing: "İşleniyor:",
+        ctx_select_all: "Hepsini Seç",
+        ctx_deselect_all: "Seçimleri Kaldır",
+        ctx_toggle_select: "Seçimleri Tersine Çevir",
+        modal_shortcut_hint: "Kısayollar: Ctrl+A: Tümünü Seç | Shift+A: Seçimleri Kaldır",
+        tab_gmail: "📧 Gmail Ek Kaydedici",
+        label_gmail_target_folder: "📁 Hedef Google Drive Klasörü:",
+        label_gmail_grouping_type: "📂 Klasörleme / Gruplama Şekli:",
+        opt_gmail_group_by_subject: "Konu Başlığına Göre ([YYYY-MM-DD] Konu / Dosyalar)",
+        opt_gmail_group_by_date: "Mail Tarihine Göre (YYYY-MM-DD / Konu / Dosyalar)",
+        label_gmail_start_date: "📅 Başlangıç Tarihi (YYYY-MM-DD):",
+        label_gmail_end_date: "📅 Bitiş Tarihi (YYYY-MM-DD):",
+        label_gmail_ndays_before: "⏳ Son N Gün (Tarih boşsa):",
+        label_gmail_sender_filter: "✉️ Gönderen Filtresi (Noktalı virgül ';' ile ayırın):",
+        label_gmail_allowed_ext: "📎 İzin Verilen Ek Uzantıları:",
+        label_gmail_process_label: "🏷️ İşlendi Gmail Etiketi (Tekrar işlenmemesi için eklenir):",
+        btn_start_gmail_save: "🚀 Ekleri Drive'a Kaydetmeye Başla",
+        panel_header_gmail_tree: "Drive Klasör Yapısı (Eklerin kaydedileceği hedef klasörü seçin)"
+    }
+};
+
+// Format very long folder and file names by taking start and end characters with 5 dots '.....'
+function formatDisplayName(name, maxLen = 42) {
+    if (!name || name.length <= maxLen) return name;
+    const startLen = 20;
+    const endLen = 17;
+    return `${name.substring(0, startLen)}.....${name.substring(name.length - endLen)}`;
+}
+
+// Helper function to safely check child relationships across Windows / POSIX paths
+function isChildOf(parentPath, childPath) {
+    if (!parentPath || !childPath) return false;
+    const p1 = parentPath.replace(/\\/g, '/').replace(/\/$/, '') + '/';
+    const p2 = childPath.replace(/\\/g, '/');
+    return p2.toLowerCase().startsWith(p1.toLowerCase()) && p2.length > p1.length;
+}
+
+// Initialize App
+document.addEventListener('DOMContentLoaded', () => {
+    setupTabNavigation();
+    setupEventListeners();
+    setupContextMenuAndShortcuts();
+    setupWailsEvents();
+    loadInitialData();
+    setupCompareTabLogic();
+    setupGmailTabLogic();
+});
+
+function t(key, fallback = '') {
+    if (translations && translations[key]) return translations[key];
+    if (fallbackTranslations[currentLang] && fallbackTranslations[currentLang][key]) return fallbackTranslations[currentLang][key];
+    if (fallbackTranslations['tr'] && fallbackTranslations['tr'][key]) return fallbackTranslations['tr'][key];
+    return fallback || key;
+}
+
+async function loadLanguage(langCode) {
+    currentLang = langCode || 'tr';
+    langSelector.value = currentLang;
+
+    if (currentLang === 'ar' || currentLang === 'fa') {
+        document.body.setAttribute('dir', 'rtl');
+    } else {
+        document.body.removeAttribute('dir');
+    }
+
+    try {
+        const jsonStr = await GetLanguageFile(currentLang);
+        if (jsonStr) {
+            translations = JSON.parse(jsonStr);
+        } else {
+            translations = fallbackTranslations[currentLang] || fallbackTranslations['tr'];
+        }
+    } catch (err) {
+        translations = fallbackTranslations[currentLang] || fallbackTranslations['tr'];
+    }
+
+    applyTranslations();
+}
+
+function applyTranslations() {
+    const elements = document.querySelectorAll('[data-i18n]');
+    const langFallback = fallbackTranslations[currentLang] || {};
+    const trFallback = fallbackTranslations['tr'] || {};
+
+    elements.forEach(el => {
+        const key = el.getAttribute('data-i18n');
+        if (key) {
+            const val = (translations && translations[key]) || langFallback[key] || trFallback[key];
+            if (val) {
+                if (key === 'app_title') {
+                    el.textContent = `${val} v${APP_VERSION}`;
+                } else {
+                    el.textContent = val;
+                }
+            }
+        }
+    });
+
+    const newTitle = `${t('app_title', 'Google Drive Senkronize Aracı')} v${APP_VERSION}`;
+    document.title = newTitle;
+    try {
+        WindowSetTitle(newTitle);
+    } catch (e) {}
+
+    if (uploadTargetDriveInput) {
+        uploadTargetDriveInput.value = uploadTargetDriveName;
+        uploadTargetDriveInput.title = uploadTargetDriveName;
+    }
+    if (targetDriveFolderStatus) {
+        targetDriveFolderStatus.innerHTML = `Seçilen Hedef Klasör: <strong>📂 ${uploadTargetDriveName}</strong>`;
+        targetDriveFolderStatus.title = uploadTargetDriveName;
+    }
+    renderUploadPathsList();
+}
+
+function switchTab(tabName) {
+    activeTab = tabName;
+
+    // Reset active state for all tab buttons
+    tabBtnDownload.classList.remove('active');
+    tabBtnUpload.classList.remove('active');
+    if (tabBtnCompare) tabBtnCompare.classList.remove('active');
+    if (tabBtnGmail) tabBtnGmail.classList.remove('active');
+
+    // Reset active state for all tab panels
+    tabPanelDownload.classList.remove('active');
+    tabPanelUpload.classList.remove('active');
+    if (tabPanelCompare) tabPanelCompare.classList.remove('active');
+    if (tabPanelGmail) tabPanelGmail.classList.remove('active');
+
+    // Activate selected tab
+    if (tabName === 'download') {
+        tabBtnDownload.classList.add('active');
+        tabPanelDownload.classList.add('active');
+    } else if (tabName === 'upload') {
+        tabBtnUpload.classList.add('active');
+        tabPanelUpload.classList.add('active');
+    } else if (tabName === 'compare') {
+        if (tabBtnCompare) tabBtnCompare.classList.add('active');
+        if (tabPanelCompare) tabPanelCompare.classList.add('active');
+    } else if (tabName === 'gmail') {
+        if (tabBtnGmail) tabBtnGmail.classList.add('active');
+        if (tabPanelGmail) tabPanelGmail.classList.add('active');
+    }
+
+    const modeTitle = tabName === 'download' ? t('tab_download') : (tabName === 'upload' ? t('tab_upload') : (tabName === 'gmail' ? t('tab_gmail') : t('tab_compare')));
+    const msg = (t('log_mode_changed') || 'Ekran moduna geçildi: {mode}').replace('{mode}', modeTitle);
+    logAction('INFO', msg);
+    autoSaveConfig();
+}
+
+function setupTabNavigation() {
+    tabBtnDownload.addEventListener('click', () => switchTab('download'));
+    tabBtnUpload.addEventListener('click', () => switchTab('upload'));
+    if (tabBtnCompare) {
+        tabBtnCompare.addEventListener('click', () => switchTab('compare'));
+    }
+    if (tabBtnGmail) {
+        tabBtnGmail.addEventListener('click', () => switchTab('gmail'));
+    }
+}
+
+function setupEventListeners() {
+    langSelector.addEventListener('change', async (e) => {
+        const selected = e.target.value;
+        await loadLanguage(selected);
+        const msg = (t('log_lang_changed') || 'Dil değiştirildi: {lang}').replace('{lang}', selected.toUpperCase());
+        logAction('INFO', msg);
+        autoSaveConfig();
+    });
+
+    btnBrowseLocal.addEventListener('click', async () => {
+        const path = await SelectFolderDialog();
+        if (path) {
+            localPathInput.value = path;
+            logAction('INFO', `Yerel hedef yol seçildi: ${path}`);
+            autoSaveConfig();
+        }
+    });
+
+    btnRefreshTree.addEventListener('click', () => {
+        logAction('INFO', t('log_tree_refreshing'));
+        loadFolderTree(configuredRootID);
+    });
+
+    btnChangeRoot.addEventListener('click', async () => {
+        const newID = prompt("Yeni Google Drive Kök Klasör ID'sini girin (Kök dizin için 'root' yazın):", configuredRootID);
+        if (newID !== null && newID.trim() !== '') {
+            configuredRootID = newID.trim();
+            const msg = (t('log_root_changed') || 'Yeni başlangıç klasör ID belirlendi: {id}').replace('{id}', configuredRootID);
+            logAction('INFO', msg);
+            loadFolderTree(configuredRootID);
+            autoSaveConfig();
+        }
+    });
+
+    btnSelectAll.addEventListener('click', () => {
+        const checkboxes = treeContainer.querySelectorAll('.tree-checkbox');
+        checkboxes.forEach(cb => cb.checked = true);
+        logAction('INFO', t('log_all_selected'));
+    });
+
+    btnDeselectAll.addEventListener('click', () => {
+        const checkboxes = treeContainer.querySelectorAll('.tree-checkbox');
+        checkboxes.forEach(cb => cb.checked = false);
+        logAction('INFO', t('log_all_deselected'));
+    });
+
+    btnStartSync.addEventListener('click', async () => {
+        const localPath = localPathInput.value.trim();
+        const targets = getSelectedFolderTargets();
+
+        if (targets.length === 0) {
+            alert(t('msg_select_at_least_one_folder'));
+            return;
+        }
+        if (!localPath) {
+            alert(t('msg_specify_local_path'));
+            return;
+        }
+
+        autoSaveConfig();
+        resetProgressBar();
+        const msg = (t('log_download_starting') || '{count} klasör hedefli indirme başlatılıyor...').replace('{count}', targets.length);
+        logAction('INFO', msg);
+        const res = await StartSync(targets, localPath);
+        if (res !== 'OK') {
+            alert(res);
+        } else {
+            updateButtonStates(true, false);
+        }
+    });
+
+    btnBrowseTargetDriveFolder.addEventListener('click', () => {
+        if (targetDriveTreePanel.style.display === 'none') {
+            targetDriveTreePanel.style.display = 'flex';
+            loadTargetDriveFolderTree(configuredRootID);
+        } else {
+            targetDriveTreePanel.style.display = 'none';
+        }
+    });
+
+    btnCloseTargetTree.addEventListener('click', () => {
+        targetDriveTreePanel.style.display = 'none';
+    });
+
+    btnBrowseUploadLocal.addEventListener('click', async () => {
+        const path = await SelectFolderDialog();
+        if (path) {
+            if (!uploadLocalPaths.includes(path)) {
+                uploadLocalPaths.push(path);
+                if (!uploadItemCustomStates[path]) {
+                    uploadItemCustomStates[path] = {};
+                }
+                renderUploadPathsList();
+                const msg = (t('log_local_folder_added') || 'Yüklenecek yerel klasör eklendi: {path}').replace('{path}', path);
+                logAction('INFO', msg);
+                autoSaveConfig();
+            }
+        }
+    });
+
+    btnClearUploadPaths.addEventListener('click', () => {
+        uploadLocalPaths = [];
+        uploadPathSelections = {};
+        uploadItemCustomStates = {};
+        uploadItemCustomDefaults = {};
+        renderUploadPathsList();
+        logAction('INFO', t('log_list_cleared'));
+        autoSaveConfig();
+    });
+
+    btnStartUpload.addEventListener('click', async () => {
+        const targetDriveID = uploadTargetDriveIDInput.value.trim() || 'root';
+
+        if (uploadLocalPaths.length === 0) {
+            alert(t('msg_no_local_folders'));
+            return;
+        }
+
+        autoSaveConfig();
+        resetProgressBar();
+        updateProgressBar(0, 0, 'Yerel dosyalar ve alt klasör yapısı taranıyor...');
+        syncStatus.textContent = 'Durum: Yerel dosyalar taranıyor ve analiz ediliyor...';
+        const msg = (t('log_upload_starting') || '{count} yerel klasör için yükleme başlatılıyor...').replace('{count}', uploadLocalPaths.length);
+        logAction('INFO', msg);
+
+        // Sanitize uploadItemCustomStates map for backend Go engine (convert 'partial' to false)
+        const sanitizedSelections = {};
+        for (let rootPath in uploadItemCustomStates) {
+            sanitizedSelections[rootPath] = {};
+            for (let itemPath in uploadItemCustomStates[rootPath]) {
+                const val = uploadItemCustomStates[rootPath][itemPath];
+                sanitizedSelections[rootPath][itemPath] = (val === true);
+            }
+        }
+
+        const res = await StartUpload(uploadLocalPaths, targetDriveID, sanitizedSelections);
+        if (res !== 'OK') {
+            alert(res);
+        } else {
+            updateButtonStates(true, false);
+        }
+    });
+
+    btnCloseModal.addEventListener('click', () => {
+        folderInspectorModal.style.display = 'none';
+        modalContextMenu.style.display = 'none';
+    });
+
+    btnApplyModalSelection.addEventListener('click', () => {
+        folderInspectorModal.style.display = 'none';
+        modalContextMenu.style.display = 'none';
+        calculateAndApplyModalSelections();
+    });
+
+    btnSaveSettings.addEventListener('click', async () => {
+        try {
+            await autoSaveConfig();
+            alert(t('msg_config_saved'));
+        } catch (err) {
+            logAction('ERROR', `Ayarlar kaydedilemedi: ${err}`);
+        }
+    });
+
+    btnPauseSync.addEventListener('click', async () => {
+        const syncState = await GetSyncState();
+        const gmailState = await GetGmailSaveState();
+        if (gmailState.is_running) {
+            if (gmailState.is_paused) {
+                await ResumeGmailAttachmentSave();
+                btnPauseSync.textContent = t('btn_pause');
+            } else {
+                await PauseGmailAttachmentSave();
+                btnPauseSync.textContent = t('btn_resume');
+            }
+        } else if (syncState.is_paused) {
+            await ResumeSync();
+            btnPauseSync.textContent = t('btn_pause');
+        } else {
+            await PauseSync();
+            btnPauseSync.textContent = t('btn_resume');
+        }
+    });
+
+    btnStopSync.addEventListener('click', async () => {
+        if (confirm(t('msg_confirm_stop'))) {
+            await StopSync();
+            await StopGmailAttachmentSave();
+            btnStopSync.disabled = true;
+        }
+    });
+
+    btnClearLog.addEventListener('click', () => {
+        logConsole.innerHTML = '';
+        logAction('INFO', t('log_log_cleared'));
+    });
+}
+
+function setupContextMenuAndShortcuts() {
+    modalTreeContainer.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        modalContextMenu.style.left = `${e.clientX}px`;
+        modalContextMenu.style.top = `${e.clientY}px`;
+        modalContextMenu.style.display = 'block';
+    });
+
+    document.addEventListener('click', (e) => {
+        if (!modalContextMenu.contains(e.target)) {
+            modalContextMenu.style.display = 'none';
+        }
+    });
+
+    ctxSelectAll.addEventListener('click', () => {
+        selectAllModalItems();
+        modalContextMenu.style.display = 'none';
+    });
+
+    ctxDeselectAll.addEventListener('click', () => {
+        deselectAllModalItems();
+        modalContextMenu.style.display = 'none';
+    });
+
+    ctxToggleSelect.addEventListener('click', () => {
+        toggleSelectModalItems();
+        modalContextMenu.style.display = 'none';
+    });
+
+    document.addEventListener('keydown', (e) => {
+        if (folderInspectorModal.style.display === 'flex') {
+            if (e.ctrlKey && (e.key === 'a' || e.key === 'A')) {
+                e.preventDefault();
+                selectAllModalItems();
+            } else if (e.shiftKey && (e.key === 'a' || e.key === 'A')) {
+                e.preventDefault();
+                deselectAllModalItems();
+            }
+        }
+    });
+}
+
+function selectAllModalItems() {
+    if (!activeInspectPath) return;
+    uploadItemCustomDefaults[activeInspectPath] = true;
+    
+    const checkboxes = modalTreeContainer.querySelectorAll('.modal-checkbox');
+    checkboxes.forEach(cb => {
+        cb.checked = true;
+        cb.indeterminate = false;
+        const node = cb.closest('.tree-node');
+        if (node && node.dataset.path) {
+            uploadItemCustomStates[activeInspectPath][node.dataset.path] = true;
+        }
+    });
+
+    if (uploadItemCustomStates[activeInspectPath]) {
+        for (let key in uploadItemCustomStates[activeInspectPath]) {
+            uploadItemCustomStates[activeInspectPath][key] = true;
+        }
+    }
+    updateModalSelectedSummary();
+}
+
+function deselectAllModalItems() {
+    if (!activeInspectPath) return;
+    uploadItemCustomDefaults[activeInspectPath] = false;
+
+    const checkboxes = modalTreeContainer.querySelectorAll('.modal-checkbox');
+    checkboxes.forEach(cb => {
+        cb.checked = false;
+        cb.indeterminate = false;
+        const node = cb.closest('.tree-node');
+        if (node && node.dataset.path) {
+            uploadItemCustomStates[activeInspectPath][node.dataset.path] = false;
+        }
+    });
+
+    if (uploadItemCustomStates[activeInspectPath]) {
+        for (let key in uploadItemCustomStates[activeInspectPath]) {
+            uploadItemCustomStates[activeInspectPath][key] = false;
+        }
+    }
+    updateModalSelectedSummary();
+}
+
+function toggleSelectModalItems() {
+    if (!activeInspectPath) return;
+    const checkboxes = modalTreeContainer.querySelectorAll('.modal-checkbox');
+    checkboxes.forEach(cb => {
+        cb.checked = !cb.checked;
+        cb.indeterminate = false;
+        const node = cb.closest('.tree-node');
+        if (node && node.dataset.path) {
+            uploadItemCustomStates[activeInspectPath][node.dataset.path] = cb.checked;
+        }
+    });
+    updateModalSelectedSummary();
+}
+
+function recordModalItemState(checkbox) {
+    if (!activeInspectPath) return;
+    const node = checkbox.closest('.tree-node');
+    if (!node || !node.dataset.path) return;
+
+    const currentPath = node.dataset.path;
+    const isChecked = checkbox.checked;
+    checkbox.indeterminate = false;
+
+    if (!uploadItemCustomStates[activeInspectPath]) {
+        uploadItemCustomStates[activeInspectPath] = {};
+    }
+    const rootMap = uploadItemCustomStates[activeInspectPath];
+
+    // Record user choice for this item
+    rootMap[currentPath] = isChecked;
+
+    // If it's a directory, cascade choice to all child nodes in DOM and memory
+    if (node.dataset.isDir === 'true') {
+        const childCheckboxes = node.querySelectorAll('.modal-checkbox');
+        childCheckboxes.forEach(childCb => {
+            childCb.checked = isChecked;
+            childCb.indeterminate = false;
+            const childNode = childCb.closest('.tree-node');
+            if (childNode && childNode.dataset.path) {
+                rootMap[childNode.dataset.path] = isChecked;
+            }
+        });
+
+        // Also update memory for any deeper paths
+        for (let key in rootMap) {
+            if (isChildOf(currentPath, key)) {
+                rootMap[key] = isChecked;
+            }
+        }
+    }
+
+    // Update indeterminate states upwards
+    updateIndeterminateStates();
+}
+
+async function autoSaveConfig() {
+    const localSyncPath = localPathInput.value.trim();
+    const enableLogging = enableLoggingCheckbox.checked;
+    const uploadTargetDriveID = uploadTargetDriveIDInput.value.trim() || 'root';
+
+    const groupingRadio = document.querySelector('input[name="gmail-grouping-type"]:checked');
+    const groupingType = groupingRadio ? groupingRadio.value : 'subject_grouped';
+
+    const cfgObj = {
+        drive_folder_id: configuredRootID,
+        local_sync_path: localSyncPath,
+        enable_file_logging: enableLogging,
+        upload_target_drive_id: uploadTargetDriveID,
+        upload_target_drive_name: uploadTargetDriveName,
+        upload_local_paths: uploadLocalPaths,
+        active_tab: activeTab,
+        selected_language: currentLang,
+        gmail_target_drive_folder_id: gmailTargetFolderIDInput ? gmailTargetFolderIDInput.value.trim() : '',
+        gmail_target_drive_folder_name: gmailTargetFolderInput ? gmailTargetFolderInput.value.trim() : 'Gelen Maillerim',
+        gmail_grouping_type: groupingType,
+        gmail_allowed_extensions: gmailAllowedExt ? gmailAllowedExt.value.trim() : '',
+        gmail_start_date: gmailStartDate ? gmailStartDate.value.trim() : '',
+        gmail_end_date: gmailEndDate ? gmailEndDate.value.trim() : '',
+        gmail_ndays_before: gmailNDaysBefore ? parseInt(gmailNDaysBefore.value) || 30 : 30,
+        gmail_email_filter: gmailSenderFilter ? gmailSenderFilter.value.trim() : '',
+        gmail_process_label_name: gmailProcessLabel ? gmailProcessLabel.value.trim() : "Drive'a Kaydedildi"
+    };
+
+    try {
+        await SaveConfig(cfgObj);
+    } catch (err) {
+        console.error("AutoSaveConfig hatası:", err);
+    }
+}
+
+function renderUploadPathsList() {
+    uploadPathsList.innerHTML = '';
+    if (uploadLocalPaths.length === 0) {
+        uploadPathsList.innerHTML = `<li class="empty-list-msg">${t('msg_no_local_folders')}</li>`;
+        uploadLocalPathInput.value = '';
+        return;
+    }
+
+    uploadLocalPathInput.value = uploadLocalPaths.join('; ');
+    const removeBtnLabel = t('btn_remove', 'Kaldır');
+    const inspectBtnLabel = t('btn_inspect', 'İçeriği Seç...');
+
+    uploadLocalPaths.forEach((path, index) => {
+        const li = document.createElement('li');
+        const selInfo = uploadPathSelections[path];
+        let badgeText = '📂 Tüm Dosya & Klasörler';
+        if (selInfo && (selInfo.files >= 0 || selInfo.folders >= 0)) {
+            badgeText = `📂 ${selInfo.files} Dosya, ${selInfo.folders} Alt Klasör Seçildi`;
+        }
+
+        const displayPath = formatDisplayName(path, 48);
+
+        li.innerHTML = `
+            <div class="path-info-group">
+                <span class="path-text" title="${path}">📂 ${displayPath}</span>
+                <span class="path-count-badge">${badgeText}</span>
+            </div>
+            <div class="path-action-btns">
+                <button class="btn btn-outline btn-sm btn-inspect-path" data-path="${path}">${inspectBtnLabel}</button>
+                <button class="btn btn-outline-danger btn-sm btn-remove-path" data-index="${index}">${removeBtnLabel}</button>
+            </div>
+        `;
+
+        li.querySelector('.btn-inspect-path').addEventListener('click', () => {
+            openFolderInspectorModal(path);
+        });
+
+        li.querySelector('.btn-remove-path').addEventListener('click', (e) => {
+            const idx = parseInt(e.target.dataset.index);
+            const rmPath = uploadLocalPaths[idx];
+            delete uploadPathSelections[rmPath];
+            delete uploadItemCustomStates[rmPath];
+            delete uploadItemCustomDefaults[rmPath];
+            uploadLocalPaths.splice(idx, 1);
+            renderUploadPathsList();
+            autoSaveConfig();
+        });
+
+        uploadPathsList.appendChild(li);
+    });
+}
+
+// Local Directory & File Inspector Modal Popup
+async function openFolderInspectorModal(dirPath) {
+    activeInspectPath = dirPath;
+    modalPathTitle.textContent = `📂 ${dirPath}`;
+    modalPathTitle.title = dirPath;
+    modalTreeContainer.innerHTML = `<div class="tree-loading">${t('status_loading_folders')}</div>`;
+    folderInspectorModal.style.display = 'flex';
+
+    if (!uploadItemCustomStates[dirPath]) {
+        uploadItemCustomStates[dirPath] = {};
+    }
+
+    try {
+        const items = await GetLocalDirectoryContents(dirPath);
+        modalTreeContainer.innerHTML = '';
+        if (!items || items.length === 0) {
+            modalTreeContainer.innerHTML = '<div class="tree-loading">Bu klasörün içi boş.</div>';
+            return;
+        }
+
+        items.forEach(item => {
+            const node = createLocalInspectorNode(item);
+            modalTreeContainer.appendChild(node);
+        });
+
+        updateModalSelectedSummary();
+    } catch (err) {
+        modalTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">Hata: ${err}</div>`;
+    }
+}
+
+function createLocalInspectorNode(item) {
+    const node = document.createElement('div');
+    node.className = `tree-node ${item.is_dir ? 'dir-node' : 'file-node'}`;
+    node.dataset.path = item.path;
+    node.dataset.isDir = item.is_dir;
+
+    const content = document.createElement('div');
+    content.className = 'tree-node-content';
+
+    const toggler = document.createElement('span');
+    toggler.className = 'tree-toggler';
+    toggler.textContent = item.is_dir ? '▶' : '•';
+
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.className = 'tree-checkbox modal-checkbox';
+
+    const rootStateMap = uploadItemCustomStates[activeInspectPath] || {};
+    const savedState = rootStateMap[item.path];
+    const defaultState = uploadItemCustomDefaults[activeInspectPath];
+
+    if (savedState === 'partial') {
+        checkbox.checked = false;
+        checkbox.indeterminate = true;
+        content.classList.add('partial-selected');
+        const badge = document.createElement('span');
+        badge.className = 'partial-badge';
+        badge.textContent = `(Kısmi Seçim)`;
+        content.appendChild(badge);
+    } else if (typeof savedState !== 'undefined') {
+        checkbox.checked = (savedState === true);
+        checkbox.indeterminate = false;
+    } else if (typeof defaultState !== 'undefined') {
+        checkbox.checked = defaultState;
+        checkbox.indeterminate = false;
+    } else {
+        const parentNode = node.parentElement ? node.parentElement.closest('.tree-node') : null;
+        if (parentNode && parentNode.dataset.path && typeof rootStateMap[parentNode.dataset.path] !== 'undefined') {
+            const parentState = rootStateMap[parentNode.dataset.path];
+            if (parentState === 'partial') {
+                checkbox.checked = false;
+            } else {
+                checkbox.checked = (parentState === true);
+            }
+        } else {
+            checkbox.checked = true;
+        }
+        checkbox.indeterminate = false;
+    }
+
+    checkbox.addEventListener('change', () => {
+        recordModalItemState(checkbox);
+        updateModalSelectedSummary();
+    });
+
+    const label = document.createElement('span');
+    label.className = 'tree-label';
+    label.title = item.name;
+    label.textContent = `${item.is_dir ? '📁' : '📄'} ${formatDisplayName(item.name)}`;
+
+    content.appendChild(toggler);
+    content.appendChild(checkbox);
+    content.appendChild(label);
+    node.appendChild(content);
+
+    if (item.is_dir) {
+        const childrenContainer = document.createElement('div');
+        childrenContainer.className = 'tree-children';
+        childrenContainer.style.display = 'none';
+        node.appendChild(childrenContainer);
+
+        toggler.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            const isOpen = childrenContainer.style.display === 'block';
+            if (isOpen) {
+                childrenContainer.style.display = 'none';
+                toggler.textContent = '▶';
+            } else {
+                childrenContainer.style.display = 'block';
+                toggler.textContent = '▼';
+                if (!node.dataset.loaded) {
+                    node.dataset.loaded = 'true';
+                    try {
+                        const subItems = await GetLocalDirectoryContents(item.path);
+                        subItems.forEach(sub => {
+                            const subNode = createLocalInspectorNode(sub);
+                            childrenContainer.appendChild(subNode);
+                        });
+                        updateModalSelectedSummary();
+                    } catch (err) {}
+                }
+            }
+        });
+    }
+
+    return node;
+}
+
+function updateIndeterminateStates() {
+    if (!activeInspectPath) return;
+    const rootMap = uploadItemCustomStates[activeInspectPath] || {};
+
+    const dirNodes = Array.from(modalTreeContainer.querySelectorAll('.tree-node.dir-node'));
+    // Process from deepest to shallowest
+    dirNodes.reverse().forEach(node => {
+        const checkbox = node.querySelector('.modal-checkbox');
+        const content = node.querySelector('.tree-node-content');
+        const folderPath = node.dataset.path;
+        if (!checkbox || !content || !folderPath) return;
+
+        const childrenContainer = node.querySelector('.tree-children');
+        const childNodes = childrenContainer ? Array.from(childrenContainer.children).filter(el => el.classList.contains('tree-node')) : [];
+
+        let existingBadge = content.querySelector('.partial-badge');
+        if (existingBadge) existingBadge.remove();
+
+        if (childNodes.length > 0) {
+            // Rendered DOM children (expanded folder)
+            let totalChildren = 0;
+            let checkedChildren = 0;
+            let hasPartial = false;
+
+            childNodes.forEach(childNode => {
+                const childCb = childNode.querySelector('.modal-checkbox');
+                if (!childCb) return;
+                totalChildren++;
+                if (childCb.indeterminate) {
+                    hasPartial = true;
+                } else if (childCb.checked) {
+                    checkedChildren++;
+                }
+            });
+
+            if (hasPartial || (checkedChildren > 0 && checkedChildren < totalChildren)) {
+                checkbox.checked = false;
+                checkbox.indeterminate = true;
+                content.classList.add('partial-selected');
+                rootMap[folderPath] = 'partial';
+
+                const badge = document.createElement('span');
+                badge.className = 'partial-badge';
+                badge.textContent = `(Kısmi: ${checkedChildren}/${totalChildren})`;
+                content.appendChild(badge);
+            } else if (checkedChildren === totalChildren && totalChildren > 0) {
+                checkbox.checked = true;
+                checkbox.indeterminate = false;
+                content.classList.remove('partial-selected');
+                rootMap[folderPath] = true;
+            } else {
+                checkbox.checked = false;
+                checkbox.indeterminate = false;
+                content.classList.remove('partial-selected');
+                rootMap[folderPath] = false;
+            }
+        } else {
+            // Unrendered / Collapsed folder: TRUST rootMap[folderPath] without resetting!
+            const saved = rootMap[folderPath];
+            if (saved === 'partial') {
+                checkbox.checked = false;
+                checkbox.indeterminate = true;
+                content.classList.add('partial-selected');
+                const badge = document.createElement('span');
+                badge.className = 'partial-badge';
+                badge.textContent = `(Kısmi Seçim)`;
+                content.appendChild(badge);
+            } else if (saved === true) {
+                checkbox.checked = true;
+                checkbox.indeterminate = false;
+                content.classList.remove('partial-selected');
+            } else if (saved === false) {
+                checkbox.checked = false;
+                checkbox.indeterminate = false;
+                content.classList.remove('partial-selected');
+            }
+        }
+    });
+}
+
+function updateModalSelectedSummary() {
+    updateIndeterminateStates();
+
+    const checkedCheckboxes = modalTreeContainer.querySelectorAll('.modal-checkbox:checked');
+    let fileCount = 0;
+    let folderCount = 0;
+
+    checkedCheckboxes.forEach(cb => {
+        const node = cb.closest('.tree-node');
+        if (node) {
+            if (node.dataset.isDir === 'true') {
+                folderCount++;
+            } else {
+                fileCount++;
+            }
+        }
+    });
+
+    modalSelectedSummary.textContent = `${fileCount} Dosya, ${folderCount} Klasör Seçildi`;
+}
+
+function calculateAndApplyModalSelections() {
+    if (!activeInspectPath) return;
+
+    const rootStateMap = uploadItemCustomStates[activeInspectPath] || {};
+    let fileCount = 0;
+    let folderCount = 0;
+
+    const checkedCheckboxes = modalTreeContainer.querySelectorAll('.modal-checkbox:checked');
+    checkedCheckboxes.forEach(cb => {
+        const node = cb.closest('.tree-node');
+        if (node) {
+            if (node.dataset.isDir === 'true') {
+                folderCount++;
+            } else {
+                fileCount++;
+            }
+        }
+    });
+
+    uploadPathSelections[activeInspectPath] = { files: fileCount, folders: folderCount };
+    renderUploadPathsList();
+    autoSaveConfig();
+}
+
+// Target Drive Folder Tree Generator
+async function loadTargetDriveFolderTree(rootID) {
+    targetTreeContainer.innerHTML = `<div class="tree-loading">${t('status_loading_folders')}</div>`;
+    try {
+        const rootDetails = await GetFolderDetails(rootID);
+        const rootNode = createTargetTreeNode(rootDetails.id, rootDetails.name, true);
+        targetTreeContainer.innerHTML = '';
+        targetTreeContainer.appendChild(rootNode);
+
+        await expandTargetFolderNode(rootNode, rootDetails.id);
+    } catch (err) {
+        targetTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">Klasörler yüklenemedi: ${err}</div>`;
+    }
+}
+
+function getTargetTreeNodeFullPath(nodeElement) {
+    const parts = [];
+    let curr = nodeElement;
+    while (curr && curr.classList && curr.classList.contains('tree-node')) {
+        if (curr.dataset && curr.dataset.name) {
+            parts.unshift(curr.dataset.name);
+        }
+        curr = curr.parentElement ? curr.parentElement.closest('.tree-node') : null;
+    }
+    if (parts.length === 0) return 'Google Drive Kök (root)';
+    if (parts[0] === 'root') {
+        parts[0] = 'Google Drive Kök (root)';
+    }
+    return parts.join(' / ');
+}
+
+function createTargetTreeNode(id, name, isExpanded = false) {
+    const node = document.createElement('div');
+    node.className = 'tree-node';
+    node.dataset.id = id;
+    node.dataset.name = name;
+
+    const content = document.createElement('div');
+    content.className = 'tree-node-content';
+
+    const toggler = document.createElement('span');
+    toggler.className = 'tree-toggler';
+    toggler.textContent = isExpanded ? '▼' : '▶';
+
+    const label = document.createElement('span');
+    label.className = 'tree-label';
+    label.style.fontWeight = '600';
+    label.style.color = 'var(--primary)';
+    label.title = name;
+    label.textContent = `📁 ${formatDisplayName(name)}`;
+
+    content.addEventListener('click', (e) => {
+        e.stopPropagation();
+        uploadTargetDriveIDInput.value = id;
+        const fullDrivePath = getTargetTreeNodeFullPath(node);
+        uploadTargetDriveName = fullDrivePath;
+        if (uploadTargetDriveInput) {
+            uploadTargetDriveInput.value = uploadTargetDriveName;
+            uploadTargetDriveInput.title = uploadTargetDriveName;
+        }
+        if (targetDriveFolderStatus) {
+            targetDriveFolderStatus.innerHTML = `Seçilen Hedef Klasör: <strong>📂 ${uploadTargetDriveName}</strong>`;
+            targetDriveFolderStatus.title = uploadTargetDriveName;
+        }
+        const msg = (t('log_target_folder_selected') || 'Hedef Drive yükleme klasörü seçildi: {name}').replace('{name}', uploadTargetDriveName);
+        logAction('INFO', msg);
+        autoSaveConfig();
+    });
+
+    content.appendChild(toggler);
+    content.appendChild(label);
+    node.appendChild(content);
+
+    const childrenContainer = document.createElement('div');
+    childrenContainer.className = 'tree-children';
+    childrenContainer.style.display = isExpanded ? 'block' : 'none';
+    node.appendChild(childrenContainer);
+
+    toggler.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const isOpen = childrenContainer.style.display === 'block';
+        if (isOpen) {
+            childrenContainer.style.display = 'none';
+            toggler.textContent = '▶';
+        } else {
+            childrenContainer.style.display = 'block';
+            toggler.textContent = '▼';
+            if (!node.dataset.loaded) {
+                await expandTargetFolderNode(node, id);
+            }
+        }
+    });
+
+    return node;
+}
+
+async function expandTargetFolderNode(nodeElement, parentID) {
+    const childrenContainer = nodeElement.querySelector('.tree-children');
+    togglerText(nodeElement, '⏳');
+
+    try {
+        const subfolders = await GetSubfolders(parentID);
+        nodeElement.dataset.loaded = 'true';
+
+        if (!subfolders || subfolders.length === 0) {
+            togglerText(nodeElement, '•');
+            return;
+        }
+
+        togglerText(nodeElement, '▼');
+        childrenContainer.style.display = 'block';
+
+        subfolders.forEach(item => {
+            const childNode = createTargetTreeNode(item.id, item.name, false);
+            childrenContainer.appendChild(childNode);
+        });
+    } catch (err) {
+        togglerText(nodeElement, '▶');
+        logAction('ERROR', `Hedef alt klasörler alınamadı (${parentID}): ${err}`);
+    }
+}
+
+let processedBytesCount = 0;
+let totalBytesToProcess = 0;
+
+function formatBytesProgress(processedBytes, totalBytes) {
+    if (!totalBytes || totalBytes <= 0) return '';
+    const proc = Math.max(0, processedBytes || 0);
+    const tot = totalBytes;
+
+    const k = 1024;
+    if (tot >= k * k * k) { // GB
+        const divisor = k * k * k;
+        const procGB = (proc / divisor).toFixed(2).replace('.', ',');
+        const totGB = (tot / divisor).toFixed(2).replace('.', ',');
+        return ` (${procGB} GB / ${totGB} GB)`;
+    } else if (tot >= k * k) { // MB
+        const divisor = k * k;
+        const procMB = (proc / divisor).toFixed(2).replace('.', ',');
+        const totMB = (tot / divisor).toFixed(2).replace('.', ',');
+        return ` (${procMB} MB / ${totMB} MB)`;
+    } else if (tot >= k) { // KB
+        const divisor = k;
+        const procKB = (proc / divisor).toFixed(2).replace('.', ',');
+        const totKB = (tot / divisor).toFixed(2).replace('.', ',');
+        return ` (${procKB} KB / ${totKB} KB)`;
+    } else { // Bytes
+        return ` (${proc} B / ${tot} B)`;
+    }
+}
+
+function resetProgressBar() {
+    processedFilesCount = 0;
+    totalFilesToProcess = 0;
+    processedBytesCount = 0;
+    totalBytesToProcess = 0;
+    progressBarFill.style.width = '0%';
+    progressPercent.textContent = `0% (0 / 0 Dosya)`;
+    progressCurrentFile.textContent = '-';
+}
+
+function updateProgressBar(processed, total, currentFile, processedBytes, totalBytes) {
+    processedFilesCount = processed;
+    if (total && total > 0) {
+        totalFilesToProcess = total;
+    }
+    if (typeof processedBytes !== 'undefined' && processedBytes !== null) {
+        processedBytesCount = processedBytes;
+    }
+    if (totalBytes && totalBytes > 0) {
+        totalBytesToProcess = totalBytes;
+    }
+    if (currentFile) {
+        progressCurrentFile.textContent = currentFile;
+    }
+    const percent = Math.min(100, Math.round((processedFilesCount / (totalFilesToProcess || 1)) * 100));
+    progressBarFill.style.width = `${percent}%`;
+    const bytesFormatted = formatBytesProgress(processedBytesCount, totalBytesToProcess);
+    progressPercent.textContent = `${percent}% (${processedFilesCount} / ${totalFilesToProcess} Dosya)${bytesFormatted}`;
+}
+
+function setupWailsEvents() {
+    EventsOn('log:message', (data) => {
+        renderLogToConsole(data.level, data.message);
+    });
+
+    EventsOn('upload:start', (data) => {
+        if (data && data.total) {
+            totalFilesToProcess = data.total;
+        }
+        if (data && data.total_bytes) {
+            totalBytesToProcess = data.total_bytes;
+        }
+        resetProgressBar();
+        updateProgressBar(0, totalFilesToProcess, 'Yükleme başlatılıyor...', 0, totalBytesToProcess);
+        syncStatus.textContent = 'Durum: Yükleniyor...';
+    });
+
+    EventsOn('sync:start', (data) => {
+        if (data && data.total) {
+            totalFilesToProcess = data.total;
+        }
+        if (data && data.total_bytes) {
+            totalBytesToProcess = data.total_bytes;
+        }
+        resetProgressBar();
+        updateProgressBar(0, totalFilesToProcess, 'İndirme başlatılıyor...', 0, totalBytesToProcess);
+        syncStatus.textContent = 'Durum: İndiriliyor...';
+    });
+
+    EventsOn('upload:progress', (data) => {
+        if (typeof data === 'object' && data !== null) {
+            const processed = data.processed || 0;
+            const total = data.total || totalFilesToProcess;
+            const currentFile = data.current_file || '';
+            const procBytes = typeof data.processed_bytes !== 'undefined' ? data.processed_bytes : processedBytesCount;
+            const totBytes = data.total_bytes || totalBytesToProcess;
+            updateProgressBar(processed, total, currentFile, procBytes, totBytes);
+        } else {
+            updateProgressBar(data, totalFilesToProcess, '');
+        }
+        syncStatus.textContent = 'Durum: Yükleniyor...';
+    });
+
+    EventsOn('upload:scan_progress', (data) => {
+        if (data && data.current_file) {
+            progressCurrentFile.textContent = `🔍 Taranıyor: ${formatDisplayName(data.current_file, 55)}`;
+            progressCurrentFile.title = data.current_file;
+            syncStatus.textContent = 'Durum: Yerel Klasör Taranıyor...';
+        }
+    });
+
+    EventsOn('sync:scan_progress', (data) => {
+        if (data && data.current_file) {
+            progressCurrentFile.textContent = `🔍 Drive Taranıyor: ${formatDisplayName(data.current_file, 55)}`;
+            progressCurrentFile.title = data.current_file;
+            syncStatus.textContent = 'Durum: Drive Taranıyor...';
+        }
+    });
+
+    EventsOn('sync:progress', (data) => {
+        if (typeof data === 'object' && data !== null) {
+            const processed = data.processed || 0;
+            const total = data.total || totalFilesToProcess;
+            const currentFile = data.current_file || '';
+            const procBytes = typeof data.processed_bytes !== 'undefined' ? data.processed_bytes : processedBytesCount;
+            const totBytes = data.total_bytes || totalBytesToProcess;
+            updateProgressBar(processed, total, currentFile, procBytes, totBytes);
+        } else {
+            updateProgressBar(data, totalFilesToProcess, '');
+        }
+        syncStatus.textContent = 'Durum: İndiriliyor...';
+    });
+
+    EventsOn('sync:finished', (data) => {
+        updateButtonStates(false, false);
+        const msg = data.stopped ? t('msg_sync_stopped') : t('msg_sync_finished');
+        const total = data.total || totalFilesToProcess;
+        const procBytes = typeof data.processed_bytes !== 'undefined' ? data.processed_bytes : processedBytesCount;
+        const totBytes = data.total_bytes || totalBytesToProcess;
+        const bytesFormatted = formatBytesProgress(procBytes, totBytes);
+        syncStatus.textContent = `Durum: ${msg}`;
+        progressBarFill.style.width = '100%';
+        progressPercent.textContent = `100% (${data.processed || total} / ${total} Dosya)${bytesFormatted}`;
+        alert(data.stopped ? t('msg_sync_stopped') : t('msg_sync_finished'));
+    });
+
+    EventsOn('upload:finished', (data) => {
+        updateButtonStates(false, false);
+        const msg = data.stopped ? t('msg_upload_stopped') : t('msg_upload_finished');
+        const total = data.total || totalFilesToProcess;
+        const procBytes = typeof data.processed_bytes !== 'undefined' ? data.processed_bytes : processedBytesCount;
+        const totBytes = data.total_bytes || totalBytesToProcess;
+        const bytesFormatted = formatBytesProgress(procBytes, totBytes);
+        syncStatus.textContent = `Durum: ${msg}`;
+        progressBarFill.style.width = '100%';
+        progressPercent.textContent = `100% (${data.processed || total} / ${total} Dosya)${bytesFormatted}`;
+        alert(data.stopped ? t('msg_upload_stopped') : t('msg_upload_finished'));
+    });
+
+    EventsOn('gmail:start', (data) => {
+        if (data && data.total_mails) {
+            totalFilesToProcess = data.total_mails;
+        }
+        resetProgressBar();
+        updateProgressBar(0, totalFilesToProcess, 'Gmail taranıyor...', 0, 0);
+        progressPercent.textContent = `0% (0 / ${totalFilesToProcess} E-Posta)`;
+        syncStatus.textContent = 'Durum: Gmail E-postaları Taranıyor...';
+        updateButtonStates(true, false);
+    });
+
+    EventsOn('gmail:progress', (data) => {
+        if (data) {
+            const processed = data.processed_mails || 0;
+            const total = data.total_mails || totalFilesToProcess;
+            const saved = data.saved_files || 0;
+            const subj = data.current_subject || '';
+            const percent = Math.min(100, Math.round((processed / (total || 1)) * 100));
+            progressBarFill.style.width = `${percent}%`;
+            progressPercent.textContent = `${percent}% (${processed} / ${total} E-Posta, ${saved} Ek Kaydedildi)`;
+            if (subj) {
+                progressCurrentFile.textContent = `✉️ ${formatDisplayName(subj, 50)}`;
+                progressCurrentFile.title = subj;
+            }
+            syncStatus.textContent = 'Durum: Ekler Drive\'a Kaydediliyor...';
+        }
+    });
+
+    EventsOn('gmail:finished', (data) => {
+        updateButtonStates(false, false);
+        const processed = data.processed_mails || 0;
+        const saved = data.saved_files || 0;
+        const msg = data.stopped ? 'Gmail ek kaydetme işlemi durduruldu.' : `Gmail ek kaydetme tamamlandı! ${processed} e-posta işlendi, ${saved} ek Drive'a kaydedildi.`;
+        syncStatus.textContent = `Durum: ${msg}`;
+        progressBarFill.style.width = '100%';
+        progressPercent.textContent = `100% (${processed} E-Posta, ${saved} Ek Kaydedildi)`;
+        alert(msg);
+    });
+}
+
+async function loadInitialData() {
+    try {
+        document.title = `Google Drive Senkronize Aracı v${APP_VERSION}`;
+
+        const cfg = await GetConfig();
+        if (cfg) {
+            if (cfg.selected_language) {
+                currentLang = cfg.selected_language;
+            }
+            if (cfg.drive_folder_id) configuredRootID = cfg.drive_folder_id;
+            if (cfg.local_sync_path) localPathInput.value = cfg.local_sync_path;
+            if (typeof cfg.enable_file_logging !== 'undefined') {
+                enableLoggingCheckbox.checked = cfg.enable_file_logging;
+            }
+            if (cfg.upload_target_drive_id) {
+                uploadTargetDriveIDInput.value = cfg.upload_target_drive_id;
+            }
+            if (cfg.upload_target_drive_name) {
+                uploadTargetDriveName = cfg.upload_target_drive_name;
+            }
+            if (cfg.upload_local_paths && Array.isArray(cfg.upload_local_paths)) {
+                uploadLocalPaths = cfg.upload_local_paths;
+                uploadLocalPaths.forEach(p => {
+                    if (!uploadItemCustomStates[p]) {
+                        uploadItemCustomStates[p] = {};
+                    }
+                });
+                renderUploadPathsList();
+            }
+            if (cfg.gmail_target_drive_folder_id && gmailTargetFolderIDInput) {
+                gmailTargetFolderIDInput.value = cfg.gmail_target_drive_folder_id;
+            }
+            if (cfg.gmail_target_drive_folder_name && gmailTargetFolderInput) {
+                gmailTargetFolderInput.value = cfg.gmail_target_drive_folder_name;
+            }
+            if (cfg.gmail_grouping_type) {
+                const radio = document.querySelector(`input[name="gmail-grouping-type"][value="${cfg.gmail_grouping_type}"]`);
+                if (radio) radio.checked = true;
+            }
+            if (cfg.gmail_allowed_extensions && gmailAllowedExt) {
+                gmailAllowedExt.value = cfg.gmail_allowed_extensions;
+            }
+            if (cfg.gmail_start_date && gmailStartDate) {
+                gmailStartDate.value = cfg.gmail_start_date;
+            }
+            if (cfg.gmail_end_date && gmailEndDate) {
+                gmailEndDate.value = cfg.gmail_end_date;
+            }
+            if (cfg.gmail_ndays_before && gmailNDaysBefore) {
+                gmailNDaysBefore.value = cfg.gmail_ndays_before;
+            }
+            if (cfg.gmail_email_filter && gmailSenderFilter) {
+                gmailSenderFilter.value = cfg.gmail_email_filter;
+            }
+            if (cfg.gmail_process_label_name && gmailProcessLabel) {
+                gmailProcessLabel.value = cfg.gmail_process_label_name;
+            }
+            if (cfg.active_tab) {
+                switchTab(cfg.active_tab);
+            } else {
+                switchTab('download');
+            }
+        }
+
+        await loadLanguage(currentLang);
+
+        const isAuth = await EnsureAuthenticated();
+        if (isAuth) {
+            loadFolderTree(configuredRootID);
+
+            if (!cfg || !cfg.upload_target_drive_name) {
+                const uploadTargetID = uploadTargetDriveIDInput.value.trim() || 'root';
+                try {
+                    const details = await GetFolderDetails(uploadTargetID);
+                    uploadTargetDriveName = details.name;
+                    if (uploadTargetDriveInput) {
+                        uploadTargetDriveInput.value = uploadTargetDriveName;
+                        uploadTargetDriveInput.title = uploadTargetDriveName;
+                    }
+                    if (targetDriveFolderStatus) {
+                        targetDriveFolderStatus.innerHTML = `Seçilen Hedef Klasör: <strong>📂 ${uploadTargetDriveName}</strong>`;
+                        targetDriveFolderStatus.title = uploadTargetDriveName;
+                    }
+                } catch (e) {}
+            }
+        } else {
+            treeContainer.innerHTML = `<div class="tree-loading">${t('status_folder_list_failed')}</div>`;
+        }
+    } catch (err) {
+        logAction('ERROR', `Açılış hatası: ${err}`);
+    }
+}
+
+async function loadFolderTree(rootID) {
+    treeStatus.textContent = t('status_loading_folders');
+    treeContainer.innerHTML = `<div class="tree-loading">${t('status_loading_folders')}</div>`;
+
+    try {
+        const rootDetails = await GetFolderDetails(rootID);
+        const rootNode = createTreeNode(rootDetails.id, rootDetails.name, true);
+        treeContainer.innerHTML = '';
+        treeContainer.appendChild(rootNode);
+
+        await expandFolderNode(rootNode, rootDetails.id);
+        treeStatus.textContent = t('status_folder_list_loaded');
+    } catch (err) {
+        treeStatus.textContent = t('status_folder_list_failed');
+        logAction('ERROR', `Klasör ağacı hatası: ${err}`);
+        treeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">Hata: ${err}</div>`;
+    }
+}
+
+function formatFileSize(bytes) {
+    if (!bytes || bytes <= 0) return '0 B';
+    const k = 1024;
+    const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
+}
+
+function getFileIconAndExt(name, mimeType = '') {
+    const n = (name || '').toLowerCase();
+    if (mimeType === 'application/vnd.google-apps.spreadsheet' || n.endsWith('.xlsx') || n.endsWith('.xls') || n.endsWith('.csv')) {
+        return { icon: '📊', ext: (n.endsWith('.xlsx') || n.endsWith('.xls') || n.endsWith('.csv')) ? '' : '.xlsx' };
+    }
+    if (mimeType === 'application/vnd.google-apps.document' || n.endsWith('.docx') || n.endsWith('.doc')) {
+        return { icon: '📝', ext: (n.endsWith('.docx') || n.endsWith('.doc')) ? '' : '.docx' };
+    }
+    if (mimeType === 'application/vnd.google-apps.presentation' || n.endsWith('.pptx') || n.endsWith('.ppt')) {
+        return { icon: '📽️', ext: (n.endsWith('.pptx') || n.endsWith('.ppt')) ? '' : '.pptx' };
+    }
+    if (mimeType === 'application/vnd.google-apps.drawing' || n.endsWith('.png') || n.endsWith('.jpg') || n.endsWith('.jpeg')) {
+        return { icon: '🎨', ext: (n.endsWith('.png') || n.endsWith('.jpg') || n.endsWith('.jpeg')) ? '' : '.png' };
+    }
+    if (n.endsWith('.pdf')) return { icon: '📕', ext: '' };
+    if (n.endsWith('.zip') || n.endsWith('.rar') || n.endsWith('.7z')) return { icon: '📦', ext: '' };
+    if (n.endsWith('.exe') || n.endsWith('.msi')) return { icon: '⚙️', ext: '' };
+    return { icon: '📄', ext: '' };
+}
+
+function createTreeNode(id, name, isExpanded = false, isFolder = true, size = 0, mimeType = '') {
+    const node = document.createElement('div');
+    node.className = 'tree-node';
+    node.dataset.id = id;
+    node.dataset.isFolder = isFolder ? 'true' : 'false';
+
+    const content = document.createElement('div');
+    content.className = 'tree-node-content';
+
+    const toggler = document.createElement('span');
+    toggler.className = 'tree-toggler';
+    if (isFolder) {
+        toggler.textContent = isExpanded ? '▼' : '▶';
+    } else {
+        toggler.textContent = '•';
+        toggler.style.visibility = 'hidden';
+    }
+
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.className = 'tree-checkbox';
+    checkbox.dataset.id = id;
+
+    checkbox.addEventListener('change', (e) => {
+        const childCheckboxes = node.querySelectorAll('.tree-checkbox');
+        childCheckboxes.forEach(cb => {
+            cb.checked = e.target.checked;
+        });
+    });
+
+    const label = document.createElement('span');
+    label.className = 'tree-label';
+    label.title = name;
+    if (isFolder) {
+        label.textContent = `📁 ${formatDisplayName(name)}`;
+        label.style.fontWeight = '600';
+    } else {
+        const { icon, ext } = getFileIconAndExt(name, mimeType);
+        const displayName = formatDisplayName(name + ext);
+        const sizeStr = size > 0 ? ` (${formatFileSize(size)})` : '';
+        label.textContent = `${icon} ${displayName}${sizeStr}`;
+        label.style.fontWeight = '400';
+    }
+
+    content.appendChild(toggler);
+    content.appendChild(checkbox);
+    content.appendChild(label);
+    node.appendChild(content);
+
+    if (isFolder) {
+        const childrenContainer = document.createElement('div');
+        childrenContainer.className = 'tree-children';
+        childrenContainer.style.display = isExpanded ? 'block' : 'none';
+        node.appendChild(childrenContainer);
+
+        toggler.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            const isOpen = childrenContainer.style.display === 'block';
+            if (isOpen) {
+                childrenContainer.style.display = 'none';
+                toggler.textContent = '▶';
+            } else {
+                childrenContainer.style.display = 'block';
+                toggler.textContent = '▼';
+                if (!node.dataset.loaded) {
+                    await expandFolderNode(node, id);
+                }
+            }
+        });
+    }
+
+    return node;
+}
+
+async function expandFolderNode(nodeElement, parentID) {
+    const childrenContainer = nodeElement.querySelector('.tree-children');
+    if (!childrenContainer) return;
+    togglerText(nodeElement, '⏳');
+
+    try {
+        const items = await GetDriveItems(parentID);
+        nodeElement.dataset.loaded = 'true';
+
+        if (!items || items.length === 0) {
+            togglerText(nodeElement, '•');
+            return;
+        }
+
+        togglerText(nodeElement, '▼');
+        childrenContainer.style.display = 'block';
+
+        items.forEach(item => {
+            const childNode = createTreeNode(item.id, item.name, false, item.is_folder, item.size, item.mime_type);
+            childrenContainer.appendChild(childNode);
+        });
+    } catch (err) {
+        togglerText(nodeElement, '▶');
+        logAction('ERROR', `Drive öğeleri alınamadı (${parentID}): ${err}`);
+    }
+}
+
+function togglerText(nodeElement, text) {
+    const toggler = nodeElement.querySelector('.tree-toggler');
+    if (toggler) toggler.textContent = text;
+}
+
+function getSelectedFolderTargets() {
+    const targets = [];
+    const checkedCheckboxes = treeContainer.querySelectorAll('.tree-checkbox:checked');
+
+    checkedCheckboxes.forEach(cb => {
+        const folderID = cb.dataset.id;
+        if (!folderID) return;
+
+        const nodeElement = cb.closest('.tree-node');
+        if (!nodeElement) return;
+
+        const pathParts = [];
+        let curr = nodeElement;
+
+        while (curr && curr.classList.contains('tree-node')) {
+            const labelEl = curr.querySelector('.tree-label');
+            if (labelEl) {
+                const folderName = labelEl.title || labelEl.textContent.trim();
+                if (curr.dataset.id === 'root' || curr.dataset.id === configuredRootID) {
+                    // Skip root node name
+                } else {
+                    pathParts.unshift(folderName);
+                }
+            }
+            const parentNode = curr.parentElement ? curr.parentElement.closest('.tree-node') : null;
+            curr = parentNode;
+        }
+
+        const relativePath = pathParts.join('/');
+        targets.push({ id: folderID, relative_path: relativePath });
+    });
+
+    return targets;
+}
+
+function updateButtonStates(isRunning, isPaused) {
+    btnStartSync.disabled = isRunning;
+    btnStartUpload.disabled = isRunning;
+    if (btnStartGmailSave) btnStartGmailSave.disabled = isRunning;
+    btnSaveSettings.disabled = isRunning;
+    btnBrowseLocal.disabled = isRunning;
+    btnBrowseUploadLocal.disabled = isRunning;
+    btnRefreshTree.disabled = isRunning;
+    btnChangeRoot.disabled = isRunning;
+    btnSelectAll.disabled = isRunning;
+    btnDeselectAll.disabled = isRunning;
+
+    btnPauseSync.disabled = !isRunning;
+    btnStopSync.disabled = !isRunning;
+
+    if (isRunning) {
+        btnPauseSync.textContent = isPaused ? t('btn_resume') : t('btn_pause');
+    }
+}
+
+function logAction(level, message) {
+    LogFromUI(level, message).catch(() => {
+        renderLogToConsole(level, message);
+    });
+}
+
+function stripDriveIDsFromMessage(msg) {
+    if (!msg) return '';
+    let clean = msg
+        .replace(/\s*\((?:Folder |Parent |Hedef Drive |Hedef |İndirme )?ID:\s*[^)]+\)/gi, '')
+        .replace(/(?:Hedef|Hedef ID|İndirme ID):\s*['"]?[a-zA-Z0-9_\-]{20,50}['"]?\s*,?/gi, '')
+        .replace(/\b[a-zA-Z0-9_\-]{25,50}\b/g, '')
+        .replace(/\(\s*\)/g, '')
+        .replace(/\s{2,}/g, ' ')
+        .replace(/\s+,/g, ',')
+        .trim();
+    return clean;
+}
+
+function renderLogToConsole(level, message) {
+    const line = document.createElement('div');
+    line.className = `log-line log-${level.toLowerCase()}`;
+    const timestamp = new Date().toLocaleTimeString();
+    const cleanMessage = stripDriveIDsFromMessage(message);
+    line.textContent = `[${timestamp}] ${cleanMessage}`;
+    logConsole.appendChild(line);
+    logConsole.scrollTop = logConsole.scrollHeight;
+}
+
+// ==========================================
+// PHASE 3: COMPARE & DIFF ENGINE HANDLERS
+// ==========================================
+const tabBtnCompare = document.getElementById('tab-btn-compare');
+const tabPanelCompare = document.getElementById('tab-panel-compare');
+const compareLocalPathInput = document.getElementById('compare-local-path-input');
+const btnBrowseCompareLocal = document.getElementById('btn-browse-compare-local');
+const compareDrivePathInput = document.getElementById('compare-drive-path-input');
+const compareDriveFolderId = document.getElementById('compare-drive-folder-id');
+const btnBrowseCompareDrive = document.getElementById('btn-browse-compare-drive');
+const compareDriveTreePanel = document.getElementById('compare-drive-tree-panel');
+const compareDriveTreeContainer = document.getElementById('compare-drive-tree-container');
+const btnCloseCompareDriveTree = document.getElementById('btn-close-compare-drive-tree');
+const btnRunCompare = document.getElementById('btn-run-compare');
+
+const compareSummaryBar = document.getElementById('compare-summary-bar');
+const badgeSummaryTotal = document.getElementById('badge-summary-total');
+const badgeSummarySynced = document.getElementById('badge-summary-synced');
+const badgeSummaryModified = document.getElementById('badge-summary-modified');
+const badgeSummaryLocal = document.getElementById('badge-summary-local');
+const badgeSummaryDrive = document.getElementById('badge-summary-drive');
+const badgeSummaryConflict = document.getElementById('badge-summary-conflict');
+
+const compareFilterBar = document.getElementById('compare-filter-bar');
+const compareActionBar = document.getElementById('compare-action-bar');
+const btnCompareUploadSelected = document.getElementById('btn-compare-upload-selected');
+const btnCompareDownloadSelected = document.getElementById('btn-compare-download-selected');
+const btnCompareAutoSync = document.getElementById('btn-compare-auto-sync');
+
+const compareSplitView = document.getElementById('compare-split-view');
+const compareLocalContainer = document.getElementById('compare-local-container');
+const compareDriveContainer = document.getElementById('compare-drive-container');
+const compareLocalSubtitle = document.getElementById('compare-local-subtitle');
+const compareDriveSubtitle = document.getElementById('compare-drive-subtitle');
+
+let compareRawData = null;
+let compareCurrentFilter = 'all';
+
+function setupCompareTabLogic() {
+    if (!tabBtnCompare) return;
+
+    tabBtnCompare.addEventListener('click', () => {
+        switchTab('compare');
+    });
+
+    btnBrowseCompareLocal.addEventListener('click', async () => {
+        const path = await SelectFolderDialog();
+        if (path) {
+            compareLocalPathInput.value = path;
+            logAction('INFO', `Karşılaştırma için yerel klasör seçildi: ${path}`);
+        }
+    });
+
+    btnBrowseCompareDrive.addEventListener('click', async () => {
+        if (compareDriveTreePanel.style.display === 'none' || !compareDriveTreePanel.style.display) {
+            compareDriveTreePanel.style.display = 'flex';
+            loadCompareDriveFolderTree(configuredRootID);
+        } else {
+            compareDriveTreePanel.style.display = 'none';
+        }
+    });
+
+    btnCloseCompareDriveTree.addEventListener('click', () => {
+        compareDriveTreePanel.style.display = 'none';
+    });
+
+    btnRunCompare.addEventListener('click', async () => {
+        const localPath = compareLocalPathInput.value.trim();
+        const driveID = compareDriveFolderId.value.trim() || 'root';
+
+        if (!localPath) {
+            alert('Lütfen karşılaştırılacak bir yerel klasör seçin.');
+            return;
+        }
+
+        btnRunCompare.disabled = true;
+        btnRunCompare.textContent = '⏳ Karşılaştırılıyor...';
+        logAction('INFO', `Karşılaştırma başlatılıyor: '${localPath}' ↔ Drive ('${compareDrivePathInput.value}')`);
+
+        try {
+            const res = await CompareFolders(localPath, driveID);
+            compareRawData = res;
+            renderCompareResults(res);
+            logAction('INFO', `Karşılaştırma tamamlandı. Toplam ${res.summary.total_items} öğe analiz edildi.`);
+        } catch (err) {
+            logAction('ERROR', `Karşılaştırma hatası: ${err}`);
+            alert(`Karşılaştırma hatası: ${err}`);
+        } finally {
+            btnRunCompare.disabled = false;
+            btnRunCompare.textContent = '🔍 Karşılaştır & Fark Bul';
+        }
+    });
+
+    const filterRadios = document.querySelectorAll('input[name="compare-filter"]');
+    filterRadios.forEach(radio => {
+        radio.addEventListener('change', (e) => {
+            compareCurrentFilter = e.target.value;
+            if (compareRawData) {
+                renderCompareTrees(compareRawData.items);
+            }
+        });
+    });
+
+    // Synchronized Dual Scrollbar
+    let isSyncingScroll = false;
+    compareLocalContainer.addEventListener('scroll', () => {
+        if (!isSyncingScroll) {
+            isSyncingScroll = true;
+            compareDriveContainer.scrollTop = compareLocalContainer.scrollTop;
+            setTimeout(() => { isSyncingScroll = false; }, 20);
+        }
+    });
+
+    compareDriveContainer.addEventListener('scroll', () => {
+        if (!isSyncingScroll) {
+            isSyncingScroll = true;
+            compareLocalContainer.scrollTop = compareDriveContainer.scrollTop;
+            setTimeout(() => { isSyncingScroll = false; }, 20);
+        }
+    });
+
+    btnCompareUploadSelected.addEventListener('click', () => {
+        if (!compareRawData || !compareRawData.items) return;
+        const localRoot = compareLocalPathInput.value.trim();
+        const targetDriveID = compareDriveFolderId.value.trim() || 'root';
+
+        const uploadItems = compareRawData.items.filter(item => 
+            item.status === 'local_only' || (item.status === 'modified' && item.newer_side === 'local')
+        );
+
+        if (uploadItems.length === 0) {
+            alert('Yüklenecek farklı veya güncel yerel dosya bulunamadı.');
+            return;
+        }
+
+        if (confirm(`${uploadItems.length} adet farklı yerel dosya Google Drive'a yüklensin mi?`)) {
+            uploadLocalPaths = [localRoot];
+            uploadTargetDriveIDInput.value = targetDriveID;
+            uploadTargetDriveName = compareDrivePathInput.value;
+
+            // Build precise selection map so ONLY selected diff items are scanned/uploaded
+            const selMap = {};
+            selMap[localRoot] = false;
+            uploadItems.forEach(item => {
+                if (item.local_path) {
+                    selMap[item.local_path] = true;
+                }
+            });
+            uploadItemCustomStates[localRoot] = selMap;
+
+            renderUploadPathsList();
+            switchTab('upload');
+            btnStartUpload.click();
+        }
+    });
+
+    btnCompareDownloadSelected.addEventListener('click', () => {
+        if (!compareRawData || !compareRawData.items) return;
+        const localRoot = compareLocalPathInput.value.trim();
+
+        const downloadCount = compareRawData.items.filter(item =>
+            item.status === 'drive_only' || (item.status === 'modified' && item.newer_side === 'drive')
+        ).length;
+
+        if (downloadCount === 0) {
+            alert('İndirilecek farklı veya güncel Drive dosyası bulunamadı.');
+            return;
+        }
+
+        if (confirm(`${downloadCount} adet farklı Drive dosyası bilgisayarınıza indirilsin mi?`)) {
+            localPathInput.value = localRoot;
+            tabBtnDownload.click();
+            btnStartSync.click();
+        }
+    });
+
+    btnCompareAutoSync.addEventListener('click', () => {
+        if (!compareRawData || !compareRawData.items) return;
+        const summary = compareRawData.summary;
+        const diffCount = summary.modified_count + summary.local_only_count + summary.drive_only_count;
+
+        if (diffCount === 0) {
+            alert('Tüm dosyalar zaten birebir güncel! Aksiyon gerekmiyor.');
+            return;
+        }
+
+        if (confirm(`Akıllı İki Yönlü Eşitleme Başlatılsın mı?\n\n- ${summary.local_only_count} Yerel dosya Drive'a yüklenecek\n- ${summary.drive_only_count} Drive dosyası Lokale indirilecek\n- ${summary.modified_count} Değişen dosyada YENİ OLAN eskisinin üzerine yazılacak`)) {
+            btnCompareUploadSelected.click();
+        }
+    });
+}
+
+function renderCompareResults(result) {
+    if (!result || !result.summary) return;
+
+    compareSummaryBar.style.display = 'flex';
+    compareFilterBar.style.display = 'flex';
+    compareActionBar.style.display = 'flex';
+    compareSplitView.style.display = 'flex';
+
+    const s = result.summary;
+    badgeSummaryTotal.textContent = `Toplam: ${s.total_items}`;
+    badgeSummarySynced.textContent = `🟢 Birebir Aynı: ${s.synced_count}`;
+    badgeSummaryModified.textContent = `🟡 Değişmiş: ${s.modified_count}`;
+    badgeSummaryLocal.textContent = `🔵 Sadece Lokalde: ${s.local_only_count}`;
+    badgeSummaryDrive.textContent = `🟠 Sadece Drive'da: ${s.drive_only_count}`;
+    badgeSummaryConflict.textContent = `🔴 Çakışan: ${s.conflict_count}`;
+
+    compareLocalSubtitle.textContent = `${compareLocalPathInput.value} (${formatBytesProgress(s.total_local_bytes, s.total_local_bytes)})`;
+    compareDriveSubtitle.textContent = `${compareDrivePathInput.value} (${formatBytesProgress(s.total_drive_bytes, s.total_drive_bytes)})`;
+
+    renderCompareTrees(result.items);
+}
+
+function renderCompareTrees(items) {
+    compareLocalContainer.innerHTML = '';
+    compareDriveContainer.innerHTML = '';
+
+    if (!items || items.length === 0) {
+        compareLocalContainer.innerHTML = '<div class="tree-loading">Hiç öğe bulunamadı.</div>';
+        compareDriveContainer.innerHTML = '<div class="tree-loading">Hiç öğe bulunamadı.</div>';
+        return;
+    }
+
+    const filtered = items.filter(item => {
+        if (compareCurrentFilter === 'all') return true;
+        if (compareCurrentFilter === 'diffs_only') return item.status !== 'synced';
+        if (compareCurrentFilter === 'local_only') return item.status === 'local_only';
+        if (compareCurrentFilter === 'drive_only') return item.status === 'drive_only';
+        if (compareCurrentFilter === 'modified') return item.status === 'modified';
+        return true;
+    });
+
+    if (filtered.length === 0) {
+        compareLocalContainer.innerHTML = '<div class="tree-loading">Filtre kriterine uygun öğe yok.</div>';
+        compareDriveContainer.innerHTML = '<div class="tree-loading">Filtre kriterine uygun öğe yok.</div>';
+        return;
+    }
+
+    filtered.forEach(item => {
+        const rowClass = `row-status-${item.status}`;
+        const icon = item.is_dir ? '📁' : '📄';
+
+        const localRow = document.createElement('div');
+        localRow.className = `compare-row ${rowClass}`;
+        if (item.status === 'drive_only') {
+            localRow.innerHTML = `<span class="compare-row-info" style="color:var(--text-muted); font-style:italic;">- (Sadece Drive'da var) -</span>`;
+        } else {
+            const sizeStr = item.is_dir ? 'Klasör' : formatBytesProgress(item.local_size, item.local_size);
+            localRow.innerHTML = `
+                <span class="compare-row-info" title="${item.local_path}">${icon} ${formatDisplayName(item.relative_path, 38)}</span>
+                <span class="compare-row-meta"><span>${sizeStr}</span></span>
+            `;
+        }
+        compareLocalContainer.appendChild(localRow);
+
+        const driveRow = document.createElement('div');
+        driveRow.className = `compare-row ${rowClass}`;
+        if (item.status === 'local_only') {
+            driveRow.innerHTML = `<span class="compare-row-info" style="color:var(--text-muted); font-style:italic;">- (Sadece Lokalde var) -</span>`;
+        } else {
+            const sizeStr = item.is_dir ? 'Klasör' : formatBytesProgress(item.drive_size, item.drive_size);
+            driveRow.innerHTML = `
+                <span class="compare-row-info" title="${item.relative_path}">${icon} ${formatDisplayName(item.relative_path, 38)}</span>
+                <span class="compare-row-meta"><span>${sizeStr}</span></span>
+            `;
+        }
+        compareDriveContainer.appendChild(driveRow);
+    });
+}
+
+async function loadCompareDriveFolderTree(rootID) {
+    compareDriveTreeContainer.innerHTML = `<div class="tree-loading">${t('status_loading_folders')}</div>`;
+    try {
+        const rootDetails = await GetFolderDetails(rootID);
+        const rootNode = createCompareTargetTreeNode(rootDetails.id, rootDetails.name, true);
+        compareDriveTreeContainer.innerHTML = '';
+        compareDriveTreeContainer.appendChild(rootNode);
+        await expandCompareTargetFolderNode(rootNode, rootDetails.id);
+    } catch (err) {
+        compareDriveTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">Klasörler yüklenemedi: ${err}</div>`;
+    }
+}
+
+function createCompareTargetTreeNode(id, name, isExpanded = false) {
+    const node = document.createElement('div');
+    node.className = 'tree-node';
+    node.dataset.id = id;
+    node.dataset.name = name;
+
+    const content = document.createElement('div');
+    content.className = 'tree-node-content';
+
+    const toggler = document.createElement('span');
+    toggler.className = 'tree-toggler';
+    toggler.textContent = isExpanded ? '▼' : '▶';
+
+    const label = document.createElement('span');
+    label.className = 'tree-label';
+    label.style.fontWeight = '600';
+    label.style.color = 'var(--primary)';
+    label.title = name;
+    label.textContent = `📁 ${formatDisplayName(name)}`;
+
+    content.addEventListener('click', (e) => {
+        e.stopPropagation();
+        compareDriveFolderId.value = id;
+        const fullDrivePath = getTargetTreeNodeFullPath(node);
+        compareDrivePathInput.value = fullDrivePath;
+        compareDriveTreePanel.style.display = 'none';
+        logAction('INFO', `Karşılaştırma için Drive klasörü seçildi: ${fullDrivePath}`);
+    });
+
+    content.appendChild(toggler);
+    content.appendChild(label);
+    node.appendChild(content);
+
+    const childrenContainer = document.createElement('div');
+    childrenContainer.className = 'tree-children';
+    childrenContainer.style.display = isExpanded ? 'block' : 'none';
+    node.appendChild(childrenContainer);
+
+    toggler.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const isOpen = childrenContainer.style.display === 'block';
+        if (isOpen) {
+            childrenContainer.style.display = 'none';
+            toggler.textContent = '▶';
+        } else {
+            childrenContainer.style.display = 'block';
+            toggler.textContent = '▼';
+            if (!node.dataset.loaded) {
+                await expandCompareTargetFolderNode(node, id);
+            }
+        }
+    });
+
+    return node;
+}
+
+async function expandCompareTargetFolderNode(nodeElement, parentID) {
+    const childrenContainer = nodeElement.querySelector('.tree-children');
+    togglerText(nodeElement, '⏳');
+
+    try {
+        const subfolders = await GetSubfolders(parentID);
+        nodeElement.dataset.loaded = 'true';
+
+        if (!subfolders || subfolders.length === 0) {
+            togglerText(nodeElement, '•');
+            return;
+        }
+
+        togglerText(nodeElement, '▼');
+        childrenContainer.style.display = 'block';
+
+        subfolders.forEach(item => {
+            const childNode = createCompareTargetTreeNode(item.id, item.name, false);
+            childrenContainer.appendChild(childNode);
+        });
+    } catch (err) {
+        togglerText(nodeElement, '▶');
+        logAction('ERROR', `Alt klasörler alınamadı (${parentID}): ${err}`);
+    }
+}
+
+// ==========================================
+// PHASE 4: GMAIL ATTACHMENT SAVER HANDLERS
+// ==========================================
+function setupGmailTabLogic() {
+    if (btnBrowseGmailDrive) {
+        btnBrowseGmailDrive.addEventListener('click', () => {
+            if (gmailDriveTreePanel.style.display === 'none') {
+                gmailDriveTreePanel.style.display = 'flex';
+                loadGmailDriveFolderTree('root');
+            } else {
+                gmailDriveTreePanel.style.display = 'none';
+            }
+        });
+    }
+
+    if (btnCloseGmailDriveTree) {
+        btnCloseGmailDriveTree.addEventListener('click', () => {
+            gmailDriveTreePanel.style.display = 'none';
+        });
+    }
+
+    if (btnStartGmailSave) {
+        btnStartGmailSave.addEventListener('click', async () => {
+            const groupingRadio = document.querySelector('input[name="gmail-grouping-type"]:checked');
+            const groupingType = groupingRadio ? groupingRadio.value : 'subject_grouped';
+
+            const cfg = {
+                target_drive_folder_id: gmailTargetFolderIDInput.value.trim(),
+                target_drive_folder_name: gmailTargetFolderInput.value.trim() || 'Gelen Maillerim',
+                grouping_type: groupingType,
+                allowed_extensions: gmailAllowedExt.value.trim(),
+                start_date: gmailStartDate.value.trim(),
+                end_date: gmailEndDate.value.trim(),
+                n_days_before: parseInt(gmailNDaysBefore.value) || 30,
+                email_filter: gmailSenderFilter.value.trim(),
+                process_label_name: gmailProcessLabel.value.trim() || "Drive'a Kaydedildi"
+            };
+
+            autoSaveConfig();
+            resetProgressBar();
+            logAction('INFO', `Gmail ek kaydetme işlemi başlatılıyor (Hedef Klasör: ${cfg.target_drive_folder_name}, Gruplama: ${cfg.grouping_type})...`);
+
+            try {
+                await StartGmailAttachmentSave(cfg);
+                updateButtonStates(true, false);
+            } catch (err) {
+                alert(`Hata: ${err}`);
+                logAction('ERROR', `Gmail kaydetme başlatılamadı: ${err}`);
+            }
+        });
+    }
+}
+
+async function loadGmailDriveFolderTree(rootID) {
+    gmailDriveTreeContainer.innerHTML = `<div class="tree-loading">Drive klasörleri taranıyor...</div>`;
+    try {
+        const rootDetails = await GetFolderDetails(rootID);
+        const rootNode = createGmailTargetTreeNode(rootDetails.id, rootDetails.name, true);
+        gmailDriveTreeContainer.innerHTML = '';
+        gmailDriveTreeContainer.appendChild(rootNode);
+        await expandGmailTargetFolderNode(rootNode, rootDetails.id);
+    } catch (err) {
+        gmailDriveTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">Klasörler yüklenemedi: ${err}</div>`;
+    }
+}
+
+function createGmailTargetTreeNode(id, name, isExpanded = false) {
+    const node = document.createElement('div');
+    node.className = 'tree-node target-tree-node';
+    node.dataset.id = id;
+    node.dataset.name = name;
+
+    const content = document.createElement('div');
+    content.className = 'tree-node-content target-tree-node-content';
+
+    const toggler = document.createElement('span');
+    toggler.className = 'tree-toggler';
+    toggler.textContent = isExpanded ? '▼' : '▶';
+
+    const label = document.createElement('span');
+    label.className = 'tree-label';
+    label.style.fontWeight = '600';
+    label.style.color = 'var(--primary)';
+    label.title = name;
+    label.textContent = `📁 ${formatDisplayName(name)}`;
+
+    content.addEventListener('click', (e) => {
+        e.stopPropagation();
+        gmailTargetFolderIDInput.value = id;
+        const fullDrivePath = getTargetTreeNodeFullPath(node);
+        gmailTargetFolderInput.value = fullDrivePath;
+        gmailDriveTreePanel.style.display = 'none';
+        logAction('INFO', `Gmail ekleri için hedef Drive klasörü seçildi: ${fullDrivePath}`);
+        autoSaveConfig();
+    });
+
+    content.appendChild(toggler);
+    content.appendChild(label);
+    node.appendChild(content);
+
+    const childrenContainer = document.createElement('div');
+    childrenContainer.className = 'tree-children';
+    childrenContainer.style.display = isExpanded ? 'block' : 'none';
+    node.appendChild(childrenContainer);
+
+    toggler.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const isOpen = childrenContainer.style.display === 'block';
+        if (isOpen) {
+            childrenContainer.style.display = 'none';
+            toggler.textContent = '▶';
+        } else {
+            childrenContainer.style.display = 'block';
+            toggler.textContent = '▼';
+            if (!node.dataset.loaded) {
+                await expandGmailTargetFolderNode(node, id);
+            }
+        }
+    });
+
+    return node;
+}
+
+async function expandGmailTargetFolderNode(nodeElement, parentID) {
+    const childrenContainer = nodeElement.querySelector('.tree-children');
+    togglerText(nodeElement, '⏳');
+
+    try {
+        const subfolders = await GetSubfolders(parentID);
+        nodeElement.dataset.loaded = 'true';
+
+        if (!subfolders || subfolders.length === 0) {
+            togglerText(nodeElement, '•');
+            return;
+        }
+
+        togglerText(nodeElement, '▼');
+        childrenContainer.style.display = 'block';
+
+        subfolders.forEach(item => {
+            const childNode = createGmailTargetTreeNode(item.id, item.name, false);
+            childrenContainer.appendChild(childNode);
+        });
+    } catch (err) {
+        togglerText(nodeElement, '▶');
+        logAction('ERROR', `Alt klasörler alınamadı (${parentID}): ${err}`);
+    }
+}

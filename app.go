@@ -1,0 +1,456 @@
+package main
+
+import (
+	"context"
+	"embed"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"gdrive_mirror_wails/pkg/config"
+	"gdrive_mirror_wails/pkg/gdrive"
+	"gdrive_mirror_wails/pkg/gmail"
+	"gdrive_mirror_wails/pkg/logger"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"google.golang.org/api/drive/v3"
+	gmailapi "google.golang.org/api/gmail/v1"
+)
+
+//go:embed lang/*.json
+var langFS embed.FS
+
+const AppVersion = "1.0"
+
+func (a *App) GetAppVersion() string {
+	return AppVersion
+}
+
+type LocalItem struct {
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	IsDir   bool   `json:"is_dir"`
+	Size    int64  `json:"size"`
+	ModTime string `json:"mod_time"`
+}
+
+// App struct
+type App struct {
+	ctx           context.Context
+	srv           *drive.Service
+	gmailSrv      *gmailapi.Service
+	syncEngine    *gdrive.SyncEngine
+	uploadEngine  *gdrive.UploadEngine
+	compareEngine *gdrive.CompareEngine
+	gmailEngine   *gmail.GmailAttachmentEngine
+	fileLogger    *logger.FileLogger
+}
+
+// Regex patterns to strip Google Drive internal IDs from UI display while keeping them in file logs
+var (
+	reParenID    = regexp.MustCompile(`\s*\((?:Folder |Parent |Hedef Drive |Hedef |İndirme )?ID:\s*[^)]+\)`)
+	reHedefID    = regexp.MustCompile(`(?i)\b(?:Hedef|Hedef ID|İndirme ID):\s*['"]?[a-zA-Z0-9_\-]{20,50}['"]?\s*,?`)
+	reRawDriveID = regexp.MustCompile(`\b[a-zA-Z0-9_\-]{25,50}\b`)
+	reCleanSpaces = regexp.MustCompile(`\s{2,}`)
+	reEmptyParens = regexp.MustCompile(`\(\s*\)`)
+)
+
+func sanitizeMessageForUI(msg string) string {
+	clean := reParenID.ReplaceAllString(msg, "")
+	clean = reHedefID.ReplaceAllString(clean, "")
+	clean = reRawDriveID.ReplaceAllStringFunc(clean, func(match string) string {
+		if len(match) >= 25 {
+			return ""
+		}
+		return match
+	})
+	clean = reEmptyParens.ReplaceAllString(clean, "")
+	clean = reCleanSpaces.ReplaceAllString(clean, " ")
+	clean = strings.ReplaceAll(clean, " ,", ",")
+	clean = strings.ReplaceAll(clean, "(, ", "(")
+	clean = strings.ReplaceAll(clean, "()", "")
+	return strings.TrimSpace(clean)
+}
+
+// NewApp creates a new App application struct
+func NewApp() *App {
+	cfg, _ := config.LoadConfig()
+	enabled := true
+	if cfg != nil {
+		enabled = cfg.EnableFileLogging
+	}
+
+	return &App{
+		fileLogger: logger.NewFileLogger(enabled),
+	}
+}
+
+// startup is called when the app starts. The context is saved
+// so we can call the runtime methods
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+}
+
+func (a *App) LogToUI(level string, message string) {
+	// Send cleaned live event to UI (Drive IDs stripped from on-screen display)
+	if a.ctx != nil {
+		uiMessage := sanitizeMessageForUI(message)
+		runtime.EventsEmit(a.ctx, "log:message", map[string]string{
+			"level":   level,
+			"message": uiMessage,
+		})
+	}
+
+	// Write full raw message with all details and Drive IDs to background log file
+	if a.fileLogger != nil {
+		a.fileLogger.Log(level, message)
+	}
+}
+
+// LogFromUI is called from Frontend JS to record user UI events into log file
+func (a *App) LogFromUI(level string, message string) {
+	a.LogToUI(level, message)
+}
+
+// SelectFolderDialog opens native Windows folder selection dialog
+func (a *App) SelectFolderDialog() string {
+	selection, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "Yerel Senkronizasyon Klasörünü Seçin",
+	})
+	if err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("Klasör seçimi hatası: %v", err))
+		return ""
+	}
+	return selection
+}
+
+// GetLocalDirectoryContents reads subdirectories and files inside a local path
+func (a *App) GetLocalDirectoryContents(dirPath string) ([]LocalItem, error) {
+	entries, err := os.ReadDir(dirPath)
+	if err != nil {
+		return nil, fmt.Errorf("Dizin okunamadı '%s': %w", dirPath, err)
+	}
+
+	items := make([]LocalItem, 0, len(entries))
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		items = append(items, LocalItem{
+			Name:    entry.Name(),
+			Path:    filepath.Join(dirPath, entry.Name()),
+			IsDir:   entry.IsDir(),
+			Size:    info.Size(),
+			ModTime: info.ModTime().Format(time.RFC3339),
+		})
+	}
+	return items, nil
+}
+
+// GetConfig loads settings
+func (a *App) GetConfig() (*config.AppConfig, error) {
+	return config.LoadConfig()
+}
+
+// SaveConfig saves all settings including selectedLanguage, upload target ID/name, local upload paths, active tab, and Gmail settings
+func (a *App) SaveConfig(cfg config.AppConfig) error {
+	if cfg.UploadLocalPaths == nil {
+		cfg.UploadLocalPaths = make([]string, 0)
+	}
+	if cfg.UploadTargetDriveID == "" {
+		cfg.UploadTargetDriveID = "root"
+		cfg.UploadTargetDriveName = "Google Drive Kök (root)"
+	}
+	if cfg.SelectedLanguage == "" {
+		cfg.SelectedLanguage = "tr"
+	}
+
+	if a.fileLogger != nil {
+		a.fileLogger.SetEnabled(cfg.EnableFileLogging)
+	}
+
+	a.LogToUI("INFO", fmt.Sprintf("Yapılandırma kaydedildi (Dil: '%s', İndirme Klasörü ID: '%s', Yükleme Drive: '%s', Yüklenecek Klasörler: %d adet, Sekme: '%s')", cfg.SelectedLanguage, cfg.DriveFolderID, cfg.UploadTargetDriveName, len(cfg.UploadLocalPaths), cfg.ActiveTab))
+	return config.SaveConfig(&cfg)
+}
+
+// GetLanguageFile reads external lang/lang_XX.json dictionary first (so user edits take effect immediately),
+// and falls back to embedded dictionary if disk files are missing.
+func (a *App) GetLanguageFile(langCode string) (string, error) {
+	if langCode == "" {
+		langCode = "tr"
+	}
+
+	// 1. FIRST PRIORITY: Read DISK file (User's custom edits in lang/*.json take immediate effect!)
+	fileName := fmt.Sprintf("lang/lang_%s.json", langCode)
+	bytes, err := os.ReadFile(fileName)
+	if err != nil {
+		exePath, exeErr := os.Executable()
+		if exeErr == nil {
+			fileName = filepath.Join(filepath.Dir(exePath), "lang", fmt.Sprintf("lang_%s.json", langCode))
+			bytes, err = os.ReadFile(fileName)
+		}
+	}
+	if err == nil && len(bytes) > 0 {
+		return string(bytes), nil
+	}
+
+	// 2. SECOND PRIORITY (FALLBACK): Read EMBEDDED dictionary if disk file is missing/deleted
+	embedBytes, embedErr := langFS.ReadFile(fmt.Sprintf("lang/lang_%s.json", langCode))
+	if embedErr == nil {
+		return string(embedBytes), nil
+	}
+
+	return "", err
+}
+
+// EnsureAuthenticated initializes Drive & Gmail services if not done already
+func (a *App) EnsureAuthenticated() bool {
+	if a.srv != nil && a.gmailSrv != nil {
+		return true
+	}
+
+	a.LogToUI("INFO", "Google Drive & Gmail servisleri doğrulanıyor...")
+	srv, err := gdrive.GetDriveService(a.ctx, a.LogToUI)
+	if err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("Drive kimlik doğrulama başarısız: %v", err))
+		return false
+	}
+
+	gmailSrv, err := gdrive.GetGmailService(a.ctx, a.LogToUI)
+	if err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("Gmail kimlik doğrulama başarısız: %v", err))
+		return false
+	}
+
+	a.srv = srv
+	a.gmailSrv = gmailSrv
+	a.syncEngine = gdrive.NewSyncEngine(a.srv, a.LogToUI, func(event string, data interface{}) {
+		runtime.EventsEmit(a.ctx, event, data)
+	})
+	a.uploadEngine = gdrive.NewUploadEngine(a.srv, a.LogToUI, func(event string, data interface{}) {
+		runtime.EventsEmit(a.ctx, event, data)
+	})
+	a.compareEngine = gdrive.NewCompareEngine(a.srv, a.LogToUI)
+	a.gmailEngine = gmail.NewGmailAttachmentEngine(a.gmailSrv, a.srv, a.LogToUI, func(event string, data interface{}) {
+		runtime.EventsEmit(a.ctx, event, data)
+	})
+	return true
+}
+
+// CompareFolders performs recursive comparison between local folder and Google Drive folder
+func (a *App) CompareFolders(localRootPath string, driveFolderID string) (*gdrive.CompareResult, error) {
+	if !a.EnsureAuthenticated() {
+		return nil, fmt.Errorf("Drive servisine bağlanılamadı.")
+	}
+	if localRootPath == "" {
+		return nil, fmt.Errorf("Lütfen geçerli bir yerel klasör yolu belirtin.")
+	}
+
+	return a.compareEngine.CompareFolders(a.ctx, localRootPath, driveFolderID)
+}
+
+// GetSubfolders fetches immediate subfolders for Lazy Loading with invalid_grant auto-recovery
+func (a *App) GetSubfolders(parentID string) ([]gdrive.DriveItem, error) {
+	if !a.EnsureAuthenticated() {
+		return nil, fmt.Errorf("Drive servisine bağlanılamadı")
+	}
+	a.LogToUI("DEBUG", fmt.Sprintf("Alt klasörler talep edildi (Parent ID: '%s')", parentID))
+	items, err := gdrive.GetSubfolders(a.srv, parentID)
+
+	if err != nil && strings.Contains(err.Error(), "invalid_grant") {
+		a.LogToUI("WARNING", "OAuth token süresi dolmuş veya iptal edilmiş (invalid_grant). Oturum sıfırlanıp yeniden giriş isteniyor...")
+		_ = os.Remove("token.json")
+		a.srv = nil
+		if a.EnsureAuthenticated() {
+			return gdrive.GetSubfolders(a.srv, parentID)
+		}
+	}
+
+	return items, err
+}
+
+// GetDriveItems fetches immediate folders and files for Tab 1 tree with invalid_grant auto-recovery
+func (a *App) GetDriveItems(parentID string) ([]gdrive.DriveItem, error) {
+	if !a.EnsureAuthenticated() {
+		return nil, fmt.Errorf("Drive servisine bağlanılamadı")
+	}
+	a.LogToUI("DEBUG", fmt.Sprintf("Drive öğeleri talep edildi (Parent ID: '%s')", parentID))
+	items, err := gdrive.GetDriveItems(a.srv, parentID)
+
+	if err != nil && strings.Contains(err.Error(), "invalid_grant") {
+		a.LogToUI("WARNING", "OAuth token süresi dolmuş veya iptal edilmiş (invalid_grant). Oturum sıfırlanıp yeniden giriş isteniyor...")
+		_ = os.Remove("token.json")
+		a.srv = nil
+		if a.EnsureAuthenticated() {
+			return gdrive.GetDriveItems(a.srv, parentID)
+		}
+	}
+
+	return items, err
+}
+
+// GetFolderDetails fetches folder info with invalid_grant auto-recovery
+func (a *App) GetFolderDetails(folderID string) (*gdrive.DriveItem, error) {
+	if !a.EnsureAuthenticated() {
+		return nil, fmt.Errorf("Drive servisine bağlanılamadı")
+	}
+	a.LogToUI("DEBUG", fmt.Sprintf("Klasör detayları alınıyor (Folder ID: '%s')", folderID))
+	details, err := gdrive.GetFolderDetails(a.srv, folderID)
+
+	if err != nil && strings.Contains(err.Error(), "invalid_grant") {
+		a.LogToUI("WARNING", "OAuth token süresi dolmuş veya iptal edilmiş (invalid_grant). Oturum sıfırlanıp yeniden giriş isteniyor...")
+		_ = os.Remove("token.json")
+		a.srv = nil
+		if a.EnsureAuthenticated() {
+			return gdrive.GetFolderDetails(a.srv, folderID)
+		}
+	}
+
+	return details, err
+}
+
+// StartSync starts parallel streaming sync with folder targets preserving relative paths (GDrive -> Local)
+func (a *App) StartSync(targets []gdrive.FolderTarget, localBasePath string) string {
+	if !a.EnsureAuthenticated() {
+		return "Drive servisine bağlanılamadı."
+	}
+	if len(targets) == 0 {
+		return "Lütfen senkronize etmek için en az bir klasör seçin."
+	}
+	if localBasePath == "" {
+		return "Lütfen yerel senkronizasyon yolunu belirtin."
+	}
+
+	if (a.syncEngine != nil && a.syncEngine.IsRunning()) || (a.uploadEngine != nil && a.uploadEngine.IsRunning()) {
+		return "Bir işlem (indirme veya yükleme) zaten çalışıyor."
+	}
+
+	a.LogToUI("INFO", fmt.Sprintf("GDrive -> Lokal Senkronizasyon başlatılıyor... Seçilen Klasör Sayısı: %d, Yerel Yol: '%s'", len(targets), localBasePath))
+	a.syncEngine.StartSync(a.ctx, targets, localBasePath, 6)
+	return "OK"
+}
+
+// StartUpload starts parallel streaming upload (Local -> GDrive) with custom selections filter
+func (a *App) StartUpload(localPaths []string, rootTargetDriveFolderID string, customSelections map[string]map[string]bool) string {
+	if !a.EnsureAuthenticated() {
+		return "Drive servisine bağlanılamadı."
+	}
+	if len(localPaths) == 0 {
+		return "Lütfen yüklenecek en az bir yerel klasör veya dosya seçin."
+	}
+
+	if (a.syncEngine != nil && a.syncEngine.IsRunning()) || (a.uploadEngine != nil && a.uploadEngine.IsRunning()) {
+		return "Bir işlem (indirme veya yükleme) zaten çalışıyor."
+	}
+
+	a.LogToUI("INFO", fmt.Sprintf("Lokal -> GDrive Yükleme başlatılıyor... Seçilen Yol Sayısı: %d (Hedef ID: %s)", len(localPaths), rootTargetDriveFolderID))
+	a.uploadEngine.StartUpload(a.ctx, localPaths, rootTargetDriveFolderID, customSelections, 6)
+	return "OK"
+}
+
+// PauseSync pauses sync or upload
+func (a *App) PauseSync() {
+	if a.syncEngine != nil && a.syncEngine.IsRunning() {
+		a.syncEngine.Pause()
+	}
+	if a.uploadEngine != nil && a.uploadEngine.IsRunning() {
+		a.uploadEngine.Pause()
+	}
+}
+
+// ResumeSync resumes sync or upload
+func (a *App) ResumeSync() {
+	if a.syncEngine != nil && a.syncEngine.IsRunning() {
+		a.syncEngine.Resume()
+	}
+	if a.uploadEngine != nil && a.uploadEngine.IsRunning() {
+		a.uploadEngine.Resume()
+	}
+}
+
+// StopSync stops sync or upload
+func (a *App) StopSync() {
+	if a.syncEngine != nil && a.syncEngine.IsRunning() {
+		a.syncEngine.Stop()
+	}
+	if a.uploadEngine != nil && a.uploadEngine.IsRunning() {
+		a.uploadEngine.Stop()
+	}
+}
+
+// GetSyncState returns running/paused state of either engine
+func (a *App) GetSyncState() map[string]interface{} {
+	isRunning := false
+	isPaused := false
+
+	if a.syncEngine != nil && a.syncEngine.IsRunning() {
+		isRunning = true
+		isPaused = a.syncEngine.IsPaused()
+	} else if a.uploadEngine != nil && a.uploadEngine.IsRunning() {
+		isRunning = true
+		isPaused = a.uploadEngine.IsPaused()
+	}
+
+	return map[string]interface{}{
+		"is_running": isRunning,
+		"is_paused":  isPaused,
+	}
+}
+
+// StartGmailAttachmentSave begins downloading email attachments to Google Drive
+func (a *App) StartGmailAttachmentSave(cfg gmail.GmailAttachmentConfig) error {
+	if _, err := os.Stat("token.json"); os.IsNotExist(err) {
+		a.srv = nil
+		a.gmailSrv = nil
+	}
+
+	if !a.EnsureAuthenticated() {
+		return fmt.Errorf("Google Drive veya Gmail servisine bağlanılamadı.")
+	}
+
+	a.gmailEngine.UpdateServices(a.gmailSrv, a.srv)
+	a.gmailEngine.StartSaveAttachments(a.ctx, cfg)
+	return nil
+}
+
+// PauseGmailAttachmentSave pauses the active Gmail saver process
+func (a *App) PauseGmailAttachmentSave() {
+	if a.gmailEngine != nil && a.gmailEngine.IsRunning() {
+		a.gmailEngine.Pause()
+	}
+}
+
+// ResumeGmailAttachmentSave resumes the paused Gmail saver process
+func (a *App) ResumeGmailAttachmentSave() {
+	if a.gmailEngine != nil && a.gmailEngine.IsRunning() {
+		a.gmailEngine.Resume()
+	}
+}
+
+// StopGmailAttachmentSave halts the active Gmail saver process
+func (a *App) StopGmailAttachmentSave() {
+	if a.gmailEngine != nil && a.gmailEngine.IsRunning() {
+		a.gmailEngine.Stop()
+	}
+}
+
+// GetGmailSaveState returns running/paused state of Gmail attachment engine
+func (a *App) GetGmailSaveState() map[string]interface{} {
+	isRunning := false
+	isPaused := false
+
+	if a.gmailEngine != nil && a.gmailEngine.IsRunning() {
+		isRunning = true
+		isPaused = a.gmailEngine.IsPaused()
+	}
+
+	return map[string]interface{}{
+		"is_running": isRunning,
+		"is_paused":  isPaused,
+	}
+}
+

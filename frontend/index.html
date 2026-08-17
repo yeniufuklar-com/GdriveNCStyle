@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8"/>
+    <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+    <title>Google Drive Senkronize Aracı v1.0</title>
+    <link rel="stylesheet" href="./src/style.css"/>
+</head>
+<body>
+    <div class="app-container">
+        <!-- Top Header -->
+        <header class="app-header">
+            <div class="header-title">
+                <h1 data-i18n="app_title">Google Drive Senkronize Aracı v1.0</h1>
+                <div class="header-right-tools">
+                    <select id="lang-selector" class="lang-selector">
+                        <option value="tr">🇹🇷 Türkçe</option>
+                        <option value="en">🇬🇧 English</option>
+                        <option value="de">🇩🇪 Deutsch</option>
+                        <option value="es">🇪🇸 Español</option>
+                        <option value="fr">🇫🇷 Français</option>
+                        <option value="ru">🇷🇺 Русский</option>
+                        <option value="ar">🇸🇦 العربية</option>
+                        <option value="el">🇬🇷 Ελληνικά</option>
+                        <option value="fa">🇮🇷 فارسی</option>
+                    </select>
+                </div>
+            </div>
+
+            <!-- Tab Navigation Bar -->
+            <nav class="tab-nav">
+                <button id="tab-btn-download" class="tab-btn active" data-i18n="tab_download">GDrive'dan Lokale</button>
+                <button id="tab-btn-upload" class="tab-btn" data-i18n="tab_upload">Lokalden GDrive'a</button>
+                <button id="tab-btn-compare" class="tab-btn" data-i18n="tab_compare">🔍 Karşılaştır & Fark Analizi</button>
+                <button id="tab-btn-gmail" class="tab-btn" data-i18n="tab_gmail">📧 Gmail Ek Kaydedici</button>
+            </nav>
+        </header>
+
+        <!-- Main Content Area -->
+        <main class="main-content">
+            <!-- TAB 1: GDrive-dan_Lokale (Drive -> Local Download Sync) -->
+            <div id="tab-panel-download" class="tab-panel active">
+                <div class="toolbar">
+                    <button id="btn-change-root" class="btn btn-secondary" data-i18n="btn_change_root">Drive Kökünü Değiştir...</button>
+                    <button id="btn-refresh-tree" class="btn btn-secondary" data-i18n="btn_refresh_tree">Klasörleri Yenile</button>
+                    <button id="btn-select-all" class="btn btn-outline" data-i18n="btn_select_all">Tümünü Seç</button>
+                    <button id="btn-deselect-all" class="btn btn-outline" data-i18n="btn_deselect_all">Seçimleri Kaldır</button>
+                    <span id="tree-status" class="status-text" data-i18n="status_ready">Hazır</span>
+                </div>
+
+                <div class="tree-panel">
+                    <div class="panel-header">
+                        <span data-i18n="panel_header_drive_tree">Google Drive Klasör Yapısı (İndirmek için kutucuğa tıklayın)</span>
+                    </div>
+                    <div id="tree-container" class="tree-container">
+                        <div class="tree-loading" data-i18n="status_loading_folders">Drive servisine bağlanılıyor...</div>
+                    </div>
+                </div>
+
+                <div class="controls-card">
+                    <div class="form-group">
+                        <label for="local-path-input" data-i18n="label_local_sync_path">Yerel Hedef Senkronizasyon Yolu (Diskiniz):</label>
+                        <div class="input-with-button">
+                            <input type="text" id="local-path-input" placeholder="D:/GD-Ayna (Seçmek için Gözat'a tıklayın)" />
+                            <button id="btn-browse-local" class="btn btn-secondary" data-i18n="btn_browse">Gözat...</button>
+                        </div>
+                    </div>
+                    <div class="action-buttons">
+                        <button id="btn-start-sync" class="btn btn-success" data-i18n="btn_start_sync">Seçilenleri İndir (GDrive -> Lokal)</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- TAB 2: Lokal-den_Gdrive'a (Local -> Drive Upload Sync) -->
+            <div id="tab-panel-upload" class="tab-panel">
+                <div class="controls-card">
+                    <div class="form-group">
+                        <label data-i18n="label_target_drive_folder">Google Drive Hedef Klasörü:</label>
+                        <input type="hidden" id="upload-target-drive-id" value="root" />
+                        <div class="input-with-button">
+                            <input type="text" id="upload-target-drive-input" value="Google Drive Kök (root)" readonly placeholder="Hedef Drive Klasörü..." />
+                            <button id="btn-browse-target-drive-folder" class="btn btn-secondary" data-i18n="btn_browse_target_drive">Drive'dan Değiştir / Seç...</button>
+                        </div>
+                    </div>
+
+                    <!-- Live Drive Target Folder Tree Selector -->
+                    <div id="target-drive-tree-panel" class="tree-panel target-tree-panel" style="display: none;">
+                        <div class="panel-header">
+                            <span data-i18n="panel_header_target_tree">Canlı Drive Klasör Ağacı (Yüklenecek hedef klasörün ismine tıklayın)</span>
+                            <button id="btn-close-target-tree" class="btn btn-sm btn-outline" data-i18n="btn_close">Kapat ✕</button>
+                        </div>
+                        <div id="target-tree-container" class="tree-container">
+                            <div class="tree-loading" data-i18n="status_loading_folders">Drive klasörleri yükleniyor...</div>
+                        </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label data-i18n="label_upload_local_folders">Yüklenecek Klasörler ve Dosyalar:</label>
+                        <div class="input-with-button">
+                            <input type="text" id="upload-local-path-input" placeholder="Bilgisayarınızdaki klasörü seçin..." readonly />
+                            <button id="btn-browse-upload-local" class="btn btn-secondary" data-i18n="btn_add_local_folder">Yerel Klasör Ekle...</button>
+                        </div>
+                    </div>
+
+                    <div class="selected-paths-card">
+                        <div class="panel-header">
+                            <span data-i18n="panel_header_upload_list">Yüklenecek Klasörler ve Dosyalar Listesi</span>
+                            <button id="btn-clear-upload-paths" class="btn btn-outline-danger btn-sm" data-i18n="btn_clear_list">Listeyi Temizle</button>
+                        </div>
+                        <ul id="upload-paths-list" class="paths-list">
+                            <li class="empty-list-msg" data-i18n="msg_no_local_folders">Henüz yerel klasör eklenmedi. "Yerel Klasör Ekle" butonuna basarak klasör seçin.</li>
+                        </ul>
+                    </div>
+
+                    <div class="action-buttons">
+                        <button id="btn-start-upload" class="btn btn-primary" data-i18n="btn_start_upload">Seçilenleri Drive'a Yükle (Lokal -> GDrive)</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- TAB 3: Karşılaştırma & Fark Analizi (Lokal ↔ Drive Compare) -->
+            <div id="tab-panel-compare" class="tab-panel">
+                <div class="controls-card">
+                    <div class="compare-toolbar-row">
+                        <div class="form-group flex-1">
+                            <label data-i18n="label_compare_local_path">Yerel Klasör:</label>
+                            <div class="input-with-button">
+                                <input type="text" id="compare-local-path-input" placeholder="Bilgisayarınızdaki yerel klasör..." readonly />
+                                <button id="btn-browse-compare-local" class="btn btn-secondary" data-i18n="btn_browse">Gözat...</button>
+                            </div>
+                        </div>
+                        <div class="form-group flex-1">
+                            <label data-i18n="label_compare_drive_folder">Google Drive Klasörü:</label>
+                            <div class="input-with-button">
+                                <input type="text" id="compare-drive-path-input" value="Google Drive Kök (root)" readonly />
+                                <input type="hidden" id="compare-drive-folder-id" value="root" />
+                                <button id="btn-browse-compare-drive" class="btn btn-secondary" data-i18n="btn_browse_target_drive">Drive'dan Değiştir / Seç...</button>
+                            </div>
+                        </div>
+                        <div class="compare-toolbar-actions">
+                            <button id="btn-run-compare" class="btn btn-primary btn-run-compare" data-i18n="btn_run_compare">🔍 Karşılaştır & Fark Bul</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Live Target Drive Folder Selector for Compare Tab -->
+                <div id="compare-drive-tree-panel" class="tree-panel target-tree-panel" style="display: none;">
+                    <div class="panel-header">
+                        <span>Drive Klasör Yapısı (Karşılaştırılacak hedef klasörü seçin)</span>
+                        <button id="btn-close-compare-drive-tree" class="btn btn-sm btn-outline">Kapat ✕</button>
+                    </div>
+                    <div id="compare-drive-tree-container" class="tree-container">
+                        <div class="tree-loading">Drive klasörleri yükleniyor...</div>
+                    </div>
+                </div>
+
+                <!-- Summary Badge Cards -->
+                <div id="compare-summary-bar" class="compare-summary-bar" style="display: none;">
+                    <span class="summary-badge badge-total" id="badge-summary-total">Toplam: 0</span>
+                    <span class="summary-badge badge-synced" id="badge-summary-synced">🟢 Birebir Aynı: 0</span>
+                    <span class="summary-badge badge-modified" id="badge-summary-modified">🟡 Değişmiş: 0</span>
+                    <span class="summary-badge badge-local-only" id="badge-summary-local">🔵 Sadece Lokalde: 0</span>
+                    <span class="summary-badge badge-drive-only" id="badge-summary-drive">🟠 Sadece Drive'da: 0</span>
+                    <span class="summary-badge badge-conflict" id="badge-summary-conflict">🔴 Çakışan: 0</span>
+                </div>
+
+                <!-- Filter Bar -->
+                <div id="compare-filter-bar" class="compare-filter-bar" style="display: none;">
+                    <label class="filter-chip"><input type="radio" name="compare-filter" value="all" checked /> <span>Tümü</span></label>
+                    <label class="filter-chip"><input type="radio" name="compare-filter" value="diffs_only" /> <span>⚠️ Sadece Farklı Olanlar</span></label>
+                    <label class="filter-chip"><input type="radio" name="compare-filter" value="local_only" /> <span>🔵 Sadece Lokalde</span></label>
+                    <label class="filter-chip"><input type="radio" name="compare-filter" value="drive_only" /> <span>🟠 Sadece Drive'da</span></label>
+                    <label class="filter-chip"><input type="radio" name="compare-filter" value="modified" /> <span>🟡 Değişenler</span></label>
+                </div>
+
+                <!-- Quick Sync Action Toolbar -->
+                <div id="compare-action-bar" class="compare-action-bar" style="display: none;">
+                    <button id="btn-compare-upload-selected" class="btn btn-success btn-sm">⬆️ Seçilenleri Drive'a Yükle</button>
+                    <button id="btn-compare-download-selected" class="btn btn-primary btn-sm">⬇️ Seçilenleri Lokale İndir</button>
+                    <button id="btn-compare-auto-sync" class="btn btn-warning btn-sm">🔄 Akıllı İki Yönlü Eşitle (Yeni Olan Ezer)</button>
+                </div>
+
+                <!-- Dual Split View Tree Panes -->
+                <div id="compare-split-view" class="compare-split-view" style="display: none;">
+                    <div class="compare-pane compare-pane-left">
+                        <div class="panel-header">
+                            <span>💻 Yerel Klasör (Bilgisayarınız)</span>
+                            <span class="pane-subtitle" id="compare-local-subtitle">-</span>
+                        </div>
+                        <div id="compare-local-container" class="compare-tree-container">
+                            <div class="tree-loading">Henüz karşılaştırma yapılmadı.</div>
+                        </div>
+                    </div>
+                    <div class="compare-pane compare-pane-right">
+                        <div class="panel-header">
+                            <span>☁️ Google Drive Klasörü</span>
+                            <span class="pane-subtitle" id="compare-drive-subtitle">-</span>
+                        </div>
+                        <div id="compare-drive-container" class="compare-tree-container">
+                            <div class="tree-loading">Henüz karşılaştırma yapılmadı.</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- TAB 4: Gmail Ek Kaydedici (Gmail -> Drive Attachment Sync) -->
+            <div id="tab-panel-gmail" class="tab-panel">
+                <div class="controls-card gmail-controls-card">
+                    <!-- Target Drive Folder Configuration -->
+                    <div class="gmail-form-row">
+                        <div class="form-group flex-1">
+                            <label data-i18n="label_gmail_target_folder">📁 Hedef Google Drive Klasörü:</label>
+                            <div class="input-with-button">
+                                <input type="text" id="gmail-target-folder-input" value="Gelen Maillerim" placeholder="Gelen Maillerim (veya klasör seçin)" />
+                                <input type="hidden" id="gmail-target-folder-id" value="" />
+                                <button id="btn-browse-gmail-drive" class="btn btn-secondary" data-i18n="btn_browse_target_drive">Drive'dan Değiştir / Seç...</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Grouping Style Selection -->
+                    <div class="gmail-form-row">
+                        <div class="form-group flex-1">
+                            <label data-i18n="label_gmail_grouping_type">📂 Klasörleme / Gruplama Şekli:</label>
+                            <div class="radio-group-horizontal">
+                                <label class="radio-label">
+                                    <input type="radio" name="gmail-grouping-type" value="subject_grouped" checked />
+                                    <span data-i18n="opt_gmail_group_by_subject">Konu Başlığına Göre ([YYYY-MM-DD] Konu / Dosyalar)</span>
+                                </label>
+                                <label class="radio-label">
+                                    <input type="radio" name="gmail-grouping-type" value="date_grouped" />
+                                    <span data-i18n="opt_gmail_group_by_date">Mail Tarihine Göre (YYYY-MM-DD / Konu / Dosyalar)</span>
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Date & Sender Filters -->
+                    <div class="gmail-filter-grid">
+                        <div class="form-group">
+                            <label for="gmail-start-date" data-i18n="label_gmail_start_date">📅 Başlangıç Tarihi (YYYY-MM-DD):</label>
+                            <input type="text" id="gmail-start-date" placeholder="Örn: 2026-01-01" />
+                        </div>
+                        <div class="form-group">
+                            <label for="gmail-end-date" data-i18n="label_gmail_end_date">📅 Bitiş Tarihi (YYYY-MM-DD):</label>
+                            <input type="text" id="gmail-end-date" placeholder="Örn: 2026-12-31" />
+                        </div>
+                        <div class="form-group">
+                            <label for="gmail-ndays-before" data-i18n="label_gmail_ndays_before">⏳ Son N Gün (Tarih boşsa):</label>
+                            <input type="number" id="gmail-ndays-before" value="30" min="1" max="3650" />
+                        </div>
+                    </div>
+
+                    <div class="gmail-form-row flex-row-equal">
+                        <div class="form-group flex-1">
+                            <label for="gmail-sender-filter" data-i18n="label_gmail_sender_filter">✉️ Gönderen Filtresi (Noktalı virgül ';' ile ayırın):</label>
+                            <input type="text" id="gmail-sender-filter" placeholder="Örn: muhasebe@firma.com; fatura@sirket.com (Boş bırakılırsa tümü)" />
+                        </div>
+                        <div class="form-group flex-1">
+                            <label for="gmail-allowed-ext" data-i18n="label_gmail_allowed_ext">📎 İzin Verilen Ek Uzantıları:</label>
+                            <input type="text" id="gmail-allowed-ext" value="doc;docx;txt;pdf;xls;xlsx;jpg;jpeg;png;zip;rar;mp3;mp4;psd;crd;gz;xlsm" />
+                        </div>
+                    </div>
+
+                    <div class="gmail-form-row">
+                        <div class="form-group flex-1">
+                            <label for="gmail-process-label" data-i18n="label_gmail_process_label">🏷️ İşlendi Gmail Etiketi (Tekrar işlenmemesi için eklenir):</label>
+                            <input type="text" id="gmail-process-label" value="Drive'a Kaydedildi" />
+                        </div>
+                    </div>
+
+                    <div class="action-buttons gmail-action-buttons">
+                        <button id="btn-start-gmail-save" class="btn btn-success btn-lg" data-i18n="btn_start_gmail_save">🚀 Ekleri Drive'a Kaydetmeye Başla</button>
+                    </div>
+                </div>
+
+                <!-- Target Drive Folder Tree Selector for Gmail Tab -->
+                <div id="gmail-drive-tree-panel" class="tree-panel target-tree-panel" style="display: none;">
+                    <div class="panel-header">
+                        <span data-i18n="panel_header_gmail_tree">Drive Klasör Yapısı (Eklerin kaydedileceği hedef klasörü seçin)</span>
+                        <button id="btn-close-gmail-drive-tree" class="btn btn-sm btn-outline" data-i18n="btn_close">Kapat ✕</button>
+                    </div>
+                    <div id="gmail-drive-tree-container" class="tree-container">
+                        <div class="tree-loading" data-i18n="status_loading_folders">Drive klasörleri yükleniyor...</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- REAL-TIME PROGRESS BAR CARD -->
+            <div id="sync-progress-card" class="progress-card">
+                <div class="progress-header">
+                    <span class="progress-title" data-i18n="progress_title">İşlem İlerlemesi</span>
+                    <span id="progress-percent" class="progress-percent">0% (0 / 0)</span>
+                </div>
+                <div class="progress-bar-container">
+                    <div id="progress-bar-fill" class="progress-bar-fill" style="width: 0%;"></div>
+                </div>
+                <div class="progress-file-info">
+                    <span data-i18n="progress_processing">İşleniyor:</span> <strong id="progress-current-file">-</strong>
+                </div>
+            </div>
+
+            <!-- SHARED CONTROLS & LOG CONSOLE (Active across both tabs) -->
+            <div class="controls-card shared-controls">
+                <div class="form-group checkbox-group">
+                    <label class="checkbox-label">
+                        <input type="checkbox" id="enable-logging-checkbox" checked />
+                        <span data-i18n="label_enable_file_logging">Dosya Log Kaydı Tut (Çalışma dizinindeki logs/ klasörüne)</span>
+                    </label>
+                </div>
+
+                <div class="action-buttons">
+                    <button id="btn-save-settings" class="btn btn-secondary" data-i18n="btn_save_settings">Ayarları Kaydet</button>
+                    <button id="btn-pause-sync" class="btn btn-warning" disabled data-i18n="btn_pause">Duraklat</button>
+                    <button id="btn-stop-sync" class="btn btn-danger" disabled data-i18n="btn_stop">Durdur</button>
+                    <button id="btn-clear-log" class="btn btn-outline" data-i18n="btn_clear_log">Logları Temizle</button>
+                </div>
+            </div>
+
+            <!-- Realtime Status & Log Console -->
+            <div class="log-card">
+                <div class="log-header">
+                    <span data-i18n="panel_header_log_console">İşlem Günlüğü (Live Console)</span>
+                    <span id="sync-status" class="sync-status-badge" data-i18n="status_idle">Durum: Beklemede</span>
+                </div>
+                <div id="log-console" class="log-console">
+                    <div class="log-line log-info" data-i18n="msg_app_started">Uygulama başlatıldı.</div>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <!-- FOLDER & FILE INSPECTOR MODAL POPUP -->
+    <div id="folder-inspector-modal" class="modal-overlay" style="display: none;">
+        <div class="modal-card">
+            <div class="modal-header">
+                <h3 data-i18n="modal_title_inspector">Klasör ve Dosya Seçici</h3>
+                <button id="btn-close-modal" class="btn btn-sm btn-outline">✕</button>
+            </div>
+            <div class="modal-body">
+                <div id="modal-path-title" class="modal-path-badge">📂 D:\...</div>
+                <div id="modal-tree-container" class="tree-container modal-tree-container">
+                    <div class="tree-loading">İçerik yükleniyor...</div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <div class="modal-footer-left">
+                    <span id="modal-selected-summary" class="modal-summary">0 Dosya, 0 Klasör Seçildi</span>
+                    <span class="modal-shortcut-hint" data-i18n="modal_shortcut_hint">Kısayollar: Ctrl+A: Tümünü Seç | Shift+A: Seçimleri Kaldır</span>
+                </div>
+                <button id="btn-apply-modal-selection" class="btn btn-primary" data-i18n="btn_confirm_selection">Seçimi Uygula</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- RIGHT CLICK CONTEXT MENU -->
+    <div id="modal-context-menu" class="context-menu" style="display: none;">
+        <div class="context-menu-item" id="ctx-select-all">
+            <span data-i18n="ctx_select_all">Hepsini Seç</span> <kbd>Ctrl+A</kbd>
+        </div>
+        <div class="context-menu-item" id="ctx-deselect-all">
+            <span data-i18n="ctx_deselect_all">Seçimleri Kaldır</span> <kbd>Shift+A</kbd>
+        </div>
+        <div class="context-menu-item" id="ctx-toggle-select">
+            <span data-i18n="ctx_toggle_select">Seçimleri Tersine Çevir</span>
+        </div>
+    </div>
+
+    <script src="./src/main.js" type="module"></script>
+</body>
+</html>

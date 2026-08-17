@@ -1,0 +1,22 @@
+# Go binaries and build output
+/build/bin/
+*.exe
+*.exe.manifest
+*.dll
+*.so
+*.dylib
+
+# Node / Frontend
+/frontend/node_modules/
+/frontend/dist/
+.DS_Store
+
+# OAuth Credentials & User Settings
+credentials.json
+token.json
+config.json
+
+# IDE & OS
+.vscode/
+.idea/
+*.log

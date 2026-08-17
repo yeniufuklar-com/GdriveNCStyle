@@ -1,0 +1,218 @@
+package gdrive
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google"
+	"google.golang.org/api/drive/v3"
+	"google.golang.org/api/gmail/v1"
+	"google.golang.org/api/option"
+)
+
+const (
+	CredentialsFile = "credentials.json"
+	TokenFile       = "token.json"
+)
+
+var OAuthScopes = []string{
+	drive.DriveScope,
+	gmail.GmailModifyScope,
+}
+
+// GetDriveService loads credentials and returns an authenticated Drive v3 service with Read & Write scopes.
+func GetDriveService(ctx context.Context, logger func(string, string)) (*drive.Service, error) {
+	if logger != nil {
+		logger("DEBUG", fmt.Sprintf("Kimlik doğrulama başlatıldı. İstemci dosyası okunuyor: %s", CredentialsFile))
+	}
+
+	credBytes, err := os.ReadFile(CredentialsFile)
+	if err != nil {
+		if logger != nil {
+			logger("ERROR", fmt.Sprintf("credentials.json okunurken hata: %v", err))
+		}
+		return nil, fmt.Errorf("credentials.json bulunamadı veya okunamadı: %w", err)
+	}
+
+	// Full Google Drive & Gmail scopes
+	config, err := google.ConfigFromJSON(credBytes, OAuthScopes...)
+	if err != nil {
+		return nil, fmt.Errorf("OAuth config oluşturulamadı: %w", err)
+	}
+
+	client, err := getClient(ctx, config, logger)
+	if err != nil {
+		return nil, err
+	}
+
+	srv, err := drive.NewService(ctx, option.WithHTTPClient(client))
+	if err != nil {
+		return nil, fmt.Errorf("Drive servisi oluşturulamadı: %w", err)
+	}
+
+	if logger != nil {
+		logger("INFO", "Google Drive servisi (Okuma & Yazma İzinleriyle) başarıyla doğrulandı ve başlatıldı.")
+	}
+
+	return srv, nil
+}
+
+// GetGmailService loads credentials and returns an authenticated Gmail v1 service.
+func GetGmailService(ctx context.Context, logger func(string, string)) (*gmail.Service, error) {
+	credBytes, err := os.ReadFile(CredentialsFile)
+	if err != nil {
+		return nil, fmt.Errorf("credentials.json bulunamadı veya okunamadı: %w", err)
+	}
+
+	config, err := google.ConfigFromJSON(credBytes, OAuthScopes...)
+	if err != nil {
+		return nil, fmt.Errorf("OAuth config oluşturulamadı: %w", err)
+	}
+
+	client, err := getClient(ctx, config, logger)
+	if err != nil {
+		return nil, err
+	}
+
+	srv, err := gmail.NewService(ctx, option.WithHTTPClient(client))
+	if err != nil {
+		return nil, fmt.Errorf("Gmail servisi oluşturulamadı: %w", err)
+	}
+
+	if logger != nil {
+		logger("INFO", "Gmail servisi başarıyla doğrulandı ve başlatıldı.")
+	}
+
+	return srv, nil
+}
+
+func getClient(ctx context.Context, config *oauth2.Config, logger func(string, string)) (*http.Client, error) {
+	tok, err := tokenFromFile(TokenFile)
+	if err == nil && tok != nil {
+		// Test token validity & refresh token source to catch insufficient scope / invalid grant early
+		ts := config.TokenSource(ctx, tok)
+		refreshedTok, refreshErr := ts.Token()
+		if refreshErr != nil {
+			if logger != nil {
+				logger("WARNING", fmt.Sprintf("Mevcut OAuth token yetkisi yetersiz veya süresi dolmuş (%v). Eski token silinip tarayıcı ile yenilenecek...", refreshErr))
+			}
+			_ = os.Remove(TokenFile)
+			tok = nil
+		} else {
+			if refreshedTok.AccessToken != tok.AccessToken {
+				_ = saveToken(TokenFile, refreshedTok)
+				if logger != nil {
+					logger("DEBUG", "Yenilenen OAuth erişim token'ı diske kaydedildi.")
+				}
+			}
+			tok = refreshedTok
+		}
+	}
+
+	if tok == nil {
+		if logger != nil {
+			logger("INFO", "Google Drive Okuma ve Yazma yetkisi için yeni OAuth oturumu açılıyor, lütfen tarayıcıda izin verin...")
+		}
+		var err error
+		tok, err = getTokenFromWeb(config, logger)
+		if err != nil {
+			return nil, err
+		}
+		if err := saveToken(TokenFile, tok); err != nil && logger != nil {
+			logger("WARNING", fmt.Sprintf("Token kaydedilemedi: %v", err))
+		} else if logger != nil {
+			logger("DEBUG", fmt.Sprintf("Yeni Okuma/Yazma OAuth token kaydedildi: %s", TokenFile))
+		}
+	}
+	return config.Client(ctx, tok), nil
+}
+
+func getTokenFromWeb(config *oauth2.Config, logger func(string, string)) (*oauth2.Token, error) {
+	config.RedirectURL = "http://localhost:8080"
+
+	authURL := config.AuthCodeURL("state-token", oauth2.AccessTypeOffline, oauth2.ApprovalForce)
+
+	codeChan := make(chan string)
+	errChan := make(chan error)
+
+	server := &http.Server{Addr: "localhost:8080"}
+	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		code := r.URL.Query().Get("code")
+		if code != "" {
+			fmt.Fprintln(w, "<html><body><h2>Google Drive Okuma & Yazma Yetkilendirmesi Başarılı! Bu pencereyi kapatabilirsiniz.</h2></body></html>")
+			codeChan <- code
+		} else {
+			fmt.Fprintln(w, "<html><body><h2>Hata: Kod alınamadı.</h2></body></html>")
+			errChan <- fmt.Errorf("kod alınamadı")
+		}
+	})
+
+	go func() {
+		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			errChan <- err
+		}
+	}()
+
+	if logger != nil {
+		logger("DEBUG", fmt.Sprintf("Tarayıcı açılıyor: %s", authURL))
+	}
+	openBrowser(authURL)
+
+	var code string
+	select {
+	case code = <-codeChan:
+		if logger != nil {
+			logger("DEBUG", "OAuth doğrulama kodu başarıyla yakalandı.")
+		}
+	case err := <-errChan:
+		_ = server.Shutdown(context.Background())
+		return nil, err
+	}
+
+	_ = server.Shutdown(context.Background())
+	return config.Exchange(context.Background(), code)
+}
+
+func openBrowser(url string) {
+	var err error
+	switch runtime.GOOS {
+	case "windows":
+		err = exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
+	case "darwin":
+		err = exec.Command("open", url).Start()
+	default:
+		err = exec.Command("xdg-open", url).Start()
+	}
+	_ = err
+}
+
+func tokenFromFile(file string) (*oauth2.Token, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	tok := &oauth2.Token{}
+	err = json.NewDecoder(f).Decode(tok)
+	return tok, err
+}
+
+func saveToken(path string, token *oauth2.Token) error {
+	dir := filepath.Dir(path)
+	if dir != "" && dir != "." {
+		_ = os.MkdirAll(dir, 0755)
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return json.NewEncoder(f).Encode(token)
+}

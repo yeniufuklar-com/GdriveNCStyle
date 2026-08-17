@@ -1,0 +1,164 @@
+package gdrive
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"google.golang.org/api/drive/v3"
+)
+
+type DriveItem struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	MimeType     string `json:"mime_type"`
+	ModifiedTime string `json:"modified_time"`
+	Size         int64  `json:"size"`
+	IsFolder     bool   `json:"is_folder"`
+	HasChildren  bool   `json:"has_children"`
+}
+
+// GetGoogleWorkspaceExportInfo returns export MIME type and extension if mimeType is a Google Workspace format
+func GetGoogleWorkspaceExportInfo(mimeType string) (exportMime string, ext string, isWorkspace bool) {
+	switch mimeType {
+	case "application/vnd.google-apps.spreadsheet":
+		return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".xlsx", true
+	case "application/vnd.google-apps.document":
+		return "application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".docx", true
+	case "application/vnd.google-apps.presentation":
+		return "application/vnd.openxmlformats-officedocument.presentationml.presentation", ".pptx", true
+	case "application/vnd.google-apps.drawing":
+		return "image/png", ".png", true
+	case "application/vnd.google-apps.script":
+		return "application/vnd.google-apps.script+json", ".json", true
+	default:
+		return "", "", false
+	}
+}
+
+// GetSubfolders fetches immediate subfolders of parentID for Lazy Loading (folders only)
+func GetSubfolders(srv *drive.Service, parentID string) ([]DriveItem, error) {
+	if parentID == "" {
+		parentID = "root"
+	}
+
+	query := fmt.Sprintf("'%s' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false", parentID)
+
+	// Initialize empty slice (not nil) so Wails serializes it as [] instead of null in JS
+	folders := make([]DriveItem, 0)
+	pageToken := ""
+
+	for {
+		call := srv.Files.List().
+			Q(query).
+			PageSize(100).
+			Fields("nextPageToken, files(id, name, mimeType, modifiedTime)").
+			PageToken(pageToken)
+
+		res, err := call.Do()
+		if err != nil {
+			return nil, fmt.Errorf("klasör listelenirken hata (%s): %w", parentID, err)
+		}
+
+		for _, file := range res.Files {
+			folders = append(folders, DriveItem{
+				ID:           file.Id,
+				Name:         file.Name,
+				MimeType:     file.MimeType,
+				ModifiedTime: file.ModifiedTime,
+				IsFolder:     true,
+				HasChildren:  true,
+			})
+		}
+
+		pageToken = res.NextPageToken
+		if pageToken == "" {
+			break
+		}
+	}
+
+	sort.Slice(folders, func(i, j int) bool {
+		return strings.ToLower(folders[i].Name) < strings.ToLower(folders[j].Name)
+	})
+
+	return folders, nil
+}
+
+// GetDriveItems fetches immediate folders and files of parentID for Tab 1 tree
+func GetDriveItems(srv *drive.Service, parentID string) ([]DriveItem, error) {
+	if parentID == "" {
+		parentID = "root"
+	}
+
+	query := fmt.Sprintf("'%s' in parents and trashed = false", parentID)
+
+	items := make([]DriveItem, 0)
+	pageToken := ""
+
+	for {
+		call := srv.Files.List().
+			Q(query).
+			PageSize(100).
+			Fields("nextPageToken, files(id, name, mimeType, modifiedTime, size)").
+			PageToken(pageToken)
+
+		res, err := call.Do()
+		if err != nil {
+			return nil, fmt.Errorf("öğeler listelenirken hata (%s): %w", parentID, err)
+		}
+
+		for _, file := range res.Files {
+			isFolder := file.MimeType == "application/vnd.google-apps.folder"
+			items = append(items, DriveItem{
+				ID:           file.Id,
+				Name:         file.Name,
+				MimeType:     file.MimeType,
+				ModifiedTime: file.ModifiedTime,
+				Size:         file.Size,
+				IsFolder:     isFolder,
+				HasChildren:  isFolder,
+			})
+		}
+
+		pageToken = res.NextPageToken
+		if pageToken == "" {
+			break
+		}
+	}
+
+	// Sort folders first, then files alphabetically
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].IsFolder != items[j].IsFolder {
+			return items[i].IsFolder // Folders come first
+		}
+		return strings.ToLower(items[i].Name) < strings.ToLower(items[j].Name)
+	})
+
+	return items, nil
+}
+
+// GetFolderDetails fetches name and info for a specific folder ID
+func GetFolderDetails(srv *drive.Service, folderID string) (*DriveItem, error) {
+	if folderID == "" || folderID == "root" {
+		return &DriveItem{
+			ID:          "root",
+			Name:        "Google Drive Kök",
+			IsFolder:    true,
+			HasChildren: true,
+		}, nil
+	}
+
+	f, err := srv.Files.Get(folderID).Fields("id, name, mimeType").Do()
+	if err != nil {
+		return nil, err
+	}
+
+	isFolder := f.MimeType == "application/vnd.google-apps.folder"
+	return &DriveItem{
+		ID:          f.Id,
+		Name:        f.Name,
+		MimeType:    f.MimeType,
+		IsFolder:    isFolder,
+		HasChildren: isFolder,
+	}, nil
+}

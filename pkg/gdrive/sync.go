@@ -1,0 +1,440 @@
+package gdrive
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"google.golang.org/api/drive/v3"
+)
+
+type FolderTarget struct {
+	ID           string `json:"id"`
+	RelativePath string `json:"relative_path"`
+}
+
+type SyncEngine struct {
+	srv            *drive.Service
+	mu             sync.Mutex
+	isRunning      atomic.Bool
+	isPaused       atomic.Bool
+	stopRequested  atomic.Bool
+	processedCount atomic.Int64
+	totalTasks     atomic.Int64
+	processedBytes atomic.Int64
+	totalBytes     atomic.Int64
+
+	Logger       func(level string, msg string)
+	EventEmitter func(event string, data interface{})
+}
+
+type DownloadTask struct {
+	FileID         string
+	FileName       string
+	LocalPath      string
+	DriveMtime     string
+	DriveSize      int64
+	MimeType       string
+	ExportMimeType string
+}
+
+func NewSyncEngine(srv *drive.Service, logger func(string, string), eventEmitter func(string, interface{})) *SyncEngine {
+	return &SyncEngine{
+		srv:          srv,
+		Logger:       logger,
+		EventEmitter: eventEmitter,
+	}
+}
+
+func (s *SyncEngine) IsRunning() bool {
+	return s.isRunning.Load()
+}
+
+func (s *SyncEngine) IsPaused() bool {
+	return s.isPaused.Load()
+}
+
+func (s *SyncEngine) Pause() {
+	if s.isRunning.Load() {
+		s.isPaused.Store(true)
+		s.log("INFO", "Senkronizasyon işlemi duraklatıldı.")
+	}
+}
+
+func (s *SyncEngine) Resume() {
+	if s.isRunning.Load() {
+		s.isPaused.Store(false)
+		s.log("INFO", "Senkronizasyon işlemi devam ettiriliyor.")
+	}
+}
+
+func (s *SyncEngine) Stop() {
+	if s.isRunning.Load() {
+		s.stopRequested.Store(true)
+		s.isPaused.Store(false)
+		s.log("INFO", "Durdurma isteği gönderildi. İş parçacıkları sonlandırılıyor...")
+	}
+}
+
+func (s *SyncEngine) checkPauseAndStop() bool {
+	for s.isPaused.Load() && !s.stopRequested.Load() {
+		time.Sleep(100 * time.Millisecond)
+	}
+	return s.stopRequested.Load()
+}
+
+func (s *SyncEngine) log(level string, msg string) {
+	if s.Logger != nil {
+		s.Logger(level, msg)
+	}
+}
+
+func (s *SyncEngine) emit(event string, data interface{}) {
+	if s.EventEmitter != nil {
+		s.EventEmitter(event, data)
+	}
+}
+
+func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, localBasePath string, workerCount int) {
+	if s.isRunning.Swap(true) {
+		s.log("WARNING", "Senkronizasyon zaten çalışıyor.")
+		return
+	}
+
+	s.isPaused.Store(false)
+	s.stopRequested.Store(false)
+	s.processedCount.Store(0)
+	s.totalTasks.Store(0)
+	s.processedBytes.Store(0)
+	s.totalBytes.Store(0)
+
+	go func() {
+		defer func() {
+			s.isRunning.Store(false)
+			s.isPaused.Store(false)
+			s.emit("sync:finished", map[string]interface{}{
+				"processed":       s.processedCount.Load(),
+				"total":           s.totalTasks.Load(),
+				"processed_bytes": s.processedBytes.Load(),
+				"total_bytes":     s.totalBytes.Load(),
+				"stopped":         s.stopRequested.Load(),
+			})
+		}()
+
+		if workerCount <= 0 {
+			workerCount = 6
+		}
+
+		s.log("INFO", fmt.Sprintf("Senkronizasyon işlemi başlatılıyor (Paralel Worker Sayısı: %d, Hedef Yol: '%s')...", workerCount, localBasePath))
+
+		taskChan := make(chan DownloadTask, 5000)
+		var wg sync.WaitGroup
+
+		// Start Worker Pool IMMEDIATELY so workers actively consume taskChan in parallel with scanning!
+		for i := 1; i <= workerCount; i++ {
+			wg.Add(1)
+			go func(workerID int) {
+				defer wg.Done()
+				s.log("DEBUG", fmt.Sprintf("[Worker #%d] İndirme iş parçacığı başlatıldı.", workerID))
+				for task := range taskChan {
+					if s.checkPauseAndStop() {
+						return
+					}
+					s.processTask(ctx, workerID, task)
+				}
+				s.log("DEBUG", fmt.Sprintf("[Worker #%d] İş parçacığı tamamlandı.", workerID))
+			}(i)
+		}
+
+		// Traverse targets
+		for i, target := range targets {
+			if s.checkPauseAndStop() {
+				s.log("WARNING", "Durdurma isteği üzerine klasör taraması sonlandırıldı.")
+				break
+			}
+			targetLocalPath := filepath.Join(localBasePath, target.RelativePath)
+
+			// Check if target is a file or folder
+			f, err := s.srv.Files.Get(target.ID).Fields("id, name, mimeType, modifiedTime, size").Do()
+			if err != nil {
+				s.log("ERROR", fmt.Sprintf("Hedef öğe bilgisi alınamadı (ID: %s): %v", target.ID, err))
+				continue
+			}
+
+			if f.MimeType == "application/vnd.google-apps.folder" {
+				s.log("INFO", fmt.Sprintf("Klasör [%d/%d] taranıyor -> '%s' (Hedef Yol: '%s', ID: %s)...", i+1, len(targets), target.RelativePath, targetLocalPath, target.ID))
+				if err := os.MkdirAll(targetLocalPath, 0755); err != nil {
+					s.log("ERROR", fmt.Sprintf("Hedef klasör oluşturulamadı ('%s'): %v", targetLocalPath, err))
+					continue
+				}
+				s.traverseAndQueue(ctx, target.ID, targetLocalPath, taskChan)
+			} else {
+				// Single file target
+				cleanName := sanitizeFileName(f.Name)
+				exportMime, ext, isWorkspace := GetGoogleWorkspaceExportInfo(f.MimeType)
+				if isWorkspace && !strings.HasSuffix(strings.ToLower(cleanName), ext) {
+					cleanName += ext
+					if !strings.HasSuffix(strings.ToLower(targetLocalPath), ext) {
+						targetLocalPath += ext
+					}
+				}
+
+				parentDir := filepath.Dir(targetLocalPath)
+				_ = os.MkdirAll(parentDir, 0755)
+				s.log("INFO", fmt.Sprintf("Dosya [%d/%d] kuyruğa alınıyor -> '%s' (Hedef Yol: '%s', Boyut: %d bytes)...", i+1, len(targets), cleanName, targetLocalPath, f.Size))
+				s.totalBytes.Add(f.Size)
+				s.totalTasks.Add(1)
+				taskChan <- DownloadTask{
+					FileID:         f.Id,
+					FileName:       cleanName,
+					LocalPath:      targetLocalPath,
+					DriveMtime:     f.ModifiedTime,
+					DriveSize:      f.Size,
+					MimeType:       f.MimeType,
+					ExportMimeType: exportMime,
+				}
+			}
+		}
+
+		close(taskChan)
+		wg.Wait()
+
+		totalCount := s.totalTasks.Load()
+		s.emit("sync:start", map[string]interface{}{
+			"total":       totalCount,
+			"total_bytes": s.totalBytes.Load(),
+		})
+
+		if s.stopRequested.Load() {
+			s.log("INFO", fmt.Sprintf("Senkronizasyon kullanıcı tarafından durduruldu. Toplam %d / %d dosya işlendi.", s.processedCount.Load(), totalCount))
+		} else {
+			s.log("INFO", fmt.Sprintf("Senkronizasyon tüm detaylarıyla tamamlandı. Toplam %d / %d dosya işlendi.", s.processedCount.Load(), totalCount))
+		}
+	}()
+}
+
+func (s *SyncEngine) traverseAndQueue(ctx context.Context, folderID string, currentLocalPath string, taskChan chan<- DownloadTask) {
+	if s.checkPauseAndStop() {
+		return
+	}
+
+	query := fmt.Sprintf("'%s' in parents and trashed = false", folderID)
+	s.log("DEBUG", fmt.Sprintf("Drive API sorgulanıyor: Q=\"%s\"", query))
+	pageToken := ""
+
+	for {
+		if s.checkPauseAndStop() {
+			return
+		}
+
+		call := s.srv.Files.List().
+			Q(query).
+			PageSize(100).
+			Fields("nextPageToken, files(id, name, mimeType, modifiedTime, size)").
+			PageToken(pageToken)
+
+		res, err := call.Do()
+		if err != nil {
+			s.log("ERROR", fmt.Sprintf("Drive API klasör listeleme hatası (Klasör ID: %s): %v", folderID, err))
+			return
+		}
+
+		s.log("DEBUG", fmt.Sprintf("Drive klasör içinde %d adet öğe bulundu (Klasör ID: %s).", len(res.Files), folderID))
+
+		for _, file := range res.Files {
+			if s.checkPauseAndStop() {
+				return
+			}
+
+			cleanName := sanitizeFileName(file.Name)
+			itemPath := filepath.Join(currentLocalPath, cleanName)
+
+			if file.MimeType == "application/vnd.google-apps.folder" {
+				s.log("DEBUG", fmt.Sprintf("Alt Klasör İşleniyor -> Ad: '%s', Yerel Yol: '%s' (ID: %s)", cleanName, itemPath, file.Id))
+				s.emit("sync:scan_progress", map[string]interface{}{
+					"current_file":  itemPath,
+					"scanned_count": s.totalTasks.Load(),
+					"scanned_bytes": s.totalBytes.Load(),
+				})
+				if err := os.MkdirAll(itemPath, 0755); err != nil {
+					s.log("ERROR", fmt.Sprintf("Yerel klasör oluşturulamadı ('%s'): %v", itemPath, err))
+					continue
+				}
+				s.traverseAndQueue(ctx, file.Id, itemPath, taskChan)
+			} else if exportMime, ext, isWorkspace := GetGoogleWorkspaceExportInfo(file.MimeType); isWorkspace {
+				fileName := cleanName
+				if !strings.HasSuffix(strings.ToLower(fileName), ext) {
+					fileName += ext
+				}
+				itemPath := filepath.Join(currentLocalPath, fileName)
+
+				s.log("INFO", fmt.Sprintf("Google Workspace Belgesi Kuyruğa Alınıyor (%s -> %s) -> '%s' (Hedef: '%s')", file.MimeType, ext, fileName, itemPath))
+				newCount := s.totalTasks.Add(1)
+				s.emit("sync:scan_progress", map[string]interface{}{
+					"current_file":  itemPath,
+					"scanned_count": newCount,
+					"scanned_bytes": s.totalBytes.Load(),
+				})
+				taskChan <- DownloadTask{
+					FileID:         file.Id,
+					FileName:       fileName,
+					LocalPath:      itemPath,
+					DriveMtime:     file.ModifiedTime,
+					DriveSize:      file.Size,
+					MimeType:       file.MimeType,
+					ExportMimeType: exportMime,
+				}
+			} else if !strings.HasPrefix(file.MimeType, "application/vnd.google-apps") {
+				s.log("DEBUG", fmt.Sprintf("Dosya İndirme Kuyruğuna Ekleniyor -> '%s' (Hedef: '%s', Boyut: %d bytes, ID: %s)", cleanName, itemPath, file.Size, file.Id))
+				s.totalBytes.Add(file.Size)
+				newCount := s.totalTasks.Add(1)
+				s.emit("sync:scan_progress", map[string]interface{}{
+					"current_file":  itemPath,
+					"scanned_count": newCount,
+					"scanned_bytes": s.totalBytes.Load(),
+				})
+				taskChan <- DownloadTask{
+					FileID:     file.Id,
+					FileName:   cleanName,
+					LocalPath:  itemPath,
+					DriveMtime: file.ModifiedTime,
+					DriveSize:  file.Size,
+					MimeType:   file.MimeType,
+				}
+			} else {
+				s.log("INFO", fmt.Sprintf("Atlanıyor (Bilinmeyen Google Workspace Formatı): '%s' (MIME: %s)", file.Name, file.MimeType))
+			}
+		}
+
+		if res.NextPageToken == "" {
+			break
+		}
+		pageToken = res.NextPageToken
+	}
+}
+
+func (s *SyncEngine) processTask(ctx context.Context, workerID int, task DownloadTask) {
+	if s.checkPauseAndStop() {
+		return
+	}
+
+	currentProcessed := s.processedCount.Load()
+	s.emit("sync:progress", map[string]interface{}{
+		"processed":       currentProcessed,
+		"total":           s.totalTasks.Load(),
+		"processed_bytes": s.processedBytes.Load(),
+		"total_bytes":     s.totalBytes.Load(),
+		"current_file":    task.LocalPath,
+	})
+
+	if s.checkPauseAndStop() {
+		return
+	}
+
+	// 1. Check local file existence, size, and modified time for incremental skip
+	if info, err := os.Stat(task.LocalPath); err == nil {
+		if info.Size() == task.DriveSize && task.ExportMimeType == "" {
+			if task.DriveMtime != "" {
+				if driveTime, parseErr := time.Parse(time.RFC3339, task.DriveMtime); parseErr == nil {
+					diffSeconds := info.ModTime().Sub(driveTime).Seconds()
+					if diffSeconds <= 2 && diffSeconds >= -2 {
+						s.log("INFO", fmt.Sprintf("'%s' yerelde güncel (Boyut & Tarih aynı), indirme atlandı.", task.LocalPath))
+						s.processedBytes.Add(task.DriveSize)
+						newCount := s.processedCount.Add(1)
+						s.emit("sync:progress", map[string]interface{}{
+							"processed":       newCount,
+							"total":           s.totalTasks.Load(),
+							"processed_bytes": s.processedBytes.Load(),
+							"total_bytes":     s.totalBytes.Load(),
+							"current_file":    task.LocalPath,
+						})
+						return
+					}
+				}
+			}
+		}
+	}
+
+	if s.checkPauseAndStop() {
+		return
+	}
+
+	// 2. Stream-download from Drive API to local temporary file (0-RAM usage)
+	s.log("INFO", fmt.Sprintf("[Worker #%d] İndiriliyor -> %s (%d bytes)", workerID, task.LocalPath, task.DriveSize))
+
+	tmpPath := task.LocalPath + ".tmp"
+	out, err := os.Create(tmpPath)
+	if err != nil {
+		s.log("ERROR", fmt.Sprintf("[Worker #%d] Geçici dosya oluşturulamadı ('%s'): %v", workerID, tmpPath, err))
+		return
+	}
+
+	var res *http.Response
+	if task.ExportMimeType != "" {
+		s.log("DEBUG", fmt.Sprintf("[Worker #%d] Google Workspace Export isteği gönderiliyor (ID: %s, Export MIME: %s)...", workerID, task.FileID, task.ExportMimeType))
+		res, err = s.srv.Files.Export(task.FileID, task.ExportMimeType).Download()
+	} else {
+		s.log("DEBUG", fmt.Sprintf("[Worker #%d] Drive API get_media isteği gönderiliyor (ID: %s)...", workerID, task.FileID))
+		res, err = s.srv.Files.Get(task.FileID).Download()
+	}
+	if err != nil {
+		out.Close()
+		_ = os.Remove(tmpPath)
+		if strings.Contains(err.Error(), "insufficient") || strings.Contains(err.Error(), "403") {
+			s.log("ERROR", fmt.Sprintf("[Worker #%d] Google Drive İzin Hatası! token.json siliniyor...", workerID))
+			_ = os.Remove("token.json")
+		}
+		s.log("ERROR", fmt.Sprintf("[Worker #%d] '%s' indirilirken API hatası: %v", workerID, task.LocalPath, err))
+		return
+	}
+
+	_, copyErr := io.Copy(out, res.Body)
+	res.Body.Close()
+	out.Close()
+
+	if copyErr != nil {
+		_ = os.Remove(tmpPath)
+		s.log("ERROR", fmt.Sprintf("[Worker #%d] '%s' yazılırken IO hatası: %v", workerID, task.LocalPath, copyErr))
+		return
+	}
+
+	// Rename .tmp to final path
+	if err := os.Rename(tmpPath, task.LocalPath); err != nil {
+		s.log("ERROR", fmt.Sprintf("[Worker #%d] Geçici dosya taşınamadı ('%s' -> '%s'): %v", workerID, tmpPath, task.LocalPath, err))
+		return
+	}
+
+	// Preserve Drive modification time on local file
+	if task.DriveMtime != "" {
+		if driveTime, parseErr := time.Parse(time.RFC3339, task.DriveMtime); parseErr == nil {
+			_ = os.Chtimes(task.LocalPath, driveTime, driveTime)
+		}
+	}
+
+	s.log("INFO", fmt.Sprintf("'%s' başarıyla indirildi.", task.LocalPath))
+	s.processedBytes.Add(task.DriveSize)
+	newCount := s.processedCount.Add(1)
+	s.emit("sync:progress", map[string]interface{}{
+		"processed":       newCount,
+		"total":           s.totalTasks.Load(),
+		"processed_bytes": s.processedBytes.Load(),
+		"total_bytes":     s.totalBytes.Load(),
+		"current_file":    task.LocalPath,
+	})
+}
+
+func sanitizeFileName(name string) string {
+	invalidChars := []string{"/", "\\", ":", "*", "?", "\"", "<", ">", "|"}
+	clean := name
+	for _, char := range invalidChars {
+		clean = strings.ReplaceAll(clean, char, "_")
+	}
+	return clean
+}
