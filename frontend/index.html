@@ -417,6 +417,23 @@
         </div>
     </div>
 
+    <!-- Custom Application Dialog (Alert & Confirm) -->
+    <div id="app-dialog-modal" class="modal-overlay" style="display: none; z-index: 10000;">
+        <div class="modal-card dialog-modal-card">
+            <div class="modal-header" id="app-dialog-header" style="background: transparent; border-bottom: none; padding: 14px 18px 0 18px; display: none;">
+                <span id="app-dialog-title" style="font-size: 15px; font-weight: 700; color: #0f172a;"></span>
+                <button id="btn-close-app-dialog" class="btn btn-sm btn-outline" style="border: none; background: transparent; font-size: 16px; cursor: pointer; color: #64748b; padding: 2px 6px;">✕</button>
+            </div>
+            <div class="modal-body" style="padding: 24px 22px 20px 22px; overflow-y: auto;">
+                <div id="app-dialog-message" style="font-weight: 700; font-size: 14.5px; line-height: 1.6; color: #1e293b; white-space: pre-wrap; word-break: break-word;"></div>
+            </div>
+            <div class="modal-footer" id="app-dialog-footer" style="padding: 12px 20px 16px 20px; background: #f8fafc; border-top: 1px solid var(--border-color); display: flex; justify-content: flex-end; gap: 10px; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px;">
+                <button id="btn-dialog-cancel" class="btn btn-secondary" style="min-width: 85px; font-weight: 600;">İptal</button>
+                <button id="btn-dialog-confirm" class="btn btn-primary" style="min-width: 85px; font-weight: 700;">Tamam</button>
+            </div>
+        </div>
+    </div>
+
     <script src="./src/main.js" type="module"></script>
 </body>
 </html>

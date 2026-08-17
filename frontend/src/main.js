@@ -274,6 +274,97 @@ function isChildOf(parentPath, childPath) {
     return p2.toLowerCase().startsWith(p1.toLowerCase()) && p2.length > p1.length;
 }
 
+// Custom App In-Window Dialogs (Eliminates "wails.localhost" browser prompt)
+function showAppConfirm(message, title = '') {
+    return new Promise((resolve) => {
+        const modal = document.getElementById('app-dialog-modal');
+        const titleEl = document.getElementById('app-dialog-title');
+        const headerEl = document.getElementById('app-dialog-header');
+        const msgEl = document.getElementById('app-dialog-message');
+        const btnCancel = document.getElementById('btn-dialog-cancel');
+        const btnConfirm = document.getElementById('btn-dialog-confirm');
+        const btnClose = document.getElementById('btn-close-app-dialog');
+
+        if (titleEl) titleEl.textContent = title;
+        if (headerEl) headerEl.style.display = title ? 'flex' : 'none';
+
+        if (msgEl) msgEl.textContent = message;
+        if (btnCancel) btnCancel.style.display = 'inline-block';
+        if (modal) modal.style.display = 'flex';
+
+        function cleanup() {
+            if (modal) modal.style.display = 'none';
+            if (btnConfirm) btnConfirm.removeEventListener('click', onConfirm);
+            if (btnCancel) btnCancel.removeEventListener('click', onCancel);
+            if (btnClose) btnClose.removeEventListener('click', onCancel);
+            document.removeEventListener('keydown', onKeyDown);
+        }
+
+        function onConfirm() {
+            cleanup();
+            resolve(true);
+        }
+
+        function onCancel() {
+            cleanup();
+            resolve(false);
+        }
+
+        function onKeyDown(e) {
+            if (e.key === 'Escape') onCancel();
+            if (e.key === 'Enter') onConfirm();
+        }
+
+        if (btnConfirm) btnConfirm.addEventListener('click', onConfirm);
+        if (btnCancel) btnCancel.addEventListener('click', onCancel);
+        if (btnClose) btnClose.addEventListener('click', onCancel);
+        document.addEventListener('keydown', onKeyDown);
+
+        if (btnConfirm) setTimeout(() => btnConfirm.focus(), 50);
+    });
+}
+
+function showAppAlert(message, title = '') {
+    return new Promise((resolve) => {
+        const modal = document.getElementById('app-dialog-modal');
+        const titleEl = document.getElementById('app-dialog-title');
+        const headerEl = document.getElementById('app-dialog-header');
+        const msgEl = document.getElementById('app-dialog-message');
+        const btnCancel = document.getElementById('btn-dialog-cancel');
+        const btnConfirm = document.getElementById('btn-dialog-confirm');
+        const btnClose = document.getElementById('btn-close-app-dialog');
+
+        if (titleEl) titleEl.textContent = title;
+        if (headerEl) headerEl.style.display = title ? 'flex' : 'none';
+
+        if (msgEl) msgEl.textContent = message;
+        if (btnCancel) btnCancel.style.display = 'none';
+        if (modal) modal.style.display = 'flex';
+
+        function cleanup() {
+            if (modal) modal.style.display = 'none';
+            if (btnConfirm) btnConfirm.removeEventListener('click', onConfirm);
+            if (btnClose) btnClose.removeEventListener('click', onConfirm);
+            document.removeEventListener('keydown', onKeyDown);
+        }
+
+        function onConfirm() {
+            cleanup();
+            resolve(true);
+        }
+
+        function onKeyDown(e) {
+            if (e.key === 'Escape' || e.key === 'Enter') onConfirm();
+        }
+
+        if (btnConfirm) btnConfirm.addEventListener('click', onConfirm);
+        if (btnClose) btnClose.addEventListener('click', onConfirm);
+        document.addEventListener('keydown', onKeyDown);
+
+        if (btnConfirm) setTimeout(() => btnConfirm.focus(), 50);
+    });
+}
+
 // Initialize App
 document.addEventListener('DOMContentLoaded', () => {
     setupTabNavigation();
@@ -451,11 +542,11 @@ function setupEventListeners() {
         const targets = getSelectedFolderTargets();
 
         if (targets.length === 0) {
-            alert(t('msg_select_at_least_one_folder'));
+            await showAppAlert(t('msg_select_at_least_one_folder'));
             return;
         }
         if (!localPath) {
-            alert(t('msg_specify_local_path'));
+            await showAppAlert(t('msg_specify_local_path'));
             return;
         }
 
@@ -465,7 +556,7 @@ function setupEventListeners() {
         logAction('INFO', msg);
         const res = await StartSync(targets, localPath);
         if (res !== 'OK') {
-            alert(res);
+            await showAppAlert(res);
         } else {
             updateButtonStates(true, false);
         }
@@ -514,7 +605,7 @@ function setupEventListeners() {
         const targetDriveID = uploadTargetDriveIDInput.value.trim() || 'root';
 
         if (uploadLocalPaths.length === 0) {
-            alert(t('msg_no_local_folders'));
+            await showAppAlert(t('msg_no_local_folders'));
             return;
         }
 
@@ -537,7 +628,7 @@ function setupEventListeners() {
 
         const res = await StartUpload(uploadLocalPaths, targetDriveID, sanitizedSelections);
         if (res !== 'OK') {
-            alert(res);
+            await showAppAlert(res);
         } else {
             updateButtonStates(true, false);
         }
@@ -557,7 +648,7 @@ function setupEventListeners() {
     btnSaveSettings.addEventListener('click', async () => {
         try {
             await autoSaveConfig();
-            alert(t('msg_config_saved'));
+            await showAppAlert(t('msg_config_saved'));
         } catch (err) {
             logAction('ERROR', `Ayarlar kaydedilemedi: ${err}`);
         }
@@ -584,7 +675,8 @@ function setupEventListeners() {
     });
 
     btnStopSync.addEventListener('click', async () => {
-        if (confirm(t('msg_confirm_stop'))) {
+        const ok = await showAppConfirm(t('msg_confirm_stop'));
+        if (ok) {
             await StopSync();
             await StopGmailAttachmentSave();
             btnStopSync.disabled = true;
@@ -1345,7 +1437,7 @@ function setupWailsEvents() {
         syncStatus.textContent = `Durum: ${msg}`;
         progressBarFill.style.width = '100%';
         progressPercent.textContent = `100% (${data.processed || total} / ${total} Dosya)${bytesFormatted}`;
-        alert(data.stopped ? t('msg_sync_stopped') : t('msg_sync_finished'));
+        showAppAlert(data.stopped ? t('msg_sync_stopped') : t('msg_sync_finished'));
     });
 
     EventsOn('upload:finished', (data) => {
@@ -1358,7 +1450,7 @@ function setupWailsEvents() {
         syncStatus.textContent = `Durum: ${msg}`;
         progressBarFill.style.width = '100%';
         progressPercent.textContent = `100% (${data.processed || total} / ${total} Dosya)${bytesFormatted}`;
-        alert(data.stopped ? t('msg_upload_stopped') : t('msg_upload_finished'));
+        showAppAlert(data.stopped ? t('msg_upload_stopped') : t('msg_upload_finished'));
     });
 
     EventsOn('gmail:start', (data) => {
@@ -1397,7 +1489,7 @@ function setupWailsEvents() {
         syncStatus.textContent = `Durum: ${msg}`;
         progressBarFill.style.width = '100%';
         progressPercent.textContent = `100% (${processed} E-Posta, ${saved} Ek Kaydedildi)`;
-        alert(msg);
+        showAppAlert(msg);
     });
 }
 
@@ -1806,7 +1898,7 @@ function setupCompareTabLogic() {
         const driveID = compareDriveFolderId.value.trim() || 'root';
 
         if (!localPath) {
-            alert('Lütfen karşılaştırılacak bir yerel klasör seçin.');
+            await showAppAlert('Lütfen karşılaştırılacak bir yerel klasör seçin.');
             return;
         }
 
@@ -1821,7 +1913,7 @@ function setupCompareTabLogic() {
             logAction('INFO', `Karşılaştırma tamamlandı. Toplam ${res.summary.total_items} öğe analiz edildi.`);
         } catch (err) {
             logAction('ERROR', `Karşılaştırma hatası: ${err}`);
-            alert(`Karşılaştırma hatası: ${err}`);
+            await showAppAlert(`Karşılaştırma hatası: ${err}`);
         } finally {
             btnRunCompare.disabled = false;
             btnRunCompare.textContent = '🔍 Karşılaştır & Fark Bul';
@@ -1838,7 +1930,7 @@ function setupCompareTabLogic() {
         });
     });
 
-    // Synchronized Dual Scrollbar
+    // Synchronized scroll between Local and Drive compare columns
     let isSyncingScroll = false;
     compareLocalContainer.addEventListener('scroll', () => {
         if (!isSyncingScroll) {
@@ -1847,7 +1939,6 @@ function setupCompareTabLogic() {
             setTimeout(() => { isSyncingScroll = false; }, 20);
         }
     });
-
     compareDriveContainer.addEventListener('scroll', () => {
         if (!isSyncingScroll) {
             isSyncingScroll = true;
@@ -1856,7 +1947,7 @@ function setupCompareTabLogic() {
         }
     });
 
-    btnCompareUploadSelected.addEventListener('click', () => {
+    btnCompareUploadSelected.addEventListener('click', async () => {
         if (!compareRawData || !compareRawData.items) return;
         const localRoot = compareLocalPathInput.value.trim();
         const targetDriveID = compareDriveFolderId.value.trim() || 'root';
@@ -1866,11 +1957,12 @@ function setupCompareTabLogic() {
         );
 
         if (uploadItems.length === 0) {
-            alert('Yüklenecek farklı veya güncel yerel dosya bulunamadı.');
+            await showAppAlert('Yüklenecek farklı veya güncel yerel dosya bulunamadı.');
             return;
         }
 
-        if (confirm(`${uploadItems.length} adet farklı yerel dosya Google Drive'a yüklensin mi?`)) {
+        const ok = await showAppConfirm(`${uploadItems.length} adet farklı yerel dosya Google Drive'a yüklensin mi?`);
+        if (ok) {
             uploadLocalPaths = [localRoot];
             uploadTargetDriveIDInput.value = targetDriveID;
             uploadTargetDriveName = compareDrivePathInput.value;
@@ -1901,11 +1993,12 @@ function setupCompareTabLogic() {
         );
 
         if (downloadItems.length === 0) {
-            alert('İndirilecek farklı veya güncel Drive dosyası bulunamadı.');
+            await showAppAlert('İndirilecek farklı veya güncel Drive dosyası bulunamadı.');
             return;
         }
 
-        if (confirm(`${downloadItems.length} adet farklı Drive dosyası bilgisayarınıza indirilsin mi?`)) {
+        const ok = await showAppConfirm(`${downloadItems.length} adet farklı Drive dosyası bilgisayarınıza indirilsin mi?`);
+        if (ok) {
             const targets = [{
                 id: targetDriveID,
                 relative_path: ""
@@ -1915,24 +2008,25 @@ function setupCompareTabLogic() {
             logAction('INFO', `Karşılaştırma sonucundaki ${downloadItems.length} dosya için Drive'dan indirme başlatılıyor... Hedef: '${localRoot}'`);
             const res = await StartSync(targets, localRoot);
             if (res !== 'OK') {
-                alert(res);
+                await showAppAlert(res);
             } else {
                 updateButtonStates(true, false);
             }
         }
     });
 
-    btnCompareAutoSync.addEventListener('click', () => {
+    btnCompareAutoSync.addEventListener('click', async () => {
         if (!compareRawData || !compareRawData.items) return;
         const summary = compareRawData.summary;
         const diffCount = summary.modified_count + summary.local_only_count + summary.drive_only_count;
 
         if (diffCount === 0) {
-            alert('Tüm dosyalar zaten birebir güncel! Aksiyon gerekmiyor.');
+            await showAppAlert('Tüm dosyalar zaten birebir güncel! Aksiyon gerekmiyor.');
             return;
         }
 
-        if (confirm(`Akıllı İki Yönlü Eşitleme Başlatılsın mı?\n\n- ${summary.local_only_count} Yerel dosya Drive'a yüklenecek\n- ${summary.drive_only_count} Drive dosyası Lokale indirilecek\n- ${summary.modified_count} Değişen dosyada YENİ OLAN eskisinin üzerine yazılacak`)) {
+        const ok = await showAppConfirm(`Akıllı İki Yönlü Eşitleme Başlatılsın mı?\n\n- ${summary.local_only_count} Yerel dosya Drive'a yüklenecek\n- ${summary.drive_only_count} Drive dosyası Lokale indirilecek\n- ${summary.modified_count} Değişen dosyada YENİ OLAN eskisinin üzerine yazılacak`);
+        if (ok) {
             const uploadItems = compareRawData.items.filter(item => 
                 item.status === 'local_only' || (item.status === 'modified' && item.newer_side === 'local')
             );
@@ -2171,7 +2265,7 @@ function setupGmailTabLogic() {
                 await StartGmailAttachmentSave(cfg);
                 updateButtonStates(true, false);
             } catch (err) {
-                alert(`Hata: ${err}`);
+                await showAppAlert(`Hata: ${err}`);
                 logAction('ERROR', `Gmail kaydetme başlatılamadı: ${err}`);
             }
         });

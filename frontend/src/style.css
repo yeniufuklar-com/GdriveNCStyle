@@ -783,6 +783,30 @@ body[dir="rtl"] .status-text {
     z-index: 9999;
 }
 
+.dialog-modal-card {
+    background: var(--bg-card);
+    width: 480px;
+    max-width: 92vw;
+    border-radius: 12px;
+    box-shadow: 0 20px 40px rgba(0, 0, 0, 0.25);
+    border: 1px solid var(--border-color);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    animation: dialogPopIn 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes dialogPopIn {
+    0% {
+        opacity: 0;
+        transform: scale(0.95);
+    }
+    100% {
+        opacity: 1;
+        transform: scale(1);
+    }
+}
+
 .modal-card {
     background: var(--bg-card);
     width: 560px;
