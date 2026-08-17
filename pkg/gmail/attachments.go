@@ -38,6 +38,7 @@ type GmailAttachmentEngine struct {
 	gmailSrv       *gmail.Service
 	driveSrv       *drive.Service
 	mu             sync.Mutex
+	createFolderMu sync.Mutex
 	isRunning      atomic.Bool
 	isPaused       atomic.Bool
 	stopRequested  atomic.Bool
@@ -733,6 +734,14 @@ func (e *GmailAttachmentEngine) getOrCreateDriveFolder(srv *drive.Service, folde
 		return val.(string), nil
 	}
 
+	e.createFolderMu.Lock()
+	defer e.createFolderMu.Unlock()
+
+	// Double check cache after acquiring mutex lock
+	if val, ok := e.folderCache.Load(cacheKey); ok {
+		return val.(string), nil
+	}
+
 	safeName := strings.ReplaceAll(folderName, "'", "\\'")
 	query := fmt.Sprintf("name='%s' and mimeType='application/vnd.google-apps.folder' and trashed=false", safeName)
 	if parentID != "" && parentID != "root" {
@@ -767,6 +776,14 @@ func (e *GmailAttachmentEngine) getOrCreateDriveFolder(srv *drive.Service, folde
 
 func (e *GmailAttachmentEngine) getOrCreateSubjectFolder(srv *drive.Service, cleanSubj string, msgDate time.Time, groupingBaseID string) (string, error) {
 	cacheKey := groupingBaseID + "::subj::" + cleanSubj
+	if val, ok := e.folderCache.Load(cacheKey); ok {
+		return val.(string), nil
+	}
+
+	e.createFolderMu.Lock()
+	defer e.createFolderMu.Unlock()
+
+	// Double check cache after acquiring mutex lock
 	if val, ok := e.folderCache.Load(cacheKey); ok {
 		return val.(string), nil
 	}
