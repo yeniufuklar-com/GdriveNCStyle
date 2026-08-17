@@ -379,8 +379,6 @@ func (e *GmailAttachmentEngine) processSingleMessage(
 
 	// Determine Target Subfolder in Google Drive (Uses 0ms In-Memory Cache)
 	cleanSubj := sanitizeFolderName(subject)
-	datePrefix := fmt.Sprintf("[%s] ", msgDate.Format("2006-01-02"))
-	finalFolderTitle := datePrefix + cleanSubj
 
 	var mailTargetFolderID string
 	if cfg.GroupingType == "date_grouped" {
@@ -399,9 +397,9 @@ func (e *GmailAttachmentEngine) processSingleMessage(
 		}
 		mailTargetFolderID = subFolderID
 	} else {
-		subFolderID, sfErr := e.getOrCreateDriveFolder(e.driveSrv, finalFolderTitle, groupingBaseID)
+		subFolderID, sfErr := e.getOrCreateSubjectFolder(e.driveSrv, cleanSubj, msgDate, groupingBaseID)
 		if sfErr != nil {
-			e.log("ERROR", fmt.Sprintf("Konu klasörü (%s) oluşturulamadı: %v", finalFolderTitle, sfErr))
+			e.log("ERROR", fmt.Sprintf("Konu klasörü (%s) oluşturulamadı: %v", cleanSubj, sfErr))
 			e.processedCount.Add(1)
 			return
 		}
@@ -756,6 +754,56 @@ func (e *GmailAttachmentEngine) getOrCreateDriveFolder(srv *drive.Service, folde
 	}
 	if parentID != "" && parentID != "root" {
 		fileMeta.Parents = []string{parentID}
+	}
+
+	created, createErr := srv.Files.Create(fileMeta).Fields("id").Do()
+	if createErr != nil {
+		return "", createErr
+	}
+
+	e.folderCache.Store(cacheKey, created.Id)
+	return created.Id, nil
+}
+
+func (e *GmailAttachmentEngine) getOrCreateSubjectFolder(srv *drive.Service, cleanSubj string, msgDate time.Time, groupingBaseID string) (string, error) {
+	cacheKey := groupingBaseID + "::subj::" + cleanSubj
+	if val, ok := e.folderCache.Load(cacheKey); ok {
+		return val.(string), nil
+	}
+
+	// Search for any existing folder in groupingBaseID whose name ends with cleanSubj or contains cleanSubj
+	safeSubj := strings.ReplaceAll(cleanSubj, "'", "\\'")
+	query := fmt.Sprintf("name contains '%s' and mimeType='application/vnd.google-apps.folder' and trashed=false", safeSubj)
+	if groupingBaseID != "" && groupingBaseID != "root" {
+		query += fmt.Sprintf(" and '%s' in parents", groupingBaseID)
+	} else {
+		query += " and 'root' in parents"
+	}
+
+	res, err := srv.Files.List().Q(query).Fields("files(id, name)").PageSize(10).Do()
+	if err == nil && len(res.Files) > 0 {
+		// Prefer folder that ends with cleanSubj or equals cleanSubj
+		for _, f := range res.Files {
+			if strings.HasSuffix(f.Name, cleanSubj) || f.Name == cleanSubj {
+				e.folderCache.Store(cacheKey, f.Id)
+				return f.Id, nil
+			}
+		}
+		fID := res.Files[0].Id
+		e.folderCache.Store(cacheKey, fID)
+		return fID, nil
+	}
+
+	// No folder exists yet -> create initial folder with message date prefix
+	datePrefix := fmt.Sprintf("[%s] ", msgDate.Format("2006-01-02"))
+	finalFolderTitle := datePrefix + cleanSubj
+
+	fileMeta := &drive.File{
+		Name:     finalFolderTitle,
+		MimeType: "application/vnd.google-apps.folder",
+	}
+	if groupingBaseID != "" && groupingBaseID != "root" {
+		fileMeta.Parents = []string{groupingBaseID}
 	}
 
 	created, createErr := srv.Files.Create(fileMeta).Fields("id").Do()
