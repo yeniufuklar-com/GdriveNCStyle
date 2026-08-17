@@ -1826,23 +1826,34 @@ function setupCompareTabLogic() {
         }
     });
 
-    btnCompareDownloadSelected.addEventListener('click', () => {
+    btnCompareDownloadSelected.addEventListener('click', async () => {
         if (!compareRawData || !compareRawData.items) return;
         const localRoot = compareLocalPathInput.value.trim();
+        const targetDriveID = compareDriveFolderId.value.trim() || 'root';
 
-        const downloadCount = compareRawData.items.filter(item =>
+        const downloadItems = compareRawData.items.filter(item =>
             item.status === 'drive_only' || (item.status === 'modified' && item.newer_side === 'drive')
-        ).length;
+        );
 
-        if (downloadCount === 0) {
+        if (downloadItems.length === 0) {
             alert('İndirilecek farklı veya güncel Drive dosyası bulunamadı.');
             return;
         }
 
-        if (confirm(`${downloadCount} adet farklı Drive dosyası bilgisayarınıza indirilsin mi?`)) {
+        if (confirm(`${downloadItems.length} adet farklı Drive dosyası bilgisayarınıza indirilsin mi?`)) {
+            const targets = [{
+                id: targetDriveID,
+                relative_path: ""
+            }];
             localPathInput.value = localRoot;
-            tabBtnDownload.click();
-            btnStartSync.click();
+            resetProgressBar();
+            logAction('INFO', `Karşılaştırma sonucundaki ${downloadItems.length} dosya için Drive'dan indirme başlatılıyor... Hedef: '${localRoot}'`);
+            const res = await StartSync(targets, localRoot);
+            if (res !== 'OK') {
+                alert(res);
+            } else {
+                updateButtonStates(true, false);
+            }
         }
     });
 
@@ -1857,7 +1868,18 @@ function setupCompareTabLogic() {
         }
 
         if (confirm(`Akıllı İki Yönlü Eşitleme Başlatılsın mı?\n\n- ${summary.local_only_count} Yerel dosya Drive'a yüklenecek\n- ${summary.drive_only_count} Drive dosyası Lokale indirilecek\n- ${summary.modified_count} Değişen dosyada YENİ OLAN eskisinin üzerine yazılacak`)) {
-            btnCompareUploadSelected.click();
+            const uploadItems = compareRawData.items.filter(item => 
+                item.status === 'local_only' || (item.status === 'modified' && item.newer_side === 'local')
+            );
+            const downloadItems = compareRawData.items.filter(item =>
+                item.status === 'drive_only' || (item.status === 'modified' && item.newer_side === 'drive')
+            );
+
+            if (uploadItems.length > 0) {
+                btnCompareUploadSelected.click();
+            } else if (downloadItems.length > 0) {
+                btnCompareDownloadSelected.click();
+            }
         }
     });
 }
