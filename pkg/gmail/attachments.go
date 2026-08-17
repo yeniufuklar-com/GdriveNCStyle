@@ -47,6 +47,7 @@ type GmailAttachmentEngine struct {
 	driveSrv       *drive.Service
 	mu             sync.Mutex
 	createFolderMu sync.Mutex
+	minLocalCutoff time.Time
 	isRunning      atomic.Bool
 	isPaused       atomic.Bool
 	stopRequested  atomic.Bool
@@ -207,17 +208,18 @@ func (e *GmailAttachmentEngine) StartSaveAttachments(ctx context.Context, cfg Gm
 			queryParts = append(queryParts, fmt.Sprintf("-label:%s", cleanLabel))
 		}
 
-		var startDate time.Time
+		e.minLocalCutoff = time.Time{}
 		if cfg.StartDate != "" {
-			if t, err := time.Parse("2006-01-02", cfg.StartDate); err == nil {
-				startDate = t
+			if t, err := time.ParseInLocation("2006-01-02", cfg.StartDate, time.Local); err == nil {
+				e.minLocalCutoff = t
+				queryParts = append(queryParts, fmt.Sprintf("after:%s", t.AddDate(0, 0, -1).Format("2006/01/02")))
 			}
 		} else if cfg.NDaysBefore > 0 {
-			startDate = time.Now().AddDate(0, 0, -cfg.NDaysBefore)
-		}
-
-		if !startDate.IsZero() {
-			queryParts = append(queryParts, fmt.Sprintf("after:%s", startDate.Format("2006/01/02")))
+			now := time.Now()
+			todayMidnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+			e.minLocalCutoff = todayMidnight.AddDate(0, 0, -(cfg.NDaysBefore - 1))
+			queryDate := e.minLocalCutoff.AddDate(0, 0, -1)
+			queryParts = append(queryParts, fmt.Sprintf("after:%s", queryDate.Format("2006/01/02")))
 		}
 
 		if cfg.EndDate != "" {
@@ -382,6 +384,13 @@ func (e *GmailAttachmentEngine) processSingleMessage(
 		}
 	} else if msg.InternalDate > 0 {
 		msgDate = time.UnixMilli(msg.InternalDate)
+	}
+
+	if !e.minLocalCutoff.IsZero() && msgDate.Before(e.minLocalCutoff) {
+		e.log("INFO", fmt.Sprintf("[Worker #%d] [%d/%d] Tarih sınırı öncesinde kaldığı için atlandı (%s) -> '%s'", workerID, idx, totalCount, msgDate.Format("2006-01-02 15:04"), truncate(subject, 40)))
+		e.processedCount.Add(1)
+		e.emitProgress(subject)
+		return
 	}
 
 	e.log("INFO", fmt.Sprintf("[Worker #%d] [%d/%d] E-Posta İşleniyor -> '%s' (Gönderen: %s, Tarih: %s)", workerID, idx, totalCount, truncate(subject, 40), truncate(fromSender, 30), msgDate.Format("2006-01-02")))
