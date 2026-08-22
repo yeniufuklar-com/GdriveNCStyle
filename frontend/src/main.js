@@ -1640,6 +1640,7 @@ function createTreeNode(id, name, isExpanded = false, isFolder = true, size = 0,
     const node = document.createElement('div');
     node.className = 'tree-node';
     node.dataset.id = id;
+    node.dataset.name = name;
     node.dataset.isFolder = isFolder ? 'true' : 'false';
 
     const content = document.createElement('div');
@@ -1754,24 +1755,31 @@ function getSelectedFolderTargets() {
         const nodeElement = cb.closest('.tree-node');
         if (!nodeElement) return;
 
-        const pathParts = [];
-        let curr = nodeElement;
-
-        while (curr && curr.classList.contains('tree-node')) {
-            const labelEl = curr.querySelector('.tree-label');
-            if (labelEl) {
-                const folderName = labelEl.title || labelEl.textContent.trim();
-                if (curr.dataset.id === 'root' || curr.dataset.id === configuredRootID) {
-                    // Skip root node name
-                } else {
-                    pathParts.unshift(folderName);
-                }
+        // If an ancestor folder of this node is ALREADY checked, skip this child so we don't duplicate
+        let parent = nodeElement.parentElement ? nodeElement.parentElement.closest('.tree-node') : null;
+        let isAncestorChecked = false;
+        while (parent) {
+            const parentCb = parent.querySelector(':scope > .tree-node-content > .tree-checkbox');
+            if (parentCb && parentCb.checked) {
+                isAncestorChecked = true;
+                break;
             }
-            const parentNode = curr.parentElement ? curr.parentElement.closest('.tree-node') : null;
-            curr = parentNode;
+            parent = parent.parentElement ? parent.parentElement.closest('.tree-node') : null;
+        }
+        if (isAncestorChecked) {
+            return;
         }
 
-        const relativePath = pathParts.join('/');
+        const labelEl = nodeElement.querySelector(':scope > .tree-node-content > .tree-label');
+        const folderName = nodeElement.dataset.name || (labelEl ? labelEl.title : '');
+
+        let relativePath = '';
+        if (folderID === 'root' || folderID === configuredRootID) {
+            relativePath = '';
+        } else {
+            relativePath = folderName;
+        }
+
         targets.push({ id: folderID, relative_path: relativePath });
     });
 
