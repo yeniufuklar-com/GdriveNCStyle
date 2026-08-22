@@ -322,10 +322,7 @@ func (u *UploadEngine) traverseLocalPath(ctx context.Context, localPath string, 
 		return
 	}
 
-	baseDir := localPath
-	if u.rootDriveFolderID == "root" {
-		baseDir = filepath.Dir(localPath)
-	}
+	baseDir := filepath.Dir(localPath)
 
 	// Process root directory itself
 	shouldProcessRoot, _ := u.isPathSelected(localPath, true, selectionMap, localPath)
@@ -353,7 +350,7 @@ func (u *UploadEngine) scanDirectoryResilient(ctx context.Context, currentDir st
 		return
 	}
 
-	if len(entries) == 0 && currentDir != rootLocalPath {
+	if len(entries) == 0 {
 		relPath, relErr := filepath.Rel(baseDir, currentDir)
 		if relErr == nil {
 			relClean := strings.ReplaceAll(relPath, "\\", "/")
@@ -485,7 +482,7 @@ func (u *UploadEngine) getOrCreateDriveFolderID(rootDriveFolderID string, relati
 		// Call getOrCreateSubfolder under mutex lock so ONLY 1 worker creates the folder on Drive!
 		driveID, err := getOrCreateSubfolder(u.srv, currentParentID, part)
 		if err != nil {
-			if strings.Contains(err.Error(), "insufficient") || strings.Contains(err.Error(), "403") {
+			if strings.Contains(err.Error(), "invalid_grant") || strings.Contains(err.Error(), "insufficientPermissions") {
 				u.log("ERROR", "Drive Yetkisi Yetersiz! Yazma izni için yerel token.json siliniyor. Lütfen uygulamayı yeniden açıp tarayıcıda izin verin.")
 				_ = os.Remove("token.json")
 			}
@@ -590,7 +587,7 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 	}
 
 	if err != nil {
-		if strings.Contains(err.Error(), "insufficient") || strings.Contains(err.Error(), "403") {
+		if strings.Contains(err.Error(), "invalid_grant") || strings.Contains(err.Error(), "insufficientPermissions") {
 			u.log("ERROR", fmt.Sprintf("[Upload Worker #%d] Google Drive Yazma Yetkisi Eksik! Eski token.json siliniyor...", workerID))
 			_ = os.Remove("token.json")
 		}
