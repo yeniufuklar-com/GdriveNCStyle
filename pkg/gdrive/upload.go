@@ -25,6 +25,7 @@ type UploadEngine struct {
 	totalBytes     atomic.Int64
 
 	rootDriveFolderID string
+	conflictMode      string
 	folderCache       map[string]string // Cache for relativePath -> driveFolderID
 
 	lastEmitTime time.Time
@@ -121,7 +122,7 @@ func (u *UploadEngine) emit(event string, data interface{}) {
 	}
 }
 
-func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, rootTargetDriveFolderID string, customSelections map[string]map[string]bool, workerCount int) {
+func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, rootTargetDriveFolderID string, customSelections map[string]map[string]bool, conflictMode string, workerCount int) {
 	if u.isRunning.Swap(true) {
 		u.log("WARNING", "Yükleme işlemi zaten çalışıyor.")
 		return
@@ -140,6 +141,7 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 
 	u.mu.Lock()
 	u.rootDriveFolderID = rootTargetDriveFolderID
+	u.conflictMode = conflictMode
 	u.folderCache = make(map[string]string)
 	u.folderCache[""] = rootTargetDriveFolderID
 	u.lastEmitTime = time.Time{}
@@ -526,24 +528,53 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 		return
 	}
 
-	// 2. Check if file already exists in Drive target folder with matching size and date
+	// 2. Evaluate Conflict Policy for existing file in Drive target folder
 	existingFile, err := getExistingDriveFile(u.srv, targetDriveFolderID, task.FileName)
+	uploadMode := u.conflictMode
+	if uploadMode == "" {
+		uploadMode = "smart_skip"
+	}
+
+	uploadFileName := task.FileName
+
 	if err == nil && existingFile != nil {
-		if existingFile.Size == task.LocalSize {
-			if existingFile.ModifiedTime != "" {
+		switch uploadMode {
+		case "smart_skip":
+			if existingFile.Size == task.LocalSize && existingFile.ModifiedTime != "" {
 				if driveTime, parseErr := time.Parse(time.RFC3339, existingFile.ModifiedTime); parseErr == nil {
 					diffSeconds := task.LocalMtime.Sub(driveTime).Seconds()
 					if diffSeconds <= 2 && diffSeconds >= -2 {
 						u.log("INFO", fmt.Sprintf("'%s' Drive'da birebir güncel (Boyut & Tarih aynı), yükleme atlandı.", task.LocalPath))
-						u.processedBytes.Add(task.LocalSize)
-						newCount := u.processedCount.Add(1)
-						u.emit("upload:progress", map[string]interface{}{
-							"processed":       newCount,
-							"total":           u.totalTasks.Load(),
-							"processed_bytes": u.processedBytes.Load(),
-							"total_bytes":     u.totalBytes.Load(),
-							"current_file":    task.LocalPath,
-						})
+						u.skipTask(task)
+						return
+					}
+				}
+			}
+
+		case "newer_only":
+			if existingFile.ModifiedTime != "" {
+				if driveTime, parseErr := time.Parse(time.RFC3339, existingFile.ModifiedTime); parseErr == nil {
+					if !task.LocalMtime.After(driveTime) {
+						u.log("INFO", fmt.Sprintf("'%s' Drive'daki sürüm daha yeni veya aynı tarihte, yükleme atlandı.", task.LocalPath))
+						u.skipTask(task)
+						return
+					}
+				}
+			}
+
+		case "always_overwrite":
+			// Proceed to update existingFile below
+
+		case "keep_both":
+			uploadFileName = generateKeepBothUploadName(task.FileName)
+			existingFile = nil // Treat as new file creation with suffix name
+
+		case "md5_verify":
+			if existingFile.Size == task.LocalSize && existingFile.Md5Checksum != "" {
+				if localMD5, md5Err := CalculateFileMD5(task.LocalPath); md5Err == nil {
+					if strings.EqualFold(localMD5, existingFile.Md5Checksum) {
+						u.log("INFO", fmt.Sprintf("'%s' MD5 dijital parmak izi eşleşti, yükleme atlandı.", task.LocalPath))
+						u.skipTask(task)
 						return
 					}
 				}
@@ -566,7 +597,7 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 	defer file.Close()
 
 	driveFile := &drive.File{
-		Name:         task.FileName,
+		Name:         uploadFileName,
 		Parents:      []string{targetDriveFolderID},
 		ModifiedTime: task.LocalMtime.Format(time.RFC3339),
 	}
@@ -596,6 +627,10 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 	}
 
 	u.log("INFO", fmt.Sprintf("'%s' Drive'a başarıyla yüklendi (ID: %s).", task.LocalPath, resFile.Id))
+	u.skipTask(task)
+}
+
+func (u *UploadEngine) skipTask(task UploadTask) {
 	u.processedBytes.Add(task.LocalSize)
 	newCount := u.processedCount.Add(1)
 	u.emit("upload:progress", map[string]interface{}{
@@ -605,6 +640,12 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 		"total_bytes":     u.totalBytes.Load(),
 		"current_file":    task.LocalPath,
 	})
+}
+
+func generateKeepBothUploadName(fileName string) string {
+	ext := filepath.Ext(fileName)
+	base := strings.TrimSuffix(fileName, ext)
+	return fmt.Sprintf("%s (1)%s", base, ext)
 }
 
 func getOrCreateSubfolder(srv *drive.Service, parentID string, folderName string) (string, error) {
@@ -633,7 +674,7 @@ func getOrCreateSubfolder(srv *drive.Service, parentID string, folderName string
 func getExistingDriveFile(srv *drive.Service, parentID string, fileName string) (*drive.File, error) {
 	query := fmt.Sprintf("'%s' in parents and name = '%s' and mimeType != 'application/vnd.google-apps.folder' and trashed = false", parentID, sanitizeQueryParam(fileName))
 
-	res, err := srv.Files.List().Q(query).Fields("files(id, name, size, modifiedTime)").Do()
+	res, err := srv.Files.List().Q(query).Fields("files(id, name, size, modifiedTime, md5Checksum)").Do()
 	if err != nil {
 		return nil, err
 	}

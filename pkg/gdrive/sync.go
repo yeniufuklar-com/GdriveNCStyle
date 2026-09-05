@@ -2,6 +2,8 @@ package gdrive
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -31,6 +33,7 @@ type SyncEngine struct {
 	processedBytes atomic.Int64
 	totalBytes     atomic.Int64
 	CautionSuffix  string
+	ConflictMode   string
 
 	Logger       func(level string, msg string)
 	EventEmitter func(event string, data interface{})
@@ -42,6 +45,7 @@ type DownloadTask struct {
 	LocalPath      string
 	DriveMtime     string
 	DriveSize      int64
+	DriveMd5       string
 	MimeType       string
 	ExportMimeType string
 }
@@ -238,7 +242,7 @@ func (s *SyncEngine) traverseAndQueue(ctx context.Context, folderID string, curr
 		call := s.srv.Files.List().
 			Q(query).
 			PageSize(100).
-			Fields("nextPageToken, files(id, name, mimeType, modifiedTime, size)").
+			Fields("nextPageToken, files(id, name, mimeType, modifiedTime, size, md5Checksum)").
 			PageToken(pageToken)
 
 		res, err := call.Do()
@@ -289,6 +293,7 @@ func (s *SyncEngine) traverseAndQueue(ctx context.Context, folderID string, curr
 					LocalPath:      itemPath,
 					DriveMtime:     file.ModifiedTime,
 					DriveSize:      file.Size,
+					DriveMd5:       file.Md5Checksum,
 					MimeType:       file.MimeType,
 					ExportMimeType: exportMime,
 				}
@@ -307,6 +312,7 @@ func (s *SyncEngine) traverseAndQueue(ctx context.Context, folderID string, curr
 					LocalPath:  itemPath,
 					DriveMtime: file.ModifiedTime,
 					DriveSize:  file.Size,
+					DriveMd5:   file.Md5Checksum,
 					MimeType:   file.MimeType,
 				}
 			} else {
@@ -339,14 +345,37 @@ func (s *SyncEngine) processTask(ctx context.Context, workerID int, task Downloa
 		return
 	}
 
-	// 1. Check local file existence, size, and modified time for incremental skip
+	conflictMode := s.ConflictMode
+	if conflictMode == "" {
+		conflictMode = "smart_skip"
+	}
+
+	// 1. Conflict Policy Evaluation if local file exists
 	if info, err := os.Stat(task.LocalPath); err == nil {
-		if info.Size() == task.DriveSize && task.ExportMimeType == "" {
+		switch conflictMode {
+		case "always_overwrite":
+			// Bypass existing file checks; download and overwrite directly
+
+		case "keep_both":
+			ext := filepath.Ext(task.LocalPath)
+			base := strings.TrimSuffix(task.LocalPath, ext)
+			counter := 1
+			newPath := task.LocalPath
+			for {
+				newPath = fmt.Sprintf("%s (%d)%s", base, counter, ext)
+				if _, statErr := os.Stat(newPath); os.IsNotExist(statErr) {
+					break
+				}
+				counter++
+			}
+			s.log("INFO", fmt.Sprintf("'%s' yerelde mevcut. 'İki Dosyayı da Sakla' modu uyarınca yeni isimle indiriliyor -> '%s'", task.LocalPath, newPath))
+			task.LocalPath = newPath
+
+		case "newer_only":
 			if task.DriveMtime != "" {
 				if driveTime, parseErr := time.Parse(time.RFC3339, task.DriveMtime); parseErr == nil {
-					diffSeconds := info.ModTime().Sub(driveTime).Seconds()
-					if diffSeconds <= 2 && diffSeconds >= -2 {
-						s.log("INFO", fmt.Sprintf("'%s' yerelde güncel (Boyut & Tarih aynı), indirme atlandı.", task.LocalPath))
+					if !driveTime.After(info.ModTime().Add(2 * time.Second)) {
+						s.log("INFO", fmt.Sprintf("'%s' yerel dosya güncel veya daha yeni, indirme atlandı.", task.LocalPath))
 						s.processedBytes.Add(task.DriveSize)
 						newCount := s.processedCount.Add(1)
 						s.emit("sync:progress", map[string]interface{}{
@@ -357,6 +386,47 @@ func (s *SyncEngine) processTask(ctx context.Context, workerID int, task Downloa
 							"current_file":    task.LocalPath,
 						})
 						return
+					}
+				}
+			}
+
+		case "md5_verify":
+			if info.Size() == task.DriveSize && task.DriveMd5 != "" && task.ExportMimeType == "" {
+				if localMD5, md5Err := CalculateFileMD5(task.LocalPath); md5Err == nil {
+					if strings.EqualFold(localMD5, task.DriveMd5) {
+						s.log("INFO", fmt.Sprintf("'%s' MD5 dijital parmak izi eşleşti, indirme atlandı.", task.LocalPath))
+						s.processedBytes.Add(task.DriveSize)
+						newCount := s.processedCount.Add(1)
+						s.emit("sync:progress", map[string]interface{}{
+							"processed":       newCount,
+							"total":           s.totalTasks.Load(),
+							"processed_bytes": s.processedBytes.Load(),
+							"total_bytes":     s.totalBytes.Load(),
+							"current_file":    task.LocalPath,
+						})
+						return
+					}
+				}
+			}
+
+		default: // "smart_skip"
+			if info.Size() == task.DriveSize && task.ExportMimeType == "" {
+				if task.DriveMtime != "" {
+					if driveTime, parseErr := time.Parse(time.RFC3339, task.DriveMtime); parseErr == nil {
+						diffSeconds := info.ModTime().Sub(driveTime).Seconds()
+						if diffSeconds <= 2 && diffSeconds >= -2 {
+							s.log("INFO", fmt.Sprintf("'%s' yerelde güncel (Boyut & Tarih aynı), indirme atlandı.", task.LocalPath))
+							s.processedBytes.Add(task.DriveSize)
+							newCount := s.processedCount.Add(1)
+							s.emit("sync:progress", map[string]interface{}{
+								"processed":       newCount,
+								"total":           s.totalTasks.Load(),
+								"processed_bytes": s.processedBytes.Load(),
+								"total_bytes":     s.totalBytes.Load(),
+								"current_file":    task.LocalPath,
+							})
+							return
+						}
 					}
 				}
 			}
@@ -478,4 +548,17 @@ func sanitizeFileName(name string) string {
 		clean = "isimsiz"
 	}
 	return clean
+}
+
+func CalculateFileMD5(filePath string) (string, error) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := md5.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }

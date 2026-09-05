@@ -25,6 +25,8 @@ type AppConfig struct {
 	GmailEmailFilter           string   `json:"gmail_email_filter"`
 	GmailProcessLabelName      string   `json:"gmail_process_label_name"`
 	GmailSaveBodyAsImage       bool     `json:"gmail_save_body_as_image"`
+	DownloadConflictMode       string   `json:"download_conflict_mode"`
+	UploadConflictMode         string   `json:"upload_conflict_mode"`
 }
 
 const ConfigFileName = "config.json"
@@ -47,6 +49,8 @@ func LoadConfig() (*AppConfig, error) {
 		UploadLocalPaths:           make([]string, 0),
 		ActiveTab:                  "download",
 		SelectedLanguage:           "tr",
+		DownloadConflictMode:       "smart_skip",
+		UploadConflictMode:         "smart_skip",
 		GmailTargetDriveFolderID:   "",
 		GmailTargetDriveFolderName: "Gelen Maillerim",
 		GmailGroupingType:          "subject_grouped",
@@ -82,6 +86,12 @@ func LoadConfig() (*AppConfig, error) {
 	}
 	if cfg.SelectedLanguage == "" {
 		cfg.SelectedLanguage = "tr"
+	}
+	if cfg.DownloadConflictMode == "" {
+		cfg.DownloadConflictMode = "smart_skip"
+	}
+	if cfg.UploadConflictMode == "" {
+		cfg.UploadConflictMode = "smart_skip"
 	}
 
 	return cfg, nil

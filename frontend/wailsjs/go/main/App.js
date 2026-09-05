@@ -62,6 +62,10 @@ export function LogToUI(arg1, arg2) {
   return window['go']['main']['App']['LogToUI'](arg1, arg2);
 }
 
+export function PauseDownload() {
+  return window['go']['main']['App']['PauseDownload']();
+}
+
 export function PauseGmailAttachmentSave() {
   return window['go']['main']['App']['PauseGmailAttachmentSave']();
 }
@@ -70,8 +74,16 @@ export function PauseSync() {
   return window['go']['main']['App']['PauseSync']();
 }
 
+export function PauseUpload() {
+  return window['go']['main']['App']['PauseUpload']();
+}
+
 export function RenameDriveFolder(arg1, arg2) {
   return window['go']['main']['App']['RenameDriveFolder'](arg1, arg2);
+}
+
+export function ResumeDownload() {
+  return window['go']['main']['App']['ResumeDownload']();
 }
 
 export function ResumeGmailAttachmentSave() {
@@ -80,6 +92,10 @@ export function ResumeGmailAttachmentSave() {
 
 export function ResumeSync() {
   return window['go']['main']['App']['ResumeSync']();
+}
+
+export function ResumeUpload() {
+  return window['go']['main']['App']['ResumeUpload']();
 }
 
 export function SaveConfig(arg1) {
@@ -102,10 +118,18 @@ export function StartUpload(arg1, arg2, arg3) {
   return window['go']['main']['App']['StartUpload'](arg1, arg2, arg3);
 }
 
+export function StopDownload() {
+  return window['go']['main']['App']['StopDownload']();
+}
+
 export function StopGmailAttachmentSave() {
   return window['go']['main']['App']['StopGmailAttachmentSave']();
 }
 
 export function StopSync() {
   return window['go']['main']['App']['StopSync']();
+}
+
+export function StopUpload() {
+  return window['go']['main']['App']['StopUpload']();
 }

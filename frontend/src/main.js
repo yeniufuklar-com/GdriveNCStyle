@@ -10,6 +10,12 @@ import {
     RenameDriveFolder,
     StartSync,
     StartUpload,
+    PauseDownload,
+    ResumeDownload,
+    StopDownload,
+    PauseUpload,
+    ResumeUpload,
+    StopUpload,
     PauseSync,
     ResumeSync,
     StopSync,
@@ -62,9 +68,11 @@ const btnRefreshTree = document.getElementById('btn-refresh-tree');
 const btnSelectAll = document.getElementById('btn-select-all');
 const btnDeselectAll = document.getElementById('btn-deselect-all');
 const btnBrowseLocal = document.getElementById('btn-browse-local');
+const downloadConflictModeSelect = document.getElementById('download-conflict-mode-select');
 const btnStartSync = document.getElementById('btn-start-sync');
 
 // DOM Elements - Upload Tab (Local -> GDrive)
+const uploadConflictModeSelect = document.getElementById('upload-conflict-mode-select');
 const uploadTargetDriveIDInput = document.getElementById('upload-target-drive-id');
 const uploadTargetDriveInput = document.getElementById('upload-target-drive-input');
 const btnBrowseTargetDriveFolder = document.getElementById('btn-browse-target-drive-folder');
@@ -85,19 +93,22 @@ const downloadProgressSection = document.getElementById('download-progress-secti
 const downloadProgressPercent = document.getElementById('download-progress-percent');
 const downloadProgressBarFill = document.getElementById('download-progress-bar-fill');
 const downloadProgressCurrentFile = document.getElementById('download-progress-current-file');
+const btnPauseDownload = document.getElementById('btn-pause-download');
+const btnStopDownload = document.getElementById('btn-stop-download');
 
 const uploadProgressSection = document.getElementById('upload-progress-section');
 const uploadProgressPercent = document.getElementById('upload-progress-percent');
 const uploadProgressBarFill = document.getElementById('upload-progress-bar-fill');
 const uploadProgressCurrentFile = document.getElementById('upload-progress-current-file');
+const btnPauseUpload = document.getElementById('btn-pause-upload');
+const btnStopUpload = document.getElementById('btn-stop-upload');
 
 const gmailProgressSection = document.getElementById('gmail-progress-section');
 const gmailProgressPercent = document.getElementById('gmail-progress-percent');
 const gmailProgressBarFill = document.getElementById('gmail-progress-bar-fill');
 const gmailProgressCurrentMail = document.getElementById('gmail-progress-current-mail');
-
-const btnPauseGmailSave = document.getElementById('btn-pause-gmail-save');
-const btnStopGmailSave = document.getElementById('btn-stop-gmail-save');
+const btnPauseGmail = document.getElementById('btn-pause-gmail');
+const btnStopGmail = document.getElementById('btn-stop-gmail');
 
 // DOM Elements - Modal Inspector & Context Menu
 const folderInspectorModal = document.getElementById('folder-inspector-modal');
@@ -127,8 +138,6 @@ const syncStatus = document.getElementById('sync-status');
 const logConsole = document.getElementById('log-console');
 
 const btnSaveSettings = document.getElementById('btn-save-settings');
-const btnPauseSync = document.getElementById('btn-pause-sync');
-const btnStopSync = document.getElementById('btn-stop-sync');
 const btnClearLog = document.getElementById('btn-clear-log');
 
 // Versioning (Major.Minor)
@@ -136,6 +145,11 @@ const APP_VERSION = '1.0';
 
 // State
 let configuredRootID = 'root';
+let isDownloadRunning = false;
+let isUploadRunning = false;
+let isDownloadPausedLocally = false;
+let isUploadPausedLocally = false;
+let isGmailPausedLocally = false;
 let uploadLocalPaths = [];
 let uploadPathSelections = {}; // path -> { files: count, folders: count }
 let uploadItemCustomStates = {}; // rootPath -> { itemPath: boolean | 'partial' } Memory state
@@ -790,14 +804,14 @@ function setupEventListeners() {
         }
 
         autoSaveConfig();
-        resetProgressBar();
+        resetDownloadProgressBar();
         const msg = (t('log_download_starting') || '{count} klasör hedefli indirme başlatılıyor...').replace('{count}', targets.length);
         logAction('INFO', msg);
         const res = await StartSync(targets, localPath);
         if (res !== 'OK') {
             await showAppAlert(res);
         } else {
-            updateButtonStates(true, false);
+            updateDownloadButtonStates(true, false);
         }
     });
 
@@ -849,8 +863,8 @@ function setupEventListeners() {
         }
 
         autoSaveConfig();
-        resetProgressBar();
-        updateProgressBar(0, 0, 'Yerel dosyalar ve alt klasör yapısı taranıyor...');
+        resetUploadProgressBar();
+        updateUploadProgressBar(0, 0, 'Yerel dosyalar ve alt klasör yapısı taranıyor...');
         syncStatus.textContent = 'Durum: Yerel dosyalar taranıyor ve analiz ediliyor...';
         const msg = (t('log_upload_starting') || '{count} yerel klasör için yükleme başlatılıyor...').replace('{count}', uploadLocalPaths.length);
         logAction('INFO', msg);
@@ -869,7 +883,7 @@ function setupEventListeners() {
         if (res !== 'OK') {
             await showAppAlert(res);
         } else {
-            updateButtonStates(true, false);
+            updateUploadButtonStates(true, false);
         }
     });
 
@@ -893,34 +907,67 @@ function setupEventListeners() {
         }
     });
 
-    btnPauseSync.addEventListener('click', async () => {
-        const syncState = await GetSyncState();
-        const gmailState = await GetGmailSaveState();
-        if (gmailState.is_running) {
-            if (gmailState.is_paused) {
-                await ResumeGmailAttachmentSave();
-                btnPauseSync.textContent = t('btn_pause');
+    if (btnPauseDownload) {
+        btnPauseDownload.addEventListener('click', () => {
+            isDownloadPausedLocally = !isDownloadPausedLocally;
+            updateDownloadButtonStates(true, isDownloadPausedLocally);
+            if (isDownloadPausedLocally) {
+                logAction('INFO', 'GDrive İndirme işlemi duraklatıldı.');
+                PauseDownload().catch(err => logAction('ERROR', `İndirme duraklatılamadı: ${err}`));
             } else {
-                await PauseGmailAttachmentSave();
-                btnPauseSync.textContent = t('btn_resume');
+                logAction('INFO', 'GDrive İndirme işlemi devam ettiriliyor.');
+                ResumeDownload().catch(err => logAction('ERROR', `İndirme devam ettirilemedi: ${err}`));
             }
-        } else if (syncState.is_paused) {
-            await ResumeSync();
-            btnPauseSync.textContent = t('btn_pause');
-        } else {
-            await PauseSync();
-            btnPauseSync.textContent = t('btn_resume');
-        }
-    });
+        });
+    }
 
-    btnStopSync.addEventListener('click', async () => {
-        const ok = await showAppConfirm(t('msg_confirm_stop'));
-        if (ok) {
-            await StopSync();
-            await StopGmailAttachmentSave();
-            btnStopSync.disabled = true;
-        }
-    });
+    if (btnStopDownload) {
+        btnStopDownload.addEventListener('click', async () => {
+            const ok = await showAppConfirm(t('msg_confirm_stop'));
+            if (ok) {
+                btnStopDownload.disabled = true;
+                if (btnPauseDownload) btnPauseDownload.disabled = true;
+                logAction('WARNING', 'GDrive İndirme işlemi durduruluyor...');
+                StopDownload().then(() => {
+                    updateDownloadButtonStates(false, false);
+                }).catch(err => {
+                    logAction('ERROR', `İndirme durdurulamadı: ${err}`);
+                    updateDownloadButtonStates(false, false);
+                });
+            }
+        });
+    }
+
+    if (btnPauseUpload) {
+        btnPauseUpload.addEventListener('click', () => {
+            isUploadPausedLocally = !isUploadPausedLocally;
+            updateUploadButtonStates(true, isUploadPausedLocally);
+            if (isUploadPausedLocally) {
+                logAction('INFO', 'Lokal Yükleme işlemi duraklatıldı.');
+                PauseUpload().catch(err => logAction('ERROR', `Yükleme duraklatılamadı: ${err}`));
+            } else {
+                logAction('INFO', 'Lokal Yükleme işlemi devam ettiriliyor.');
+                ResumeUpload().catch(err => logAction('ERROR', `Yükleme devam ettirilemedi: ${err}`));
+            }
+        });
+    }
+
+    if (btnStopUpload) {
+        btnStopUpload.addEventListener('click', async () => {
+            const ok = await showAppConfirm(t('msg_confirm_stop'));
+            if (ok) {
+                btnStopUpload.disabled = true;
+                if (btnPauseUpload) btnPauseUpload.disabled = true;
+                logAction('WARNING', 'Lokal Yükleme işlemi durduruluyor...');
+                StopUpload().then(() => {
+                    updateUploadButtonStates(false, false);
+                }).catch(err => {
+                    logAction('ERROR', `Yükleme durdurulamadı: ${err}`);
+                    updateUploadButtonStates(false, false);
+                });
+            }
+        });
+    }
 
     btnClearLog.addEventListener('click', () => {
         logConsole.innerHTML = '';
@@ -1086,6 +1133,8 @@ async function autoSaveConfig() {
         upload_local_paths: uploadLocalPaths,
         active_tab: activeTab,
         selected_language: currentLang,
+        download_conflict_mode: downloadConflictModeSelect ? downloadConflictModeSelect.value : 'smart_skip',
+        upload_conflict_mode: uploadConflictModeSelect ? uploadConflictModeSelect.value : 'smart_skip',
         gmail_target_drive_folder_id: gmailTargetFolderIDInput ? gmailTargetFolderIDInput.value.trim() : '',
         gmail_target_drive_folder_name: gmailTargetFolderInput ? gmailTargetFolderInput.value.trim() : 'Gelen Maillerim',
         gmail_grouping_type: groupingType,
@@ -1567,34 +1616,67 @@ function formatBytesProgress(processedBytes, totalBytes) {
     }
 }
 
+function resetDownloadProgressBar() {
+    if (syncProgressCard) syncProgressCard.style.display = 'block';
+    if (downloadProgressSection) downloadProgressSection.style.display = 'block';
+    if (downloadProgressBarFill) downloadProgressBarFill.style.width = '0%';
+    if (downloadProgressPercent) downloadProgressPercent.textContent = '0% (0 / 0 Dosya)';
+    if (downloadProgressCurrentFile) downloadProgressCurrentFile.textContent = '-';
+}
+
+function updateDownloadProgressBar(processed, total, currentFile, processedBytes, totalBytes) {
+    if (syncProgressCard) syncProgressCard.style.display = 'block';
+    if (downloadProgressSection) downloadProgressSection.style.display = 'block';
+    const percent = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : 0;
+    if (downloadProgressBarFill) downloadProgressBarFill.style.width = `${percent}%`;
+    const bytesFormatted = formatBytesProgress(processedBytes, totalBytes);
+    if (downloadProgressPercent) downloadProgressPercent.textContent = `${percent}% (${processed} / ${total} Dosya)${bytesFormatted}`;
+    if (currentFile && downloadProgressCurrentFile) downloadProgressCurrentFile.textContent = currentFile;
+}
+
+function resetUploadProgressBar() {
+    if (syncProgressCard) syncProgressCard.style.display = 'block';
+    if (uploadProgressSection) uploadProgressSection.style.display = 'block';
+    if (uploadProgressBarFill) uploadProgressBarFill.style.width = '0%';
+    if (uploadProgressPercent) uploadProgressPercent.textContent = '0% (0 / 0 Dosya)';
+    if (uploadProgressCurrentFile) uploadProgressCurrentFile.textContent = '-';
+}
+
+function updateUploadProgressBar(processed, total, currentFile, processedBytes, totalBytes) {
+    if (syncProgressCard) syncProgressCard.style.display = 'block';
+    if (uploadProgressSection) uploadProgressSection.style.display = 'block';
+    const percent = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : 0;
+    if (uploadProgressBarFill) uploadProgressBarFill.style.width = `${percent}%`;
+    const bytesFormatted = formatBytesProgress(processedBytes, totalBytes);
+    if (uploadProgressPercent) uploadProgressPercent.textContent = `${percent}% (${processed} / ${total} Dosya)${bytesFormatted}`;
+    if (currentFile && uploadProgressCurrentFile) uploadProgressCurrentFile.textContent = currentFile;
+}
+
+function resetGmailProgressBar() {
+    if (syncProgressCard) syncProgressCard.style.display = 'block';
+    if (gmailProgressSection) gmailProgressSection.style.display = 'block';
+    if (gmailProgressBarFill) gmailProgressBarFill.style.width = '0%';
+    if (gmailProgressPercent) gmailProgressPercent.textContent = '0% (0 / 0 Mail)';
+    if (gmailProgressCurrentMail) gmailProgressCurrentMail.textContent = '-';
+}
+
+function updateGmailProgressBar(processed, total, currentMail) {
+    if (syncProgressCard) syncProgressCard.style.display = 'block';
+    if (gmailProgressSection) gmailProgressSection.style.display = 'block';
+    const percent = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : 0;
+    if (gmailProgressBarFill) gmailProgressBarFill.style.width = `${percent}%`;
+    if (gmailProgressPercent) gmailProgressPercent.textContent = `${percent}% (${processed} / ${total} Mail)`;
+    if (currentMail && gmailProgressCurrentMail) gmailProgressCurrentMail.textContent = currentMail;
+}
+
 function resetProgressBar() {
-    processedFilesCount = 0;
-    totalFilesToProcess = 0;
-    processedBytesCount = 0;
-    totalBytesToProcess = 0;
-    progressBarFill.style.width = '0%';
-    progressPercent.textContent = `0% (0 / 0 Dosya)`;
-    progressCurrentFile.textContent = '-';
+    resetDownloadProgressBar();
+    resetUploadProgressBar();
+    resetGmailProgressBar();
 }
 
 function updateProgressBar(processed, total, currentFile, processedBytes, totalBytes) {
-    processedFilesCount = processed;
-    if (total && total > 0) {
-        totalFilesToProcess = total;
-    }
-    if (typeof processedBytes !== 'undefined' && processedBytes !== null) {
-        processedBytesCount = processedBytes;
-    }
-    if (totalBytes && totalBytes > 0) {
-        totalBytesToProcess = totalBytes;
-    }
-    if (currentFile) {
-        progressCurrentFile.textContent = currentFile;
-    }
-    const percent = Math.min(100, Math.round((processedFilesCount / (totalFilesToProcess || 1)) * 100));
-    progressBarFill.style.width = `${percent}%`;
-    const bytesFormatted = formatBytesProgress(processedBytesCount, totalBytesToProcess);
-    progressPercent.textContent = `${percent}% (${processedFilesCount} / ${totalFilesToProcess} Dosya)${bytesFormatted}`;
+    updateUploadProgressBar(processed, total, currentFile, processedBytes, totalBytes);
 }
 
 function setupWailsEvents() {
@@ -1755,6 +1837,12 @@ async function loadInitialData() {
             }
             if (cfg.drive_folder_id) configuredRootID = cfg.drive_folder_id;
             if (cfg.local_sync_path) localPathInput.value = cfg.local_sync_path;
+            if (cfg.download_conflict_mode && downloadConflictModeSelect) {
+                downloadConflictModeSelect.value = cfg.download_conflict_mode;
+            }
+            if (cfg.upload_conflict_mode && uploadConflictModeSelect) {
+                uploadConflictModeSelect.value = cfg.upload_conflict_mode;
+            }
             if (typeof cfg.enable_file_logging !== 'undefined') {
                 enableLoggingCheckbox.checked = cfg.enable_file_logging;
             }
@@ -2038,27 +2126,35 @@ function getSelectedFolderTargets() {
 }
 
 function updateDownloadButtonStates(isRunning, isPaused) {
+    isDownloadRunning = isRunning;
+    isDownloadPausedLocally = isPaused;
     if (btnStartSync) btnStartSync.disabled = isRunning;
     if (btnRefreshTree) btnRefreshTree.disabled = isRunning;
     if (btnChangeRoot) btnChangeRoot.disabled = isRunning;
     if (btnSelectAll) btnSelectAll.disabled = isRunning;
     if (btnDeselectAll) btnDeselectAll.disabled = isRunning;
 
-    btnPauseSync.disabled = !isRunning;
-    btnStopSync.disabled = !isRunning;
-    if (isRunning) {
-        btnPauseSync.textContent = isPaused ? t('btn_resume') : t('btn_pause');
+    if (btnPauseDownload) {
+        btnPauseDownload.disabled = !isRunning;
+        btnPauseDownload.textContent = isPaused ? t('btn_resume') : t('btn_pause');
+    }
+    if (btnStopDownload) {
+        btnStopDownload.disabled = !isRunning;
     }
 }
 
 function updateUploadButtonStates(isRunning, isPaused) {
+    isUploadRunning = isRunning;
+    isUploadPausedLocally = isPaused;
     if (btnStartUpload) btnStartUpload.disabled = isRunning;
     if (btnBrowseUploadLocal) btnBrowseUploadLocal.disabled = isRunning;
 
-    btnPauseSync.disabled = !isRunning;
-    btnStopSync.disabled = !isRunning;
-    if (isRunning) {
-        btnPauseSync.textContent = isPaused ? t('btn_resume') : t('btn_pause');
+    if (btnPauseUpload) {
+        btnPauseUpload.disabled = !isRunning;
+        btnPauseUpload.textContent = isPaused ? t('btn_resume') : t('btn_pause');
+    }
+    if (btnStopUpload) {
+        btnStopUpload.disabled = !isRunning;
     }
 }
 
@@ -2068,16 +2164,15 @@ function updateDriveButtonStates(isRunning, isPaused) {
 }
 
 function updateGmailButtonStates(isRunning, isPaused) {
+    isGmailPausedLocally = isPaused;
     if (btnStartGmailSave) btnStartGmailSave.disabled = isRunning;
 
-    if (btnPauseGmailSave) {
-        btnPauseGmailSave.style.display = isRunning ? 'inline-block' : 'none';
-        btnPauseGmailSave.disabled = !isRunning;
-        btnPauseGmailSave.textContent = isPaused ? t('btn_resume') : t('btn_pause');
+    if (btnPauseGmail) {
+        btnPauseGmail.disabled = !isRunning;
+        btnPauseGmail.textContent = isPaused ? t('btn_resume') : t('btn_pause');
     }
-    if (btnStopGmailSave) {
-        btnStopGmailSave.style.display = isRunning ? 'inline-block' : 'none';
-        btnStopGmailSave.disabled = !isRunning;
+    if (btnStopGmail) {
+        btnStopGmail.disabled = !isRunning;
     }
 }
 
@@ -2291,7 +2386,7 @@ function setupCompareTabLogic() {
                 relative_path: ""
             }];
             localPathInput.value = localRoot;
-            resetProgressBar();
+            resetDownloadProgressBar();
             logAction('INFO', `Karşılaştırma sonucundaki ${downloadItems.length} dosya için Drive'dan indirme başlatılıyor... Hedef: '${localRoot}'`);
             const res = await StartSync(targets, localRoot);
             if (res !== 'OK') {
@@ -2549,7 +2644,7 @@ function setupGmailTabLogic() {
             };
 
             autoSaveConfig();
-            resetProgressBar();
+            resetGmailProgressBar();
             logAction('INFO', `Gmail ek kaydetme işlemi başlatılıyor (Hedef Klasör: ${cfg.target_drive_folder_name}, Gruplama: ${cfg.grouping_type})...`);
 
             try {
@@ -2562,33 +2657,45 @@ function setupGmailTabLogic() {
         });
     }
 
-    if (btnPauseGmailSave) {
-        btnPauseGmailSave.addEventListener('click', async () => {
-            const state = await GetGmailSaveState();
-            if (state && state.is_paused) {
-                await ResumeGmailAttachmentSave();
-                logAction('INFO', 'Gmail ek kaydetme işlemi devam ettiriliyor.');
-                updateGmailButtonStates(true, false);
-            } else {
-                await PauseGmailAttachmentSave();
+    if (btnPauseGmail) {
+        btnPauseGmail.addEventListener('click', () => {
+            isGmailPausedLocally = !isGmailPausedLocally;
+            updateGmailButtonStates(true, isGmailPausedLocally);
+            if (isGmailPausedLocally) {
                 logAction('INFO', 'Gmail ek kaydetme işlemi duraklatıldı.');
-                updateGmailButtonStates(true, true);
+                PauseGmailAttachmentSave().catch(err => logAction('ERROR', `Gmail duraklatılamadı: ${err}`));
+            } else {
+                logAction('INFO', 'Gmail ek kaydetme işlemi devam ettiriliyor.');
+                ResumeGmailAttachmentSave().catch(err => logAction('ERROR', `Gmail devam ettirilemedi: ${err}`));
             }
         });
     }
 
-    if (btnStopGmailSave) {
-        btnStopGmailSave.addEventListener('click', async () => {
+    if (btnStopGmail) {
+        btnStopGmail.addEventListener('click', async () => {
             const confirmed = await showAppConfirm(t('msg_confirm_stop'));
             if (confirmed) {
-                await StopGmailAttachmentSave();
+                btnStopGmail.disabled = true;
+                if (btnPauseGmail) btnPauseGmail.disabled = true;
                 logAction('WARNING', 'Gmail ek kaydetme durduruluyor...');
+                StopGmailAttachmentSave().then(() => {
+                    updateGmailButtonStates(false, false);
+                }).catch(err => {
+                    logAction('ERROR', `Gmail durdurulamadı: ${err}`);
+                    updateGmailButtonStates(false, false);
+                });
             }
         });
     }
 
     if (gmailSaveBodyAsImage) {
         gmailSaveBodyAsImage.addEventListener('change', autoSaveConfig);
+    }
+    if (downloadConflictModeSelect) {
+        downloadConflictModeSelect.addEventListener('change', autoSaveConfig);
+    }
+    if (uploadConflictModeSelect) {
+        uploadConflictModeSelect.addEventListener('change', autoSaveConfig);
     }
 }
 

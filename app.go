@@ -354,10 +354,17 @@ func (a *App) StartSync(targets []gdrive.FolderTarget, localBasePath string) str
 
 	cfg, err := config.LoadConfig()
 	cautionSuffix := "dikkat"
-	if err == nil && cfg.SelectedLanguage != "" {
-		cautionSuffix = getCautionSuffixByLang(cfg.SelectedLanguage)
+	conflictMode := "smart_skip"
+	if err == nil {
+		if cfg.SelectedLanguage != "" {
+			cautionSuffix = getCautionSuffixByLang(cfg.SelectedLanguage)
+		}
+		if cfg.DownloadConflictMode != "" {
+			conflictMode = cfg.DownloadConflictMode
+		}
 	}
 	a.syncEngine.CautionSuffix = cautionSuffix
+	a.syncEngine.ConflictMode = conflictMode
 
 	a.LogToUI("INFO", fmt.Sprintf("GDrive -> Lokal Senkronizasyon başlatılıyor... Seçilen Klasör Sayısı: %d, Yerel Yol: '%s'", len(targets), localBasePath))
 	a.syncEngine.StartSync(a.ctx, targets, localBasePath, 6)
@@ -377,9 +384,57 @@ func (a *App) StartUpload(localPaths []string, rootTargetDriveFolderID string, c
 		return "Yükleme işlemi zaten çalışıyor."
 	}
 
-	a.LogToUI("INFO", fmt.Sprintf("Lokal -> GDrive Yükleme başlatılıyor... Seçilen Yol Sayısı: %d (Hedef ID: %s)", len(localPaths), rootTargetDriveFolderID))
-	a.uploadEngine.StartUpload(a.ctx, localPaths, rootTargetDriveFolderID, customSelections, 6)
+	cfg, err := config.LoadConfig()
+	conflictMode := "smart_skip"
+	if err == nil && cfg.UploadConflictMode != "" {
+		conflictMode = cfg.UploadConflictMode
+	}
+
+	a.LogToUI("INFO", fmt.Sprintf("Lokal -> GDrive Yükleme başlatılıyor... Seçilen Yol Sayısı: %d (Hedef ID: %s, Çakışma Modu: %s)", len(localPaths), rootTargetDriveFolderID, conflictMode))
+	a.uploadEngine.StartUpload(a.ctx, localPaths, rootTargetDriveFolderID, customSelections, conflictMode, 6)
 	return "OK"
+}
+
+// PauseDownload pauses syncEngine (download)
+func (a *App) PauseDownload() {
+	if a.syncEngine != nil && a.syncEngine.IsRunning() {
+		a.syncEngine.Pause()
+	}
+}
+
+// ResumeDownload resumes syncEngine (download)
+func (a *App) ResumeDownload() {
+	if a.syncEngine != nil && a.syncEngine.IsRunning() {
+		a.syncEngine.Resume()
+	}
+}
+
+// StopDownload stops syncEngine (download)
+func (a *App) StopDownload() {
+	if a.syncEngine != nil && a.syncEngine.IsRunning() {
+		a.syncEngine.Stop()
+	}
+}
+
+// PauseUpload pauses uploadEngine (upload)
+func (a *App) PauseUpload() {
+	if a.uploadEngine != nil && a.uploadEngine.IsRunning() {
+		a.uploadEngine.Pause()
+	}
+}
+
+// ResumeUpload resumes uploadEngine (upload)
+func (a *App) ResumeUpload() {
+	if a.uploadEngine != nil && a.uploadEngine.IsRunning() {
+		a.uploadEngine.Resume()
+	}
+}
+
+// StopUpload stops uploadEngine (upload)
+func (a *App) StopUpload() {
+	if a.uploadEngine != nil && a.uploadEngine.IsRunning() {
+		a.uploadEngine.Stop()
+	}
 }
 
 // PauseSync pauses sync or upload

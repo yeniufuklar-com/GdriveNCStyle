@@ -712,8 +712,14 @@ body[dir="rtl"] .status-text {
 }
 
 .btn-sm {
-    padding: 2px 6px;
-    font-size: 0.725rem;
+    padding: 3px 8px;
+    font-size: 0.75rem;
+}
+
+.progress-actions {
+    margin-top: 6px;
+    display: flex;
+    gap: 6px;
 }
 
 .shared-controls {

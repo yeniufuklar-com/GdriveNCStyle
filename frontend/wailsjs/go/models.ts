@@ -19,6 +19,8 @@ export namespace config {
 	    gmail_email_filter: string;
 	    gmail_process_label_name: string;
 	    gmail_save_body_as_image: boolean;
+	    download_conflict_mode: string;
+	    upload_conflict_mode: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new AppConfig(source);
@@ -44,6 +46,8 @@ export namespace config {
 	        this.gmail_email_filter = source["gmail_email_filter"];
 	        this.gmail_process_label_name = source["gmail_process_label_name"];
 	        this.gmail_save_body_as_image = source["gmail_save_body_as_image"];
+	        this.download_conflict_mode = source["download_conflict_mode"];
+	        this.upload_conflict_mode = source["upload_conflict_mode"];
 	    }
 	}
 

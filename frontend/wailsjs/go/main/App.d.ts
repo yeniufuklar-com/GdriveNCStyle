@@ -35,15 +35,23 @@ export function LogFromUI(arg1:string,arg2:string):Promise<void>;
 
 export function LogToUI(arg1:string,arg2:string):Promise<void>;
 
+export function PauseDownload():Promise<void>;
+
 export function PauseGmailAttachmentSave():Promise<void>;
 
 export function PauseSync():Promise<void>;
 
+export function PauseUpload():Promise<void>;
+
 export function RenameDriveFolder(arg1:string,arg2:string):Promise<void>;
+
+export function ResumeDownload():Promise<void>;
 
 export function ResumeGmailAttachmentSave():Promise<void>;
 
 export function ResumeSync():Promise<void>;
+
+export function ResumeUpload():Promise<void>;
 
 export function SaveConfig(arg1:config.AppConfig):Promise<void>;
 
@@ -55,6 +63,10 @@ export function StartSync(arg1:Array<gdrive.FolderTarget>,arg2:string):Promise<s
 
 export function StartUpload(arg1:Array<string>,arg2:string,arg3:Record<string, Record<string, boolean>>):Promise<string>;
 
+export function StopDownload():Promise<void>;
+
 export function StopGmailAttachmentSave():Promise<void>;
 
 export function StopSync():Promise<void>;
+
+export function StopUpload():Promise<void>;

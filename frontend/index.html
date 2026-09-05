@@ -74,6 +74,16 @@
                             <button id="btn-browse-local" class="btn btn-secondary" data-i18n="btn_browse">Gözat...</button>
                         </div>
                     </div>
+                    <div class="form-group" style="margin-top: 10px;">
+                        <label for="download-conflict-mode-select">Çakışan Dosya İndirme Politikası:</label>
+                        <select id="download-conflict-mode-select" class="form-control" style="width: 100%; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-card); color: var(--text-color);">
+                            <option value="smart_skip">🧠 Akıllı Atla (Boyut & Tarih Aynıysa Atla)</option>
+                            <option value="newer_only">📅 Yalnızca Drive Daha Yeni İse İndir</option>
+                            <option value="always_overwrite">🔄 Her Zaman Üzerine Yaz</option>
+                            <option value="keep_both">📑 İki Dosyayı da Sakla - (1).ext Yap</option>
+                            <option value="md5_verify">🔒 MD5 Hash Doğrulaması Yap (En Güvenli)</option>
+                        </select>
+                    </div>
                     <div class="action-buttons">
                         <button id="btn-start-sync" class="btn btn-success" data-i18n="btn_start_sync">Seçilenleri İndir (GDrive -> Lokal)</button>
                     </div>
@@ -130,6 +140,17 @@
                         <ul id="upload-paths-list" class="paths-list">
                             <li class="empty-list-msg" data-i18n="msg_no_local_folders">Henüz yerel klasör eklenmedi. "Yerel Klasör Ekle" butonuna basarak klasör seçin.</li>
                         </ul>
+                    </div>
+
+                    <div class="form-group" style="margin-top: 10px;">
+                        <label for="upload-conflict-mode-select">Çakışan Dosya Yükleme Politikası:</label>
+                        <select id="upload-conflict-mode-select" class="form-control" style="width: 100%; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-card); color: var(--text-color);">
+                            <option value="smart_skip">🧠 Akıllı Atla (Boyut & Tarih Aynıysa Atla)</option>
+                            <option value="newer_only">📅 Yalnızca Lokal Dosyası Daha Yeni İse Yükle</option>
+                            <option value="always_overwrite">🔄 Her Zaman Üzerine Yaz</option>
+                            <option value="keep_both">📑 İki Dosyayı da Sakla - (1).ext Yap</option>
+                            <option value="md5_verify">🔒 MD5 Hash Doğrulaması Yap (En Güvenli)</option>
+                        </select>
                     </div>
 
                     <div class="action-buttons">
@@ -353,6 +374,10 @@
                     <div class="progress-file-info">
                         <span data-i18n="progress_processing">İşleniyor:</span> <strong id="download-progress-current-file">-</strong>
                     </div>
+                    <div class="progress-actions">
+                        <button id="btn-pause-download" class="btn btn-warning btn-sm" disabled data-i18n="btn_pause">Duraklat</button>
+                        <button id="btn-stop-download" class="btn btn-danger btn-sm" disabled data-i18n="btn_stop">Durdur</button>
+                    </div>
                 </div>
 
                 <!-- Local -> GDrive Upload Section -->
@@ -366,6 +391,10 @@
                     </div>
                     <div class="progress-file-info">
                         <span data-i18n="progress_processing">İşleniyor:</span> <strong id="upload-progress-current-file">-</strong>
+                    </div>
+                    <div class="progress-actions">
+                        <button id="btn-pause-upload" class="btn btn-warning btn-sm" disabled data-i18n="btn_pause">Duraklat</button>
+                        <button id="btn-stop-upload" class="btn btn-danger btn-sm" disabled data-i18n="btn_stop">Durdur</button>
                     </div>
                 </div>
 
@@ -381,6 +410,10 @@
                     <div class="progress-file-info">
                         <span>İşlenen Mail:</span> <strong id="gmail-progress-current-mail">-</strong>
                     </div>
+                    <div class="progress-actions">
+                        <button id="btn-pause-gmail" class="btn btn-warning btn-sm" disabled data-i18n="btn_pause">Duraklat</button>
+                        <button id="btn-stop-gmail" class="btn btn-danger btn-sm" disabled data-i18n="btn_stop">Durdur</button>
+                    </div>
                 </div>
             </div>
 
@@ -395,8 +428,6 @@
 
                 <div class="action-buttons">
                     <button id="btn-save-settings" class="btn btn-secondary" data-i18n="btn_save_settings">Ayarları Kaydet</button>
-                    <button id="btn-pause-sync" class="btn btn-warning" disabled data-i18n="btn_pause">Duraklat</button>
-                    <button id="btn-stop-sync" class="btn btn-danger" disabled data-i18n="btn_stop">Durdur</button>
                     <button id="btn-clear-log" class="btn btn-outline" data-i18n="btn_clear_log">Logları Temizle</button>
                 </div>
             </div>
