@@ -481,7 +481,8 @@ function hideDriveContextMenu() {
 
 function setupDriveContextMenuListeners() {
     if (ctxDriveNewFolder) {
-        ctxDriveNewFolder.addEventListener('click', async () => {
+        ctxDriveNewFolder.addEventListener('click', async (e) => {
+            e.stopPropagation();
             hideDriveContextMenu();
             const targetID = currentContextDriveFolderID || 'root';
             const targetNode = currentContextDriveNode;
@@ -518,7 +519,8 @@ function setupDriveContextMenuListeners() {
     }
 
     if (ctxDriveRenameFolder) {
-        ctxDriveRenameFolder.addEventListener('click', async () => {
+        ctxDriveRenameFolder.addEventListener('click', async (e) => {
+            e.stopPropagation();
             hideDriveContextMenu();
             const folderID = currentContextDriveFolderID;
             const currentName = currentContextDriveFolderName;
@@ -566,7 +568,24 @@ function setupDriveContextMenuListeners() {
         });
     }
 
-    document.addEventListener('click', () => hideDriveContextMenu());
+    // Dismiss context menu on click/mousedown anywhere outside the menu (using capture phase)
+    window.addEventListener('mousedown', (e) => {
+        if (driveFolderContextMenu && driveFolderContextMenu.style.display !== 'none') {
+            if (!driveFolderContextMenu.contains(e.target)) {
+                hideDriveContextMenu();
+            }
+        }
+    }, true);
+
+    // Dismiss context menu on Escape key
+    window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+            hideDriveContextMenu();
+        }
+    });
+
+    // Dismiss context menu on scroll inside tree containers
+    window.addEventListener('scroll', () => hideDriveContextMenu(), true);
 }
 
 // Initialize App
