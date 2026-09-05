@@ -1098,12 +1098,12 @@ func sanitizeFolderName(name string) string {
 	clean := rePrefix.ReplaceAllString(name, "")
 	reInvalid := regexp.MustCompile(`[<>:"/\\|?*]`)
 	clean = reInvalid.ReplaceAllString(clean, "_")
-	clean = strings.TrimSpace(clean)
+	clean = strings.TrimRight(clean, ". ")
 	if clean == "" {
 		clean = "Konusuz"
 	}
 	if len(clean) > 80 {
-		clean = clean[:80]
+		clean = strings.TrimRight(clean[:80], ". ")
 	}
 	return clean
 }

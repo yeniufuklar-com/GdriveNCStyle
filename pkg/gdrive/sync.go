@@ -160,7 +160,7 @@ func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, loca
 				s.log("WARNING", "Durdurma isteği üzerine klasör taraması sonlandırıldı.")
 				break
 			}
-			targetLocalPath := filepath.Join(localBasePath, target.RelativePath)
+			targetLocalPath := filepath.Join(localBasePath, sanitizePath(target.RelativePath))
 
 			// Check if target is a file or folder
 			f, err := s.srv.Files.Get(target.ID).Fields("id, name, mimeType, modifiedTime, size").Do()
@@ -451,11 +451,31 @@ func (s *SyncEngine) processTask(ctx context.Context, workerID int, task Downloa
 	})
 }
 
+func sanitizePath(pathStr string) string {
+	if pathStr == "" {
+		return ""
+	}
+	normalized := strings.ReplaceAll(pathStr, "\\", "/")
+	parts := strings.Split(normalized, "/")
+	cleanParts := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		cleanParts = append(cleanParts, sanitizeFileName(part))
+	}
+	return strings.Join(cleanParts, string(filepath.Separator))
+}
+
 func sanitizeFileName(name string) string {
 	invalidChars := []string{"/", "\\", ":", "*", "?", "\"", "<", ">", "|"}
 	clean := name
 	for _, char := range invalidChars {
 		clean = strings.ReplaceAll(clean, char, "_")
+	}
+	clean = strings.TrimRight(clean, ". ")
+	if clean == "" {
+		clean = "isimsiz"
 	}
 	return clean
 }
