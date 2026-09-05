@@ -166,6 +166,10 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 		}
 
 		u.log("INFO", fmt.Sprintf("Lokal dosya taraması ve yükleme başlatılıyor (Worker: %d, Hedef ID: %s)...", workerCount, rootTargetDriveFolderID))
+		u.emit("upload:start", map[string]interface{}{
+			"total":       0,
+			"total_bytes": 0,
+		})
 
 		taskChan := make(chan UploadTask, 5000)
 		var wg sync.WaitGroup
@@ -202,12 +206,6 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 		wg.Wait()
 
 		totalCount := u.totalTasks.Load()
-		totalB := u.totalBytes.Load()
-
-		u.emit("upload:start", map[string]interface{}{
-			"total":       totalCount,
-			"total_bytes": totalB,
-		})
 
 		if u.stopRequested.Load() {
 			u.log("INFO", fmt.Sprintf("Yükleme işlemi kullanıcı tarafından durduruldu. Toplam %d / %d dosya işlendi.", u.processedCount.Load(), totalCount))

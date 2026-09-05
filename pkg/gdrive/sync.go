@@ -138,6 +138,10 @@ func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, loca
 		}
 
 		s.log("INFO", fmt.Sprintf("Senkronizasyon işlemi başlatılıyor (Paralel Worker Sayısı: %d, Hedef Yol: '%s')...", workerCount, localBasePath))
+		s.emit("sync:start", map[string]interface{}{
+			"total":       0,
+			"total_bytes": 0,
+		})
 
 		taskChan := make(chan DownloadTask, 5000)
 		var wg sync.WaitGroup
@@ -212,10 +216,6 @@ func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, loca
 		wg.Wait()
 
 		totalCount := s.totalTasks.Load()
-		s.emit("sync:start", map[string]interface{}{
-			"total":       totalCount,
-			"total_bytes": s.totalBytes.Load(),
-		})
 
 		if s.stopRequested.Load() {
 			s.log("INFO", fmt.Sprintf("Senkronizasyon kullanıcı tarafından durduruldu. Toplam %d / %d dosya işlendi.", s.processedCount.Load(), totalCount))
