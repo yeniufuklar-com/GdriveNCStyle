@@ -87,5 +87,10 @@
   "sort_date_desc": "🕒 تاريخ التعديل (الأحدث أولاً)",
   "sort_date_asc": "🕒 تاريخ التعديل (الأقدم أولاً)",
   "panel_header_compare_tree": "شجرة مجلدات Drive (حدد المجلد للمقارنة)",
-  "caution_file_extension": "intibah"
+  "caution_file_extension": "intibah",
+  "label_concurrent_workers": "⚡ عدد المعالجات المتزامنة (Worker):",
+  "label_max_speed": "🚀 الحد الأقصى للسرعة (ميغابايت/ث):",
+  "unit_workers": "معالجات",
+  "speed_unlimited_badge": "غير محدود (أقصى سرعة)",
+  "opt_speed_unlimited": "0 (غير محدود)"
 }

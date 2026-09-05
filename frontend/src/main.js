@@ -133,6 +133,10 @@ let currentContextDriveNode = null;
 let currentContextRefreshFunc = null;
 
 // DOM Elements - Shared Controls & Log Console
+const concurrentWorkersSlider = document.getElementById('concurrent-workers-slider');
+const concurrentWorkersVal = document.getElementById('concurrent-workers-val');
+const maxSpeedSlider = document.getElementById('max-speed-slider');
+const maxSpeedVal = document.getElementById('max-speed-val');
 const enableLoggingCheckbox = document.getElementById('enable-logging-checkbox');
 const syncStatus = document.getElementById('sync-status');
 const logConsole = document.getElementById('log-console');
@@ -238,7 +242,12 @@ const fallbackTranslations = {
         sort_name_asc: "📅 İsim (A ➔ Z / Eski Tarih Üstte)",
         sort_date_desc: "🕒 Değiştirilme (En Yeni Üstte)",
         sort_date_asc: "🕒 Değiştirilme (En Eski Üstte)",
-        panel_header_compare_tree: "Drive Klasör Yapısı (Karşılaştırılacak hedef klasörü seçin)"
+        panel_header_compare_tree: "Drive Klasör Yapısı (Karşılaştırılacak hedef klasörü seçin)",
+        label_concurrent_workers: "⚡ Eşzamanlı İş Parçacığı (Worker):",
+        label_max_speed: "🚀 Maksimum Hız Limiti (MB/s):",
+        unit_workers: "İş Parçacığı",
+        speed_unlimited_badge: "Sınırsız (Maksimum)",
+        opt_speed_unlimited: "0 (Sınırsız)"
     }
 };
 
@@ -296,6 +305,25 @@ function setupSortControls() {
             }
         });
     });
+}
+
+function updateConcurrentWorkersDisplay(val) {
+    if (!concurrentWorkersVal) return;
+    const count = parseInt(val) || 6;
+    const unit = t('unit_workers') || 'İş Parçacığı';
+    concurrentWorkersVal.textContent = `${count} ${unit}`;
+}
+
+function updateMaxSpeedDisplay(val) {
+    if (!maxSpeedVal) return;
+    const speed = parseInt(val) || 0;
+    if (speed <= 0) {
+        maxSpeedVal.textContent = t('speed_unlimited_badge') || 'Sınırsız (Maksimum)';
+        maxSpeedVal.style.color = '#0d9488';
+    } else {
+        maxSpeedVal.textContent = `${speed} MB/s`;
+        maxSpeedVal.style.color = '#2563eb';
+    }
 }
 
 // Format very long folder and file names by taking start and end characters with 5 dots '.....'
@@ -689,6 +717,13 @@ function applyTranslations() {
     if (uploadTargetDriveInput) {
         uploadTargetDriveInput.value = uploadTargetDriveName;
         uploadTargetDriveInput.title = uploadTargetDriveName;
+    }
+
+    if (concurrentWorkersSlider) {
+        updateConcurrentWorkersDisplay(concurrentWorkersSlider.value);
+    }
+    if (maxSpeedSlider) {
+        updateMaxSpeedDisplay(maxSpeedSlider.value);
     }
     if (targetDriveFolderStatus) {
         targetDriveFolderStatus.innerHTML = `Seçilen Hedef Klasör: <strong>📂 ${uploadTargetDriveName}</strong>`;
@@ -1135,6 +1170,8 @@ async function autoSaveConfig() {
         selected_language: currentLang,
         download_conflict_mode: downloadConflictModeSelect ? downloadConflictModeSelect.value : 'smart_skip',
         upload_conflict_mode: uploadConflictModeSelect ? uploadConflictModeSelect.value : 'smart_skip',
+        concurrent_workers: concurrentWorkersSlider ? parseInt(concurrentWorkersSlider.value) || 6 : 6,
+        max_speed_mbps: maxSpeedSlider ? parseInt(maxSpeedSlider.value) || 0 : 0,
         gmail_target_drive_folder_id: gmailTargetFolderIDInput ? gmailTargetFolderIDInput.value.trim() : '',
         gmail_target_drive_folder_name: gmailTargetFolderInput ? gmailTargetFolderInput.value.trim() : 'Gelen Maillerim',
         gmail_grouping_type: groupingType,
@@ -1845,6 +1882,18 @@ async function loadInitialData() {
             }
             if (typeof cfg.enable_file_logging !== 'undefined') {
                 enableLoggingCheckbox.checked = cfg.enable_file_logging;
+            }
+            if (cfg.concurrent_workers && concurrentWorkersSlider) {
+                concurrentWorkersSlider.value = cfg.concurrent_workers;
+                updateConcurrentWorkersDisplay(cfg.concurrent_workers);
+            } else if (concurrentWorkersSlider) {
+                updateConcurrentWorkersDisplay(concurrentWorkersSlider.value);
+            }
+            if (typeof cfg.max_speed_mbps !== 'undefined' && maxSpeedSlider) {
+                maxSpeedSlider.value = cfg.max_speed_mbps;
+                updateMaxSpeedDisplay(cfg.max_speed_mbps);
+            } else if (maxSpeedSlider) {
+                updateMaxSpeedDisplay(maxSpeedSlider.value);
             }
             if (cfg.upload_target_drive_id) {
                 uploadTargetDriveIDInput.value = cfg.upload_target_drive_id;
@@ -2696,6 +2745,18 @@ function setupGmailTabLogic() {
     }
     if (uploadConflictModeSelect) {
         uploadConflictModeSelect.addEventListener('change', autoSaveConfig);
+    }
+    if (concurrentWorkersSlider) {
+        concurrentWorkersSlider.addEventListener('input', (e) => {
+            updateConcurrentWorkersDisplay(e.target.value);
+        });
+        concurrentWorkersSlider.addEventListener('change', autoSaveConfig);
+    }
+    if (maxSpeedSlider) {
+        maxSpeedSlider.addEventListener('input', (e) => {
+            updateMaxSpeedDisplay(e.target.value);
+        });
+        maxSpeedSlider.addEventListener('change', autoSaveConfig);
     }
 }
 

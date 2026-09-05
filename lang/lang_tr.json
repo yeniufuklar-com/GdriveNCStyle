@@ -89,5 +89,10 @@
   "panel_header_compare_tree": "Drive Klasör Yapısı (Karşılaştırılacak hedef klasörü seçin)",
   "caution_file_extension": "dikkat",
   "ctx_drive_new_folder": "📁 Yeni Klasör Aç...",
-  "ctx_drive_rename_folder": "✏️ Klasör İsmini Değiştir..."
+  "ctx_drive_rename_folder": "✏️ Klasör İsmini Değiştir...",
+  "label_concurrent_workers": "⚡ Eşzamanlı İş Parçacığı (Worker):",
+  "label_max_speed": "🚀 Maksimum Hız Limiti (MB/s):",
+  "unit_workers": "İş Parçacığı",
+  "speed_unlimited_badge": "Sınırsız (Maksimum)",
+  "opt_speed_unlimited": "0 (Sınırsız)"
 }

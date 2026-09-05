@@ -355,6 +355,8 @@ func (a *App) StartSync(targets []gdrive.FolderTarget, localBasePath string) str
 	cfg, err := config.LoadConfig()
 	cautionSuffix := "dikkat"
 	conflictMode := "smart_skip"
+	workerCount := 6
+	maxSpeedMBps := 0
 	if err == nil {
 		if cfg.SelectedLanguage != "" {
 			cautionSuffix = getCautionSuffixByLang(cfg.SelectedLanguage)
@@ -362,12 +364,22 @@ func (a *App) StartSync(targets []gdrive.FolderTarget, localBasePath string) str
 		if cfg.DownloadConflictMode != "" {
 			conflictMode = cfg.DownloadConflictMode
 		}
+		if cfg.ConcurrentWorkers > 0 {
+			workerCount = cfg.ConcurrentWorkers
+		}
+		if cfg.MaxSpeedMBps >= 0 {
+			maxSpeedMBps = cfg.MaxSpeedMBps
+		}
 	}
 	a.syncEngine.CautionSuffix = cautionSuffix
 	a.syncEngine.ConflictMode = conflictMode
 
-	a.LogToUI("INFO", fmt.Sprintf("GDrive -> Lokal Senkronizasyon başlatılıyor... Seçilen Klasör Sayısı: %d, Yerel Yol: '%s'", len(targets), localBasePath))
-	a.syncEngine.StartSync(a.ctx, targets, localBasePath, 6)
+	speedLog := "Sınırsız"
+	if maxSpeedMBps > 0 {
+		speedLog = fmt.Sprintf("%d MB/s", maxSpeedMBps)
+	}
+	a.LogToUI("INFO", fmt.Sprintf("GDrive -> Lokal Senkronizasyon başlatılıyor... Seçilen Klasör Sayısı: %d, Yerel Yol: '%s' (Worker: %d, Hız: %s)", len(targets), localBasePath, workerCount, speedLog))
+	a.syncEngine.StartSync(a.ctx, targets, localBasePath, workerCount, maxSpeedMBps)
 	return "OK"
 }
 
@@ -386,12 +398,26 @@ func (a *App) StartUpload(localPaths []string, rootTargetDriveFolderID string, c
 
 	cfg, err := config.LoadConfig()
 	conflictMode := "smart_skip"
-	if err == nil && cfg.UploadConflictMode != "" {
-		conflictMode = cfg.UploadConflictMode
+	workerCount := 6
+	maxSpeedMBps := 0
+	if err == nil {
+		if cfg.UploadConflictMode != "" {
+			conflictMode = cfg.UploadConflictMode
+		}
+		if cfg.ConcurrentWorkers > 0 {
+			workerCount = cfg.ConcurrentWorkers
+		}
+		if cfg.MaxSpeedMBps >= 0 {
+			maxSpeedMBps = cfg.MaxSpeedMBps
+		}
 	}
 
-	a.LogToUI("INFO", fmt.Sprintf("Lokal -> GDrive Yükleme başlatılıyor... Seçilen Yol Sayısı: %d (Hedef ID: %s, Çakışma Modu: %s)", len(localPaths), rootTargetDriveFolderID, conflictMode))
-	a.uploadEngine.StartUpload(a.ctx, localPaths, rootTargetDriveFolderID, customSelections, conflictMode, 6)
+	speedLog := "Sınırsız"
+	if maxSpeedMBps > 0 {
+		speedLog = fmt.Sprintf("%d MB/s", maxSpeedMBps)
+	}
+	a.LogToUI("INFO", fmt.Sprintf("Lokal -> GDrive Yükleme başlatılıyor... Seçilen Yol Sayısı: %d (Hedef ID: %s, Çakışma Modu: %s, Worker: %d, Hız: %s)", len(localPaths), rootTargetDriveFolderID, conflictMode, workerCount, speedLog))
+	a.uploadEngine.StartUpload(a.ctx, localPaths, rootTargetDriveFolderID, customSelections, conflictMode, workerCount, maxSpeedMBps)
 	return "OK"
 }
 

@@ -87,5 +87,10 @@
   "sort_date_desc": "🕒 По дате изменения (Сначала новые)",
   "sort_date_asc": "🕒 По дате изменения (Сначала старые)",
   "panel_header_compare_tree": "Структура Папок Drive (Выберите папку для сравнения)",
-  "caution_file_extension": "vnimanie"
+  "caution_file_extension": "vnimanie",
+  "label_concurrent_workers": "⚡ Параллельные потоки (Worker):",
+  "label_max_speed": "🚀 Максимальная скорость (МБ/с):",
+  "unit_workers": "Потоков",
+  "speed_unlimited_badge": "Без ограничений (Максимум)",
+  "opt_speed_unlimited": "0 (Без ограничений)"
 }

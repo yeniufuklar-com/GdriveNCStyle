@@ -87,5 +87,10 @@
   "sort_date_desc": "🕒 Geändert (Neueste zuerst)",
   "sort_date_asc": "🕒 Geändert (Älteste zuerst)",
   "panel_header_compare_tree": "Drive-Ordnerstruktur (Zielordner zum Vergleichen auswählen)",
-  "caution_file_extension": "achtung"
+  "caution_file_extension": "achtung",
+  "label_concurrent_workers": "⚡ Parallele Threads (Worker):",
+  "label_max_speed": "🚀 Max. Geschwindigkeitsbegrenzung (MB/s):",
+  "unit_workers": "Threads",
+  "speed_unlimited_badge": "Unbegrenzt (Maximum)",
+  "opt_speed_unlimited": "0 (Unbegrenzt)"
 }

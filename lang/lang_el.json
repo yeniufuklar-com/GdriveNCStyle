@@ -87,5 +87,10 @@
   "sort_date_desc": "🕒 Τροποποίηση (Νεότερα Πρώτα)",
   "sort_date_asc": "🕒 Τροποποίηση (Παλαιότερα Πρώτα)",
   "panel_header_compare_tree": "Δομή Φακέλων Drive (Επιλέξτε φάκελο για σύγκριση)",
-  "caution_file_extension": "prosoxi"
+  "caution_file_extension": "prosoxi",
+  "label_concurrent_workers": "⚡ Ταυτόχρονα Νήματα (Workers):",
+  "label_max_speed": "🚀 Μέγιστο Όριο Ταχύτητας (MB/s):",
+  "unit_workers": "Νήματα",
+  "speed_unlimited_badge": "Απεριόριστο (Μέγιστο)",
+  "opt_speed_unlimited": "0 (Απεριόριστο)"
 }

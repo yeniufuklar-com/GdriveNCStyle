@@ -87,5 +87,10 @@
   "sort_date_desc": "🕒 Modificado (Más reciente primero)",
   "sort_date_asc": "🕒 Modificado (Más antiguo primero)",
   "panel_header_compare_tree": "Estructura de Carpetas de Drive (Seleccione carpeta para comparar)",
-  "caution_file_extension": "atencion"
+  "caution_file_extension": "atencion",
+  "label_concurrent_workers": "⚡ Hilos Concurrentes (Workers):",
+  "label_max_speed": "🚀 Límite de Velocidad Máxima (MB/s):",
+  "unit_workers": "Hilos",
+  "speed_unlimited_badge": "Ilimitado (Máximo)",
+  "opt_speed_unlimited": "0 (Ilimitado)"
 }

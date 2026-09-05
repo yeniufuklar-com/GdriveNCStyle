@@ -21,6 +21,8 @@ export namespace config {
 	    gmail_save_body_as_image: boolean;
 	    download_conflict_mode: string;
 	    upload_conflict_mode: string;
+	    concurrent_workers: number;
+	    max_speed_mbps: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new AppConfig(source);
@@ -48,6 +50,8 @@ export namespace config {
 	        this.gmail_save_body_as_image = source["gmail_save_body_as_image"];
 	        this.download_conflict_mode = source["download_conflict_mode"];
 	        this.upload_conflict_mode = source["upload_conflict_mode"];
+	        this.concurrent_workers = source["concurrent_workers"];
+	        this.max_speed_mbps = source["max_speed_mbps"];
 	    }
 	}
 

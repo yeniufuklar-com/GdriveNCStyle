@@ -27,6 +27,8 @@ type AppConfig struct {
 	GmailSaveBodyAsImage       bool     `json:"gmail_save_body_as_image"`
 	DownloadConflictMode       string   `json:"download_conflict_mode"`
 	UploadConflictMode         string   `json:"upload_conflict_mode"`
+	ConcurrentWorkers          int      `json:"concurrent_workers"`
+	MaxSpeedMBps               int      `json:"max_speed_mbps"`
 }
 
 const ConfigFileName = "config.json"
@@ -51,6 +53,8 @@ func LoadConfig() (*AppConfig, error) {
 		SelectedLanguage:           "tr",
 		DownloadConflictMode:       "smart_skip",
 		UploadConflictMode:         "smart_skip",
+		ConcurrentWorkers:          6,
+		MaxSpeedMBps:               0,
 		GmailTargetDriveFolderID:   "",
 		GmailTargetDriveFolderName: "Gelen Maillerim",
 		GmailGroupingType:          "subject_grouped",
@@ -92,6 +96,12 @@ func LoadConfig() (*AppConfig, error) {
 	}
 	if cfg.UploadConflictMode == "" {
 		cfg.UploadConflictMode = "smart_skip"
+	}
+	if cfg.ConcurrentWorkers <= 0 || cfg.ConcurrentWorkers > 16 {
+		cfg.ConcurrentWorkers = 6
+	}
+	if cfg.MaxSpeedMBps < 0 {
+		cfg.MaxSpeedMBps = 0
 	}
 
 	return cfg, nil

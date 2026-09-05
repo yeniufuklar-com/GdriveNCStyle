@@ -417,9 +417,40 @@
                 </div>
             </div>
 
-            <!-- SHARED CONTROLS & LOG CONSOLE (Active across both tabs) -->
+            <!-- SHARED CONTROLS & LOG CONSOLE (Active across all tabs) -->
             <div class="controls-card shared-controls">
-                <div class="form-group checkbox-group">
+                <div class="settings-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 15px; margin-bottom: 12px;">
+                    <!-- Concurrent Workers Slider -->
+                    <div class="form-group slider-group">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                            <label for="concurrent-workers-slider" style="font-weight: 600; font-size: 13px; margin-bottom: 0;" data-i18n="label_concurrent_workers">⚡ Eşzamanlı İş Parçacığı (Worker):</label>
+                            <span id="concurrent-workers-val" class="badge-slider-val" style="background: var(--bg-card); border: 1px solid var(--border-color); padding: 2px 8px; border-radius: 4px; font-weight: 700; font-size: 12px; color: #1a73e8;">6 İş Parçacığı</span>
+                        </div>
+                        <input type="range" id="concurrent-workers-slider" min="1" max="16" value="6" step="1" style="width: 100%; cursor: pointer;" />
+                        <div style="display: flex; justify-content: space-between; font-size: 10.5px; color: var(--text-muted); margin-top: 2px;">
+                            <span>1 (Min)</span>
+                            <span>6 (Önerilen)</span>
+                            <span>16 (Max)</span>
+                        </div>
+                    </div>
+
+                    <!-- Max Speed Throttling Slider -->
+                    <div class="form-group slider-group">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                            <label for="max-speed-slider" style="font-weight: 600; font-size: 13px; margin-bottom: 0;" data-i18n="label_max_speed">🚀 Maksimum Hız Limiti (MB/s):</label>
+                            <span id="max-speed-val" class="badge-slider-val" style="background: var(--bg-card); border: 1px solid var(--border-color); padding: 2px 8px; border-radius: 4px; font-weight: 700; font-size: 12px; color: #0d9488;">Sınırsız (Maksimum)</span>
+                        </div>
+                        <input type="range" id="max-speed-slider" min="0" max="100" value="0" step="1" style="width: 100%; cursor: pointer;" />
+                        <div style="display: flex; justify-content: space-between; font-size: 10.5px; color: var(--text-muted); margin-top: 2px;">
+                            <span data-i18n="opt_speed_unlimited">0 (Sınırsız)</span>
+                            <span>25 MB/s</span>
+                            <span>50 MB/s</span>
+                            <span>100 MB/s</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="form-group checkbox-group" style="margin-top: 4px;">
                     <label class="checkbox-label">
                         <input type="checkbox" id="enable-logging-checkbox" checked />
                         <span data-i18n="label_enable_file_logging">Dosya Log Kaydı Tut (Çalışma dizinindeki logs/ klasörüne)</span>

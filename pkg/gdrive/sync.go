@@ -34,6 +34,7 @@ type SyncEngine struct {
 	totalBytes     atomic.Int64
 	CautionSuffix  string
 	ConflictMode   string
+	RateLimiter    *RateLimiter
 
 	Logger       func(level string, msg string)
 	EventEmitter func(event string, data interface{})
@@ -107,7 +108,7 @@ func (s *SyncEngine) emit(event string, data interface{}) {
 	}
 }
 
-func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, localBasePath string, workerCount int) {
+func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, localBasePath string, workerCount int, maxSpeedMBps int) {
 	if s.isRunning.Swap(true) {
 		s.log("WARNING", "Senkronizasyon zaten çalışıyor.")
 		return
@@ -119,6 +120,12 @@ func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, loca
 	s.totalTasks.Store(0)
 	s.processedBytes.Store(0)
 	s.totalBytes.Store(0)
+
+	if maxSpeedMBps > 0 {
+		s.RateLimiter = NewRateLimiter(int64(maxSpeedMBps) * 1024 * 1024)
+	} else {
+		s.RateLimiter = NewRateLimiter(0)
+	}
 
 	go func() {
 		defer func() {
@@ -133,11 +140,15 @@ func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, loca
 			})
 		}()
 
-		if workerCount <= 0 {
+		if workerCount <= 0 || workerCount > 16 {
 			workerCount = 6
 		}
 
-		s.log("INFO", fmt.Sprintf("Senkronizasyon işlemi başlatılıyor (Paralel Worker Sayısı: %d, Hedef Yol: '%s')...", workerCount, localBasePath))
+		speedLog := "Sınırsız"
+		if maxSpeedMBps > 0 {
+			speedLog = fmt.Sprintf("%d MB/s", maxSpeedMBps)
+		}
+		s.log("INFO", fmt.Sprintf("Senkronizasyon işlemi başlatılıyor (Paralel Worker: %d, Hız Limiti: %s, Hedef: '%s')...", workerCount, speedLog, localBasePath))
 		s.emit("sync:start", map[string]interface{}{
 			"total":       0,
 			"total_bytes": 0,
@@ -475,7 +486,8 @@ func (s *SyncEngine) processTask(ctx context.Context, workerID int, task Downloa
 		return
 	}
 
-	_, copyErr := io.Copy(out, res.Body)
+	limitedBody := NewRateLimitedReader(ctx, res.Body, s.RateLimiter)
+	_, copyErr := io.Copy(out, limitedBody)
 	res.Body.Close()
 	out.Close()
 

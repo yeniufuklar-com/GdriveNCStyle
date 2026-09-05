@@ -87,5 +87,10 @@
   "sort_date_desc": "🕒 Modifié (Plus récent en premier)",
   "sort_date_asc": "🕒 Modifié (Plus ancien en premier)",
   "panel_header_compare_tree": "Structure de Dossiers Drive (Sélectionner le dossier à comparer)",
-  "caution_file_extension": "attention"
+  "caution_file_extension": "attention",
+  "label_concurrent_workers": "⚡ Threads Parallèles (Workers):",
+  "label_max_speed": "🚀 Limite de Vitesse Maximale (Mo/s):",
+  "unit_workers": "Threads",
+  "speed_unlimited_badge": "Illimité (Maximum)",
+  "opt_speed_unlimited": "0 (Illimité)"
 }

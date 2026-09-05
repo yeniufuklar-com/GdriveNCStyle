@@ -27,6 +27,7 @@ type UploadEngine struct {
 	rootDriveFolderID string
 	conflictMode      string
 	folderCache       map[string]string // Cache for relativePath -> driveFolderID
+	RateLimiter       *RateLimiter
 
 	lastEmitTime time.Time
 	lastLogTime  time.Time
@@ -122,7 +123,7 @@ func (u *UploadEngine) emit(event string, data interface{}) {
 	}
 }
 
-func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, rootTargetDriveFolderID string, customSelections map[string]map[string]bool, conflictMode string, workerCount int) {
+func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, rootTargetDriveFolderID string, customSelections map[string]map[string]bool, conflictMode string, workerCount int, maxSpeedMBps int) {
 	if u.isRunning.Swap(true) {
 		u.log("WARNING", "Yükleme işlemi zaten çalışıyor.")
 		return
@@ -137,6 +138,12 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 
 	if rootTargetDriveFolderID == "" {
 		rootTargetDriveFolderID = "root"
+	}
+
+	if maxSpeedMBps > 0 {
+		u.RateLimiter = NewRateLimiter(int64(maxSpeedMBps) * 1024 * 1024)
+	} else {
+		u.RateLimiter = NewRateLimiter(0)
 	}
 
 	u.mu.Lock()
@@ -161,11 +168,15 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 			})
 		}()
 
-		if workerCount <= 0 {
+		if workerCount <= 0 || workerCount > 16 {
 			workerCount = 6
 		}
 
-		u.log("INFO", fmt.Sprintf("Lokal dosya taraması ve yükleme başlatılıyor (Worker: %d, Hedef ID: %s)...", workerCount, rootTargetDriveFolderID))
+		speedLog := "Sınırsız"
+		if maxSpeedMBps > 0 {
+			speedLog = fmt.Sprintf("%d MB/s", maxSpeedMBps)
+		}
+		u.log("INFO", fmt.Sprintf("Yükleme işlemi başlatılıyor (Paralel Worker: %d, Hız Limiti: %s, Hedef Drive ID: %s)...", workerCount, speedLog, rootTargetDriveFolderID))
 		u.emit("upload:start", map[string]interface{}{
 			"total":       0,
 			"total_bytes": 0,
@@ -594,6 +605,8 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 	}
 	defer file.Close()
 
+	rateLimitedFile := NewRateLimitedReader(ctx, file, u.RateLimiter)
+
 	driveFile := &drive.File{
 		Name:         uploadFileName,
 		Parents:      []string{targetDriveFolderID},
@@ -607,11 +620,11 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 		// Update existing file
 		updateCall := u.srv.Files.Update(existingFile.Id, &drive.File{
 			ModifiedTime: task.LocalMtime.Format(time.RFC3339),
-		}).Media(file)
+		}).Media(rateLimitedFile)
 		resFile, err = updateCall.Do()
 	} else {
 		// Create new file
-		createCall := u.srv.Files.Create(driveFile).Media(file)
+		createCall := u.srv.Files.Create(driveFile).Media(rateLimitedFile)
 		resFile, err = createCall.Do()
 	}
 

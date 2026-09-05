@@ -19,6 +19,8 @@ func TestConfig_Defaults(t *testing.T) {
 		SelectedLanguage:           "tr",
 		DownloadConflictMode:       "smart_skip",
 		UploadConflictMode:         "smart_skip",
+		ConcurrentWorkers:          6,
+		MaxSpeedMBps:               0,
 		GmailTargetDriveFolderID:   "",
 		GmailTargetDriveFolderName: "Gelen Maillerim",
 		GmailGroupingType:          "subject_grouped",
@@ -28,6 +30,14 @@ func TestConfig_Defaults(t *testing.T) {
 		GmailNDaysBefore:           30,
 		GmailEmailFilter:           "",
 		GmailProcessLabelName:      "Drive'a Kaydedildi",
+	}
+
+	if cfg.ConcurrentWorkers != 6 {
+		t.Errorf("expected ConcurrentWorkers 6, got %d", cfg.ConcurrentWorkers)
+	}
+
+	if cfg.MaxSpeedMBps != 0 {
+		t.Errorf("expected MaxSpeedMBps 0, got %d", cfg.MaxSpeedMBps)
 	}
 
 	if cfg.DownloadConflictMode != "smart_skip" {

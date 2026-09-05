@@ -89,5 +89,10 @@
   "panel_header_compare_tree": "Drive Folder Structure (Select target folder for comparison)",
   "caution_file_extension": "attention",
   "ctx_drive_new_folder": "📁 New Folder...",
-  "ctx_drive_rename_folder": "✏️ Rename Folder..."
+  "ctx_drive_rename_folder": "✏️ Rename Folder...",
+  "label_concurrent_workers": "⚡ Concurrent Workers (Threads):",
+  "label_max_speed": "🚀 Max Speed Limit (MB/s):",
+  "unit_workers": "Workers",
+  "speed_unlimited_badge": "Unlimited (Maximum)",
+  "opt_speed_unlimited": "0 (Unlimited)"
 }

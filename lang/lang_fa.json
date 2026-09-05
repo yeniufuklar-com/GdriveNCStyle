@@ -87,5 +87,10 @@
   "sort_date_desc": "🕒 زمان تغییر (جدیدترین ابتدا)",
   "sort_date_asc": "🕒 زمان تغییر (قدیمی‌ترین ابتدا)",
   "panel_header_compare_tree": "ساختار پوشه Drive (پوشه را برای مقایسه انتخاب کنید)",
-  "caution_file_extension": "tavajjoh"
+  "caution_file_extension": "tavajjoh",
+  "label_concurrent_workers": "⚡ نخ‌های همزمان (Worker):",
+  "label_max_speed": "🚀 حداکثر سرعت انتقال (MB/s):",
+  "unit_workers": "نخ",
+  "speed_unlimited_badge": "نامحدود (حداکثر سرعت)",
+  "opt_speed_unlimited": "0 (نامحدود)"
 }
