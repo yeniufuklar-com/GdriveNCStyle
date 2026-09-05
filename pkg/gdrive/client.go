@@ -162,3 +162,63 @@ func GetFolderDetails(srv *drive.Service, folderID string) (*DriveItem, error) {
 		HasChildren: isFolder,
 	}, nil
 }
+
+// CreateDriveFolder creates a new subfolder in Google Drive under parentID
+func CreateDriveFolder(srv *drive.Service, parentID string, folderName string) (*DriveItem, error) {
+	if parentID == "" {
+		parentID = "root"
+	}
+	folderName = strings.TrimSpace(folderName)
+	if folderName == "" {
+		return nil, fmt.Errorf("klasör adı boş olamaz")
+	}
+
+	folder := &drive.File{
+		Name:     folderName,
+		MimeType: "application/vnd.google-apps.folder",
+		Parents:  []string{parentID},
+	}
+
+	created, err := srv.Files.Create(folder).Fields("id, name, mimeType, modifiedTime").Do()
+	if err != nil {
+		return nil, fmt.Errorf("yeni klasör oluşturulamadı: %w", err)
+	}
+
+	return &DriveItem{
+		ID:           created.Id,
+		Name:         created.Name,
+		MimeType:     created.MimeType,
+		ModifiedTime: created.ModifiedTime,
+		IsFolder:     true,
+		HasChildren:  true,
+	}, nil
+}
+
+// RenameDriveFolder renames an existing Google Drive folder or file
+func RenameDriveFolder(srv *drive.Service, itemID string, newName string) (*DriveItem, error) {
+	if itemID == "" || itemID == "root" {
+		return nil, fmt.Errorf("kök klasör yeniden adlandırılamaz")
+	}
+	newName = strings.TrimSpace(newName)
+	if newName == "" {
+		return nil, fmt.Errorf("yeni isim boş olamaz")
+	}
+
+	updated := &drive.File{
+		Name: newName,
+	}
+
+	res, err := srv.Files.Update(itemID, updated).Fields("id, name, mimeType, modifiedTime").Do()
+	if err != nil {
+		return nil, fmt.Errorf("klasör yeniden adlandırılamadı: %w", err)
+	}
+
+	return &DriveItem{
+		ID:           res.Id,
+		Name:         res.Name,
+		MimeType:     res.MimeType,
+		ModifiedTime: res.ModifiedTime,
+		IsFolder:     res.MimeType == "application/vnd.google-apps.folder",
+		HasChildren:  res.MimeType == "application/vnd.google-apps.folder",
+	}, nil
+}

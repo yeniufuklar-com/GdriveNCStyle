@@ -6,6 +6,10 @@ export function CompareFolders(arg1, arg2) {
   return window['go']['main']['App']['CompareFolders'](arg1, arg2);
 }
 
+export function CreateDriveFolder(arg1, arg2) {
+  return window['go']['main']['App']['CreateDriveFolder'](arg1, arg2);
+}
+
 export function EnsureAuthenticated() {
   return window['go']['main']['App']['EnsureAuthenticated']();
 }
@@ -60,6 +64,10 @@ export function PauseGmailAttachmentSave() {
 
 export function PauseSync() {
   return window['go']['main']['App']['PauseSync']();
+}
+
+export function RenameDriveFolder(arg1, arg2) {
+  return window['go']['main']['App']['RenameDriveFolder'](arg1, arg2);
 }
 
 export function ResumeGmailAttachmentSave() {

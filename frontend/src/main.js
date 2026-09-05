@@ -6,6 +6,8 @@ import {
     GetSubfolders,
     GetDriveItems,
     GetFolderDetails,
+    CreateDriveFolder,
+    RenameDriveFolder,
     StartSync,
     StartUpload,
     PauseSync,
@@ -94,6 +96,15 @@ const modalContextMenu = document.getElementById('modal-context-menu');
 const ctxSelectAll = document.getElementById('ctx-select-all');
 const ctxDeselectAll = document.getElementById('ctx-deselect-all');
 const ctxToggleSelect = document.getElementById('ctx-toggle-select');
+
+const driveFolderContextMenu = document.getElementById('drive-folder-context-menu');
+const ctxDriveNewFolder = document.getElementById('ctx-drive-new-folder');
+const ctxDriveRenameFolder = document.getElementById('ctx-drive-rename-folder');
+
+let currentContextDriveFolderID = '';
+let currentContextDriveFolderName = '';
+let currentContextDriveNode = null;
+let currentContextRefreshFunc = null;
 
 // DOM Elements - Shared Controls & Log Console
 const enableLoggingCheckbox = document.getElementById('enable-logging-checkbox');
@@ -365,6 +376,199 @@ function showAppAlert(message, title = '') {
     });
 }
 
+function showAppPrompt(message, defaultValue = '', title = '') {
+    return new Promise((resolve) => {
+        const modal = document.getElementById('app-dialog-modal');
+        const titleEl = document.getElementById('app-dialog-title');
+        const headerEl = document.getElementById('app-dialog-header');
+        const msgEl = document.getElementById('app-dialog-message');
+        const inputContainer = document.getElementById('app-dialog-input-container');
+        const inputEl = document.getElementById('app-dialog-input');
+        const btnCancel = document.getElementById('btn-dialog-cancel');
+        const btnConfirm = document.getElementById('btn-dialog-confirm');
+        const btnClose = document.getElementById('btn-close-app-dialog');
+
+        if (titleEl) titleEl.textContent = title;
+        if (headerEl) headerEl.style.display = title ? 'flex' : 'none';
+
+        if (msgEl) msgEl.textContent = message;
+        if (inputContainer) inputContainer.style.display = 'block';
+        if (inputEl) {
+            inputEl.value = defaultValue;
+        }
+        if (btnCancel) btnCancel.style.display = 'inline-block';
+        if (modal) modal.style.display = 'flex';
+
+        function cleanup() {
+            if (modal) modal.style.display = 'none';
+            if (inputContainer) inputContainer.style.display = 'none';
+            if (btnConfirm) btnConfirm.removeEventListener('click', onConfirm);
+            if (btnCancel) btnCancel.removeEventListener('click', onCancel);
+            if (btnClose) btnClose.removeEventListener('click', onCancel);
+            document.removeEventListener('keydown', onKeyDown);
+        }
+
+        function onConfirm() {
+            const val = inputEl ? inputEl.value.trim() : '';
+            cleanup();
+            resolve(val);
+        }
+
+        function onCancel() {
+            cleanup();
+            resolve(null);
+        }
+
+        function onKeyDown(e) {
+            if (e.key === 'Escape') onCancel();
+            if (e.key === 'Enter') onConfirm();
+        }
+
+        if (btnConfirm) btnConfirm.addEventListener('click', onConfirm);
+        if (btnCancel) btnCancel.addEventListener('click', onCancel);
+        if (btnClose) btnClose.addEventListener('click', onCancel);
+        document.addEventListener('keydown', onKeyDown);
+
+        if (inputEl) {
+            setTimeout(() => {
+                inputEl.focus();
+                inputEl.select();
+            }, 50);
+        }
+    });
+}
+
+function openDriveContextMenu(e, folderID, folderName, nodeElement, refreshFunc) {
+    e.preventDefault();
+    e.stopPropagation();
+
+    currentContextDriveFolderID = folderID;
+    currentContextDriveFolderName = folderName;
+    currentContextDriveNode = nodeElement;
+    currentContextRefreshFunc = refreshFunc;
+
+    if (!driveFolderContextMenu) return;
+
+    let x = e.clientX;
+    let y = e.clientY;
+
+    driveFolderContextMenu.style.display = 'block';
+    const menuWidth = driveFolderContextMenu.offsetWidth || 180;
+    const menuHeight = driveFolderContextMenu.offsetHeight || 80;
+
+    if (x + menuWidth > window.innerWidth) {
+        x = window.innerWidth - menuWidth - 10;
+    }
+    if (y + menuHeight > window.innerHeight) {
+        y = window.innerHeight - menuHeight - 10;
+    }
+
+    driveFolderContextMenu.style.left = `${x}px`;
+    driveFolderContextMenu.style.top = `${y}px`;
+
+    if (folderID === 'root' || (folderID === configuredRootID && folderName.includes('Kök'))) {
+        if (ctxDriveRenameFolder) ctxDriveRenameFolder.style.display = 'none';
+    } else {
+        if (ctxDriveRenameFolder) ctxDriveRenameFolder.style.display = 'block';
+    }
+}
+
+function hideDriveContextMenu() {
+    if (driveFolderContextMenu) {
+        driveFolderContextMenu.style.display = 'none';
+    }
+}
+
+function setupDriveContextMenuListeners() {
+    if (ctxDriveNewFolder) {
+        ctxDriveNewFolder.addEventListener('click', async () => {
+            hideDriveContextMenu();
+            const targetID = currentContextDriveFolderID || 'root';
+            const targetNode = currentContextDriveNode;
+
+            const newName = await showAppPrompt(
+                `"${currentContextDriveFolderName || 'Drive'}" altında yeni bir klasör adı girin:`,
+                '',
+                '📁 Yeni Drive Klasörü Oluştur'
+            );
+
+            if (newName && newName.trim()) {
+                try {
+                    logAction('INFO', `Yeni Drive Klasörü oluşturuluyor: "${newName}"...`);
+                    const created = await CreateDriveFolder(targetID, newName.trim());
+                    showAppAlert(`"${created.name}" klasörü başarıyla oluşturuldu!`, 'Başarılı');
+
+                    if (targetNode) {
+                        const childrenContainer = targetNode.querySelector('.tree-children');
+                        const toggler = targetNode.querySelector('.tree-toggler');
+                        if (childrenContainer) {
+                            childrenContainer.style.display = 'block';
+                            if (toggler && toggler.textContent === '▶') toggler.textContent = '▼';
+                        }
+                        if (currentContextRefreshFunc) {
+                            await currentContextRefreshFunc(targetNode, targetID);
+                        }
+                    }
+                } catch (err) {
+                    showAppAlert(`Klasör oluşturulurken hata oluştu: ${err}`, 'Hata');
+                    logAction('ERROR', `Yeni klasör oluşturulamadı: ${err}`);
+                }
+            }
+        });
+    }
+
+    if (ctxDriveRenameFolder) {
+        ctxDriveRenameFolder.addEventListener('click', async () => {
+            hideDriveContextMenu();
+            const folderID = currentContextDriveFolderID;
+            const currentName = currentContextDriveFolderName;
+            const targetNode = currentContextDriveNode;
+
+            if (!folderID || folderID === 'root') {
+                showAppAlert('Kök klasör yeniden adlandırılamaz.', 'Uyarı');
+                return;
+            }
+
+            const newName = await showAppPrompt(
+                `"${currentName}" için yeni ismi girin:`,
+                currentName,
+                '✏️ Drive Klasörünü Yeniden Adlandır'
+            );
+
+            if (newName && newName.trim() && newName.trim() !== currentName) {
+                try {
+                    logAction('INFO', `Drive Klasörü yeniden adlandırılıyor: "${currentName}" -> "${newName.trim()}"...`);
+                    await RenameDriveFolder(folderID, newName.trim());
+                    showAppAlert(`Klasör başarıyla "${newName.trim()}" olarak yeniden adlandırıldı!`, 'Başarılı');
+
+                    if (targetNode) {
+                        targetNode.dataset.name = newName.trim();
+                        const label = targetNode.querySelector('.tree-label');
+                        if (label) {
+                            label.title = newName.trim();
+                            label.textContent = `📁 ${formatDisplayName(newName.trim())}`;
+                        }
+
+                        if (uploadTargetDriveIDInput && uploadTargetDriveIDInput.value === folderID) {
+                            const fullDrivePath = getTargetTreeNodeFullPath(targetNode);
+                            uploadTargetDriveName = fullDrivePath;
+                            if (uploadTargetDriveInput) {
+                                uploadTargetDriveInput.value = uploadTargetDriveName;
+                                uploadTargetDriveInput.title = uploadTargetDriveName;
+                            }
+                        }
+                    }
+                } catch (err) {
+                    showAppAlert(`Klasör yeniden adlandırılırken hata oluştu: ${err}`, 'Hata');
+                    logAction('ERROR', `Klasör yeniden adlandırılamadı: ${err}`);
+                }
+            }
+        });
+    }
+
+    document.addEventListener('click', () => hideDriveContextMenu());
+}
+
 // Initialize App
 document.addEventListener('DOMContentLoaded', () => {
     setupTabNavigation();
@@ -372,6 +576,7 @@ document.addEventListener('DOMContentLoaded', () => {
     setupContextMenuAndShortcuts();
     setupWailsEvents();
     setupSortControls();
+    setupDriveContextMenuListeners();
     loadInitialData();
     setupCompareTabLogic();
     setupGmailTabLogic();
@@ -1239,6 +1444,10 @@ function createTargetTreeNode(id, name, isExpanded = false) {
         const msg = (t('log_target_folder_selected') || 'Hedef Drive yükleme klasörü seçildi: {name}').replace('{name}', uploadTargetDriveName);
         logAction('INFO', msg);
         autoSaveConfig();
+    });
+
+    content.addEventListener('contextmenu', (e) => {
+        openDriveContextMenu(e, id, name, node, expandTargetFolderNode);
     });
 
     content.appendChild(toggler);
@@ -2172,6 +2381,10 @@ function createCompareTargetTreeNode(id, name, isExpanded = false) {
         logAction('INFO', `Karşılaştırma için Drive klasörü seçildi: ${fullDrivePath}`);
     });
 
+    content.addEventListener('contextmenu', (e) => {
+        openDriveContextMenu(e, id, name, node, expandCompareTargetFolderNode);
+    });
+
     content.appendChild(toggler);
     content.appendChild(label);
     node.appendChild(content);
@@ -2325,6 +2538,10 @@ function createGmailTargetTreeNode(id, name, isExpanded = false) {
         gmailDriveTreePanel.style.display = 'none';
         logAction('INFO', `Gmail ekleri için hedef Drive klasörü seçildi: ${fullDrivePath}`);
         autoSaveConfig();
+    });
+
+    content.addEventListener('contextmenu', (e) => {
+        openDriveContextMenu(e, id, name, node, expandGmailTargetFolderNode);
     });
 
     content.appendChild(toggler);

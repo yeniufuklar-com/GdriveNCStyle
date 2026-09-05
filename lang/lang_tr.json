@@ -87,5 +87,7 @@
   "sort_date_desc": "🕒 Değiştirilme (En Yeni Üstte)",
   "sort_date_asc": "🕒 Değiştirilme (En Eski Üstte)",
   "panel_header_compare_tree": "Drive Klasör Yapısı (Karşılaştırılacak hedef klasörü seçin)",
-  "caution_file_extension": "dikkat"
+  "caution_file_extension": "dikkat",
+  "ctx_drive_new_folder": "📁 Yeni Klasör Aç...",
+  "ctx_drive_rename_folder": "✏️ Klasör İsmini Değiştir..."
 }

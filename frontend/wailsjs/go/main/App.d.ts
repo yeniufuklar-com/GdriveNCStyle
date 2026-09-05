@@ -7,6 +7,8 @@ import {gmail} from '../models';
 
 export function CompareFolders(arg1:string,arg2:string):Promise<gdrive.CompareResult>;
 
+export function CreateDriveFolder(arg1:string,arg2:string):Promise<gdrive.DriveItem>;
+
 export function EnsureAuthenticated():Promise<boolean>;
 
 export function GetAppVersion():Promise<string>;
@@ -34,6 +36,8 @@ export function LogToUI(arg1:string,arg2:string):Promise<void>;
 export function PauseGmailAttachmentSave():Promise<void>;
 
 export function PauseSync():Promise<void>;
+
+export function RenameDriveFolder(arg1:string,arg2:string):Promise<void>;
 
 export function ResumeGmailAttachmentSave():Promise<void>;
 

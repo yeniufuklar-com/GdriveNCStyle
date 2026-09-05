@@ -484,3 +484,33 @@ func (a *App) GetGmailSaveState() map[string]interface{} {
 	}
 }
 
+// CreateDriveFolder creates a new folder in Google Drive under parentID
+func (a *App) CreateDriveFolder(parentID string, folderName string) (*gdrive.DriveItem, error) {
+	if !a.EnsureAuthenticated() {
+		return nil, fmt.Errorf("Drive servisine bağlanılamadı")
+	}
+	a.LogToUI("INFO", fmt.Sprintf("Yeni Drive Klasörü Oluşturuluyor: '%s' (Hedef ID: %s)", folderName, parentID))
+	item, err := gdrive.CreateDriveFolder(a.srv, parentID, folderName)
+	if err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("Klasör oluşturulurken hata: %v", err))
+		return nil, err
+	}
+	a.LogToUI("INFO", fmt.Sprintf("Yeni Drive Klasörü Oluşturuldu: '%s' (ID: %s)", item.Name, item.ID))
+	return item, nil
+}
+
+// RenameDriveFolder renames a folder in Google Drive
+func (a *App) RenameDriveFolder(folderID string, newName string) error {
+	if !a.EnsureAuthenticated() {
+		return fmt.Errorf("Drive servisine bağlanılamadı")
+	}
+	a.LogToUI("INFO", fmt.Sprintf("Drive Klasörü Yeniden Adlandırılıyor (ID: %s) -> '%s'", folderID, newName))
+	item, err := gdrive.RenameDriveFolder(a.srv, folderID, newName)
+	if err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("Klasör yeniden adlandırılırken hata: %v", err))
+		return err
+	}
+	a.LogToUI("INFO", fmt.Sprintf("Drive Klasörü Başarıyla Yeniden Adlandırıldı: '%s' (ID: %s)", item.Name, item.ID))
+	return nil
+}
+

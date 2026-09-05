@@ -87,5 +87,7 @@
   "sort_date_desc": "🕒 Modified (Newest First)",
   "sort_date_asc": "🕒 Modified (Oldest First)",
   "panel_header_compare_tree": "Drive Folder Structure (Select target folder for comparison)",
-  "caution_file_extension": "attention"
+  "caution_file_extension": "attention",
+  "ctx_drive_new_folder": "📁 New Folder...",
+  "ctx_drive_rename_folder": "✏️ Rename Folder..."
 }
