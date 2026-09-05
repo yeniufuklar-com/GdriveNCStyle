@@ -263,7 +263,7 @@ func (a *App) GetSubfolders(parentID string) ([]gdrive.DriveItem, error) {
 
 	if err != nil && strings.Contains(err.Error(), "invalid_grant") {
 		a.LogToUI("WARNING", "OAuth token süresi dolmuş veya iptal edilmiş (invalid_grant). Oturum sıfırlanıp yeniden giriş isteniyor...")
-		_ = os.Remove("token.json")
+		_ = gdrive.RemoveTokenFile()
 		a.srv = nil
 		if a.EnsureAuthenticated() {
 			return gdrive.GetSubfolders(a.srv, parentID)
@@ -283,7 +283,7 @@ func (a *App) GetDriveItems(parentID string) ([]gdrive.DriveItem, error) {
 
 	if err != nil && strings.Contains(err.Error(), "invalid_grant") {
 		a.LogToUI("WARNING", "OAuth token süresi dolmuş veya iptal edilmiş (invalid_grant). Oturum sıfırlanıp yeniden giriş isteniyor...")
-		_ = os.Remove("token.json")
+		_ = gdrive.RemoveTokenFile()
 		a.srv = nil
 		if a.EnsureAuthenticated() {
 			return gdrive.GetDriveItems(a.srv, parentID)
@@ -303,7 +303,7 @@ func (a *App) GetFolderDetails(folderID string) (*gdrive.DriveItem, error) {
 
 	if err != nil && strings.Contains(err.Error(), "invalid_grant") {
 		a.LogToUI("WARNING", "OAuth token süresi dolmuş veya iptal edilmiş (invalid_grant). Oturum sıfırlanıp yeniden giriş isteniyor...")
-		_ = os.Remove("token.json")
+		_ = gdrive.RemoveTokenFile()
 		a.srv = nil
 		if a.EnsureAuthenticated() {
 			return gdrive.GetFolderDetails(a.srv, folderID)
@@ -488,7 +488,7 @@ func (a *App) GetSyncState() map[string]interface{} {
 
 // StartGmailAttachmentSave begins downloading email attachments to Google Drive
 func (a *App) StartGmailAttachmentSave(cfg gmail.GmailAttachmentConfig) error {
-	if _, err := os.Stat("token.json"); os.IsNotExist(err) {
+	if _, err := os.Stat(gdrive.GetTokenFilePath()); os.IsNotExist(err) {
 		a.srv = nil
 		a.gmailSrv = nil
 	}

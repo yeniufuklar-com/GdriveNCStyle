@@ -484,7 +484,7 @@ func (u *UploadEngine) getOrCreateDriveFolderID(rootDriveFolderID string, relati
 		if err != nil {
 			if strings.Contains(err.Error(), "invalid_grant") || strings.Contains(err.Error(), "insufficientPermissions") {
 				u.log("ERROR", "Drive Yetkisi Yetersiz! Yazma izni için yerel token.json siliniyor. Lütfen uygulamayı yeniden açıp tarayıcıda izin verin.")
-				_ = os.Remove("token.json")
+				_ = RemoveTokenFile()
 			}
 			u.log("ERROR", fmt.Sprintf("Drive üzerinde klasör oluşturulamadı ('%s'): %v", part, err))
 			return currentParentID
@@ -618,7 +618,7 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 	if err != nil {
 		if strings.Contains(err.Error(), "invalid_grant") || strings.Contains(err.Error(), "insufficientPermissions") {
 			u.log("ERROR", fmt.Sprintf("[Upload Worker #%d] Google Drive Yazma Yetkisi Eksik! Eski token.json siliniyor...", workerID))
-			_ = os.Remove("token.json")
+			_ = RemoveTokenFile()
 		}
 		u.log("ERROR", fmt.Sprintf("[Upload Worker #%d] '%s' Drive'a yüklenirken API hatası: %v", workerID, task.LocalPath, err))
 		return

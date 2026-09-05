@@ -469,7 +469,7 @@ func (s *SyncEngine) processTask(ctx context.Context, workerID int, task Downloa
 		// DÜZELTME 1: Token silme işlemi SADECE gerçek yetki eksikliği (invalid_grant / insufficientPermissions) durumlarında yapılır, dosya engellemelerinde YAPILMAZ!
 		if strings.Contains(err.Error(), "invalid_grant") || strings.Contains(err.Error(), "insufficientPermissions") {
 			s.log("ERROR", fmt.Sprintf("[Worker #%d] Google Drive Oturum/Yetki Hatası! token.json siliniyor...", workerID))
-			_ = os.Remove("token.json")
+			_ = RemoveTokenFile()
 		}
 		s.log("ERROR", fmt.Sprintf("[Worker #%d] '%s' indirilirken API hatası: %v", workerID, task.LocalPath, err))
 		return

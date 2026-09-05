@@ -18,10 +18,28 @@ import (
 	"google.golang.org/api/option"
 )
 
-const (
-	CredentialsFile = "credentials.json"
-	TokenFile       = "token.json"
-)
+func GetCredentialsFilePath() string {
+	exe, err := os.Executable()
+	if err == nil {
+		p := filepath.Join(filepath.Dir(exe), "credentials.json")
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return "credentials.json"
+}
+
+func GetTokenFilePath() string {
+	exe, err := os.Executable()
+	if err == nil {
+		return filepath.Join(filepath.Dir(exe), "token.json")
+	}
+	return "token.json"
+}
+
+func RemoveTokenFile() error {
+	return os.Remove(GetTokenFilePath())
+}
 
 var OAuthScopes = []string{
 	drive.DriveScope,
@@ -30,16 +48,17 @@ var OAuthScopes = []string{
 
 // GetDriveService loads credentials and returns an authenticated Drive v3 service with Read & Write scopes.
 func GetDriveService(ctx context.Context, logger func(string, string)) (*drive.Service, error) {
+	credFile := GetCredentialsFilePath()
 	if logger != nil {
-		logger("DEBUG", fmt.Sprintf("Kimlik doğrulama başlatıldı. İstemci dosyası okunuyor: %s", CredentialsFile))
+		logger("DEBUG", fmt.Sprintf("Kimlik doğrulama başlatıldı. İstemci dosyası okunuyor: %s", credFile))
 	}
 
-	credBytes, err := os.ReadFile(CredentialsFile)
+	credBytes, err := os.ReadFile(credFile)
 	if err != nil {
 		if logger != nil {
 			logger("ERROR", fmt.Sprintf("credentials.json okunurken hata: %v", err))
 		}
-		return nil, fmt.Errorf("credentials.json bulunamadı veya okunamadı: %w", err)
+		return nil, fmt.Errorf("credentials.json bulunamadı veya okunamadı (%s): %w", credFile, err)
 	}
 
 	// Full Google Drive & Gmail scopes
@@ -67,9 +86,10 @@ func GetDriveService(ctx context.Context, logger func(string, string)) (*drive.S
 
 // GetGmailService loads credentials and returns an authenticated Gmail v1 service.
 func GetGmailService(ctx context.Context, logger func(string, string)) (*gmail.Service, error) {
-	credBytes, err := os.ReadFile(CredentialsFile)
+	credFile := GetCredentialsFilePath()
+	credBytes, err := os.ReadFile(credFile)
 	if err != nil {
-		return nil, fmt.Errorf("credentials.json bulunamadı veya okunamadı: %w", err)
+		return nil, fmt.Errorf("credentials.json bulunamadı veya okunamadı (%s): %w", credFile, err)
 	}
 
 	config, err := google.ConfigFromJSON(credBytes, OAuthScopes...)
@@ -95,7 +115,8 @@ func GetGmailService(ctx context.Context, logger func(string, string)) (*gmail.S
 }
 
 func getClient(ctx context.Context, config *oauth2.Config, logger func(string, string)) (*http.Client, error) {
-	tok, err := tokenFromFile(TokenFile)
+	tokenFile := GetTokenFilePath()
+	tok, err := tokenFromFile(tokenFile)
 	if err == nil && tok != nil {
 		// Test token validity & refresh token source to catch insufficient scope / invalid grant early
 		ts := config.TokenSource(ctx, tok)
@@ -104,11 +125,11 @@ func getClient(ctx context.Context, config *oauth2.Config, logger func(string, s
 			if logger != nil {
 				logger("WARNING", fmt.Sprintf("Mevcut OAuth token yetkisi yetersiz veya süresi dolmuş (%v). Eski token silinip tarayıcı ile yenilenecek...", refreshErr))
 			}
-			_ = os.Remove(TokenFile)
+			_ = RemoveTokenFile()
 			tok = nil
 		} else {
 			if refreshedTok.AccessToken != tok.AccessToken {
-				_ = saveToken(TokenFile, refreshedTok)
+				_ = saveToken(tokenFile, refreshedTok)
 				if logger != nil {
 					logger("DEBUG", "Yenilenen OAuth erişim token'ı diske kaydedildi.")
 				}
@@ -126,10 +147,10 @@ func getClient(ctx context.Context, config *oauth2.Config, logger func(string, s
 		if err != nil {
 			return nil, err
 		}
-		if err := saveToken(TokenFile, tok); err != nil && logger != nil {
+		if err := saveToken(tokenFile, tok); err != nil && logger != nil {
 			logger("WARNING", fmt.Sprintf("Token kaydedilemedi: %v", err))
 		} else if logger != nil {
-			logger("DEBUG", fmt.Sprintf("Yeni Okuma/Yazma OAuth token kaydedildi: %s", TokenFile))
+			logger("DEBUG", fmt.Sprintf("Yeni Okuma/Yazma OAuth token kaydedildi: %s", tokenFile))
 		}
 	}
 	return config.Client(ctx, tok), nil

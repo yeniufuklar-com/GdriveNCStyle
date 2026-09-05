@@ -24,6 +24,8 @@ import (
 	"golang.org/x/image/font/basicfont"
 	"golang.org/x/image/math/fixed"
 
+	"gdrive_mirror_wails/pkg/gdrive"
+
 	"google.golang.org/api/drive/v3"
 	"google.golang.org/api/gmail/v1"
 	"google.golang.org/api/googleapi"
@@ -270,7 +272,7 @@ func (e *GmailAttachmentEngine) StartSaveAttachments(ctx context.Context, cfg Gm
 			resp, err := call.Do()
 			if err != nil {
 				if isScopeError(err) {
-					_ = os.Remove("token.json")
+					_ = gdrive.RemoveTokenFile()
 					e.log("ERROR", "❌ Google Yetkilendirme Hatası: Mevcut OAuth oturumunuzda Gmail erişim izinleri eksik!")
 					e.log("WARNING", "⚠️ Eski token.json otomatik olarak silindi. Lütfen 'Ekleri Drive'a Kaydetmeye Başla' butonuna tekrar tıklayın. Açılacak tarayıcı ekranında Gmail izinlerini verin.")
 				} else {
@@ -1064,7 +1066,7 @@ func (e *GmailAttachmentEngine) getOrCreateGmailLabel(labelName string) (string,
 			}
 		}
 	} else if isScopeError(err) {
-		_ = os.Remove("token.json")
+		_ = gdrive.RemoveTokenFile()
 		return "", fmt.Errorf("OAuth izinleri yetersiz (Gmail izni eksik). token.json silindi, lütfen tekrar deneyin: %w", err)
 	}
 
@@ -1077,7 +1079,7 @@ func (e *GmailAttachmentEngine) getOrCreateGmailLabel(labelName string) (string,
 	created, createErr := e.gmailSrv.Users.Labels.Create("me", newLabel).Do()
 	if createErr != nil {
 		if isScopeError(createErr) {
-			_ = os.Remove("token.json")
+			_ = gdrive.RemoveTokenFile()
 		}
 		return "", createErr
 	}

@@ -86,3 +86,16 @@ func TestOAuthTimeout_Cancellation(t *testing.T) {
 		t.Fatal("expected timeout to occur")
 	}
 }
+
+// TestGetCredentialsAndTokenFilePath verifies that credentials and token paths resolve non-empty strings
+func TestGetCredentialsAndTokenFilePath(t *testing.T) {
+	credPath := GetCredentialsFilePath()
+	if credPath == "" {
+		t.Fatal("expected non-empty credentials path")
+	}
+
+	tokenPath := GetTokenFilePath()
+	if tokenPath == "" {
+		t.Fatal("expected non-empty token path")
+	}
+}

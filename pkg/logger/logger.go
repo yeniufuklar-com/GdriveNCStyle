@@ -14,10 +14,18 @@ type FileLogger struct {
 	logDir  string
 }
 
+func getLogDirPath() string {
+	exe, err := os.Executable()
+	if err == nil {
+		return filepath.Join(filepath.Dir(exe), "logs")
+	}
+	return "logs"
+}
+
 func NewFileLogger(enabled bool) *FileLogger {
 	return &FileLogger{
 		enabled: enabled,
-		logDir:  "logs",
+		logDir:  getLogDirPath(),
 	}
 }
 
