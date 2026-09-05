@@ -11,6 +11,8 @@ export function CreateDriveFolder(arg1:string,arg2:string):Promise<gdrive.DriveI
 
 export function EnsureAuthenticated():Promise<boolean>;
 
+export function GetAllEngineStates():Promise<Record<string, any>>;
+
 export function GetAppVersion():Promise<string>;
 
 export function GetConfig():Promise<config.AppConfig>;

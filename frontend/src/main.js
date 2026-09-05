@@ -19,6 +19,7 @@ import {
     ResumeGmailAttachmentSave,
     StopGmailAttachmentSave,
     GetGmailSaveState,
+    GetAllEngineStates,
     LogFromUI,
     GetLanguageFile,
     GetLocalDirectoryContents,
@@ -83,6 +84,14 @@ const syncProgressCard = document.getElementById('sync-progress-card');
 const progressPercent = document.getElementById('progress-percent');
 const progressBarFill = document.getElementById('progress-bar-fill');
 const progressCurrentFile = document.getElementById('progress-current-file');
+
+const gmailProgressSection = document.getElementById('gmail-progress-section');
+const gmailProgressPercent = document.getElementById('gmail-progress-percent');
+const gmailProgressBarFill = document.getElementById('gmail-progress-bar-fill');
+const gmailProgressCurrentMail = document.getElementById('gmail-progress-current-mail');
+
+const btnPauseGmailSave = document.getElementById('btn-pause-gmail-save');
+const btnStopGmailSave = document.getElementById('btn-stop-gmail-save');
 
 // DOM Elements - Modal Inspector & Context Menu
 const folderInspectorModal = document.getElementById('folder-inspector-modal');
@@ -1682,41 +1691,41 @@ function setupWailsEvents() {
     });
 
     EventsOn('gmail:start', (data) => {
-        if (data && data.total_mails) {
-            totalFilesToProcess = data.total_mails;
-        }
-        resetProgressBar();
-        updateProgressBar(0, totalFilesToProcess, 'Gmail taranıyor...', 0, 0);
-        progressPercent.textContent = `0% (0 / ${totalFilesToProcess} E-Posta)`;
+        const total = data && data.total_mails ? data.total_mails : 0;
+        if (gmailProgressSection) gmailProgressSection.style.display = 'block';
+        if (gmailProgressBarFill) gmailProgressBarFill.style.width = '0%';
+        if (gmailProgressPercent) gmailProgressPercent.textContent = `0% (0 / ${total} E-Posta)`;
+        if (gmailProgressCurrentMail) gmailProgressCurrentMail.textContent = 'Gmail taranıyor...';
         syncStatus.textContent = 'Durum: Gmail E-postaları Taranıyor...';
-        updateButtonStates(true, false);
+        updateGmailButtonStates(true, false);
     });
 
     EventsOn('gmail:progress', (data) => {
         if (data) {
+            if (gmailProgressSection) gmailProgressSection.style.display = 'block';
             const processed = data.processed_mails || 0;
-            const total = data.total_mails || totalFilesToProcess;
+            const total = data.total_mails || 1;
             const saved = data.saved_files || 0;
             const subj = data.current_subject || '';
-            const percent = Math.min(100, Math.round((processed / (total || 1)) * 100));
-            progressBarFill.style.width = `${percent}%`;
-            progressPercent.textContent = `${percent}% (${processed} / ${total} E-Posta, ${saved} Ek Kaydedildi)`;
-            if (subj) {
-                progressCurrentFile.textContent = `✉️ ${formatDisplayName(subj, 50)}`;
-                progressCurrentFile.title = subj;
+            const percent = Math.min(100, Math.round((processed / total) * 100));
+            if (gmailProgressBarFill) gmailProgressBarFill.style.width = `${percent}%`;
+            if (gmailProgressPercent) gmailProgressPercent.textContent = `${percent}% (${processed} / ${total} E-Posta, ${saved} Ek Kaydedildi)`;
+            if (subj && gmailProgressCurrentMail) {
+                gmailProgressCurrentMail.textContent = `✉️ ${formatDisplayName(subj, 50)}`;
+                gmailProgressCurrentMail.title = subj;
             }
-            syncStatus.textContent = 'Durum: Ekler Drive\'a Kaydediliyor...';
+            syncStatus.textContent = "Durum: Ekler Drive'a Kaydediliyor...";
         }
     });
 
     EventsOn('gmail:finished', (data) => {
-        updateButtonStates(false, false);
+        updateGmailButtonStates(false, false);
         const processed = data.processed_mails || 0;
         const saved = data.saved_files || 0;
         const msg = data.stopped ? 'Gmail ek kaydetme işlemi durduruldu.' : `Gmail ek kaydetme tamamlandı! ${processed} e-posta işlendi, ${saved} ek Drive'a kaydedildi.`;
         syncStatus.textContent = `Durum: ${msg}`;
-        progressBarFill.style.width = '100%';
-        progressPercent.textContent = `100% (${processed} E-Posta, ${saved} Ek Kaydedildi)`;
+        if (gmailProgressBarFill) gmailProgressBarFill.style.width = '100%';
+        if (gmailProgressPercent) gmailProgressPercent.textContent = `100% (${processed} E-Posta, ${saved} Ek Kaydedildi)`;
         showAppAlert(msg);
     });
 }
@@ -2014,10 +2023,9 @@ function getSelectedFolderTargets() {
     return targets;
 }
 
-function updateButtonStates(isRunning, isPaused) {
+function updateDriveButtonStates(isRunning, isPaused) {
     btnStartSync.disabled = isRunning;
     btnStartUpload.disabled = isRunning;
-    if (btnStartGmailSave) btnStartGmailSave.disabled = isRunning;
     btnSaveSettings.disabled = isRunning;
     btnBrowseLocal.disabled = isRunning;
     btnBrowseUploadLocal.disabled = isRunning;
@@ -2032,6 +2040,24 @@ function updateButtonStates(isRunning, isPaused) {
     if (isRunning) {
         btnPauseSync.textContent = isPaused ? t('btn_resume') : t('btn_pause');
     }
+}
+
+function updateGmailButtonStates(isRunning, isPaused) {
+    if (btnStartGmailSave) btnStartGmailSave.disabled = isRunning;
+
+    if (btnPauseGmailSave) {
+        btnPauseGmailSave.style.display = isRunning ? 'inline-block' : 'none';
+        btnPauseGmailSave.disabled = !isRunning;
+        btnPauseGmailSave.textContent = isPaused ? t('btn_resume') : t('btn_pause');
+    }
+    if (btnStopGmailSave) {
+        btnStopGmailSave.style.display = isRunning ? 'inline-block' : 'none';
+        btnStopGmailSave.disabled = !isRunning;
+    }
+}
+
+function updateButtonStates(isRunning, isPaused) {
+    updateDriveButtonStates(isRunning, isPaused);
 }
 
 function logAction(level, message) {
@@ -2503,10 +2529,35 @@ function setupGmailTabLogic() {
 
             try {
                 await StartGmailAttachmentSave(cfg);
-                updateButtonStates(true, false);
+                updateGmailButtonStates(true, false);
             } catch (err) {
                 await showAppAlert(`Hata: ${err}`);
                 logAction('ERROR', `Gmail kaydetme başlatılamadı: ${err}`);
+            }
+        });
+    }
+
+    if (btnPauseGmailSave) {
+        btnPauseGmailSave.addEventListener('click', async () => {
+            const state = await GetGmailSaveState();
+            if (state && state.is_paused) {
+                await ResumeGmailAttachmentSave();
+                logAction('INFO', 'Gmail ek kaydetme işlemi devam ettiriliyor.');
+                updateGmailButtonStates(true, false);
+            } else {
+                await PauseGmailAttachmentSave();
+                logAction('INFO', 'Gmail ek kaydetme işlemi duraklatıldı.');
+                updateGmailButtonStates(true, true);
+            }
+        });
+    }
+
+    if (btnStopGmailSave) {
+        btnStopGmailSave.addEventListener('click', async () => {
+            const confirmed = await showAppConfirm(t('msg_confirm_stop'));
+            if (confirmed) {
+                await StopGmailAttachmentSave();
+                logAction('WARNING', 'Gmail ek kaydetme durduruluyor...');
             }
         });
     }

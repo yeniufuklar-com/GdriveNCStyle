@@ -442,6 +442,10 @@ func (a *App) StartGmailAttachmentSave(cfg gmail.GmailAttachmentConfig) error {
 		return fmt.Errorf("Google Drive veya Gmail servisine bağlanılamadı.")
 	}
 
+	if a.gmailEngine != nil && a.gmailEngine.IsRunning() {
+		return fmt.Errorf("Gmail ek kaydetme işlemi zaten çalışıyor.")
+	}
+
 	a.gmailEngine.UpdateServices(a.gmailSrv, a.srv)
 	a.gmailEngine.StartSaveAttachments(a.ctx, cfg)
 	return nil
@@ -481,6 +485,30 @@ func (a *App) GetGmailSaveState() map[string]interface{} {
 	return map[string]interface{}{
 		"is_running": isRunning,
 		"is_paused":  isPaused,
+	}
+}
+
+// GetAllEngineStates returns independent state of all engines
+func (a *App) GetAllEngineStates() map[string]interface{} {
+	isSyncRunning := (a.syncEngine != nil && a.syncEngine.IsRunning()) || (a.uploadEngine != nil && a.uploadEngine.IsRunning())
+	isSyncPaused := false
+	if a.syncEngine != nil && a.syncEngine.IsRunning() {
+		isSyncPaused = a.syncEngine.IsPaused()
+	} else if a.uploadEngine != nil && a.uploadEngine.IsRunning() {
+		isSyncPaused = a.uploadEngine.IsPaused()
+	}
+
+	isGmailRunning := (a.gmailEngine != nil && a.gmailEngine.IsRunning())
+	isGmailPaused := false
+	if a.gmailEngine != nil && a.gmailEngine.IsRunning() {
+		isGmailPaused = a.gmailEngine.IsPaused()
+	}
+
+	return map[string]interface{}{
+		"is_sync_running":  isSyncRunning,
+		"is_sync_paused":   isSyncPaused,
+		"is_gmail_running": isGmailRunning,
+		"is_gmail_paused":  isGmailPaused,
 	}
 }
 

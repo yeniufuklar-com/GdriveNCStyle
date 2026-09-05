@@ -311,6 +311,8 @@
 
                     <div class="action-buttons gmail-action-buttons">
                         <button id="btn-start-gmail-save" class="btn btn-success btn-lg" data-i18n="btn_start_gmail_save">🚀 Ekleri Drive'a Kaydetmeye Başla</button>
+                        <button id="btn-pause-gmail-save" class="btn btn-warning" disabled style="display: none;">Duraklat</button>
+                        <button id="btn-stop-gmail-save" class="btn btn-danger" disabled style="display: none;">Durdur</button>
                     </div>
                 </div>
 
@@ -337,17 +339,34 @@
                 </div>
             </div>
 
-            <!-- REAL-TIME PROGRESS BAR CARD -->
+            <!-- REAL-TIME PROGRESS BAR CARD (Dual Section) -->
             <div id="sync-progress-card" class="progress-card">
-                <div class="progress-header">
-                    <span class="progress-title" data-i18n="progress_title">İşlem İlerlemesi</span>
-                    <span id="progress-percent" class="progress-percent">0% (0 / 0)</span>
+                <!-- Drive Sync/Upload Section -->
+                <div id="drive-progress-section" class="progress-section">
+                    <div class="progress-header">
+                        <span class="progress-title" data-i18n="progress_title">Drive Senkronizasyon İlerlemesi</span>
+                        <span id="progress-percent" class="progress-percent">0% (0 / 0)</span>
+                    </div>
+                    <div class="progress-bar-container">
+                        <div id="progress-bar-fill" class="progress-bar-fill" style="width: 0%;"></div>
+                    </div>
+                    <div class="progress-file-info">
+                        <span data-i18n="progress_processing">İşleniyor:</span> <strong id="progress-current-file">-</strong>
+                    </div>
                 </div>
-                <div class="progress-bar-container">
-                    <div id="progress-bar-fill" class="progress-bar-fill" style="width: 0%;"></div>
-                </div>
-                <div class="progress-file-info">
-                    <span data-i18n="progress_processing">İşleniyor:</span> <strong id="progress-current-file">-</strong>
+
+                <!-- Gmail Attachment Saver Section -->
+                <div id="gmail-progress-section" class="progress-section" style="display: none; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-color);">
+                    <div class="progress-header">
+                        <span class="progress-title" style="color: #1a73e8; font-weight: 700;">📧 Gmail Ek Kaydedici İlerlemesi</span>
+                        <span id="gmail-progress-percent" class="progress-percent">0% (0 / 0 Mail)</span>
+                    </div>
+                    <div class="progress-bar-container">
+                        <div id="gmail-progress-bar-fill" class="progress-bar-fill" style="width: 0%; background: linear-gradient(90deg, #1a73e8, #34a853);"></div>
+                    </div>
+                    <div class="progress-file-info">
+                        <span>İşlenen Mail:</span> <strong id="gmail-progress-current-mail">-</strong>
+                    </div>
                 </div>
             </div>
 

@@ -14,6 +14,10 @@ export function EnsureAuthenticated() {
   return window['go']['main']['App']['EnsureAuthenticated']();
 }
 
+export function GetAllEngineStates() {
+  return window['go']['main']['App']['GetAllEngineStates']();
+}
+
 export function GetAppVersion() {
   return window['go']['main']['App']['GetAppVersion']();
 }
