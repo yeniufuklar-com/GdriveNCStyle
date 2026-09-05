@@ -81,9 +81,15 @@ const btnStartUpload = document.getElementById('btn-start-upload');
 
 // DOM Elements - Progress Bar
 const syncProgressCard = document.getElementById('sync-progress-card');
-const progressPercent = document.getElementById('progress-percent');
-const progressBarFill = document.getElementById('progress-bar-fill');
-const progressCurrentFile = document.getElementById('progress-current-file');
+const downloadProgressSection = document.getElementById('download-progress-section');
+const downloadProgressPercent = document.getElementById('download-progress-percent');
+const downloadProgressBarFill = document.getElementById('download-progress-bar-fill');
+const downloadProgressCurrentFile = document.getElementById('download-progress-current-file');
+
+const uploadProgressSection = document.getElementById('upload-progress-section');
+const uploadProgressPercent = document.getElementById('upload-progress-percent');
+const uploadProgressBarFill = document.getElementById('upload-progress-bar-fill');
+const uploadProgressCurrentFile = document.getElementById('upload-progress-current-file');
 
 const gmailProgressSection = document.getElementById('gmail-progress-section');
 const gmailProgressPercent = document.getElementById('gmail-progress-percent');
@@ -1597,96 +1603,104 @@ function setupWailsEvents() {
     });
 
     EventsOn('upload:start', (data) => {
-        if (data && data.total) {
-            totalFilesToProcess = data.total;
-        }
-        if (data && data.total_bytes) {
-            totalBytesToProcess = data.total_bytes;
-        }
-        resetProgressBar();
-        updateProgressBar(0, totalFilesToProcess, 'Yükleme başlatılıyor...', 0, totalBytesToProcess);
+        if (uploadProgressSection) uploadProgressSection.style.display = 'block';
+        if (uploadProgressBarFill) uploadProgressBarFill.style.width = '0%';
+        if (uploadProgressPercent) uploadProgressPercent.textContent = `0% (0 / ${data.total || 0})`;
+        if (uploadProgressCurrentFile) uploadProgressCurrentFile.textContent = 'Yükleme başlatılıyor...';
         syncStatus.textContent = 'Durum: Yükleniyor...';
+        updateUploadButtonStates(true, false);
     });
 
     EventsOn('sync:start', (data) => {
-        if (data && data.total) {
-            totalFilesToProcess = data.total;
-        }
-        if (data && data.total_bytes) {
-            totalBytesToProcess = data.total_bytes;
-        }
-        resetProgressBar();
-        updateProgressBar(0, totalFilesToProcess, 'İndirme başlatılıyor...', 0, totalBytesToProcess);
+        if (downloadProgressSection) downloadProgressSection.style.display = 'block';
+        if (downloadProgressBarFill) downloadProgressBarFill.style.width = '0%';
+        if (downloadProgressPercent) downloadProgressPercent.textContent = `0% (0 / ${data.total || 0})`;
+        if (downloadProgressCurrentFile) downloadProgressCurrentFile.textContent = 'İndirme başlatılıyor...';
         syncStatus.textContent = 'Durum: İndiriliyor...';
+        updateDownloadButtonStates(true, false);
     });
 
     EventsOn('upload:progress', (data) => {
+        if (uploadProgressSection) uploadProgressSection.style.display = 'block';
         if (typeof data === 'object' && data !== null) {
             const processed = data.processed || 0;
-            const total = data.total || totalFilesToProcess;
+            const total = data.total || 1;
             const currentFile = data.current_file || '';
-            const procBytes = typeof data.processed_bytes !== 'undefined' ? data.processed_bytes : processedBytesCount;
-            const totBytes = data.total_bytes || totalBytesToProcess;
-            updateProgressBar(processed, total, currentFile, procBytes, totBytes);
-        } else {
-            updateProgressBar(data, totalFilesToProcess, '');
+            const procBytes = data.processed_bytes || 0;
+            const totBytes = data.total_bytes || 0;
+            const percent = Math.min(100, Math.round((processed / total) * 100));
+            const bytesFormatted = formatBytesProgress(procBytes, totBytes);
+            if (uploadProgressBarFill) uploadProgressBarFill.style.width = `${percent}%`;
+            if (uploadProgressPercent) uploadProgressPercent.textContent = `${percent}% (${processed} / ${total} Dosya)${bytesFormatted}`;
+            if (currentFile && uploadProgressCurrentFile) {
+                uploadProgressCurrentFile.textContent = formatDisplayName(currentFile, 55);
+                uploadProgressCurrentFile.title = currentFile;
+            }
         }
         syncStatus.textContent = 'Durum: Yükleniyor...';
     });
 
     EventsOn('upload:scan_progress', (data) => {
-        if (data && data.current_file) {
-            progressCurrentFile.textContent = `🔍 Taranıyor: ${formatDisplayName(data.current_file, 55)}`;
-            progressCurrentFile.title = data.current_file;
+        if (uploadProgressSection) uploadProgressSection.style.display = 'block';
+        if (data && data.current_file && uploadProgressCurrentFile) {
+            uploadProgressCurrentFile.textContent = `🔍 Taranıyor: ${formatDisplayName(data.current_file, 55)}`;
+            uploadProgressCurrentFile.title = data.current_file;
             syncStatus.textContent = 'Durum: Yerel Klasör Taranıyor...';
         }
     });
 
     EventsOn('sync:scan_progress', (data) => {
-        if (data && data.current_file) {
-            progressCurrentFile.textContent = `🔍 Drive Taranıyor: ${formatDisplayName(data.current_file, 55)}`;
-            progressCurrentFile.title = data.current_file;
+        if (downloadProgressSection) downloadProgressSection.style.display = 'block';
+        if (data && data.current_file && downloadProgressCurrentFile) {
+            downloadProgressCurrentFile.textContent = `🔍 Drive Taranıyor: ${formatDisplayName(data.current_file, 55)}`;
+            downloadProgressCurrentFile.title = data.current_file;
             syncStatus.textContent = 'Durum: Drive Taranıyor...';
         }
     });
 
     EventsOn('sync:progress', (data) => {
+        if (downloadProgressSection) downloadProgressSection.style.display = 'block';
         if (typeof data === 'object' && data !== null) {
             const processed = data.processed || 0;
-            const total = data.total || totalFilesToProcess;
+            const total = data.total || 1;
             const currentFile = data.current_file || '';
-            const procBytes = typeof data.processed_bytes !== 'undefined' ? data.processed_bytes : processedBytesCount;
-            const totBytes = data.total_bytes || totalBytesToProcess;
-            updateProgressBar(processed, total, currentFile, procBytes, totBytes);
-        } else {
-            updateProgressBar(data, totalFilesToProcess, '');
+            const procBytes = data.processed_bytes || 0;
+            const totBytes = data.total_bytes || 0;
+            const percent = Math.min(100, Math.round((processed / total) * 100));
+            const bytesFormatted = formatBytesProgress(procBytes, totBytes);
+            if (downloadProgressBarFill) downloadProgressBarFill.style.width = `${percent}%`;
+            if (downloadProgressPercent) downloadProgressPercent.textContent = `${percent}% (${processed} / ${total} Dosya)${bytesFormatted}`;
+            if (currentFile && downloadProgressCurrentFile) {
+                downloadProgressCurrentFile.textContent = formatDisplayName(currentFile, 55);
+                downloadProgressCurrentFile.title = currentFile;
+            }
         }
         syncStatus.textContent = 'Durum: İndiriliyor...';
     });
 
     EventsOn('sync:finished', (data) => {
-        updateButtonStates(false, false);
+        updateDownloadButtonStates(false, false);
         const msg = data.stopped ? t('msg_sync_stopped') : t('msg_sync_finished');
-        const total = data.total || totalFilesToProcess;
-        const procBytes = typeof data.processed_bytes !== 'undefined' ? data.processed_bytes : processedBytesCount;
-        const totBytes = data.total_bytes || totalBytesToProcess;
+        const total = data.total || 0;
+        const procBytes = data.processed_bytes || 0;
+        const totBytes = data.total_bytes || 0;
         const bytesFormatted = formatBytesProgress(procBytes, totBytes);
         syncStatus.textContent = `Durum: ${msg}`;
-        progressBarFill.style.width = '100%';
-        progressPercent.textContent = `100% (${data.processed || total} / ${total} Dosya)${bytesFormatted}`;
+        if (downloadProgressBarFill) downloadProgressBarFill.style.width = '100%';
+        if (downloadProgressPercent) downloadProgressPercent.textContent = `100% (${data.processed || total} / ${total} Dosya)${bytesFormatted}`;
         showAppAlert(data.stopped ? t('msg_sync_stopped') : t('msg_sync_finished'));
     });
 
     EventsOn('upload:finished', (data) => {
-        updateButtonStates(false, false);
+        updateUploadButtonStates(false, false);
         const msg = data.stopped ? t('msg_upload_stopped') : t('msg_upload_finished');
-        const total = data.total || totalFilesToProcess;
-        const procBytes = typeof data.processed_bytes !== 'undefined' ? data.processed_bytes : processedBytesCount;
-        const totBytes = data.total_bytes || totalBytesToProcess;
+        const total = data.total || 0;
+        const procBytes = data.processed_bytes || 0;
+        const totBytes = data.total_bytes || 0;
         const bytesFormatted = formatBytesProgress(procBytes, totBytes);
         syncStatus.textContent = `Durum: ${msg}`;
-        progressBarFill.style.width = '100%';
-        progressPercent.textContent = `100% (${data.processed || total} / ${total} Dosya)${bytesFormatted}`;
+        if (uploadProgressBarFill) uploadProgressBarFill.style.width = '100%';
+        if (uploadProgressPercent) uploadProgressPercent.textContent = `100% (${data.processed || total} / ${total} Dosya)${bytesFormatted}`;
         showAppAlert(data.stopped ? t('msg_upload_stopped') : t('msg_upload_finished'));
     });
 
@@ -2023,23 +2037,34 @@ function getSelectedFolderTargets() {
     return targets;
 }
 
-function updateDriveButtonStates(isRunning, isPaused) {
-    btnStartSync.disabled = isRunning;
-    btnStartUpload.disabled = isRunning;
-    btnSaveSettings.disabled = isRunning;
-    btnBrowseLocal.disabled = isRunning;
-    btnBrowseUploadLocal.disabled = isRunning;
-    btnRefreshTree.disabled = isRunning;
-    btnChangeRoot.disabled = isRunning;
-    btnSelectAll.disabled = isRunning;
-    btnDeselectAll.disabled = isRunning;
+function updateDownloadButtonStates(isRunning, isPaused) {
+    if (btnStartSync) btnStartSync.disabled = isRunning;
+    if (btnRefreshTree) btnRefreshTree.disabled = isRunning;
+    if (btnChangeRoot) btnChangeRoot.disabled = isRunning;
+    if (btnSelectAll) btnSelectAll.disabled = isRunning;
+    if (btnDeselectAll) btnDeselectAll.disabled = isRunning;
 
     btnPauseSync.disabled = !isRunning;
     btnStopSync.disabled = !isRunning;
-
     if (isRunning) {
         btnPauseSync.textContent = isPaused ? t('btn_resume') : t('btn_pause');
     }
+}
+
+function updateUploadButtonStates(isRunning, isPaused) {
+    if (btnStartUpload) btnStartUpload.disabled = isRunning;
+    if (btnBrowseUploadLocal) btnBrowseUploadLocal.disabled = isRunning;
+
+    btnPauseSync.disabled = !isRunning;
+    btnStopSync.disabled = !isRunning;
+    if (isRunning) {
+        btnPauseSync.textContent = isPaused ? t('btn_resume') : t('btn_pause');
+    }
+}
+
+function updateDriveButtonStates(isRunning, isPaused) {
+    updateDownloadButtonStates(isRunning, isPaused);
+    updateUploadButtonStates(isRunning, isPaused);
 }
 
 function updateGmailButtonStates(isRunning, isPaused) {

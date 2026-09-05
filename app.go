@@ -348,8 +348,8 @@ func (a *App) StartSync(targets []gdrive.FolderTarget, localBasePath string) str
 		return "Lütfen yerel senkronizasyon yolunu belirtin."
 	}
 
-	if (a.syncEngine != nil && a.syncEngine.IsRunning()) || (a.uploadEngine != nil && a.uploadEngine.IsRunning()) {
-		return "Bir işlem (indirme veya yükleme) zaten çalışıyor."
+	if a.syncEngine != nil && a.syncEngine.IsRunning() {
+		return "İndirme işlemi zaten çalışıyor."
 	}
 
 	cfg, err := config.LoadConfig()
@@ -373,8 +373,8 @@ func (a *App) StartUpload(localPaths []string, rootTargetDriveFolderID string, c
 		return "Lütfen yüklenecek en az bir yerel klasör veya dosya seçin."
 	}
 
-	if (a.syncEngine != nil && a.syncEngine.IsRunning()) || (a.uploadEngine != nil && a.uploadEngine.IsRunning()) {
-		return "Bir işlem (indirme veya yükleme) zaten çalışıyor."
+	if a.uploadEngine != nil && a.uploadEngine.IsRunning() {
+		return "Yükleme işlemi zaten çalışıyor."
 	}
 
 	a.LogToUI("INFO", fmt.Sprintf("Lokal -> GDrive Yükleme başlatılıyor... Seçilen Yol Sayısı: %d (Hedef ID: %s)", len(localPaths), rootTargetDriveFolderID))
@@ -488,27 +488,24 @@ func (a *App) GetGmailSaveState() map[string]interface{} {
 	}
 }
 
-// GetAllEngineStates returns independent state of all engines
+// GetAllEngineStates returns independent state of all 3 engines
 func (a *App) GetAllEngineStates() map[string]interface{} {
-	isSyncRunning := (a.syncEngine != nil && a.syncEngine.IsRunning()) || (a.uploadEngine != nil && a.uploadEngine.IsRunning())
-	isSyncPaused := false
-	if a.syncEngine != nil && a.syncEngine.IsRunning() {
-		isSyncPaused = a.syncEngine.IsPaused()
-	} else if a.uploadEngine != nil && a.uploadEngine.IsRunning() {
-		isSyncPaused = a.uploadEngine.IsPaused()
-	}
+	isDownloadRunning := (a.syncEngine != nil && a.syncEngine.IsRunning())
+	isDownloadPaused := (a.syncEngine != nil && a.syncEngine.IsPaused())
+
+	isUploadRunning := (a.uploadEngine != nil && a.uploadEngine.IsRunning())
+	isUploadPaused := (a.uploadEngine != nil && a.uploadEngine.IsPaused())
 
 	isGmailRunning := (a.gmailEngine != nil && a.gmailEngine.IsRunning())
-	isGmailPaused := false
-	if a.gmailEngine != nil && a.gmailEngine.IsRunning() {
-		isGmailPaused = a.gmailEngine.IsPaused()
-	}
+	isGmailPaused := (a.gmailEngine != nil && a.gmailEngine.IsPaused())
 
 	return map[string]interface{}{
-		"is_sync_running":  isSyncRunning,
-		"is_sync_paused":   isSyncPaused,
-		"is_gmail_running": isGmailRunning,
-		"is_gmail_paused":  isGmailPaused,
+		"is_download_running": isDownloadRunning,
+		"is_download_paused":  isDownloadPaused,
+		"is_upload_running":   isUploadRunning,
+		"is_upload_paused":     isUploadPaused,
+		"is_gmail_running":    isGmailRunning,
+		"is_gmail_paused":     isGmailPaused,
 	}
 }
 
