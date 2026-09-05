@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"time"
 
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
@@ -170,6 +171,9 @@ func getTokenFromWeb(config *oauth2.Config, logger func(string, string)) (*oauth
 	}
 	openBrowser(authURL)
 
+	timeoutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
 	var code string
 	select {
 	case code = <-codeChan:
@@ -179,10 +183,16 @@ func getTokenFromWeb(config *oauth2.Config, logger func(string, string)) (*oauth
 	case err := <-errChan:
 		_ = server.Shutdown(context.Background())
 		return nil, err
+	case <-timeoutCtx.Done():
+		_ = server.Shutdown(context.Background())
+		if logger != nil {
+			logger("WARNING", "OAuth tarayıcı yetkilendirme işlemi zaman aşımına uğradı (3 dakika).")
+		}
+		return nil, fmt.Errorf("OAuth tarayıcı yetkilendirme işlemi zaman aşımına uğradı (3 dakika)")
 	}
 
 	_ = server.Shutdown(context.Background())
-	return config.Exchange(context.Background(), code)
+	return config.Exchange(timeoutCtx, code)
 }
 
 func openBrowser(url string) {

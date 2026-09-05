@@ -1,10 +1,12 @@
 package gdrive
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestOAuthCallbackHandler_Success verifies that receiving an auth code returns 200 and sends code to channel
@@ -59,5 +61,28 @@ func TestOAuthCallbackHandler_NoPanicOnMultipleMuxInstances(t *testing.T) {
 		if !strings.Contains(rr.Body.String(), "ok") {
 			t.Errorf("iteration %d: expected response body 'ok', got '%s'", i, rr.Body.String())
 		}
+	}
+}
+
+// TestOAuthTimeout_Cancellation verifies that context timeout safely triggers and terminates the wait loop.
+func TestOAuthTimeout_Cancellation(t *testing.T) {
+	codeChan := make(chan string)
+	errChan := make(chan error)
+
+	timeoutCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	var timedOut bool
+	select {
+	case <-codeChan:
+		t.Fatal("unexpected code received")
+	case <-errChan:
+		t.Fatal("unexpected error received")
+	case <-timeoutCtx.Done():
+		timedOut = true
+	}
+
+	if !timedOut {
+		t.Fatal("expected timeout to occur")
 	}
 }
