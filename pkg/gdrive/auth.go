@@ -142,8 +142,8 @@ func getTokenFromWeb(config *oauth2.Config, logger func(string, string)) (*oauth
 	codeChan := make(chan string)
 	errChan := make(chan error)
 
-	server := &http.Server{Addr: "localhost:8080"}
-	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		code := r.URL.Query().Get("code")
 		if code != "" {
 			fmt.Fprintln(w, "<html><body><h2>Google Drive Okuma & Yazma Yetkilendirmesi Başarılı! Bu pencereyi kapatabilirsiniz.</h2></body></html>")
@@ -153,6 +153,11 @@ func getTokenFromWeb(config *oauth2.Config, logger func(string, string)) (*oauth
 			errChan <- fmt.Errorf("kod alınamadı")
 		}
 	})
+
+	server := &http.Server{
+		Addr:    "localhost:8080",
+		Handler: mux,
+	}
 
 	go func() {
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
