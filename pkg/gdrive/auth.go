@@ -32,7 +32,14 @@ func GetCredentialsFilePath() string {
 func GetTokenFilePath() string {
 	exe, err := os.Executable()
 	if err == nil {
-		return filepath.Join(filepath.Dir(exe), "token.json")
+		p := filepath.Join(filepath.Dir(exe), "token.json")
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+		if _, err := os.Stat("token.json"); err == nil {
+			return "token.json"
+		}
+		return p
 	}
 	return "token.json"
 }
@@ -161,8 +168,8 @@ func getTokenFromWeb(config *oauth2.Config, logger func(string, string)) (*oauth
 
 	authURL := config.AuthCodeURL("state-token", oauth2.AccessTypeOffline, oauth2.ApprovalForce)
 
-	codeChan := make(chan string)
-	errChan := make(chan error)
+	codeChan := make(chan string, 1)
+	errChan := make(chan error, 1)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
