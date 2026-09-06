@@ -132,13 +132,22 @@
                         </div>
                     </div>
 
-                    <div class="selected-paths-card">
+                    <!-- INTERACTIVE DRAG & DROP ZONE (TODO-3.1) -->
+                    <div id="upload-drop-zone" class="upload-drop-zone" style="--wails-drop-target: drop;">
+                        <div class="drop-zone-icon">📥</div>
+                        <div class="drop-zone-info">
+                            <div class="drop-zone-title" data-i18n="drop_zone_title">Klasör veya Dosyaları Buraya Sürükleyip Bırakın</div>
+                            <div class="drop-zone-subtitle" data-i18n="drop_zone_subtitle">Windows Gezgini'nden sürükleyin veya 'Yerel Klasör Ekle' butonunu kullanın</div>
+                        </div>
+                    </div>
+
+                    <div class="selected-paths-card" style="--wails-drop-target: drop;">
                         <div class="panel-header">
                             <span data-i18n="panel_header_upload_list">Yüklenecek Klasörler ve Dosyalar Listesi</span>
                             <button id="btn-clear-upload-paths" class="btn btn-outline-danger btn-sm" data-i18n="btn_clear_list">Listeyi Temizle</button>
                         </div>
                         <ul id="upload-paths-list" class="paths-list">
-                            <li class="empty-list-msg" data-i18n="msg_no_local_folders">Henüz yerel klasör eklenmedi. "Yerel Klasör Ekle" butonuna basarak klasör seçin.</li>
+                            <li class="empty-list-msg" data-i18n="msg_no_local_folders">Henüz yerel klasör eklenmedi. "Yerel Klasör Ekle" butonuna basarak klasör seçin veya dosyaları sürükleyip bırakın.</li>
                         </ul>
                     </div>
 

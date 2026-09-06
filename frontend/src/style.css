@@ -489,6 +489,70 @@ body[dir="rtl"] .status-text {
     border-color: var(--primary);
 }
 
+/* Drag & Drop Zone (TODO-3.1) */
+.upload-drop-zone {
+    border: 2px dashed #94a3b8;
+    background: #f8fafc;
+    border-radius: 8px;
+    padding: 12px 16px;
+    margin-bottom: 10px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    cursor: pointer;
+    transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+    user-select: none;
+}
+
+.upload-drop-zone:hover {
+    border-color: var(--primary);
+    background: #f0fdf4;
+}
+
+.upload-drop-zone.drag-over,
+.upload-drop-zone.wails-drop-target-active {
+    border-color: #2563eb;
+    background: #eff6ff;
+    transform: scale(1.01);
+    box-shadow: 0 4px 12px rgba(37, 99, 235, 0.15);
+}
+
+.drop-zone-icon {
+    font-size: 26px;
+    line-height: 1;
+    flex-shrink: 0;
+    transition: transform 0.2s ease;
+}
+
+.upload-drop-zone.drag-over .drop-zone-icon,
+.upload-drop-zone.wails-drop-target-active .drop-zone-icon {
+    transform: translateY(-2px) scale(1.15);
+}
+
+.drop-zone-info {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.drop-zone-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: #1e293b;
+}
+
+.drop-zone-subtitle {
+    font-size: 11.5px;
+    color: #64748b;
+}
+
+.selected-paths-card.drag-over,
+.selected-paths-card.wails-drop-target-active {
+    border: 2px dashed #2563eb;
+    background: #eff6ff;
+}
+
 /* Selected Paths List - Fluid Container stretching vertically */
 .selected-paths-card {
     background: #f8fafc;
@@ -499,6 +563,7 @@ body[dir="rtl"] .status-text {
     min-height: 120px;
     display: flex;
     flex-direction: column;
+    transition: all 0.2s ease;
 }
 
 .selected-paths-card .panel-header {

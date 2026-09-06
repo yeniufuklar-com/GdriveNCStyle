@@ -27,6 +27,8 @@ export function GetLanguageFile(arg1:string):Promise<string>;
 
 export function GetLocalDirectoryContents(arg1:string):Promise<Array<main.LocalItem>>;
 
+export function GetPathMetadata(arg1:string):Promise<main.LocalItem>;
+
 export function GetSubfolders(arg1:string):Promise<Array<gdrive.DriveItem>>;
 
 export function GetSyncState():Promise<Record<string, any>>;

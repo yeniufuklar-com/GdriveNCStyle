@@ -29,8 +29,8 @@ Bu doküman, projenin 4 ana fazını ve alt görevlerini içerir. Faz 1 ve Faz 2
 
 ## 🎨 Faz 3: Kullanıcı Arayüzü & Deneyimi (UI / UX) `[SIRADAKİ HEDEF 🎯]`
 
-- [ ] **TODO-3.1: Sürükle & Bırak (Drag & Drop) Desteği:**
-  - Windows Dosya Gezgini'nden klasör veya dosyaları doğrudan Yükleme Sekmesi'ne sürükleyip bırakarak listeye ekleme imkanı sağla.
+- [x] **TODO-3.1: Sürükle & Bırak (Drag & Drop) Desteği:**
+  - Windows Dosya Gezgini'nden klasör veya dosyaları doğrudan Yükleme Sekmesi'ne sürükleyip bırakarak listeye ekleme imkanı sağla (`options.DragAndDrop`, `OnFileDrop`, görsel drop zone).
 - [ ] **TODO-3.2: Masaüstü Sistem Tepsisi (System Tray) & Bildirimler:**
   - Uygulama simge durumuna küçültüldüğünde Windows Sistem Tepsisi'ne (saatin yanına) insin.
   - İndirme, yükleme veya Gmail ek kaydetme bittiğinde Windows yerel bildirim balonu (Toast Notification) göstersin.

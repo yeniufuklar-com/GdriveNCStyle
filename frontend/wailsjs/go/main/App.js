@@ -46,6 +46,10 @@ export function GetLocalDirectoryContents(arg1) {
   return window['go']['main']['App']['GetLocalDirectoryContents'](arg1);
 }
 
+export function GetPathMetadata(arg1) {
+  return window['go']['main']['App']['GetPathMetadata'](arg1);
+}
+
 export function GetSubfolders(arg1) {
   return window['go']['main']['App']['GetSubfolders'](arg1);
 }

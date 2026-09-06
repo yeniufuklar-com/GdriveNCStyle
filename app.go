@@ -92,6 +92,28 @@ func NewApp() *App {
 // so we can call the runtime methods
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	runtime.OnFileDrop(ctx, func(x, y int, paths []string) {
+		runtime.EventsEmit(ctx, "file:drop", map[string]interface{}{
+			"x":     x,
+			"y":     y,
+			"paths": paths,
+		})
+	})
+}
+
+// GetPathMetadata returns details (is_dir, size, name) about a local file or folder
+func (a *App) GetPathMetadata(targetPath string) (*LocalItem, error) {
+	info, err := os.Stat(targetPath)
+	if err != nil {
+		return nil, fmt.Errorf("Dosya/klasör okunamadı '%s': %w", targetPath, err)
+	}
+	return &LocalItem{
+		Name:    info.Name(),
+		Path:    targetPath,
+		IsDir:   info.IsDir(),
+		Size:    info.Size(),
+		ModTime: info.ModTime().Format(time.RFC3339),
+	}, nil
 }
 
 func (a *App) LogToUI(level string, message string) {

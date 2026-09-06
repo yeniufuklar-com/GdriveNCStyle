@@ -29,10 +29,11 @@ import {
     LogFromUI,
     GetLanguageFile,
     GetLocalDirectoryContents,
-    CompareFolders
+    CompareFolders,
+    GetPathMetadata
 } from '../wailsjs/go/main/App.js';
 
-import { EventsOn, WindowSetTitle } from '../wailsjs/runtime/runtime.js';
+import { EventsOn, WindowSetTitle, OnFileDrop } from '../wailsjs/runtime/runtime.js';
 
 // DOM Elements - Language & Navigation
 const langSelector = document.getElementById('lang-selector');
@@ -83,9 +84,11 @@ const btnCloseTargetTree = document.getElementById('btn-close-target-tree');
 
 const uploadLocalPathInput = document.getElementById('upload-local-path-input');
 const btnBrowseUploadLocal = document.getElementById('btn-browse-upload-local');
+const uploadDropZone = document.getElementById('upload-drop-zone');
 const uploadPathsList = document.getElementById('upload-paths-list');
 const btnClearUploadPaths = document.getElementById('btn-clear-upload-paths');
 const btnStartUpload = document.getElementById('btn-start-upload');
+let uploadPathMeta = {}; // path -> { is_dir: boolean, size: number, name: string }
 
 // DOM Elements - Progress Bar
 const syncProgressCard = document.getElementById('sync-progress-card');
@@ -863,14 +866,53 @@ function setupEventListeners() {
         targetDriveTreePanel.style.display = 'none';
     });
 
+    async function addLocalPathToUpload(path) {
+        if (!path) return false;
+        const cleanPath = path.trim();
+        if (!cleanPath || uploadLocalPaths.includes(cleanPath)) return false;
+
+        uploadLocalPaths.push(cleanPath);
+        if (!uploadItemCustomStates[cleanPath]) {
+            uploadItemCustomStates[cleanPath] = {};
+        }
+
+        try {
+            const meta = await GetPathMetadata(cleanPath);
+            if (meta) {
+                uploadPathMeta[cleanPath] = meta;
+            }
+        } catch (_) {}
+
+        return true;
+    }
+
+    async function handleDroppedPaths(paths) {
+        if (!paths) return;
+        const pathList = Array.isArray(paths) ? paths : [paths];
+        if (pathList.length === 0) return;
+
+        // Auto-switch to upload tab so user immediately sees the dropped items
+        switchTab('upload');
+
+        let addedCount = 0;
+        for (const p of pathList) {
+            const added = await addLocalPathToUpload(p);
+            if (added) addedCount++;
+        }
+
+        if (addedCount > 0) {
+            renderUploadPathsList();
+            const logTmpl = t('log_items_dropped') || 'Sürükle & Bırak ile {count} adet öğe listeye eklendi.';
+            logAction('INFO', logTmpl.replace('{count}', addedCount));
+            autoSaveConfig();
+        }
+    }
+
     btnBrowseUploadLocal.addEventListener('click', async () => {
         const path = await SelectFolderDialog();
         if (path) {
-            if (!uploadLocalPaths.includes(path)) {
-                uploadLocalPaths.push(path);
-                if (!uploadItemCustomStates[path]) {
-                    uploadItemCustomStates[path] = {};
-                }
+            const added = await addLocalPathToUpload(path);
+            if (added) {
                 renderUploadPathsList();
                 const msg = (t('log_local_folder_added') || 'Yüklenecek yerel klasör eklendi: {path}').replace('{path}', path);
                 logAction('INFO', msg);
@@ -879,11 +921,66 @@ function setupEventListeners() {
         }
     });
 
+    if (uploadDropZone) {
+        uploadDropZone.addEventListener('click', () => {
+            btnBrowseUploadLocal.click();
+        });
+
+        ['dragenter', 'dragover'].forEach(evt => {
+            uploadDropZone.addEventListener(evt, (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                uploadDropZone.classList.add('drag-over');
+            });
+        });
+
+        ['dragleave', 'dragend'].forEach(evt => {
+            uploadDropZone.addEventListener(evt, (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                uploadDropZone.classList.remove('drag-over');
+            });
+        });
+
+        uploadDropZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            uploadDropZone.classList.remove('drag-over');
+        });
+    }
+
+    // Register Wails OnFileDrop handler
+    if (typeof OnFileDrop === 'function') {
+        try {
+            OnFileDrop((x, y, paths) => {
+                handleDroppedPaths(paths);
+            }, false);
+        } catch (err) {
+            console.warn("OnFileDrop kayıt hatası:", err);
+        }
+    }
+
+    // Register Backend OnFileDrop Fallback Event
+    EventsOn('file:drop', (data) => {
+        const paths = (data && data.paths) ? data.paths : data;
+        handleDroppedPaths(paths);
+    });
+
+    // Prevent default browser behavior on whole window
+    window.addEventListener('dragover', (e) => {
+        e.preventDefault();
+    });
+    window.addEventListener('drop', (e) => {
+        e.preventDefault();
+        if (uploadDropZone) uploadDropZone.classList.remove('drag-over');
+    });
+
     btnClearUploadPaths.addEventListener('click', () => {
         uploadLocalPaths = [];
         uploadPathSelections = {};
         uploadItemCustomStates = {};
         uploadItemCustomDefaults = {};
+        uploadPathMeta = {};
         renderUploadPathsList();
         logAction('INFO', t('log_list_cleared'));
         autoSaveConfig();
@@ -1206,8 +1303,17 @@ function renderUploadPathsList() {
     uploadLocalPaths.forEach((path, index) => {
         const li = document.createElement('li');
         const selInfo = uploadPathSelections[path];
+        const meta = uploadPathMeta[path];
+        const isFile = meta && !meta.is_dir;
+
         let badgeText = '📂 Tüm Dosya & Klasörler';
-        if (selInfo && (selInfo.files >= 0 || selInfo.folders >= 0)) {
+        let icon = '📂';
+
+        if (isFile) {
+            icon = '📄';
+            const sizeStr = meta.size > 0 ? ` (${formatFileSize(meta.size)})` : '';
+            badgeText = `📄 Tekil Dosya${sizeStr}`;
+        } else if (selInfo && (selInfo.files >= 0 || selInfo.folders >= 0)) {
             badgeText = `📂 ${selInfo.files} Dosya, ${selInfo.folders} Alt Klasör Seçildi`;
         }
 
@@ -1215,18 +1321,23 @@ function renderUploadPathsList() {
 
         li.innerHTML = `
             <div class="path-info-group">
-                <span class="path-text" title="${path}">📂 ${displayPath}</span>
+                <span class="path-text" title="${path}">${icon} ${displayPath}</span>
                 <span class="path-count-badge">${badgeText}</span>
             </div>
             <div class="path-action-btns">
-                <button class="btn btn-outline btn-sm btn-inspect-path" data-path="${path}">${inspectBtnLabel}</button>
+                ${!isFile ? `<button class="btn btn-outline btn-sm btn-inspect-path" data-path="${path}">${inspectBtnLabel}</button>` : ''}
                 <button class="btn btn-outline-danger btn-sm btn-remove-path" data-index="${index}">${removeBtnLabel}</button>
             </div>
         `;
 
-        li.querySelector('.btn-inspect-path').addEventListener('click', () => {
-            openFolderInspectorModal(path);
-        });
+        if (!isFile) {
+            const inspectBtn = li.querySelector('.btn-inspect-path');
+            if (inspectBtn) {
+                inspectBtn.addEventListener('click', () => {
+                    openFolderInspectorModal(path);
+                });
+            }
+        }
 
         li.querySelector('.btn-remove-path').addEventListener('click', (e) => {
             const idx = parseInt(e.target.dataset.index);
@@ -1234,6 +1345,7 @@ function renderUploadPathsList() {
             delete uploadPathSelections[rmPath];
             delete uploadItemCustomStates[rmPath];
             delete uploadItemCustomDefaults[rmPath];
+            delete uploadPathMeta[rmPath];
             uploadLocalPaths.splice(idx, 1);
             renderUploadPathsList();
             autoSaveConfig();
@@ -1909,6 +2021,14 @@ async function loadInitialData() {
                     }
                 });
                 renderUploadPathsList();
+                Promise.all(uploadLocalPaths.map(async (p) => {
+                    try {
+                        const meta = await GetPathMetadata(p);
+                        if (meta) uploadPathMeta[p] = meta;
+                    } catch (_) {}
+                })).then(() => {
+                    renderUploadPathsList();
+                });
             }
             if (cfg.gmail_target_drive_folder_id && gmailTargetFolderIDInput) {
                 gmailTargetFolderIDInput.value = cfg.gmail_target_drive_folder_id;
