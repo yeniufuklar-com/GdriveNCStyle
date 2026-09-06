@@ -135,3 +135,98 @@ func TestConfig_SaveAndLoadRoundTrip(t *testing.T) {
 		t.Errorf("expected 1 selected file, got %d", loadedCfg.UploadPathSelections["C:/Data/Folder1"].SelectedFiles)
 	}
 }
+
+func TestConfig_DownloadSelectedTargetsRoundTrip(t *testing.T) {
+	tempDir := t.TempDir()
+	tempConfigFile := filepath.Join(tempDir, "config.json")
+
+	originalCfg := &AppConfig{
+		DriveFolderID: "root",
+		LocalSyncPath: "C:/SyncFolder",
+		DownloadSelectedTargets: map[string]DownloadTargetItem{
+			"folder_123": {
+				ID:       "folder_123",
+				Name:     "Belgeler 2026",
+				IsFolder: true,
+				Size:     0,
+				MimeType: "application/vnd.google-apps.folder",
+			},
+			"file_456": {
+				ID:       "file_456",
+				Name:     "rapor.pdf",
+				IsFolder: false,
+				Size:     1048576,
+				MimeType: "application/pdf",
+			},
+		},
+	}
+
+	data, err := json.MarshalIndent(originalCfg, "", "  ")
+	if err != nil {
+		t.Fatalf("failed to marshal config: %v", err)
+	}
+
+	if err := os.WriteFile(tempConfigFile, data, 0644); err != nil {
+		t.Fatalf("failed to write config file: %v", err)
+	}
+
+	loadedCfg, err := LoadConfigFromPath(tempConfigFile)
+	if err != nil {
+		t.Fatalf("LoadConfigFromPath failed: %v", err)
+	}
+
+	if loadedCfg.DownloadSelectedTargets == nil {
+		t.Fatal("expected non-nil DownloadSelectedTargets")
+	}
+
+	if len(loadedCfg.DownloadSelectedTargets) != 2 {
+		t.Fatalf("expected 2 items, got %d", len(loadedCfg.DownloadSelectedTargets))
+	}
+
+	folderItem, ok := loadedCfg.DownloadSelectedTargets["folder_123"]
+	if !ok {
+		t.Fatalf("expected key folder_123 to exist")
+	}
+	if !folderItem.IsFolder || folderItem.Name != "Belgeler 2026" {
+		t.Errorf("unexpected folderItem: %+v", folderItem)
+	}
+
+	fileItem, ok := loadedCfg.DownloadSelectedTargets["file_456"]
+	if !ok {
+		t.Fatalf("expected key file_456 to exist")
+	}
+	if fileItem.IsFolder || fileItem.Name != "rapor.pdf" || fileItem.Size != 1048576 {
+		t.Errorf("unexpected fileItem: %+v", fileItem)
+	}
+}
+
+func TestConfig_BackwardCompatibility_NoDownloadTargets(t *testing.T) {
+	tempDir := t.TempDir()
+	tempConfigFile := filepath.Join(tempDir, "legacy_config.json")
+
+	// Simulate legacy JSON that has no download_selected_targets field
+	legacyJSON := `{
+		"drive_folder_id": "root",
+		"local_sync_path": "C:/OldSync",
+		"enable_file_logging": true
+	}`
+
+	if err := os.WriteFile(tempConfigFile, []byte(legacyJSON), 0644); err != nil {
+		t.Fatalf("failed to write legacy config file: %v", err)
+	}
+
+	loadedCfg, err := LoadConfigFromPath(tempConfigFile)
+	if err != nil {
+		t.Fatalf("LoadConfigFromPath failed on legacy json: %v", err)
+	}
+
+	// Must be automatically initialized to non-nil empty map by LoadConfig
+	if loadedCfg.DownloadSelectedTargets == nil {
+		t.Fatal("expected DownloadSelectedTargets to be non-nil empty map on legacy config load")
+	}
+
+	if len(loadedCfg.DownloadSelectedTargets) != 0 {
+		t.Errorf("expected 0 targets, got %d", len(loadedCfg.DownloadSelectedTargets))
+	}
+}
+

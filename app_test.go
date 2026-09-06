@@ -111,3 +111,66 @@ func TestSearchLocalPaths(t *testing.T) {
 	}
 }
 
+func TestGetPathMetadata_HierarchyAndSpecialChars(t *testing.T) {
+	app := NewApp()
+
+	tempDir, err := os.MkdirTemp("", "gdrive_special_*")
+	if err != nil {
+		t.Fatalf("MkdirTemp failed: %v", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	subFolder := filepath.Join(tempDir, "Türkçe Klasör (Test & 2026)")
+	if err := os.MkdirAll(subFolder, 0755); err != nil {
+		t.Fatalf("MkdirAll failed: %v", err)
+	}
+
+	testFile := filepath.Join(subFolder, "Örnek Belge [Rapor-1].txt")
+	testData := []byte("Örnek Türkçe içerik: ğüşıöç ĞÜŞİÖÇ")
+	if err := os.WriteFile(testFile, testData, 0644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+
+	metaDir, err := app.GetPathMetadata(subFolder)
+	if err != nil {
+		t.Fatalf("GetPathMetadata failed on subFolder: %v", err)
+	}
+	if !metaDir.IsDir || metaDir.Name != "Türkçe Klasör (Test & 2026)" {
+		t.Errorf("unexpected metaDir: %+v", metaDir)
+	}
+
+	metaFile, err := app.GetPathMetadata(testFile)
+	if err != nil {
+		t.Fatalf("GetPathMetadata failed on testFile: %v", err)
+	}
+	if metaFile.IsDir || metaFile.Name != "Örnek Belge [Rapor-1].txt" || metaFile.Size != int64(len(testData)) {
+		t.Errorf("unexpected metaFile: %+v", metaFile)
+	}
+}
+
+func TestSearchLocalPaths_MaxResultsAndFilter(t *testing.T) {
+	app := NewApp()
+
+	tempDir, err := os.MkdirTemp("", "gdrive_limit_test_*")
+	if err != nil {
+		t.Fatalf("MkdirTemp failed: %v", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	// Create 10 files
+	for i := 1; i <= 10; i++ {
+		p := filepath.Join(tempDir, filepath.Clean(filepath.Join(".", "data_doc_"+string(rune('a'+i))+".txt")))
+		_ = os.WriteFile(p, []byte("data"), 0644)
+	}
+
+	// Limit to 3 results
+	results, err := app.SearchLocalPaths([]string{tempDir}, "data_doc", 3)
+	if err != nil {
+		t.Fatalf("SearchLocalPaths failed: %v", err)
+	}
+	if len(results) != 3 {
+		t.Errorf("expected 3 results due to maxResults limit, got %d", len(results))
+	}
+}
+
+

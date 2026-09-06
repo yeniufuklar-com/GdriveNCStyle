@@ -60,6 +60,10 @@ func getConfigFilePath() string {
 }
 
 func LoadConfig() (*AppConfig, error) {
+	return LoadConfigFromPath(getConfigFilePath())
+}
+
+func LoadConfigFromPath(configPath string) (*AppConfig, error) {
 	cfg := &AppConfig{
 		DriveFolderID:              "",
 		LocalSyncPath:              "",
@@ -86,7 +90,6 @@ func LoadConfig() (*AppConfig, error) {
 		GmailProcessLabelName:      "Drive'a Kaydedildi",
 	}
 
-	configPath := getConfigFilePath()
 	if _, err := os.Stat(configPath); os.IsNotExist(err) {
 		return cfg, nil
 	}

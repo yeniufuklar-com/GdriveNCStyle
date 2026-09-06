@@ -40,3 +40,19 @@ func TestNewTrayManager(t *testing.T) {
 		t.Errorf("Expected quitted to be true")
 	}
 }
+
+func TestTray_SafeNoOpsWhenNotRunning(t *testing.T) {
+	tm := NewTrayManager(func() {}, func() {})
+
+	// Ensure calling methods before Start() does not panic
+	tm.ShowNotification("Başlık", "Mesaj")
+	tm.SetTooltip("Tooltip Metni")
+	tm.Stop()
+
+	// Verify safe behavior with extremely long strings (buffer protection)
+	longTitle := string(make([]byte, 500))
+	longMessage := string(make([]byte, 1000))
+	tm.ShowNotification(longTitle, longMessage)
+	tm.SetTooltip(longTitle)
+}
+

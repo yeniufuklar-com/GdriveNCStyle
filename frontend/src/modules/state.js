@@ -21,15 +21,18 @@ export const state = {
     translations: {},
     totalFilesToProcess: 0,
     processedFilesCount: 0,
-    driveTreeSortOrder: localStorage.getItem('drive_tree_sort_order') || 'name_desc',
+    driveTreeSortOrder: (typeof localStorage !== 'undefined' ? localStorage.getItem('drive_tree_sort_order') : null) || 'name_desc',
     uploadPathMeta: {} // path -> { is_dir: boolean, size: number, name: string }
 };
 
 export function formatDisplayName(name, maxLen = 42) {
     if (!name || name.length <= maxLen) return name;
-    const startLen = 20;
-    const endLen = 17;
-    return `${name.substring(0, startLen)}.....${name.substring(name.length - endLen)}`;
+    if (maxLen <= 5) return name.substring(0, maxLen);
+    const sep = '...';
+    const remaining = maxLen - sep.length;
+    const startLen = Math.ceil(remaining * 0.55);
+    const endLen = remaining - startLen;
+    return `${name.substring(0, startLen)}${sep}${name.substring(name.length - endLen)}`;
 }
 
 export function isChildOf(parentPath, childPath) {

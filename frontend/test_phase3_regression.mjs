@@ -1,0 +1,150 @@
+// frontend/test_phase3_regression.mjs
+// Comprehensive Regression Test Suite for Phase 3 UI/UX logic
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { normalizeTr } from './src/modules/filterUtils.js';
+import {
+    formatDisplayName,
+    formatFileSize,
+    formatBytesProgress,
+    state
+} from './src/modules/state.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const rootDir = path.resolve(__dirname, '..');
+
+console.log('🧪 Running Phase 3 Frontend Regression Tests...\n');
+
+// =========================================================================
+// TEST SUITE 1: filterUtils.js - Turkish Case-Insensitive Normalization
+// =========================================================================
+console.log('--- Suite 1: Turkish String Normalization ---');
+
+assert.equal(normalizeTr('İSTANBUL'), 'istanbul', 'İ must convert to i in Turkish');
+assert.equal(normalizeTr('IĞDIR'), 'ığdır', 'I must convert to ı and Ğ to ğ');
+assert.equal(normalizeTr('Ömer Şentürk Çankaya'), 'ömer şentürk çankaya', 'Turkish special characters must lowercase properly');
+assert.equal(normalizeTr('  Test String  '), 'test string', 'Trim and lowercase');
+assert.equal(normalizeTr(''), '', 'Empty string returns empty');
+assert.equal(normalizeTr(null), '', 'Null returns empty string');
+assert.equal(normalizeTr(undefined), '', 'Undefined returns empty string');
+
+console.log('✅ Suite 1 passed: Turkish string normalization verified.');
+
+// =========================================================================
+// TEST SUITE 2: state.js - Formatting Helpers
+// =========================================================================
+console.log('\n--- Suite 2: Display & File Formatting Helpers ---');
+
+// formatDisplayName
+const shortName = 'dosya.txt';
+assert.equal(formatDisplayName(shortName, 20), 'dosya.txt', 'Short name must remain unchanged');
+
+const longName = 'cok_uzun_bir_dosya_adi_raporu_2026_guncel_revize.pdf';
+const formattedLong = formatDisplayName(longName, 25);
+assert.ok(formattedLong.includes('...'), 'Long name must be truncated with ellipsis');
+assert.ok(formattedLong.length <= 25, `Length ${formattedLong.length} must be <= 25`);
+
+// formatFileSize
+assert.equal(formatFileSize(0), '0 B', '0 bytes formatted as 0 B');
+assert.equal(formatFileSize(1024), '1 KB', '1024 bytes formatted as 1 KB');
+assert.equal(formatFileSize(1048576), '1 MB', '1048576 bytes formatted as 1 MB');
+assert.equal(formatFileSize(1073741824), '1 GB', '1073741824 bytes formatted as 1 GB');
+
+// formatBytesProgress
+const progress = formatBytesProgress(52428800, 104857600); // 50MB / 100MB
+assert.ok(progress.includes('50,00 MB'), 'Progress should contain 50,00 MB');
+assert.ok(progress.includes('100,00 MB'), 'Progress should contain 100,00 MB');
+
+console.log('✅ Suite 2 passed: Formatting helpers verified.');
+
+// =========================================================================
+// TEST SUITE 3: Download Target Basket State Management
+// =========================================================================
+console.log('\n--- Suite 3: Download Targets Basket State Logic ---');
+
+// Verify state has downloadSelectedTargets initialized
+assert.ok(typeof state.downloadSelectedTargets === 'object', 'downloadSelectedTargets must be an object');
+
+// Test adding items to basket
+state.downloadSelectedTargets['drive_id_1'] = {
+    id: 'drive_id_1',
+    name: 'Klasör A',
+    is_folder: true,
+    size: 0,
+    mime_type: 'application/vnd.google-apps.folder'
+};
+
+state.downloadSelectedTargets['drive_id_2'] = {
+    id: 'drive_id_2',
+    name: 'dosya.pdf',
+    is_folder: false,
+    size: 2048,
+    mime_type: 'application/pdf'
+};
+
+assert.equal(Object.keys(state.downloadSelectedTargets).length, 2, 'Should have 2 targets in basket');
+assert.ok(state.downloadSelectedTargets['drive_id_1'].is_folder, 'Item 1 is folder');
+assert.ok(!state.downloadSelectedTargets['drive_id_2'].is_folder, 'Item 2 is file');
+
+// Test removal
+delete state.downloadSelectedTargets['drive_id_1'];
+assert.equal(Object.keys(state.downloadSelectedTargets).length, 1, 'Should have 1 target after deletion');
+assert.equal(state.downloadSelectedTargets['drive_id_2'].name, 'dosya.pdf');
+
+// Clean up
+state.downloadSelectedTargets = {};
+assert.equal(Object.keys(state.downloadSelectedTargets).length, 0, 'Basket should be empty');
+
+console.log('✅ Suite 3 passed: Basket state management verified.');
+
+// =========================================================================
+// TEST SUITE 4: i18n Localization Integrity & Parity
+// =========================================================================
+console.log('\n--- Suite 4: i18n Dictionary Parity & Phase 3 Keys ---');
+
+const trPath = path.join(rootDir, 'lang', 'lang_tr.json');
+const enPath = path.join(rootDir, 'lang', 'lang_en.json');
+
+assert.ok(fs.existsSync(trPath), 'lang_tr.json must exist');
+assert.ok(fs.existsSync(enPath), 'lang_en.json must exist');
+
+const trDict = JSON.parse(fs.readFileSync(trPath, 'utf8'));
+const enDict = JSON.parse(fs.readFileSync(enPath, 'utf8'));
+
+const trKeys = Object.keys(trDict);
+const enKeys = Object.keys(enDict);
+
+// Phase 3 required keys
+const phase3RequiredKeys = [
+    'panel_header_download_list',
+    'msg_no_download_targets',
+    'drop_zone_title',
+    'drop_zone_subtitle',
+    'log_items_dropped',
+    'label_concurrent_workers',
+    'label_max_speed',
+    'panel_header_upload_list'
+];
+
+for (const key of phase3RequiredKeys) {
+    assert.ok(trKeys.includes(key), `Key '${key}' must exist in lang_tr.json`);
+    assert.ok(enKeys.includes(key), `Key '${key}' must exist in lang_en.json`);
+}
+
+// Check key count symmetry
+const missingInEn = trKeys.filter(k => !enKeys.includes(k));
+const missingInTr = enKeys.filter(k => !trKeys.includes(k));
+
+assert.deepEqual(missingInEn, [], `All TR keys must have an EN counterpart: missing [${missingInEn.join(', ')}]`);
+assert.deepEqual(missingInTr, [], `All EN keys must have a TR counterpart: missing [${missingInTr.join(', ')}]`);
+
+console.log(`✅ Suite 4 passed: All ${trKeys.length} keys in lang_tr.json and lang_en.json are 100% symmetric.`);
+
+console.log('\n=======================================================');
+console.log('🎉 ALL PHASE 3 FRONTEND REGRESSION TESTS PASSED!');
+console.log('=======================================================\n');
