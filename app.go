@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -252,6 +253,89 @@ func (a *App) GetLocalDirectoryContents(dirPath string) ([]LocalItem, error) {
 	return items, nil
 }
 
+// SearchLocalPaths searches for files and folders inside given local rootPaths recursively matching query
+func (a *App) SearchLocalPaths(rootPaths []string, query string, maxResults int) ([]LocalItem, error) {
+	query = strings.TrimSpace(strings.ToLower(query))
+	if query == "" {
+		return []LocalItem{}, nil
+	}
+	if maxResults <= 0 || maxResults > 500 {
+		maxResults = 200
+	}
+
+	results := make([]LocalItem, 0)
+
+	for _, rootPath := range rootPaths {
+		rootPath = strings.TrimSpace(rootPath)
+		if rootPath == "" {
+			continue
+		}
+
+		stat, err := os.Stat(rootPath)
+		if err != nil {
+			continue
+		}
+
+		// If rootPath is a single file
+		if !stat.IsDir() {
+			if strings.Contains(strings.ToLower(stat.Name()), query) {
+				results = append(results, LocalItem{
+					Name:    stat.Name(),
+					Path:    rootPath,
+					IsDir:   false,
+					Size:    stat.Size(),
+					ModTime: stat.ModTime().Format(time.RFC3339),
+				})
+			}
+			continue
+		}
+
+		// If rootPath is a directory, walk it recursively
+		err = filepath.WalkDir(rootPath, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil // Skip unreadable items
+			}
+
+			// Don't match the root directory itself
+			if path == rootPath {
+				return nil
+			}
+
+			name := d.Name()
+			if strings.Contains(strings.ToLower(name), query) {
+				info, err := d.Info()
+				size := int64(0)
+				modTime := ""
+				if err == nil {
+					size = info.Size()
+					modTime = info.ModTime().Format(time.RFC3339)
+				}
+				results = append(results, LocalItem{
+					Name:    name,
+					Path:    path,
+					IsDir:   d.IsDir(),
+					Size:    size,
+					ModTime: modTime,
+				})
+
+				if len(results) >= maxResults {
+					return filepath.SkipAll
+				}
+			}
+			return nil
+		})
+		if err != nil && err != filepath.SkipAll {
+			a.LogToUI("WARNING", fmt.Sprintf("Yerel arama sırasında hata (%s): %v", rootPath, err))
+		}
+
+		if len(results) >= maxResults {
+			break
+		}
+	}
+
+	return results, nil
+}
+
 // GetConfig loads settings
 func (a *App) GetConfig() (*config.AppConfig, error) {
 	return config.LoadConfig()
@@ -421,6 +505,26 @@ func (a *App) GetFolderDetails(folderID string) (*gdrive.DriveItem, error) {
 	}
 
 	return details, err
+}
+
+// SearchDrive searches files/folders across the entire Google Drive recursively by name
+func (a *App) SearchDrive(query string, foldersOnly bool) ([]gdrive.DriveItem, error) {
+	if !a.EnsureAuthenticated() {
+		return nil, fmt.Errorf("Drive servisine bağlanılamadı")
+	}
+	a.LogToUI("DEBUG", fmt.Sprintf("Drive derin araması yapılıyor (Sorgu: '%s', Klasörler: %v)", query, foldersOnly))
+	items, err := gdrive.SearchDriveItems(a.srv, query, foldersOnly, 100)
+
+	if err != nil && strings.Contains(err.Error(), "invalid_grant") {
+		a.LogToUI("WARNING", "OAuth token süresi dolmuş veya iptal edilmiş (invalid_grant). Oturum sıfırlanıp yeniden giriş isteniyor...")
+		_ = gdrive.RemoveTokenFile()
+		a.srv = nil
+		if a.EnsureAuthenticated() {
+			return gdrive.SearchDriveItems(a.srv, query, foldersOnly, 100)
+		}
+	}
+
+	return items, err
 }
 
 func getCautionSuffixByLang(lang string) string {

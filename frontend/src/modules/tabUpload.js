@@ -4,6 +4,8 @@
 import {
     GetSubfolders,
     GetFolderDetails,
+    SearchDrive,
+    SearchLocalPaths,
     StartUpload,
     PauseUpload,
     ResumeUpload,
@@ -12,6 +14,7 @@ import {
     GetLocalDirectoryContents,
     GetPathMetadata
 } from '../../wailsjs/go/main/App.js';
+
 
 import { OnFileDrop, EventsOn } from '../../wailsjs/runtime/runtime.js';
 import { state, formatDisplayName, formatFileSize, formatBytesProgress, isChildOf, sortDriveItems, getFileIconAndExt } from './state.js';
@@ -696,107 +699,340 @@ export function setupUploadTab(switchTabFunc) {
     const syncStatus = document.getElementById('sync-status');
     const uploadConflictModeSelect = document.getElementById('upload-conflict-mode-select');
 
-    // Quick Search & Filter in Upload paths list
+    // Quick Search & Filter in Upload paths list (Recursive search inside local folders)
     const uploadPathsSearch = document.getElementById('upload-paths-search');
     const btnClearUploadSearch = document.getElementById('btn-clear-upload-search');
     const uploadPathsMatchBadge = document.getElementById('upload-paths-match-badge');
     const uploadPathsList = document.getElementById('upload-paths-list');
 
+    let uploadSearchSeq = 0;
     if (uploadPathsSearch) {
-        uploadPathsSearch.addEventListener('input', debounce((e) => {
-            const val = e.target.value;
+        uploadPathsSearch.addEventListener('input', debounce(async (e) => {
+            const currentSeq = ++uploadSearchSeq;
+            const val = e.target.value.trim();
             if (btnClearUploadSearch) {
-                btnClearUploadSearch.style.display = val.trim() !== '' ? 'inline-flex' : 'none';
+                btnClearUploadSearch.style.display = val !== '' ? 'inline-flex' : 'none';
             }
-            filterListItems(uploadPathsList, val, uploadPathsMatchBadge);
-        }, 150));
+
+            if (!val) {
+                renderUploadPathsList();
+                if (uploadPathsMatchBadge) {
+                    uploadPathsMatchBadge.style.display = 'none';
+                    uploadPathsMatchBadge.textContent = '';
+                }
+                return;
+            }
+
+            if (state.uploadLocalPaths.length === 0) {
+                if (uploadPathsMatchBadge) {
+                    uploadPathsMatchBadge.style.display = 'inline-flex';
+                    uploadPathsMatchBadge.textContent = 'Liste boş';
+                    uploadPathsMatchBadge.className = 'search-match-badge badge-empty';
+                }
+                return;
+            }
+
+            if (uploadPathsMatchBadge) {
+                uploadPathsMatchBadge.style.display = 'inline-flex';
+                uploadPathsMatchBadge.textContent = 'Aranıyor...';
+                uploadPathsMatchBadge.className = 'search-match-badge badge-found';
+            }
+
+            try {
+                const subResults = await SearchLocalPaths(state.uploadLocalPaths, val, 200);
+                if (currentSeq !== uploadSearchSeq) return;
+
+                const qLower = val.toLowerCase();
+                let totalMatchingItems = 0;
+                let visibleCards = 0;
+
+                const listItems = uploadPathsList.querySelectorAll('li:not(.empty-list-msg)');
+                listItems.forEach(li => {
+                    const removeBtn = li.querySelector('.btn-remove-path');
+                    const idx = removeBtn ? parseInt(removeBtn.dataset.index) : -1;
+                    if (idx < 0 || idx >= state.uploadLocalPaths.length) return;
+
+                    const rootPath = state.uploadLocalPaths[idx];
+                    const rootLower = rootPath.toLowerCase();
+                    const rootMatches = rootLower.includes(qLower);
+
+                    // Find sub-items belonging to this rootPath
+                    const matchesForThisRoot = (subResults || []).filter(item => {
+                        const itemPath = item.path.replace(/\\/g, '/');
+                        const rPath = rootPath.replace(/\\/g, '/');
+                        return itemPath.toLowerCase().startsWith(rPath.toLowerCase() + '/');
+                    });
+
+                    // Remove existing preview container if any
+                    const existingPreview = li.querySelector('.path-search-matches');
+                    if (existingPreview) existingPreview.remove();
+
+                    if (rootMatches || matchesForThisRoot.length > 0) {
+                        li.style.display = '';
+                        visibleCards++;
+                        totalMatchingItems += matchesForThisRoot.length;
+
+                        // Add matching sub-items preview
+                        if (matchesForThisRoot.length > 0) {
+                            const previewDiv = document.createElement('div');
+                            previewDiv.className = 'path-search-matches';
+
+                            const showCount = Math.min(5, matchesForThisRoot.length);
+                            for (let i = 0; i < showCount; i++) {
+                                const m = matchesForThisRoot[i];
+                                const relPath = m.path.substring(rootPath.length).replace(/^[\\\/]+/, '');
+                                const itemDiv = document.createElement('div');
+                                itemDiv.className = 'path-search-match-item';
+                                const icon = m.is_dir ? '📁' : '📄';
+                                const sizeStr = m.size > 0 ? ` (${formatFileSize(m.size)})` : '';
+                                itemDiv.innerHTML = `${icon} <span class="match-rel-path">${relPath}</span>${sizeStr}`;
+                                previewDiv.appendChild(itemDiv);
+                            }
+
+                            if (matchesForThisRoot.length > showCount) {
+                                const moreDiv = document.createElement('div');
+                                moreDiv.className = 'path-search-match-more';
+                                moreDiv.textContent = `... ve ${matchesForThisRoot.length - showCount} eşleşen dosya/alt klasör daha`;
+                                previewDiv.appendChild(moreDiv);
+                            }
+
+                            li.appendChild(previewDiv);
+                        }
+
+                        const badge = li.querySelector('.selection-badge');
+                        if (badge) {
+                            badge.textContent = `🎯 ${matchesForThisRoot.length} alt öğe eşleşti`;
+                        }
+                    } else {
+                        li.style.display = 'none';
+                    }
+                });
+
+                if (uploadPathsMatchBadge) {
+                    if (visibleCards > 0) {
+                        uploadPathsMatchBadge.textContent = `${totalMatchingItems} dosya/alt klasör (${visibleCards} klasörde)`;
+                        uploadPathsMatchBadge.className = 'search-match-badge badge-found';
+                    } else {
+                        uploadPathsMatchBadge.textContent = 'Sonuç yok';
+                        uploadPathsMatchBadge.className = 'search-match-badge badge-empty';
+                    }
+                }
+            } catch (err) {
+                if (currentSeq !== uploadSearchSeq) return;
+                console.error("SearchLocalPaths error:", err);
+            }
+        }, 200));
 
         uploadPathsSearch.addEventListener('keydown', (e) => {
             if (e.key === 'Escape') {
+                uploadSearchSeq++;
                 uploadPathsSearch.value = '';
                 if (btnClearUploadSearch) btnClearUploadSearch.style.display = 'none';
-                filterListItems(uploadPathsList, '', uploadPathsMatchBadge);
+                if (uploadPathsMatchBadge) uploadPathsMatchBadge.style.display = 'none';
+                renderUploadPathsList();
             }
         });
     }
 
     if (btnClearUploadSearch) {
         btnClearUploadSearch.addEventListener('click', () => {
+            uploadSearchSeq++;
             if (uploadPathsSearch) {
                 uploadPathsSearch.value = '';
                 uploadPathsSearch.focus();
             }
             btnClearUploadSearch.style.display = 'none';
-            filterListItems(uploadPathsList, '', uploadPathsMatchBadge);
+            if (uploadPathsMatchBadge) uploadPathsMatchBadge.style.display = 'none';
+            renderUploadPathsList();
         });
     }
 
-    // Quick Search & Filter in Target Drive Tree
+    // Quick Search & Filter in Target Drive Tree (Deep Drive search)
     const targetTreeSearch = document.getElementById('target-tree-search');
     const btnClearTargetSearch = document.getElementById('btn-clear-target-search');
     const targetTreeMatchBadge = document.getElementById('target-tree-match-badge');
     const targetTreeContainer = document.getElementById('target-tree-container');
 
+    let targetSearchSeq = 0;
     if (targetTreeSearch) {
-        targetTreeSearch.addEventListener('input', debounce((e) => {
-            const val = e.target.value;
+        targetTreeSearch.addEventListener('input', debounce(async (e) => {
+            const currentSeq = ++targetSearchSeq;
+            const val = e.target.value.trim();
             if (btnClearTargetSearch) {
-                btnClearTargetSearch.style.display = val.trim() !== '' ? 'inline-flex' : 'none';
+                btnClearTargetSearch.style.display = val !== '' ? 'inline-flex' : 'none';
             }
-            filterTreeNodes(targetTreeContainer, val, targetTreeMatchBadge);
-        }, 150));
+
+            if (!val) {
+                if (targetTreeMatchBadge) {
+                    targetTreeMatchBadge.style.display = 'none';
+                    targetTreeMatchBadge.textContent = '';
+                }
+                loadTargetDriveFolderTree(state.configuredRootID || 'root');
+                return;
+            }
+
+            if (targetTreeMatchBadge) {
+                targetTreeMatchBadge.style.display = 'inline-flex';
+                targetTreeMatchBadge.textContent = 'Aranıyor...';
+                targetTreeMatchBadge.className = 'search-match-badge badge-found';
+            }
+
+            try {
+                const results = await SearchDrive(val, true);
+                if (currentSeq !== targetSearchSeq) return;
+
+                targetTreeContainer.innerHTML = '';
+                if (!results || results.length === 0) {
+                    targetTreeContainer.innerHTML = '<div class="tree-loading" style="color:var(--text-muted)">Aramanıza uygun hedef klasör bulunamadı.</div>';
+                    if (targetTreeMatchBadge) {
+                        targetTreeMatchBadge.textContent = 'Sonuç yok';
+                        targetTreeMatchBadge.className = 'search-match-badge badge-empty';
+                    }
+                    return;
+                }
+
+                if (targetTreeMatchBadge) {
+                    targetTreeMatchBadge.textContent = `${results.length} klasör bulundu`;
+                    targetTreeMatchBadge.className = 'search-match-badge badge-found';
+                }
+
+                results.forEach(item => {
+                    const node = createTargetTreeNode(item.id, item.name, false);
+                    targetTreeContainer.appendChild(node);
+                });
+            } catch (err) {
+                if (currentSeq !== targetSearchSeq) return;
+                console.error("Target SearchDrive error:", err);
+                if (targetTreeMatchBadge) {
+                    targetTreeMatchBadge.textContent = 'Hata';
+                    targetTreeMatchBadge.className = 'search-match-badge badge-empty';
+                }
+            }
+        }, 300));
 
         targetTreeSearch.addEventListener('keydown', (e) => {
             if (e.key === 'Escape') {
+                targetSearchSeq++;
                 targetTreeSearch.value = '';
                 if (btnClearTargetSearch) btnClearTargetSearch.style.display = 'none';
-                filterTreeNodes(targetTreeContainer, '', targetTreeMatchBadge);
+                if (targetTreeMatchBadge) targetTreeMatchBadge.style.display = 'none';
+                loadTargetDriveFolderTree(state.configuredRootID || 'root');
             }
         });
     }
 
     if (btnClearTargetSearch) {
         btnClearTargetSearch.addEventListener('click', () => {
+            targetSearchSeq++;
             if (targetTreeSearch) {
                 targetTreeSearch.value = '';
                 targetTreeSearch.focus();
             }
             btnClearTargetSearch.style.display = 'none';
-            filterTreeNodes(targetTreeContainer, '', targetTreeMatchBadge);
+            if (targetTreeMatchBadge) targetTreeMatchBadge.style.display = 'none';
+            loadTargetDriveFolderTree(state.configuredRootID || 'root');
         });
     }
 
-    // Quick Search & Filter in Folder Inspector Modal
+    // Quick Search & Filter in Folder Inspector Modal (Deep search across all subfolders)
     const modalTreeSearch = document.getElementById('modal-tree-search');
     const btnClearModalSearch = document.getElementById('btn-clear-modal-search');
     const modalTreeMatchBadge = document.getElementById('modal-tree-match-badge');
 
+    let modalSearchSeq = 0;
     if (modalTreeSearch) {
-        modalTreeSearch.addEventListener('input', debounce((e) => {
-            const val = e.target.value;
+        modalTreeSearch.addEventListener('input', debounce(async (e) => {
+            const currentSeq = ++modalSearchSeq;
+            const val = e.target.value.trim();
             if (btnClearModalSearch) {
-                btnClearModalSearch.style.display = val.trim() !== '' ? 'inline-flex' : 'none';
+                btnClearModalSearch.style.display = val !== '' ? 'inline-flex' : 'none';
             }
-            filterTreeNodes(modalTreeContainer, val, modalTreeMatchBadge);
-        }, 150));
+
+            if (!val) {
+                if (modalTreeMatchBadge) {
+                    modalTreeMatchBadge.style.display = 'none';
+                    modalTreeMatchBadge.textContent = '';
+                }
+                if (state.modalCurrentRootPath) {
+                    openFolderInspectorModal(state.modalCurrentRootPath);
+                }
+                return;
+            }
+
+            if (!state.modalCurrentRootPath) return;
+
+            if (modalTreeMatchBadge) {
+                modalTreeMatchBadge.style.display = 'inline-flex';
+                modalTreeMatchBadge.textContent = 'Taranıyor...';
+                modalTreeMatchBadge.className = 'search-match-badge badge-found';
+            }
+
+            try {
+                const results = await SearchLocalPaths([state.modalCurrentRootPath], val, 300);
+                if (currentSeq !== modalSearchSeq) return;
+
+                modalTreeContainer.innerHTML = '';
+                if (!results || results.length === 0) {
+                    modalTreeContainer.innerHTML = '<div class="tree-loading" style="color:var(--text-muted)">Bu klasörde aranan dosya veya alt klasör bulunamadı.</div>';
+                    if (modalTreeMatchBadge) {
+                        modalTreeMatchBadge.textContent = 'Sonuç yok';
+                        modalTreeMatchBadge.className = 'search-match-badge badge-empty';
+                    }
+                    return;
+                }
+
+                if (modalTreeMatchBadge) {
+                    modalTreeMatchBadge.textContent = `${results.length} bulundu`;
+                    modalTreeMatchBadge.className = 'search-match-badge badge-found';
+                }
+
+                const rootPath = state.modalCurrentRootPath;
+                results.forEach(item => {
+                    const node = createLocalInspectorNode(item, rootPath);
+                    const labelElem = node.querySelector('.tree-label');
+                    if (labelElem) {
+                        const relPath = item.path.substring(rootPath.length).replace(/^[\\\/]+/, '');
+                        const icon = item.is_dir ? '📁' : getFileIconAndExt(item.name).icon;
+                        const sizeStr = item.size > 0 ? ` (${formatFileSize(item.size)})` : '';
+                        labelElem.textContent = `${icon} ${relPath}${sizeStr}`;
+                        labelElem.title = item.path;
+                    }
+                    modalTreeContainer.appendChild(node);
+                });
+
+                updateIndeterminateStates(modalTreeContainer);
+                updateModalSelectedSummary();
+            } catch (err) {
+                if (currentSeq !== modalSearchSeq) return;
+                console.error("Modal SearchLocalPaths error:", err);
+            }
+        }, 250));
 
         modalTreeSearch.addEventListener('keydown', (e) => {
             if (e.key === 'Escape') {
+                modalSearchSeq++;
                 modalTreeSearch.value = '';
                 if (btnClearModalSearch) btnClearModalSearch.style.display = 'none';
-                filterTreeNodes(modalTreeContainer, '', modalTreeMatchBadge);
+                if (modalTreeMatchBadge) modalTreeMatchBadge.style.display = 'none';
+                if (state.modalCurrentRootPath) {
+                    openFolderInspectorModal(state.modalCurrentRootPath);
+                }
             }
         });
     }
 
     if (btnClearModalSearch) {
         btnClearModalSearch.addEventListener('click', () => {
+            modalSearchSeq++;
             if (modalTreeSearch) {
                 modalTreeSearch.value = '';
                 modalTreeSearch.focus();
             }
             btnClearModalSearch.style.display = 'none';
-            filterTreeNodes(modalTreeContainer, '', modalTreeMatchBadge);
+            if (modalTreeMatchBadge) modalTreeMatchBadge.style.display = 'none';
+            if (state.modalCurrentRootPath) {
+                openFolderInspectorModal(state.modalCurrentRootPath);
+            }
         });
     }
 

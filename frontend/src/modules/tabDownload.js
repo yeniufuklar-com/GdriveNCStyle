@@ -4,12 +4,14 @@
 import {
     GetDriveItems,
     GetFolderDetails,
+    SearchDrive,
     StartSync,
     PauseDownload,
     ResumeDownload,
     StopDownload,
     SelectFolderDialog
 } from '../../wailsjs/go/main/App.js';
+
 
 import { state, formatDisplayName, formatFileSize, formatBytesProgress, getFileIconAndExt, sortDriveItems } from './state.js';
 import { t } from './i18n.js';
@@ -275,32 +277,84 @@ export function setupDownloadTab(switchTabCallback) {
     const btnClearDownloadSearch = document.getElementById('btn-clear-download-search');
     const downloadTreeMatchBadge = document.getElementById('download-tree-match-badge');
 
+    let searchAbortSeq = 0;
     if (downloadTreeSearch) {
-        downloadTreeSearch.addEventListener('input', debounce((e) => {
-            const val = e.target.value;
+        downloadTreeSearch.addEventListener('input', debounce(async (e) => {
+            const currentSeq = ++searchAbortSeq;
+            const val = e.target.value.trim();
             if (btnClearDownloadSearch) {
-                btnClearDownloadSearch.style.display = val.trim() !== '' ? 'inline-flex' : 'none';
+                btnClearDownloadSearch.style.display = val !== '' ? 'inline-flex' : 'none';
             }
-            filterTreeNodes(treeContainer, val, downloadTreeMatchBadge);
-        }, 150));
+
+            if (!val) {
+                if (downloadTreeMatchBadge) {
+                    downloadTreeMatchBadge.style.display = 'none';
+                    downloadTreeMatchBadge.textContent = '';
+                }
+                loadFolderTree(state.configuredRootID || 'root');
+                return;
+            }
+
+            if (downloadTreeMatchBadge) {
+                downloadTreeMatchBadge.style.display = 'inline-flex';
+                downloadTreeMatchBadge.textContent = 'Aranıyor...';
+                downloadTreeMatchBadge.className = 'search-match-badge badge-found';
+            }
+
+            try {
+                const results = await SearchDrive(val, false);
+                if (currentSeq !== searchAbortSeq) return;
+
+                treeContainer.innerHTML = '';
+                if (!results || results.length === 0) {
+                    treeContainer.innerHTML = '<div class="tree-loading" style="color:var(--text-muted)">Aramanıza uygun dosya veya alt klasör bulunamadı.</div>';
+                    if (downloadTreeMatchBadge) {
+                        downloadTreeMatchBadge.textContent = 'Sonuç yok';
+                        downloadTreeMatchBadge.className = 'search-match-badge badge-empty';
+                    }
+                    return;
+                }
+
+                if (downloadTreeMatchBadge) {
+                    downloadTreeMatchBadge.textContent = `${results.length} bulundu`;
+                    downloadTreeMatchBadge.className = 'search-match-badge badge-found';
+                }
+
+                results.forEach(item => {
+                    const node = createTreeNode(item.id, item.name, false, item.is_folder, item.size, item.mime_type);
+                    treeContainer.appendChild(node);
+                });
+            } catch (err) {
+                if (currentSeq !== searchAbortSeq) return;
+                console.error("SearchDrive error:", err);
+                if (downloadTreeMatchBadge) {
+                    downloadTreeMatchBadge.textContent = 'Hata';
+                    downloadTreeMatchBadge.className = 'search-match-badge badge-empty';
+                }
+            }
+        }, 300));
 
         downloadTreeSearch.addEventListener('keydown', (e) => {
             if (e.key === 'Escape') {
+                searchAbortSeq++;
                 downloadTreeSearch.value = '';
                 if (btnClearDownloadSearch) btnClearDownloadSearch.style.display = 'none';
-                filterTreeNodes(treeContainer, '', downloadTreeMatchBadge);
+                if (downloadTreeMatchBadge) downloadTreeMatchBadge.style.display = 'none';
+                loadFolderTree(state.configuredRootID || 'root');
             }
         });
     }
 
     if (btnClearDownloadSearch) {
         btnClearDownloadSearch.addEventListener('click', () => {
+            searchAbortSeq++;
             if (downloadTreeSearch) {
                 downloadTreeSearch.value = '';
                 downloadTreeSearch.focus();
             }
             btnClearDownloadSearch.style.display = 'none';
-            filterTreeNodes(treeContainer, '', downloadTreeMatchBadge);
+            if (downloadTreeMatchBadge) downloadTreeMatchBadge.style.display = 'none';
+            loadFolderTree(state.configuredRootID || 'root');
         });
     }
 

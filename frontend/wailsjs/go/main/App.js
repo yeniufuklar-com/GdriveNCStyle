@@ -149,3 +149,12 @@ export function StopSync() {
 export function StopUpload() {
   return window['go']['main']['App']['StopUpload']();
 }
+
+export function SearchDrive(arg1, arg2) {
+  return window['go']['main']['App']['SearchDrive'](arg1, arg2);
+}
+
+export function SearchLocalPaths(arg1, arg2, arg3) {
+  return window['go']['main']['App']['SearchLocalPaths'](arg1, arg2, arg3);
+}
+

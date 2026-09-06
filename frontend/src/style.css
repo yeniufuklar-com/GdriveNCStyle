@@ -1346,5 +1346,38 @@ kbd {
     border: 1px solid #fecaca;
 }
 
+/* Deep Search Match Preview in Upload Paths List */
+.path-search-matches {
+    margin-top: 8px;
+    padding: 6px 10px;
+    background: #f8fafc;
+    border-radius: 6px;
+    border: 1px dashed #cbd5e1;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.path-search-match-item {
+    font-size: 11.5px;
+    color: var(--text-color);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.path-search-match-item .match-rel-path {
+    font-weight: 500;
+    color: var(--primary);
+}
+
+.path-search-match-more {
+    font-size: 11px;
+    color: var(--text-muted);
+    font-style: italic;
+    margin-top: 2px;
+}
+
+
 
 

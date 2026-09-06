@@ -222,3 +222,56 @@ func RenameDriveFolder(srv *drive.Service, itemID string, newName string) (*Driv
 		HasChildren:  res.MimeType == "application/vnd.google-apps.folder",
 	}, nil
 }
+
+// SearchDriveItems searches files/folders across the entire Drive by name containing query
+func SearchDriveItems(srv *drive.Service, query string, foldersOnly bool, maxResults int) ([]DriveItem, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return []DriveItem{}, nil
+	}
+
+	escapedQuery := strings.ReplaceAll(query, "'", "\\'")
+	q := fmt.Sprintf("name contains '%s' and trashed = false", escapedQuery)
+	if foldersOnly {
+		q += " and mimeType = 'application/vnd.google-apps.folder'"
+	}
+
+	if maxResults <= 0 || maxResults > 200 {
+		maxResults = 50
+	}
+
+	call := srv.Files.List().
+		Q(q).
+		PageSize(int64(maxResults)).
+		Fields("files(id, name, mimeType, modifiedTime, size)")
+
+	res, err := call.Do()
+	if err != nil {
+		return nil, fmt.Errorf("Drive araması başarısız oldu: %w", err)
+	}
+
+	items := make([]DriveItem, 0, len(res.Files))
+	for _, f := range res.Files {
+		isFolder := f.MimeType == "application/vnd.google-apps.folder"
+		items = append(items, DriveItem{
+			ID:           f.Id,
+			Name:         f.Name,
+			MimeType:     f.MimeType,
+			ModifiedTime: f.ModifiedTime,
+			Size:         f.Size,
+			IsFolder:     isFolder,
+			HasChildren:  isFolder,
+		})
+	}
+
+	// Sort folders first, then files alphabetically
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].IsFolder != items[j].IsFolder {
+			return items[i].IsFolder
+		}
+		return strings.ToLower(items[i].Name) < strings.ToLower(items[j].Name)
+	})
+
+	return items, nil
+}
+
