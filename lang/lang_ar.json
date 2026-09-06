@@ -94,5 +94,17 @@
   "label_max_speed": "🚀 الحد الأقصى للسرعة (ميغابايت/ث):",
   "unit_workers": "معالجات",
   "speed_unlimited_badge": "غير محدود (أقصى سرعة)",
-  "opt_speed_unlimited": "0 (غير محدود)"
+  "opt_speed_unlimited": "0 (غير محدود)",
+  "panel_header_download_list": "قائمة المجلدات والملفات المراد تنزيلها",
+  "msg_no_download_targets": "لم يتم تحديد أي مجلد أو ملف للتنزيل بعد. حدد العناصر من شجرة Drive أو استخدم مربع البحث أعلاه.",
+  "drop_zone_title": "📁 اسحب وأفلت المجلدات أو الملفات هنا",
+  "drop_zone_subtitle": "أو استخدم زر 'إضافة مجلد محلي...' أعلاه",
+  "log_items_dropped": "تمت إضافة {count} عنصر/عناصر إلى قائمة الرفع عبر السحب والإفلات.",
+  "btn_settings": "⚙️ الإعدادات",
+  "modal_title_settings": "⚙️ إعدادات وخيارات التطبيق",
+  "btn_save_and_close": "حفظ وإغلاق",
+  "settings_log_section_title": "إدارة ملفات السجلات (logs/)",
+  "settings_log_section_desc": "يتم الاحتفاظ بملفات السجلات لمدة تصل إلى 14 يومًا ويتم تدويرها تلقائيًا عند تجاوز 10 ميغابايت.",
+  "ctx_drive_new_folder": "📁 إنشاء مجلد جديد هنا...",
+  "ctx_drive_rename_folder": "✏️ إعادة تسمية المجلد..."
 }

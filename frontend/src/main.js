@@ -16,7 +16,7 @@ import {
     escapeHtml,
     APP_VERSION
 } from './modules/state.js';
-import { loadLanguage, t } from './modules/i18n.js';
+import { loadLanguage, setupLanguageSelector, t } from './modules/i18n.js';
 import { showAppAlert } from './modules/dialogs.js';
 import { logAction, renderLogToConsole } from './modules/logger.js';
 import { setupDriveContextMenuListeners } from './modules/driveTreeContextMenu.js';
@@ -488,6 +488,19 @@ function initApp() {
     setupSettingsUI();
     setupSortControls(() => {
         loadFolderTree(state.configuredRootID || 'root');
+    });
+
+    // Setup language dropdown change listener
+    setupLanguageSelector(() => {
+        autoSaveConfig();
+        renderDownloadTargetsList();
+        renderUploadPathsList();
+        updateDownloadButtonStates();
+        updateUploadButtonStates();
+        const workersSlider = document.getElementById('concurrent-workers-slider');
+        if (workersSlider) updateConcurrentWorkersDisplay(workersSlider.value);
+        const speedSlider = document.getElementById('max-speed-slider');
+        if (speedSlider) updateMaxSpeedDisplay(speedSlider.value);
     });
 
     // Setup Wails backend push events

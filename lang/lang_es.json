@@ -94,5 +94,17 @@
   "label_max_speed": "🚀 Límite de Velocidad Máxima (MB/s):",
   "unit_workers": "Hilos",
   "speed_unlimited_badge": "Ilimitado (Máximo)",
-  "opt_speed_unlimited": "0 (Ilimitado)"
+  "opt_speed_unlimited": "0 (Ilimitado)",
+  "panel_header_download_list": "Lista de carpetas y archivos para descargar",
+  "msg_no_download_targets": "Aún no se ha seleccionado ninguna carpeta o archivo para descargar. Seleccione elementos del árbol de Drive o use la búsqueda de arriba.",
+  "drop_zone_title": "📁 Arrastre y suelte carpetas o archivos aquí",
+  "drop_zone_subtitle": "o use el botón 'Agregar carpeta local...' de arriba",
+  "log_items_dropped": "{count} elemento(s) agregado(s) a la lista de subida mediante arrastrar y soltar.",
+  "btn_settings": "⚙️ Configuración",
+  "modal_title_settings": "⚙️ Configuración y Opciones de la Aplicación",
+  "btn_save_and_close": "Guardar y Cerrar",
+  "settings_log_section_title": "Gestión de Archivos de Registro (logs/)",
+  "settings_log_section_desc": "Los archivos de registro se conservan hasta 14 días y rotan automáticamente cuando superan los 10 MB.",
+  "ctx_drive_new_folder": "📁 Nueva carpeta aquí...",
+  "ctx_drive_rename_folder": "✏️ Renombrar carpeta..."
 }

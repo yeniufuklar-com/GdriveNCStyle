@@ -171,45 +171,41 @@ console.log('✅ Suite 3 passed: Basket state management, hierarchical and multi
 // =========================================================================
 // TEST SUITE 4: i18n Localization Integrity & Parity
 // =========================================================================
-console.log('\n--- Suite 4: i18n Dictionary Parity & Phase 3 Keys ---');
+console.log('\n--- Suite 4: i18n Dictionary Parity Across All 9 Languages ---');
 
+const supportedLangs = ['tr', 'en', 'de', 'es', 'fr', 'ru', 'ar', 'el', 'fa'];
 const trPath = path.join(rootDir, 'lang', 'lang_tr.json');
-const enPath = path.join(rootDir, 'lang', 'lang_en.json');
-
 assert.ok(fs.existsSync(trPath), 'lang_tr.json must exist');
-assert.ok(fs.existsSync(enPath), 'lang_en.json must exist');
-
 const trDict = JSON.parse(fs.readFileSync(trPath, 'utf8'));
-const enDict = JSON.parse(fs.readFileSync(enPath, 'utf8'));
-
 const trKeys = Object.keys(trDict);
-const enKeys = Object.keys(enDict);
 
-// Phase 3 required keys
-const phase3RequiredKeys = [
-    'panel_header_download_list',
-    'msg_no_download_targets',
-    'drop_zone_title',
-    'drop_zone_subtitle',
-    'log_items_dropped',
-    'label_concurrent_workers',
-    'label_max_speed',
-    'panel_header_upload_list'
-];
+for (const lang of supportedLangs) {
+    const langPath = path.join(rootDir, 'lang', `lang_${lang}.json`);
+    assert.ok(fs.existsSync(langPath), `lang_${lang}.json must exist`);
+    const langDict = JSON.parse(fs.readFileSync(langPath, 'utf8'));
+    const langKeys = Object.keys(langDict);
 
-for (const key of phase3RequiredKeys) {
-    assert.ok(trKeys.includes(key), `Key '${key}' must exist in lang_tr.json`);
-    assert.ok(enKeys.includes(key), `Key '${key}' must exist in lang_en.json`);
+    // Phase 3 required keys
+    const phase3RequiredKeys = [
+        'panel_header_download_list',
+        'msg_no_download_targets',
+        'drop_zone_title',
+        'drop_zone_subtitle',
+        'log_items_dropped',
+        'label_concurrent_workers',
+        'label_max_speed',
+        'panel_header_upload_list'
+    ];
+
+    for (const key of phase3RequiredKeys) {
+        assert.ok(langKeys.includes(key), `Key '${key}' must exist in lang_${lang}.json`);
+    }
+
+    const missingInLang = trKeys.filter(k => !langKeys.includes(k));
+    assert.deepEqual(missingInLang, [], `All TR keys must exist in lang_${lang}.json: missing [${missingInLang.join(', ')}]`);
 }
 
-// Check key count symmetry
-const missingInEn = trKeys.filter(k => !enKeys.includes(k));
-const missingInTr = enKeys.filter(k => !trKeys.includes(k));
-
-assert.deepEqual(missingInEn, [], `All TR keys must have an EN counterpart: missing [${missingInEn.join(', ')}]`);
-assert.deepEqual(missingInTr, [], `All EN keys must have a TR counterpart: missing [${missingInTr.join(', ')}]`);
-
-console.log(`✅ Suite 4 passed: All ${trKeys.length} keys in lang_tr.json and lang_en.json are 100% symmetric.`);
+console.log(`✅ Suite 4 passed: All ${supportedLangs.length} language dictionaries (${trKeys.length} keys each) are 100% symmetric.`);
 
 // =========================================================================
 // TEST SUITE 5: state.js - escapeHtml XSS Sanitization

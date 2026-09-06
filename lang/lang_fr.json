@@ -94,5 +94,17 @@
   "label_max_speed": "🚀 Limite de Vitesse Maximale (Mo/s):",
   "unit_workers": "Threads",
   "speed_unlimited_badge": "Illimité (Maximum)",
-  "opt_speed_unlimited": "0 (Illimité)"
+  "opt_speed_unlimited": "0 (Illimité)",
+  "panel_header_download_list": "Liste des dossiers et fichiers à télécharger",
+  "msg_no_download_targets": "Aucun dossier ou fichier sélectionné pour le téléchargement. Sélectionnez des éléments dans l'arborescence Drive ou la recherche ci-dessus.",
+  "drop_zone_title": "📁 Glissez-déposez des dossiers ou des fichiers ici",
+  "drop_zone_subtitle": "ou utilisez le bouton 'Ajouter un dossier local...' ci-dessus",
+  "log_items_dropped": "{count} élément(s) ajouté(s) à la liste de téléversement par glisser-déposer.",
+  "btn_settings": "⚙️ Paramètres",
+  "modal_title_settings": "⚙️ Paramètres et Options de l'Application",
+  "btn_save_and_close": "Enregistrer et Fermer",
+  "settings_log_section_title": "Gestion des Journaux (logs/)",
+  "settings_log_section_desc": "Les fichiers journaux sont conservés pendant 14 jours maximum et pivotent automatiquement lorsqu'ils dépassent 10 Mo.",
+  "ctx_drive_new_folder": "📁 Nouveau dossier ici...",
+  "ctx_drive_rename_folder": "✏️ Renommer le dossier..."
 }

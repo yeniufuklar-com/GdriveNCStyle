@@ -94,5 +94,17 @@
   "label_max_speed": "🚀 Максимальная скорость (МБ/с):",
   "unit_workers": "Потоков",
   "speed_unlimited_badge": "Без ограничений (Максимум)",
-  "opt_speed_unlimited": "0 (Без ограничений)"
+  "opt_speed_unlimited": "0 (Без ограничений)",
+  "panel_header_download_list": "Список папок и файлов для скачивания",
+  "msg_no_download_targets": "Папка или файл для скачивания пока не выбраны. Выберите элементы из дерева Drive или используйте поиск выше.",
+  "drop_zone_title": "📁 Перетащите папки или файлы сюда",
+  "drop_zone_subtitle": "или используйте кнопку «Добавить локальную папку...» выше",
+  "log_items_dropped": "{count} элемент(ов) добавлено в список загрузки перетаскиванием.",
+  "btn_settings": "⚙️ Настройки",
+  "modal_title_settings": "⚙️ Настройки и параметры приложения",
+  "btn_save_and_close": "Сохранить и закрыть",
+  "settings_log_section_title": "Управление файлами логов (logs/)",
+  "settings_log_section_desc": "Лог-файлы хранятся до 14 дней и автоматически ротируются при превышении 10 МБ.",
+  "ctx_drive_new_folder": "📁 Создать папку здесь...",
+  "ctx_drive_rename_folder": "✏️ Переименовать папку..."
 }

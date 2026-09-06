@@ -94,5 +94,17 @@
   "label_max_speed": "🚀 حداکثر سرعت انتقال (MB/s):",
   "unit_workers": "نخ",
   "speed_unlimited_badge": "نامحدود (حداکثر سرعت)",
-  "opt_speed_unlimited": "0 (نامحدود)"
+  "opt_speed_unlimited": "0 (نامحدود)",
+  "panel_header_download_list": "فهرست پوشه‌ها و پرونده‌ها برای بارگیری",
+  "msg_no_download_targets": "هنوز هیچ پوشه یا فایلی برای دانلود انتخاب نشده است. از درخت درایو یا جعبه جستجو موارد دلخواه را انتخاب کنید.",
+  "drop_zone_title": "📁 پوشه‌ها یا فایل‌ها را اینجا بکشید و رها کنید",
+  "drop_zone_subtitle": "یا از دکمه 'افزودن پوشه محلی...' در بالا استفاده کنید",
+  "log_items_dropped": "{count} مورد از طریق کشیدن و رها کردن به فهرست بارگذاری اضافه شد.",
+  "btn_settings": "⚙️ تنظیمات",
+  "modal_title_settings": "⚙️ تنظیمات و گزینه‌های برنامه",
+  "btn_save_and_close": "ذخیره و بستن",
+  "settings_log_section_title": "مدیریت لاگ‌ها و گزارش‌ها (logs/)",
+  "settings_log_section_desc": "فایل‌های گزارش تا ۱۴ روز نگهداری می‌شوند و در صورت عبور از ۱۰ مگابایت به طور خودکار چرخش می‌یابند.",
+  "ctx_drive_new_folder": "📁 ایجاد پوشه جدید در اینجا...",
+  "ctx_drive_rename_folder": "✏️ تغییر نام پوشه..."
 }

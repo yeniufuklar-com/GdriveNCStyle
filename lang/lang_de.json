@@ -94,5 +94,17 @@
   "label_max_speed": "🚀 Max. Geschwindigkeitsbegrenzung (MB/s):",
   "unit_workers": "Threads",
   "speed_unlimited_badge": "Unbegrenzt (Maximum)",
-  "opt_speed_unlimited": "0 (Unbegrenzt)"
+  "opt_speed_unlimited": "0 (Unbegrenzt)",
+  "panel_header_download_list": "Liste der herunterzuladenden Ordner und Dateien",
+  "msg_no_download_targets": "Noch kein Ordner oder keine Datei zum Herunterladen ausgewählt. Wählen Sie Elemente aus dem Drive-Baum oder der Suche oben aus.",
+  "drop_zone_title": "📁 Ordner oder Dateien hierher ziehen und ablegen",
+  "drop_zone_subtitle": "oder die Schaltfläche 'Lokalen Ordner hinzufügen...' oben verwenden",
+  "log_items_dropped": "{count} Element(e) per Drag & Drop zur Upload-Liste hinzugefügt.",
+  "btn_settings": "⚙️ Einstellungen",
+  "modal_title_settings": "⚙️ Anwendungseinstellungen & Optionen",
+  "btn_save_and_close": "Speichern & Schließen",
+  "settings_log_section_title": "Protokolldateiverwaltung (logs/)",
+  "settings_log_section_desc": "Protokolldateien werden maximal 14 Tage aufbewahrt und automatisch rotiert, wenn sie 10 MB überschreiten.",
+  "ctx_drive_new_folder": "📁 Neuer Ordner hier...",
+  "ctx_drive_rename_folder": "✏️ Ordner umbenennen..."
 }

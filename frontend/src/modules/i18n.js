@@ -128,6 +128,16 @@ export async function loadLanguage(langCode, onLangApplied) {
     }
 }
 
+export function setupLanguageSelector(onLangChanged) {
+    const langSelector = document.getElementById('lang-selector');
+    if (!langSelector) return;
+
+    langSelector.addEventListener('change', async (e) => {
+        const selectedLang = e.target.value;
+        await loadLanguage(selectedLang, onLangChanged);
+    });
+}
+
 export function applyTranslations() {
     const elements = document.querySelectorAll('[data-i18n]');
     const langFallback = fallbackTranslations[state.currentLang] || {};
@@ -144,6 +154,24 @@ export function applyTranslations() {
                     el.textContent = val;
                 }
             }
+        }
+    });
+
+    // Translate placeholders if data-i18n-placeholder is used
+    document.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
+        const key = el.getAttribute('data-i18n-placeholder');
+        if (key) {
+            const val = (state.translations && state.translations[key]) || langFallback[key] || trFallback[key];
+            if (val) el.setAttribute('placeholder', val);
+        }
+    });
+
+    // Translate titles if data-i18n-title is used
+    document.querySelectorAll('[data-i18n-title]').forEach(el => {
+        const key = el.getAttribute('data-i18n-title');
+        if (key) {
+            const val = (state.translations && state.translations[key]) || langFallback[key] || trFallback[key];
+            if (val) el.setAttribute('title', val);
         }
     });
 
