@@ -14,7 +14,7 @@ import {
 } from '../../wailsjs/go/main/App.js';
 
 import { OnFileDrop, EventsOn } from '../../wailsjs/runtime/runtime.js';
-import { state, formatDisplayName, formatFileSize, formatBytesProgress, isChildOf, sortDriveItems } from './state.js';
+import { state, formatDisplayName, formatFileSize, formatBytesProgress, isChildOf, sortDriveItems, getFileIconAndExt } from './state.js';
 import { t } from './i18n.js';
 import { showAppAlert, showAppConfirm } from './dialogs.js';
 import { logAction } from './logger.js';
@@ -702,24 +702,18 @@ export function setupUploadTab(switchTabFunc) {
         });
 
         ['dragenter', 'dragover'].forEach(evt => {
-            uploadDropZone.addEventListener(evt, (e) => {
-                e.preventDefault();
-                e.stopPropagation();
+            uploadDropZone.addEventListener(evt, () => {
                 uploadDropZone.classList.add('drag-over');
             });
         });
 
         ['dragleave', 'dragend'].forEach(evt => {
-            uploadDropZone.addEventListener(evt, (e) => {
-                e.preventDefault();
-                e.stopPropagation();
+            uploadDropZone.addEventListener(evt, () => {
                 uploadDropZone.classList.remove('drag-over');
             });
         });
 
         uploadDropZone.addEventListener('drop', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
             uploadDropZone.classList.remove('drag-over');
             if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
                 const paths = [];
@@ -744,6 +738,20 @@ export function setupUploadTab(switchTabFunc) {
             console.warn("OnFileDrop kayıt hatası:", err);
         }
     }
+
+    // Listen to wails internal drop events
+    EventsOn('wails:file-drop', (x, y, paths) => {
+        if (Array.isArray(paths) && paths.length > 0) {
+            handleDroppedPaths(paths, switchTabFunc);
+        } else if (Array.isArray(x) && x.length > 0) {
+            handleDroppedPaths(x, switchTabFunc);
+        }
+    });
+
+    EventsOn('file:drop', (data) => {
+        const paths = (data && data.paths) ? data.paths : data;
+        handleDroppedPaths(paths, switchTabFunc);
+    });
 
     if (btnClearUploadPaths) {
         btnClearUploadPaths.addEventListener('click', () => {
