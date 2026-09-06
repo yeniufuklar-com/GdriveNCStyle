@@ -12,7 +12,8 @@ import {
 import {
     state,
     formatDisplayName,
-    sortDriveItems
+    sortDriveItems,
+    escapeHtml
 } from './state.js';
 import { t } from './i18n.js';
 import { showAppAlert, showAppConfirm } from './dialogs.js';
@@ -183,7 +184,7 @@ export async function loadGmailDriveFolderTree(rootID) {
         gmailDriveTreeContainer.appendChild(rootNode);
         await expandGmailTargetFolderNode(rootNode, rootDetails.id);
     } catch (err) {
-        gmailDriveTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">Klasörler yüklenemedi: ${err}</div>`;
+        gmailDriveTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">Klasörler yüklenemedi: ${escapeHtml(err)}</div>`;
     }
 }
 

@@ -151,5 +151,5 @@ func SaveConfig(cfg *AppConfig) error {
 		_ = os.MkdirAll(dir, 0755)
 	}
 
-	return os.WriteFile(configPath, data, 0644)
+	return os.WriteFile(configPath, data, 0600)
 }

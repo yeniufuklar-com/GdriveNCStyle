@@ -13,6 +13,7 @@ import {
     state,
     formatDisplayName,
     formatBytesProgress,
+    escapeHtml,
     APP_VERSION
 } from './modules/state.js';
 import { loadLanguage, t } from './modules/i18n.js';
@@ -377,7 +378,7 @@ async function loadInitialData() {
                     uploadTargetDriveInput.title = state.uploadTargetDriveName;
                 }
                 if (targetDriveFolderStatus) {
-                    targetDriveFolderStatus.innerHTML = `Seçilen Hedef Klasör: <strong>📂 ${state.uploadTargetDriveName}</strong>`;
+                    targetDriveFolderStatus.innerHTML = `Seçilen Hedef Klasör: <strong>📂 ${escapeHtml(state.uploadTargetDriveName)}</strong>`;
                     targetDriveFolderStatus.title = state.uploadTargetDriveName;
                 }
             }
@@ -457,7 +458,7 @@ async function loadInitialData() {
                         uploadTargetDriveInput.title = state.uploadTargetDriveName;
                     }
                     if (targetDriveFolderStatus) {
-                        targetDriveFolderStatus.innerHTML = `Seçilen Hedef Klasör: <strong>📂 ${state.uploadTargetDriveName}</strong>`;
+                        targetDriveFolderStatus.innerHTML = `Seçilen Hedef Klasör: <strong>📂 ${escapeHtml(state.uploadTargetDriveName)}</strong>`;
                         targetDriveFolderStatus.title = state.uploadTargetDriveName;
                     }
                 } catch (e) {}

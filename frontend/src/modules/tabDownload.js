@@ -13,7 +13,7 @@ import {
 } from '../../wailsjs/go/main/App.js';
 
 
-import { state, formatDisplayName, formatFileSize, formatBytesProgress, getFileIconAndExt, sortDriveItems } from './state.js';
+import { state, formatDisplayName, formatFileSize, formatBytesProgress, getFileIconAndExt, sortDriveItems, escapeHtml } from './state.js';
 import { t } from './i18n.js';
 import { showAppAlert, showAppConfirm } from './dialogs.js';
 import { logAction } from './logger.js';
@@ -109,7 +109,7 @@ export async function loadFolderTree(rootID) {
     } catch (err) {
         if (treeStatus) treeStatus.textContent = t('status_folder_list_failed');
         logAction('ERROR', `Klasör ağacı hatası: ${err}`);
-        treeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">Hata: ${err}</div>`;
+        treeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">Hata: ${escapeHtml(err)}</div>`;
     }
 }
 
@@ -284,13 +284,15 @@ export function renderDownloadTargetsList() {
         const sizeStr = item.size > 0 ? ` (${formatFileSize(item.size)})` : '';
         const typeBadge = item.is_folder ? '📁 Drive Klasörü' : `📄 Tekil Dosya${sizeStr}`;
 
+        const safeName = escapeHtml(item.name);
+        const safeId = escapeHtml(item.id);
         li.innerHTML = `
             <div class="path-info">
-                <span class="path-text" title="${item.name}">${icon} ${item.name}</span>
+                <span class="path-text" title="${safeName}">${icon} ${safeName}</span>
                 <span class="selection-badge">${typeBadge}</span>
             </div>
             <div class="path-actions">
-                <button class="btn btn-danger btn-sm btn-remove-download-target" data-id="${item.id}">Kaldır</button>
+                <button class="btn btn-danger btn-sm btn-remove-download-target" data-id="${safeId}">Kaldır</button>
             </div>
         `;
         listContainer.appendChild(li);

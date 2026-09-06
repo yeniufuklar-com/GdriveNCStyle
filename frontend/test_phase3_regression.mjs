@@ -11,6 +11,7 @@ import {
     formatDisplayName,
     formatFileSize,
     formatBytesProgress,
+    escapeHtml,
     state
 } from './src/modules/state.js';
 
@@ -145,6 +146,20 @@ assert.deepEqual(missingInTr, [], `All EN keys must have a TR counterpart: missi
 
 console.log(`✅ Suite 4 passed: All ${trKeys.length} keys in lang_tr.json and lang_en.json are 100% symmetric.`);
 
+// =========================================================================
+// TEST SUITE 5: state.js - escapeHtml XSS Sanitization
+// =========================================================================
+console.log('\n--- Suite 5: HTML Escaping (XSS Prevention) ---');
+
+assert.equal(escapeHtml('<script>alert(1)</script>'), '&lt;script&gt;alert(1)&lt;/script&gt;', 'Script tags must be escaped');
+assert.equal(escapeHtml('<img src=x onerror=alert(1)>'), '&lt;img src=x onerror=alert(1)&gt;', 'Image onerror payload must be escaped');
+assert.equal(escapeHtml('Normal File Name.txt'), 'Normal File Name.txt', 'Normal text must remain unchanged');
+assert.equal(escapeHtml('"quoted" & \'single\''), '&quot;quoted&quot; &amp; &#39;single&#39;', 'Quotes and ampersands must be escaped');
+assert.equal(escapeHtml(null), '', 'Null must return empty string');
+assert.equal(escapeHtml(undefined), '', 'Undefined must return empty string');
+
+console.log('✅ Suite 5 passed: escapeHtml correctly neutralizes HTML and quotes.');
+
 console.log('\n=======================================================');
-console.log('🎉 ALL PHASE 3 FRONTEND REGRESSION TESTS PASSED!');
+console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED!');
 console.log('=======================================================\n');

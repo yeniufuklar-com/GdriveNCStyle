@@ -223,6 +223,14 @@ func RenameDriveFolder(srv *drive.Service, itemID string, newName string) (*Driv
 	}, nil
 }
 
+// EscapeDriveQueryLiteral escapes special characters in a string literal for Google Drive API Q syntax.
+// Per Google Drive API specifications, backslashes must be escaped first, followed by single quotes.
+func EscapeDriveQueryLiteral(s string) string {
+	s = strings.ReplaceAll(s, "\\", "\\\\")
+	s = strings.ReplaceAll(s, "'", "\\'")
+	return s
+}
+
 // SearchDriveItems searches files/folders across the entire Drive by name containing query
 func SearchDriveItems(srv *drive.Service, query string, foldersOnly bool, maxResults int) ([]DriveItem, error) {
 	query = strings.TrimSpace(query)
@@ -230,7 +238,7 @@ func SearchDriveItems(srv *drive.Service, query string, foldersOnly bool, maxRes
 		return []DriveItem{}, nil
 	}
 
-	escapedQuery := strings.ReplaceAll(query, "'", "\\'")
+	escapedQuery := EscapeDriveQueryLiteral(query)
 	q := fmt.Sprintf("name contains '%s' and trashed = false", escapedQuery)
 	if foldersOnly {
 		q += " and mimeType = 'application/vnd.google-apps.folder'"

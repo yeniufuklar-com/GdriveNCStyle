@@ -782,5 +782,5 @@ func getExistingDriveFile(srv *drive.Service, parentID string, fileName string) 
 }
 
 func sanitizeQueryParam(name string) string {
-	return strings.ReplaceAll(name, "'", "\\'")
+	return EscapeDriveQueryLiteral(name)
 }

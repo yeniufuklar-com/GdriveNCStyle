@@ -12,7 +12,8 @@ import {
     state,
     formatDisplayName,
     formatBytesProgress,
-    sortDriveItems
+    sortDriveItems,
+    escapeHtml
 } from './state.js';
 import { t } from './i18n.js';
 import { showAppAlert, showAppConfirm } from './dialogs.js';
@@ -346,8 +347,10 @@ export function renderCompareTrees(items) {
             localRow.innerHTML = `<span class="compare-row-info" style="color:var(--text-muted); font-style:italic;">- (Sadece Drive'da var) -</span>`;
         } else {
             const sizeStr = item.is_dir ? 'Klasör' : formatBytesProgress(item.local_size, item.local_size);
+            const safeRelPath = escapeHtml(item.relative_path);
+            const safeLocalPath = escapeHtml(item.local_path);
             localRow.innerHTML = `
-                <span class="compare-row-info" title="${item.local_path}">${icon} ${item.relative_path}</span>
+                <span class="compare-row-info" title="${safeLocalPath}">${icon} ${safeRelPath}</span>
                 <span class="compare-row-meta"><span>${sizeStr}</span></span>
             `;
         }
@@ -359,8 +362,9 @@ export function renderCompareTrees(items) {
             driveRow.innerHTML = `<span class="compare-row-info" style="color:var(--text-muted); font-style:italic;">- (Sadece Lokalde var) -</span>`;
         } else {
             const sizeStr = item.is_dir ? 'Klasör' : formatBytesProgress(item.drive_size, item.drive_size);
+            const safeRelPath = escapeHtml(item.relative_path);
             driveRow.innerHTML = `
-                <span class="compare-row-info" title="${item.relative_path}">${icon} ${item.relative_path}</span>
+                <span class="compare-row-info" title="${safeRelPath}">${icon} ${safeRelPath}</span>
                 <span class="compare-row-meta"><span>${sizeStr}</span></span>
             `;
         }
@@ -380,7 +384,7 @@ export async function loadCompareDriveFolderTree(rootID) {
         compareDriveTreeContainer.appendChild(rootNode);
         await expandCompareTargetFolderNode(rootNode, rootDetails.id);
     } catch (err) {
-        compareDriveTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">Klasörler yüklenemedi: ${err}</div>`;
+        compareDriveTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">Klasörler yüklenemedi: ${escapeHtml(err)}</div>`;
     }
 }
 

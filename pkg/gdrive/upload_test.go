@@ -54,3 +54,28 @@ func TestFormatBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestEscapeDriveQueryLiteral(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{"Normal text", "Normal Document", "Normal Document"},
+		{"Single quote", "O'Reilly", "O\\'Reilly"},
+		{"Multiple single quotes", "John's 'Report'", "John\\'s \\'Report\\'"},
+		{"Backslash", `Folder\Subfolder`, `Folder\\Subfolder`},
+		{"Backslash and single quote", `C:\Users\John's Files`, `C:\\Users\\John\'s Files`},
+		{"SQL injection attempt", "foo' or '1'='1", "foo\\' or \\'1\\'=\\'1"},
+		{"Empty string", "", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := EscapeDriveQueryLiteral(tt.input)
+			if got != tt.expected {
+				t.Errorf("EscapeDriveQueryLiteral(%q) = %q; want %q", tt.input, got, tt.expected)
+			}
+		})
+	}
+}

@@ -2,8 +2,11 @@ package gdrive
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -166,38 +169,65 @@ func getClient(ctx context.Context, config *oauth2.Config, logger func(string, s
 }
 
 func getTokenFromWeb(config *oauth2.Config, logger func(string, string)) (*oauth2.Token, error) {
-	config.RedirectURL = "http://localhost:8080"
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, fmt.Errorf("OAuth dinleme portu açılamadı: %w", err)
+	}
+	defer listener.Close()
 
-	authURL := config.AuthCodeURL("state-token", oauth2.AccessTypeOffline, oauth2.ApprovalForce)
+	port := listener.Addr().(*net.TCPAddr).Port
+	config.RedirectURL = fmt.Sprintf("http://127.0.0.1:%d", port)
+
+	stateBytes := make([]byte, 32)
+	if _, err := rand.Read(stateBytes); err != nil {
+		return nil, fmt.Errorf("OAuth state token oluşturulamadı: %w", err)
+	}
+	expectedState := base64.RawURLEncoding.EncodeToString(stateBytes)
+
+	authURL := config.AuthCodeURL(expectedState, oauth2.AccessTypeOffline, oauth2.ApprovalForce)
 
 	codeChan := make(chan string, 1)
 	errChan := make(chan error, 1)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		incomingState := r.URL.Query().Get("state")
+		if incomingState != expectedState {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprintln(w, "<html><body><h2>Hata: Geçersiz veya yetkisiz OAuth state doğrulaması! (CSRF koruması engellendi)</h2></body></html>")
+			errChan <- fmt.Errorf("geçersiz OAuth state token (CSRF koruması engellendi)")
+			return
+		}
+
 		code := r.URL.Query().Get("code")
 		if code != "" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			fmt.Fprintln(w, "<html><body><h2>Google Drive Okuma & Yazma Yetkilendirmesi Başarılı! Bu pencereyi kapatabilirsiniz.</h2></body></html>")
 			codeChan <- code
 		} else {
-			fmt.Fprintln(w, "<html><body><h2>Hata: Kod alınamadı.</h2></body></html>")
-			errChan <- fmt.Errorf("kod alınamadı")
+			errDesc := r.URL.Query().Get("error")
+			if errDesc == "" {
+				errDesc = "Kod alınamadı"
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			fmt.Fprintf(w, "<html><body><h2>Hata: %s</h2></body></html>\n", errDesc)
+			errChan <- fmt.Errorf("yetkilendirme hatası: %s", errDesc)
 		}
 	})
 
 	server := &http.Server{
-		Addr:    "localhost:8080",
 		Handler: mux,
 	}
 
 	go func() {
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
 			errChan <- err
 		}
 	}()
 
 	if logger != nil {
-		logger("DEBUG", fmt.Sprintf("Tarayıcı açılıyor: %s", authURL))
+		logger("DEBUG", fmt.Sprintf("Tarayıcı açılıyor (Port: %d): %s", port, authURL))
 	}
 	openBrowser(authURL)
 

@@ -45,6 +45,45 @@ func TestOAuthCallbackHandler_Success(t *testing.T) {
 	}
 }
 
+// TestOAuthCallbackHandler_StateVerification verifies that mismatching state rejects the request with 400
+func TestOAuthCallbackHandler_StateVerification(t *testing.T) {
+	expectedState := "secure-random-state-xyz"
+	codeChan := make(chan string, 1)
+	errChan := make(chan error, 1)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		incomingState := r.URL.Query().Get("state")
+		if incomingState != expectedState {
+			w.WriteHeader(http.StatusBadRequest)
+			errChan <- http.ErrMissingFile
+			return
+		}
+		code := r.URL.Query().Get("code")
+		w.WriteHeader(http.StatusOK)
+		codeChan <- code
+	})
+
+	// 1. Invalid state
+	reqBad := httptest.NewRequest("GET", "http://127.0.0.1:8080/?code=attacker-code&state=bad-state", nil)
+	rrBad := httptest.NewRecorder()
+	mux.ServeHTTP(rrBad, reqBad)
+	if rrBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request for mismatched state, got %d", rrBad.Code)
+	}
+
+	// 2. Valid state
+	reqGood := httptest.NewRequest("GET", "http://127.0.0.1:8080/?code=valid-code&state="+expectedState, nil)
+	rrGood := httptest.NewRecorder()
+	mux.ServeHTTP(rrGood, reqGood)
+	if rrGood.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for valid state, got %d", rrGood.Code)
+	}
+	if code := <-codeChan; code != "valid-code" {
+		t.Fatalf("expected 'valid-code', got '%s'", code)
+	}
+}
+
 // TestOAuthCallbackHandler_NoPanicOnMultipleMuxInstances verifies that creating multiple
 // isolated serve muxes never triggers the global http.HandleFunc panic.
 func TestOAuthCallbackHandler_NoPanicOnMultipleMuxInstances(t *testing.T) {

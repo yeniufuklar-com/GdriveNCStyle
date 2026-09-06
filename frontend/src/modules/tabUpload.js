@@ -17,7 +17,7 @@ import {
 
 
 import { OnFileDrop, EventsOn } from '../../wailsjs/runtime/runtime.js';
-import { state, formatDisplayName, formatFileSize, formatBytesProgress, isChildOf, sortDriveItems, getFileIconAndExt } from './state.js';
+import { state, formatDisplayName, formatFileSize, formatBytesProgress, isChildOf, sortDriveItems, getFileIconAndExt, escapeHtml } from './state.js';
 import { t } from './i18n.js';
 import { showAppAlert, showAppConfirm } from './dialogs.js';
 import { logAction } from './logger.js';
@@ -115,13 +115,14 @@ export function renderUploadPathsList() {
             badgeText = `🎯 ${selInfo.selectedFiles} Dosya, ${selInfo.selectedFolders} Klasör Seçildi`;
         }
 
+        const safePath = escapeHtml(path);
         li.innerHTML = `
             <div class="path-info">
-                <span class="path-text" title="${path}">${icon} ${path}</span>
+                <span class="path-text" title="${safePath}">${icon} ${safePath}</span>
                 <span class="selection-badge">${badgeText}</span>
             </div>
             <div class="path-actions">
-                ${!isFile ? `<button class="btn btn-secondary btn-sm btn-inspect-path" data-path="${path}" title="Bu klasörün içinden yüklenecek alt klasör ve dosyaları seçin">${inspectBtnLabel}</button>` : ''}
+                ${!isFile ? `<button class="btn btn-secondary btn-sm btn-inspect-path" data-path="${safePath}" title="Bu klasörün içinden yüklenecek alt klasör ve dosyaları seçin">${inspectBtnLabel}</button>` : ''}
                 <button class="btn btn-danger btn-sm btn-remove-path" data-index="${index}">${removeBtnLabel}</button>
             </div>
         `;
@@ -267,7 +268,7 @@ export async function openFolderInspectorModal(rootPath) {
         updateModalSelectedSummary();
     } catch (err) {
         if (modalTreeContainer) {
-            modalTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">İçerik okunamadı: ${err}</div>`;
+            modalTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">İçerik okunamadı: ${escapeHtml(err)}</div>`;
         }
         logAction('ERROR', `Klasör taranırken hata (${rootPath}): ${err}`);
     }
@@ -585,7 +586,7 @@ export function createTargetTreeNode(id, name, isExpanded = false) {
             uploadTargetDriveInput.title = state.uploadTargetDriveName;
         }
         if (targetDriveFolderStatus) {
-            targetDriveFolderStatus.innerHTML = `Seçilen Hedef Klasör: <strong>📂 ${state.uploadTargetDriveName}</strong>`;
+            targetDriveFolderStatus.innerHTML = `Seçilen Hedef Klasör: <strong>📂 ${escapeHtml(state.uploadTargetDriveName)}</strong>`;
             targetDriveFolderStatus.title = state.uploadTargetDriveName;
         }
         if (targetDriveTreePanel) targetDriveTreePanel.style.display = 'none';
@@ -672,7 +673,7 @@ export async function loadTargetDriveFolderTree(rootID) {
             filterTreeNodes(targetTreeContainer, targetTreeSearch.value, targetTreeMatchBadge);
         }
     } catch (err) {
-        targetTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">Klasörler yüklenemedi: ${err}</div>`;
+        targetTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">Klasörler yüklenemedi: ${escapeHtml(err)}</div>`;
     }
 }
 
@@ -785,7 +786,7 @@ export function setupUploadTab(switchTabFunc) {
                                 itemDiv.className = 'path-search-match-item';
                                 const icon = m.is_dir ? '📁' : '📄';
                                 const sizeStr = m.size > 0 ? ` (${formatFileSize(m.size)})` : '';
-                                itemDiv.innerHTML = `${icon} <span class="match-rel-path">${relPath}</span>${sizeStr}`;
+                                itemDiv.innerHTML = `${icon} <span class="match-rel-path">${escapeHtml(relPath)}</span>${sizeStr}`;
                                 previewDiv.appendChild(itemDiv);
                             }
 

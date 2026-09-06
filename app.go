@@ -183,13 +183,14 @@ func (a *App) ShowNotification(title string, message string) {
 
 // GetPathMetadata returns details (is_dir, size, name) about a local file or folder
 func (a *App) GetPathMetadata(targetPath string) (*LocalItem, error) {
-	info, err := os.Stat(targetPath)
+	cleanPath := filepath.Clean(strings.TrimSpace(targetPath))
+	info, err := os.Stat(cleanPath)
 	if err != nil {
-		return nil, fmt.Errorf("Dosya/klasör okunamadı '%s': %w", targetPath, err)
+		return nil, fmt.Errorf("Dosya/klasör okunamadı '%s': %w", cleanPath, err)
 	}
 	return &LocalItem{
 		Name:    info.Name(),
-		Path:    targetPath,
+		Path:    cleanPath,
 		IsDir:   info.IsDir(),
 		Size:    info.Size(),
 		ModTime: info.ModTime().Format(time.RFC3339),
@@ -231,9 +232,10 @@ func (a *App) SelectFolderDialog() string {
 
 // GetLocalDirectoryContents reads subdirectories and files inside a local path
 func (a *App) GetLocalDirectoryContents(dirPath string) ([]LocalItem, error) {
-	entries, err := os.ReadDir(dirPath)
+	cleanPath := filepath.Clean(strings.TrimSpace(dirPath))
+	entries, err := os.ReadDir(cleanPath)
 	if err != nil {
-		return nil, fmt.Errorf("Dizin okunamadı '%s': %w", dirPath, err)
+		return nil, fmt.Errorf("Dizin okunamadı '%s': %w", cleanPath, err)
 	}
 
 	items := make([]LocalItem, 0, len(entries))
@@ -244,7 +246,7 @@ func (a *App) GetLocalDirectoryContents(dirPath string) ([]LocalItem, error) {
 		}
 		items = append(items, LocalItem{
 			Name:    entry.Name(),
-			Path:    filepath.Join(dirPath, entry.Name()),
+			Path:    filepath.Join(cleanPath, entry.Name()),
 			IsDir:   entry.IsDir(),
 			Size:    info.Size(),
 			ModTime: info.ModTime().Format(time.RFC3339),
@@ -266,7 +268,7 @@ func (a *App) SearchLocalPaths(rootPaths []string, query string, maxResults int)
 	results := make([]LocalItem, 0)
 
 	for _, rootPath := range rootPaths {
-		rootPath = strings.TrimSpace(rootPath)
+		rootPath = filepath.Clean(strings.TrimSpace(rootPath))
 		if rootPath == "" {
 			continue
 		}
@@ -290,7 +292,12 @@ func (a *App) SearchLocalPaths(rootPaths []string, query string, maxResults int)
 			continue
 		}
 
-		// If rootPath is a directory, walk it recursively
+		// If rootPath is a directory, walk it recursively with loop prevention
+		visitedDirs := make(map[string]bool)
+		if absRoot, err := filepath.Abs(rootPath); err == nil {
+			visitedDirs[strings.ToLower(absRoot)] = true
+		}
+
 		err = filepath.WalkDir(rootPath, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return nil // Skip unreadable items
@@ -299,6 +306,27 @@ func (a *App) SearchLocalPaths(rootPaths []string, query string, maxResults int)
 			// Don't match the root directory itself
 			if path == rootPath {
 				return nil
+			}
+
+			// Prevent symlink / directory loops
+			if d.IsDir() {
+				if abs, err := filepath.Abs(path); err == nil {
+					lowerAbs := strings.ToLower(abs)
+					if visitedDirs[lowerAbs] {
+						return filepath.SkipDir
+					}
+					visitedDirs[lowerAbs] = true
+				}
+			} else if d.Type()&fs.ModeSymlink != 0 {
+				if realTarget, err := filepath.EvalSymlinks(path); err == nil {
+					if targetStat, err := os.Stat(realTarget); err == nil && targetStat.IsDir() {
+						if targetAbs, err := filepath.Abs(realTarget); err == nil {
+							if visitedDirs[strings.ToLower(targetAbs)] {
+								return nil // Skip circular symlink
+							}
+						}
+					}
+				}
 			}
 
 			name := d.Name()

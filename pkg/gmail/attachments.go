@@ -244,7 +244,13 @@ func (e *GmailAttachmentEngine) StartSaveAttachments(ctx context.Context, cfg Gm
 			emails := splitAndTrim(cfg.EmailFilter, ";,")
 			var fromList []string
 			for _, em := range emails {
-				fromList = append(fromList, fmt.Sprintf("from:\"%s\"", em))
+				cleanEm := strings.ReplaceAll(em, "\"", "")
+				cleanEm = strings.ReplaceAll(cleanEm, "\r", "")
+				cleanEm = strings.ReplaceAll(cleanEm, "\n", "")
+				cleanEm = strings.TrimSpace(cleanEm)
+				if cleanEm != "" {
+					fromList = append(fromList, fmt.Sprintf("from:\"%s\"", cleanEm))
+				}
 			}
 			if len(fromList) > 0 {
 				queryParts = append(queryParts, fmt.Sprintf("(%s)", strings.Join(fromList, " OR ")))
@@ -721,6 +727,7 @@ func (e *GmailAttachmentEngine) renderEmailToPNG(ctx context.Context, msgDate ti
 <html>
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: http: https:; style-src 'unsafe-inline';">
 <style>
   body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #f8f9fa; margin: 0; padding: 20px; color: #202124; }
   .email-card { background: #ffffff; border: 1px solid #dadce0; border-radius: 8px; padding: 24px; max-width: 860px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); margin: 0 auto; }
@@ -934,7 +941,7 @@ func (e *GmailAttachmentEngine) uploadAttachmentToDrive(filename string, data []
 
 	baseName := strings.TrimSuffix(filename, filepath.Ext(filename))
 	ext := filepath.Ext(filename)
-	safeName := strings.ReplaceAll(filename, "'", "\\'")
+	safeName := gdrive.EscapeDriveQueryLiteral(filename)
 
 	// Check existing file in target folder
 	q := fmt.Sprintf("name='%s' and '%s' in parents and trashed=false", safeName, parentFolderID)
@@ -995,7 +1002,7 @@ func (e *GmailAttachmentEngine) getOrCreateDriveFolder(srv *drive.Service, folde
 		return val.(string), nil
 	}
 
-	safeName := strings.ReplaceAll(folderName, "'", "\\'")
+	safeName := gdrive.EscapeDriveQueryLiteral(folderName)
 	query := fmt.Sprintf("name='%s' and mimeType='application/vnd.google-apps.folder' and trashed=false", safeName)
 	if parentID != "" && parentID != "root" {
 		query += fmt.Sprintf(" and '%s' in parents", parentID)
@@ -1042,7 +1049,7 @@ func (e *GmailAttachmentEngine) getOrCreateSubjectFolder(srv *drive.Service, cle
 	}
 
 	// Search for any existing folder in groupingBaseID whose name ends with cleanSubj or contains cleanSubj
-	safeSubj := strings.ReplaceAll(cleanSubj, "'", "\\'")
+	safeSubj := gdrive.EscapeDriveQueryLiteral(cleanSubj)
 	query := fmt.Sprintf("name contains '%s' and mimeType='application/vnd.google-apps.folder' and trashed=false", safeSubj)
 	if groupingBaseID != "" && groupingBaseID != "root" {
 		query += fmt.Sprintf(" and '%s' in parents", groupingBaseID)
