@@ -127,7 +127,7 @@ export function setupDriveContextMenuListeners(getTargetTreeNodeFullPath) {
                         const label = targetNode.querySelector('.tree-label');
                         if (label) {
                             label.title = newName.trim();
-                            label.textContent = `📁 ${formatDisplayName(newName.trim())}`;
+                            label.textContent = `📁 ${newName.trim()}`;
                         }
 
                         if (uploadTargetDriveIDInput && uploadTargetDriveIDInput.value === folderID && typeof getTargetTreeNodeFullPath === 'function') {

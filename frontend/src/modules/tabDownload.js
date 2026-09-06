@@ -184,13 +184,13 @@ export function createTreeNode(id, name, isExpanded = false, isFolder = true, si
     label.className = 'tree-label';
     label.title = name;
     if (isFolder) {
-        label.textContent = `📁 ${formatDisplayName(name)}`;
+        label.textContent = `📁 ${name}`;
         label.style.fontWeight = '600';
     } else {
         const { icon, ext } = getFileIconAndExt(name, mimeType);
-        const displayName = formatDisplayName(name + ext);
+        const fullName = name + ext;
         const sizeStr = size > 0 ? ` (${formatFileSize(size)})` : '';
-        label.textContent = `${icon} ${displayName}${sizeStr}`;
+        label.textContent = `${icon} ${fullName}${sizeStr}`;
         label.style.fontWeight = '400';
     }
 
@@ -286,7 +286,7 @@ export function renderDownloadTargetsList() {
 
         li.innerHTML = `
             <div class="path-info">
-                <span class="path-text" title="${item.name}">${icon} ${formatDisplayName(item.name, 45)}</span>
+                <span class="path-text" title="${item.name}">${icon} ${item.name}</span>
                 <span class="selection-badge">${typeBadge}</span>
             </div>
             <div class="path-actions">

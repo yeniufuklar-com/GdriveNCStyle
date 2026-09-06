@@ -117,7 +117,7 @@ export function renderUploadPathsList() {
 
         li.innerHTML = `
             <div class="path-info">
-                <span class="path-text" title="${path}">${icon} ${formatDisplayName(path, 45)}</span>
+                <span class="path-text" title="${path}">${icon} ${path}</span>
                 <span class="selection-badge">${badgeText}</span>
             </div>
             <div class="path-actions">
@@ -325,12 +325,12 @@ export function createLocalInspectorNode(item, rootPath) {
     label.className = 'tree-label';
     label.title = item.path;
     if (item.is_dir) {
-        label.textContent = `📁 ${formatDisplayName(item.name)}`;
+        label.textContent = `📁 ${item.name}`;
         label.style.fontWeight = '600';
     } else {
         const { icon } = getFileIconAndExt(item.name);
         const sizeStr = item.size > 0 ? ` (${formatFileSize(item.size)})` : '';
-        label.textContent = `${icon} ${formatDisplayName(item.name)}${sizeStr}`;
+        label.textContent = `${icon} ${item.name}${sizeStr}`;
         label.style.fontWeight = '400';
     }
 
@@ -568,7 +568,7 @@ export function createTargetTreeNode(id, name, isExpanded = false) {
     label.style.fontWeight = '600';
     label.style.color = 'var(--primary)';
     label.title = name;
-    label.textContent = `📁 ${formatDisplayName(name)}`;
+    label.textContent = `📁 ${name}`;
 
     content.addEventListener('click', (e) => {
         e.stopPropagation();

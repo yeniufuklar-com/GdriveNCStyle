@@ -347,7 +347,7 @@ export function renderCompareTrees(items) {
         } else {
             const sizeStr = item.is_dir ? 'Klasör' : formatBytesProgress(item.local_size, item.local_size);
             localRow.innerHTML = `
-                <span class="compare-row-info" title="${item.local_path}">${icon} ${formatDisplayName(item.relative_path, 38)}</span>
+                <span class="compare-row-info" title="${item.local_path}">${icon} ${item.relative_path}</span>
                 <span class="compare-row-meta"><span>${sizeStr}</span></span>
             `;
         }
@@ -360,7 +360,7 @@ export function renderCompareTrees(items) {
         } else {
             const sizeStr = item.is_dir ? 'Klasör' : formatBytesProgress(item.drive_size, item.drive_size);
             driveRow.innerHTML = `
-                <span class="compare-row-info" title="${item.relative_path}">${icon} ${formatDisplayName(item.relative_path, 38)}</span>
+                <span class="compare-row-info" title="${item.relative_path}">${icon} ${item.relative_path}</span>
                 <span class="compare-row-meta"><span>${sizeStr}</span></span>
             `;
         }
@@ -402,7 +402,7 @@ export function createCompareTargetTreeNode(id, name, isExpanded = false) {
     label.style.fontWeight = '600';
     label.style.color = 'var(--primary)';
     label.title = name;
-    label.textContent = `📁 ${formatDisplayName(name)}`;
+    label.textContent = `📁 ${name}`;
 
     content.addEventListener('click', (e) => {
         e.stopPropagation();

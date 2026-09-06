@@ -205,7 +205,7 @@ export function createGmailTargetTreeNode(id, name, isExpanded = false) {
     label.style.fontWeight = '600';
     label.style.color = 'var(--primary)';
     label.title = name;
-    label.textContent = `📁 ${formatDisplayName(name)}`;
+    label.textContent = `📁 ${name}`;
 
     content.addEventListener('click', (e) => {
         e.stopPropagation();

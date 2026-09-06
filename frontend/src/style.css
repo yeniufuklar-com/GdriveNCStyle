@@ -593,10 +593,11 @@ body[dir="rtl"] .status-text {
     border-bottom: none;
 }
 
+.path-info,
 .path-info-group {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     flex: 1;
     overflow: hidden;
     min-width: 0;
@@ -612,17 +613,19 @@ body[dir="rtl"] .status-text {
     min-width: 0;
 }
 
+.selection-badge,
 .path-count-badge {
     font-size: 0.725rem;
     font-weight: 600;
     background: #dbeafe;
     color: #1e40af;
-    padding: 1px 6px;
+    padding: 2px 8px;
     border-radius: 10px;
     white-space: nowrap;
     flex-shrink: 0;
 }
 
+.path-actions,
 .path-action-btns {
     display: flex;
     gap: 4px;
@@ -1175,6 +1178,8 @@ kbd {
     flex: 1;
     min-width: 0;
     overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
 }
 
 .compare-row-meta {
