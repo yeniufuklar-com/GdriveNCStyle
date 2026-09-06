@@ -28,6 +28,8 @@
   "btn_clear_list": "پاکسازی لیست",
   "msg_no_local_folders": "هنوز پوشه محلی اضافه نشده است. روی \"افزودن پوشه محلی\" کلیک کنید.",
   "btn_start_upload": "آپلود موارد انتخابی به درایو (محلی -> درایو)",
+  "label_minimize_to_tray": "حداقل کردن به سینی سیستم (کنار ساعت) در هنگام بستن/کوچک کردن",
+  "label_enable_notifications": "نمایش اعلان‌های دسکتاپ (پس از پایان عملیات)",
   "label_enable_file_logging": "ذخیره فایل‌های لاگ (در پوشه logs/)",
   "btn_save_settings": "ذخیره تنظیمات",
   "btn_pause": "مکث",

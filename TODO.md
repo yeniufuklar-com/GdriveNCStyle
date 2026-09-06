@@ -30,10 +30,10 @@ Bu doküman, projenin 4 ana fazını ve alt görevlerini içerir. Faz 1 ve Faz 2
 ## 🎨 Faz 3: Kullanıcı Arayüzü & Deneyimi (UI / UX) `[SIRADAKİ HEDEF 🎯]`
 
 - [x] **TODO-3.1: Sürükle & Bırak (Drag & Drop) Desteği:**
-  - Windows Dosya Gezgini'nden klasör veya dosyaları doğrudan Yükleme Sekmesi'ne sürükleyip bırakarak listeye ekleme imkanı sağla (`options.DragAndDrop`, `OnFileDrop`, görsel drop zone).
-- [ ] **TODO-3.2: Masaüstü Sistem Tepsisi (System Tray) & Bildirimler:**
-  - Uygulama simge durumuna küçültüldüğünde Windows Sistem Tepsisi'ne (saatin yanına) insin.
-  - İndirme, yükleme veya Gmail ek kaydetme bittiğinde Windows yerel bildirim balonu (Toast Notification) göstersin.
+  - Windows Dosya Gezgini'nden klasör veya dosyaları doğrudan Yükleme Sekmesi'ne sürükleyip bırakarak listeye ekleme imkanı sağla (`options.DragAndDrop`, `OnFileDrop`, görsel drop zone). *(Commit: `600fc31`)*
+- [x] **TODO-3.2: Masaüstü Sistem Tepsisi (System Tray) & Bildirimler:**
+  - Uygulama simge durumuna küçültüldüğünde Windows Sistem Tepsisi'ne (saatin yanına) insin (`pkg/tray`, `Shell_NotifyIconW`, sağ tık menüsü, sol tık geri yükleme).
+  - İndirme, yükleme veya Gmail ek kaydetme bittiğinde Windows yerel bildirim balonu (Toast Notification) göstersin. *(Commit: `TODO-3.2`)*
 - [ ] **TODO-3.3: Frontend Kod Modülerleştirmesi:**
   - `main.js` dosyasını sekme bazlı ES modüllerine bölerek kod okunabilirliğini ve yüklenme hızını artır.
 - [ ] **TODO-3.4: Arama & Filtreleme Kutuları:**

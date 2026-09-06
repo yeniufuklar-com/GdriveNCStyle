@@ -140,6 +140,8 @@ const concurrentWorkersSlider = document.getElementById('concurrent-workers-slid
 const concurrentWorkersVal = document.getElementById('concurrent-workers-val');
 const maxSpeedSlider = document.getElementById('max-speed-slider');
 const maxSpeedVal = document.getElementById('max-speed-val');
+const minimizeToTrayCheckbox = document.getElementById('minimize-to-tray-checkbox');
+const enableNotificationsCheckbox = document.getElementById('enable-notifications-checkbox');
 const enableLoggingCheckbox = document.getElementById('enable-logging-checkbox');
 const syncStatus = document.getElementById('sync-status');
 const logConsole = document.getElementById('log-console');
@@ -201,6 +203,8 @@ const fallbackTranslations = {
         btn_clear_list: "Listeyi Temizle",
         msg_no_local_folders: "Henüz yerel klasör eklenmedi. \"Yerel Klasör Ekle\" butonuna basarak klasör seçin.",
         btn_start_upload: "Seçilenleri Drive'a Yükle (Lokal -> GDrive)",
+        label_minimize_to_tray: "Simge Durumuna Küçültüldüğünde Sistem Tepsisine (Saatin Yanına) Gizle",
+        label_enable_notifications: "Masaüstü Bildirimleri Göster (İşlem bitiminde bildirim balonu)",
         label_enable_file_logging: "Dosya Log Kaydı Tut (Çalışma dizinindeki logs/ klasörüne)",
         btn_save_settings: "Ayarları Kaydet",
         btn_pause: "Duraklat",
@@ -1263,10 +1267,15 @@ async function autoSaveConfig() {
     const groupingRadio = document.querySelector('input[name="gmail-grouping-type"]:checked');
     const groupingType = groupingRadio ? groupingRadio.value : 'subject_grouped';
 
+    const minimizeToTray = minimizeToTrayCheckbox ? minimizeToTrayCheckbox.checked : true;
+    const enableNotifications = enableNotificationsCheckbox ? enableNotificationsCheckbox.checked : true;
+
     const cfgObj = {
         drive_folder_id: configuredRootID,
         local_sync_path: localSyncPath,
         enable_file_logging: enableLogging,
+        minimize_to_tray: minimizeToTray,
+        enable_notifications: enableNotifications,
         upload_target_drive_id: uploadTargetDriveID,
         upload_target_drive_name: uploadTargetDriveName,
         upload_local_paths: uploadLocalPaths,
@@ -2001,6 +2010,12 @@ async function loadInitialData() {
             }
             if (typeof cfg.enable_file_logging !== 'undefined') {
                 enableLoggingCheckbox.checked = cfg.enable_file_logging;
+            }
+            if (typeof cfg.minimize_to_tray !== 'undefined' && minimizeToTrayCheckbox) {
+                minimizeToTrayCheckbox.checked = cfg.minimize_to_tray;
+            }
+            if (typeof cfg.enable_notifications !== 'undefined' && enableNotificationsCheckbox) {
+                enableNotificationsCheckbox.checked = cfg.enable_notifications;
             }
             if (cfg.concurrent_workers && concurrentWorkersSlider) {
                 concurrentWorkersSlider.value = cfg.concurrent_workers;
@@ -2872,6 +2887,15 @@ function setupGmailTabLogic() {
     }
     if (uploadConflictModeSelect) {
         uploadConflictModeSelect.addEventListener('change', autoSaveConfig);
+    }
+    if (minimizeToTrayCheckbox) {
+        minimizeToTrayCheckbox.addEventListener('change', autoSaveConfig);
+    }
+    if (enableNotificationsCheckbox) {
+        enableNotificationsCheckbox.addEventListener('change', autoSaveConfig);
+    }
+    if (enableLoggingCheckbox) {
+        enableLoggingCheckbox.addEventListener('change', autoSaveConfig);
     }
     if (concurrentWorkersSlider) {
         concurrentWorkersSlider.addEventListener('input', (e) => {

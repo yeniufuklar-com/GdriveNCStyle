@@ -29,6 +29,8 @@ type AppConfig struct {
 	UploadConflictMode         string   `json:"upload_conflict_mode"`
 	ConcurrentWorkers          int      `json:"concurrent_workers"`
 	MaxSpeedMBps               int      `json:"max_speed_mbps"`
+	MinimizeToTray             bool     `json:"minimize_to_tray"`
+	EnableNotifications        bool     `json:"enable_notifications"`
 }
 
 const ConfigFileName = "config.json"
@@ -55,6 +57,8 @@ func LoadConfig() (*AppConfig, error) {
 		UploadConflictMode:         "smart_skip",
 		ConcurrentWorkers:          6,
 		MaxSpeedMBps:               0,
+		MinimizeToTray:             true,
+		EnableNotifications:        true,
 		GmailTargetDriveFolderID:   "",
 		GmailTargetDriveFolderName: "Gelen Maillerim",
 		GmailGroupingType:          "subject_grouped",

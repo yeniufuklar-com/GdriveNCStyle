@@ -66,6 +66,10 @@ export function LogToUI(arg1, arg2) {
   return window['go']['main']['App']['LogToUI'](arg1, arg2);
 }
 
+export function MinimizeToTray() {
+  return window['go']['main']['App']['MinimizeToTray']();
+}
+
 export function PauseDownload() {
   return window['go']['main']['App']['PauseDownload']();
 }
@@ -84,6 +88,10 @@ export function PauseUpload() {
 
 export function RenameDriveFolder(arg1, arg2) {
   return window['go']['main']['App']['RenameDriveFolder'](arg1, arg2);
+}
+
+export function RestoreFromTray() {
+  return window['go']['main']['App']['RestoreFromTray']();
 }
 
 export function ResumeDownload() {
@@ -108,6 +116,10 @@ export function SaveConfig(arg1) {
 
 export function SelectFolderDialog() {
   return window['go']['main']['App']['SelectFolderDialog']();
+}
+
+export function ShowNotification(arg1, arg2) {
+  return window['go']['main']['App']['ShowNotification'](arg1, arg2);
 }
 
 export function StartGmailAttachmentSave(arg1) {

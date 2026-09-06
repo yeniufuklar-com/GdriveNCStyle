@@ -14,6 +14,7 @@ import (
 	"gdrive_mirror_wails/pkg/gdrive"
 	"gdrive_mirror_wails/pkg/gmail"
 	"gdrive_mirror_wails/pkg/logger"
+	"gdrive_mirror_wails/pkg/tray"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"google.golang.org/api/drive/v3"
@@ -39,14 +40,16 @@ type LocalItem struct {
 
 // App struct
 type App struct {
-	ctx           context.Context
-	srv           *drive.Service
-	gmailSrv      *gmailapi.Service
-	syncEngine    *gdrive.SyncEngine
-	uploadEngine  *gdrive.UploadEngine
-	compareEngine *gdrive.CompareEngine
-	gmailEngine   *gmail.GmailAttachmentEngine
-	fileLogger    *logger.FileLogger
+	ctx            context.Context
+	srv            *drive.Service
+	gmailSrv       *gmailapi.Service
+	syncEngine     *gdrive.SyncEngine
+	uploadEngine   *gdrive.UploadEngine
+	compareEngine  *gdrive.CompareEngine
+	gmailEngine    *gmail.GmailAttachmentEngine
+	fileLogger     *logger.FileLogger
+	trayManager    *tray.TrayManager
+	isAppMinimized bool
 }
 
 // Regex patterns to strip Google Drive internal IDs from UI display while keeping them in file logs
@@ -92,6 +95,22 @@ func NewApp() *App {
 // so we can call the runtime methods
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+
+	// Initialize and start Windows System Tray Manager
+	a.trayManager = tray.NewTrayManager(
+		func() {
+			a.RestoreFromTray()
+		},
+		func() {
+			if a.ctx != nil {
+				runtime.Quit(a.ctx)
+			}
+		},
+	)
+	if a.trayManager != nil {
+		_ = a.trayManager.Start()
+	}
+
 	runtime.OnFileDrop(ctx, func(x, y int, paths []string) {
 		runtime.EventsEmit(ctx, "file:drop", map[string]interface{}{
 			"x":     x,
@@ -99,6 +118,66 @@ func (a *App) startup(ctx context.Context) {
 			"paths": paths,
 		})
 	})
+
+	// Background watcher for minimize to system tray
+	go func() {
+		for {
+			time.Sleep(300 * time.Millisecond)
+			if a.ctx == nil {
+				continue
+			}
+			cfg, _ := config.LoadConfig()
+			if cfg != nil && cfg.MinimizeToTray {
+				if runtime.WindowIsMinimised(a.ctx) && !a.isAppMinimized {
+					a.isAppMinimized = true
+					runtime.WindowHide(a.ctx)
+				}
+			}
+		}
+	}()
+}
+
+// shutdown is called when the app closes
+func (a *App) shutdown(ctx context.Context) {
+	if a.trayManager != nil {
+		a.trayManager.Stop()
+	}
+}
+
+// RestoreFromTray unhides and restores the main application window
+func (a *App) RestoreFromTray() {
+	if a.ctx != nil {
+		runtime.WindowShow(a.ctx)
+		runtime.WindowUnminimise(a.ctx)
+		a.isAppMinimized = false
+	}
+}
+
+// MinimizeToTray manually hides the window into system tray
+func (a *App) MinimizeToTray() {
+	if a.ctx != nil {
+		runtime.WindowHide(a.ctx)
+		a.isAppMinimized = true
+	}
+}
+
+// ShowNotification displays native Windows Tray Balloon and Toast notification
+func (a *App) ShowNotification(title string, message string) {
+	cfg, _ := config.LoadConfig()
+	if cfg != nil && !cfg.EnableNotifications {
+		return
+	}
+
+	if a.trayManager != nil {
+		a.trayManager.ShowNotification(title, message)
+	}
+
+	if a.ctx != nil {
+		_ = runtime.SendNotification(a.ctx, runtime.NotificationOptions{
+			Title: title,
+			Body:  message,
+		})
+	}
 }
 
 // GetPathMetadata returns details (is_dir, size, name) about a local file or folder
@@ -252,13 +331,22 @@ func (a *App) EnsureAuthenticated() bool {
 	a.gmailSrv = gmailSrv
 	a.syncEngine = gdrive.NewSyncEngine(a.srv, a.LogToUI, func(event string, data interface{}) {
 		runtime.EventsEmit(a.ctx, event, data)
+		if event == "sync:finished" {
+			a.ShowNotification("Google Drive Senkronize Aracı", "Google Drive -> Yerel İndirme işlemi başarıyla tamamlandı.")
+		}
 	})
 	a.uploadEngine = gdrive.NewUploadEngine(a.srv, a.LogToUI, func(event string, data interface{}) {
 		runtime.EventsEmit(a.ctx, event, data)
+		if event == "upload:finished" {
+			a.ShowNotification("Google Drive Senkronize Aracı", "Yerel -> Google Drive Yükleme işlemi başarıyla tamamlandı.")
+		}
 	})
 	a.compareEngine = gdrive.NewCompareEngine(a.srv, a.LogToUI)
 	a.gmailEngine = gmail.NewGmailAttachmentEngine(a.gmailSrv, a.srv, a.LogToUI, func(event string, data interface{}) {
 		runtime.EventsEmit(a.ctx, event, data)
+		if event == "gmail:finished" {
+			a.ShowNotification("Google Drive Senkronize Aracı", "Gmail eklerini kaydetme işlemi başarıyla tamamlandı.")
+		}
 	})
 	return true
 }

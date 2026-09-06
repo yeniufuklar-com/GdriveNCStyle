@@ -28,6 +28,8 @@
   "btn_clear_list": "Очистить Список",
   "msg_no_local_folders": "Локальные папки пока не добавлены. Нажмите \"Добавить Локальную Папку\".",
   "btn_start_upload": "Загрузить Выбранное на Drive (Диск -> GDrive)",
+  "label_minimize_to_tray": "Сворачивать в системный трей при сворачивании",
+  "label_enable_notifications": "Показывать уведомления на рабочем столе (По завершении)",
   "label_enable_file_logging": "Сохранять Файлы Журнала (В папке logs/)",
   "btn_save_settings": "Сохранить Настройки",
   "btn_pause": "Пауза",

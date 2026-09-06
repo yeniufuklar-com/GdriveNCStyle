@@ -28,6 +28,8 @@
   "btn_clear_list": "Liste leeren",
   "msg_no_local_folders": "Noch keine lokalen Ordner hinzugefügt. Klicken Sie auf \"Lokalen Ordner hinzufügen\".",
   "btn_start_upload": "Ausgewählte hochladen (Lokal -> GDrive)",
+  "label_minimize_to_tray": "Beim Minimieren in die Taskleiste (System Tray) minimieren",
+  "label_enable_notifications": "Desktop-Benachrichtigungen anzeigen (Nach Abschluss)",
   "label_enable_file_logging": "Protokolldateien speichern (Im Ordner logs/)",
   "btn_save_settings": "Einstellungen speichern",
   "btn_pause": "Pause",

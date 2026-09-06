@@ -37,6 +37,8 @@ export function LogFromUI(arg1:string,arg2:string):Promise<void>;
 
 export function LogToUI(arg1:string,arg2:string):Promise<void>;
 
+export function MinimizeToTray():Promise<void>;
+
 export function PauseDownload():Promise<void>;
 
 export function PauseGmailAttachmentSave():Promise<void>;
@@ -46,6 +48,8 @@ export function PauseSync():Promise<void>;
 export function PauseUpload():Promise<void>;
 
 export function RenameDriveFolder(arg1:string,arg2:string):Promise<void>;
+
+export function RestoreFromTray():Promise<void>;
 
 export function ResumeDownload():Promise<void>;
 
@@ -58,6 +62,8 @@ export function ResumeUpload():Promise<void>;
 export function SaveConfig(arg1:config.AppConfig):Promise<void>;
 
 export function SelectFolderDialog():Promise<string>;
+
+export function ShowNotification(arg1:string,arg2:string):Promise<void>;
 
 export function StartGmailAttachmentSave(arg1:gmail.GmailAttachmentConfig):Promise<void>;
 

@@ -28,6 +28,8 @@
   "btn_clear_list": "مسح القائمة",
   "msg_no_local_folders": "لم يتم إضافة مجلدات محلية بعد. انقر على \"إضافة مجلد محلي\".",
   "btn_start_upload": "رفع المحدد إلى درايف (محلي -> درايف)",
+  "label_minimize_to_tray": "تصغير إلى شريط المهام بجانب الساعة عند التصغير",
+  "label_enable_notifications": "إظهار إشعارات سطح المكتب (عند اكتمال العملية)",
   "label_enable_file_logging": "حفظ سجلات التتبع (في مجلد logs/)",
   "btn_save_settings": "حفظ الإعدادات",
   "btn_pause": "إيقاف مؤقت",

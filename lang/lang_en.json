@@ -31,6 +31,8 @@
   "btn_clear_list": "Clear List",
   "msg_no_local_folders": "No local folders added yet. Click \"Add Local Folder\" button to select.",
   "btn_start_upload": "Upload Selected to Drive (Local -> GDrive)",
+  "label_minimize_to_tray": "Minimize to System Tray on Minimize",
+  "label_enable_notifications": "Show Desktop Notifications (On task completion)",
   "label_enable_file_logging": "Keep Log Files (In logs/ folder of working directory)",
   "btn_save_settings": "Save Settings",
   "btn_pause": "Pause",

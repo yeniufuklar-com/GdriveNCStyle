@@ -23,6 +23,8 @@ export namespace config {
 	    upload_conflict_mode: string;
 	    concurrent_workers: number;
 	    max_speed_mbps: number;
+	    minimize_to_tray: boolean;
+	    enable_notifications: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new AppConfig(source);
@@ -52,6 +54,8 @@ export namespace config {
 	        this.upload_conflict_mode = source["upload_conflict_mode"];
 	        this.concurrent_workers = source["concurrent_workers"];
 	        this.max_speed_mbps = source["max_speed_mbps"];
+	        this.minimize_to_tray = source["minimize_to_tray"];
+	        this.enable_notifications = source["enable_notifications"];
 	    }
 	}
 

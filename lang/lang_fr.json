@@ -28,6 +28,8 @@
   "btn_clear_list": "Vider la Liste",
   "msg_no_local_folders": "Aucun dossier local ajouté. Cliquez sur \"Ajouter un Dossier Local\".",
   "btn_start_upload": "Envoyer la Sélection vers Drive (Local -> GDrive)",
+  "label_minimize_to_tray": "Réduire dans la barre d'état système lors de la réduction",
+  "label_enable_notifications": "Afficher les notifications sur le bureau (À la fin)",
   "label_enable_file_logging": "Conserver les Fichiers Journaux (Dans le dossier logs/)",
   "btn_save_settings": "Enregistrer la Configuration",
   "btn_pause": "Pause",

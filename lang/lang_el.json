@@ -28,6 +28,8 @@
   "btn_clear_list": "Καθαρισμός Λίστας",
   "msg_no_local_folders": "Δεν έχουν προστεθεί τοπικοί φάκελοι ακόμα.",
   "btn_start_upload": "Μεταφόρτωση Επιλεγμένων (Τοπικό -> GDrive)",
+  "label_minimize_to_tray": "Ελαχιστοποίηση στην περιοχή ειδοποιήσεων",
+  "label_enable_notifications": "Εμφάνιση ειδοποιήσεων επιφάνειας εργασίας (Με την ολοκλήρωση)",
   "label_enable_file_logging": "Διατήρηση Αρχείων Καταγραφής (Στο φάκελο logs/)",
   "btn_save_settings": "Αποθήκευση Ρυθμίσεων",
   "btn_pause": "Παύση",

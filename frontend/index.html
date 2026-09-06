@@ -459,7 +459,15 @@
                     </div>
                 </div>
 
-                <div class="form-group checkbox-group" style="margin-top: 4px;">
+                <div class="form-group checkbox-group" style="margin-top: 4px; display: flex; flex-direction: column; gap: 8px;">
+                    <label class="checkbox-label">
+                        <input type="checkbox" id="minimize-to-tray-checkbox" checked />
+                        <span data-i18n="label_minimize_to_tray">Simge Durumuna Küçültüldüğünde Sistem Tepsisine (Saatin Yanına) Gizle</span>
+                    </label>
+                    <label class="checkbox-label">
+                        <input type="checkbox" id="enable-notifications-checkbox" checked />
+                        <span data-i18n="label_enable_notifications">Masaüstü Bildirimleri Göster (İşlem bitiminde bildirim balonu)</span>
+                    </label>
                     <label class="checkbox-label">
                         <input type="checkbox" id="enable-logging-checkbox" checked />
                         <span data-i18n="label_enable_file_logging">Dosya Log Kaydı Tut (Çalışma dizinindeki logs/ klasörüne)</span>

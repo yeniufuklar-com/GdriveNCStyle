@@ -28,6 +28,8 @@
   "btn_clear_list": "Limpiar Lista",
   "msg_no_local_folders": "Aún no se han añadido carpetas locales. Haga clic en \"Añadir Carpeta Local\".",
   "btn_start_upload": "Subir Seleccionados a Drive (Local -> GDrive)",
+  "label_minimize_to_tray": "Minimizar a la bandeja del sistema al minimizar",
+  "label_enable_notifications": "Mostrar notificaciones de escritorio (Al finalizar)",
   "label_enable_file_logging": "Guardar Archivos de Registro (En carpeta logs/)",
   "btn_save_settings": "Guardar Configuración",
   "btn_pause": "Pausar",
