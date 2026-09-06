@@ -49,6 +49,7 @@ type GmailAttachmentEngine struct {
 	driveSrv       *drive.Service
 	mu             sync.Mutex
 	createFolderMu sync.Mutex
+	imageRenderMu  sync.Mutex
 	minLocalCutoff time.Time
 	isRunning      atomic.Bool
 	isPaused       atomic.Bool
@@ -455,14 +456,14 @@ func (e *GmailAttachmentEngine) processSingleMessage(
 				if alreadyLabeled {
 					continue
 				}
-				e.processMessageData(m, workerID, idx, totalCount, cfg, mailTargetFolderID, labelID, allowedExtMap)
+				e.processMessageData(ctx, m, workerID, idx, totalCount, cfg, mailTargetFolderID, labelID, allowedExtMap)
 			}
 			e.processedCount.Add(1)
 			return
 		}
 	}
 
-	e.processMessageData(msg, workerID, idx, totalCount, cfg, mailTargetFolderID, labelID, allowedExtMap)
+	e.processMessageData(ctx, msg, workerID, idx, totalCount, cfg, mailTargetFolderID, labelID, allowedExtMap)
 	e.processedCount.Add(1)
 }
 
@@ -482,6 +483,7 @@ func (e *GmailAttachmentEngine) downloadAttachmentData(msgID string, attachmentI
 }
 
 func (e *GmailAttachmentEngine) processMessageData(
+	ctx context.Context,
 	m *gmail.Message,
 	workerID int,
 	idx int,
@@ -549,7 +551,7 @@ func (e *GmailAttachmentEngine) processMessageData(
 	// 2. Save Email Body as PNG (if enabled)
 	if cfg.SaveBodyAsImage {
 		htmlBody, plainTextBody := extractEmailBody(m.Payload)
-		pngBytes, renderErr := renderEmailToPNG(mDate, fromSender, subject, htmlBody, plainTextBody)
+		pngBytes, renderErr := e.renderEmailToPNG(ctx, mDate, fromSender, subject, htmlBody, plainTextBody)
 		if renderErr != nil {
 			e.log("ERROR", fmt.Sprintf("[Worker #%d] E-posta içeriği resme dönüştürülemedi: %v", workerID, renderErr))
 		} else {
@@ -646,11 +648,42 @@ func extractEmailBody(part *gmail.MessagePart) (string, string) {
 	return htmlBody, textBody
 }
 
-func renderEmailToPNG(msgDate time.Time, sender string, subject string, htmlBody string, plainTextBody string) ([]byte, error) {
+var (
+	cachedBrowserPath string
+	browserPathOnce   sync.Once
+)
+
+func getHeadlessBrowserPath() string {
+	browserPathOnce.Do(func() {
+		candidates := []string{
+			`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
+			`C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
+			`C:\Program Files\Google\Chrome\Application\chrome.exe`,
+			`C:\Program Files (x86)\Google\Chrome\Application\chrome.exe`,
+		}
+		for _, path := range candidates {
+			if _, err := os.Stat(path); err == nil {
+				cachedBrowserPath = path
+				return
+			}
+		}
+	})
+	return cachedBrowserPath
+}
+
+func (e *GmailAttachmentEngine) renderEmailToPNG(ctx context.Context, msgDate time.Time, sender string, subject string, htmlBody string, plainTextBody string) ([]byte, error) {
+	e.imageRenderMu.Lock()
+	defer e.imageRenderMu.Unlock()
+
+	browserPath := getHeadlessBrowserPath()
+	if browserPath == "" {
+		return generateFallbackEmailImage(msgDate, sender, subject, plainTextBody)
+	}
+
 	tempDir := os.TempDir()
 	htmlFile, err := os.CreateTemp(tempDir, "gmail_body_*.html")
 	if err != nil {
-		return nil, fmt.Errorf("geçici HTML dosyası oluşturulamadı: %w", err)
+		return generateFallbackEmailImage(msgDate, sender, subject, plainTextBody)
 	}
 	htmlPath := htmlFile.Name()
 	defer os.Remove(htmlPath)
@@ -718,20 +751,12 @@ func renderEmailToPNG(msgDate time.Time, sender string, subject string, htmlBody
 
 	if _, wErr := htmlFile.WriteString(fullHTML); wErr != nil {
 		htmlFile.Close()
-		return nil, wErr
+		return generateFallbackEmailImage(msgDate, sender, subject, plainTextBody)
 	}
 	htmlFile.Close()
 
 	// Convert HTML file path to proper file:/// URI scheme
 	fileURI := "file:///" + filepath.ToSlash(htmlPath)
-
-	edgePath := `C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`
-	if _, stErr := os.Stat(edgePath); stErr != nil {
-		edgePath = `C:\Program Files\Microsoft\Edge\Application\msedge.exe`
-	}
-	if _, stErr := os.Stat(edgePath); stErr != nil {
-		edgePath = `C:\Program Files\Google\Chrome\Application\chrome.exe`
-	}
 
 	args := []string{
 		"--headless=new",
@@ -749,21 +774,25 @@ func renderEmailToPNG(msgDate time.Time, sender string, subject string, htmlBody
 	}
 	args = append(args, fileURI)
 
-	cmd := exec.Command(edgePath, args...)
+	// Context with 6-second timeout for headless browser execution
+	renderCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(renderCtx, browserPath, args...)
 	_ = cmd.Run()
 
-	// Wait up to 3 seconds for file to be generated if needed
-	for i := 0; i < 15; i++ {
+	// Wait up to 2 seconds for file to be generated
+	for i := 0; i < 10; i++ {
 		if fi, stErr := os.Stat(pngPath); stErr == nil && fi.Size() > 0 {
 			pngBytes, readErr := os.ReadFile(pngPath)
 			if readErr == nil && len(pngBytes) > 0 {
 				return pngBytes, nil
 			}
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
 	}
 
-	// Pure Go Fallback Image Generator (If Edge is unavailable or fails)
+	// Pure Go Fallback Image Generator (If Edge is unavailable, timed out or fails)
 	return generateFallbackEmailImage(msgDate, sender, subject, plainTextBody)
 }
 
