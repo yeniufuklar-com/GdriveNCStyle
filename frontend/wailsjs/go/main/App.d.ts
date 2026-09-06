@@ -61,6 +61,10 @@ export function ResumeUpload():Promise<void>;
 
 export function SaveConfig(arg1:config.AppConfig):Promise<void>;
 
+export function SearchDrive(arg1:string,arg2:boolean):Promise<Array<gdrive.DriveItem>>;
+
+export function SearchLocalPaths(arg1:Array<string>,arg2:string,arg3:number):Promise<Array<main.LocalItem>>;
+
 export function SelectFolderDialog():Promise<string>;
 
 export function ShowNotification(arg1:string,arg2:string):Promise<void>;
