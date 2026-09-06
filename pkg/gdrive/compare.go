@@ -277,7 +277,7 @@ func (c *CompareEngine) scanDriveRecursive(ctx context.Context, folderID string,
 	for {
 		call := c.srv.Files.List().
 			Q(query).
-			PageSize(100).
+			PageSize(1000).
 			Fields("nextPageToken, files(id, name, mimeType, modifiedTime, size, parents)").
 			PageToken(pageToken)
 

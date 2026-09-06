@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gdrive_mirror_wails/pkg/config"
@@ -49,8 +50,10 @@ type App struct {
 	compareEngine  *gdrive.CompareEngine
 	gmailEngine    *gmail.GmailAttachmentEngine
 	fileLogger     *logger.FileLogger
-	trayManager    *tray.TrayManager
-	isAppMinimized bool
+	trayManager         *tray.TrayManager
+	isAppMinimized      bool
+	minimizeToTray      atomic.Bool
+	enableNotifications atomic.Bool
 }
 
 // Regex patterns to strip Google Drive internal IDs from UI display while keeping them in file logs
@@ -83,13 +86,20 @@ func sanitizeMessageForUI(msg string) string {
 func NewApp() *App {
 	cfg, _ := config.LoadConfig()
 	enabled := true
+	minToTray := false
+	enableNotif := true
 	if cfg != nil {
 		enabled = cfg.EnableFileLogging
+		minToTray = cfg.MinimizeToTray
+		enableNotif = cfg.EnableNotifications
 	}
 
-	return &App{
+	app := &App{
 		fileLogger: logger.NewFileLogger(enabled),
 	}
+	app.minimizeToTray.Store(minToTray)
+	app.enableNotifications.Store(enableNotif)
+	return app
 }
 
 // startup is called when the app starts. The context is saved
@@ -120,15 +130,14 @@ func (a *App) startup(ctx context.Context) {
 		})
 	})
 
-	// Background watcher for minimize to system tray
+	// Background watcher for minimize to system tray (RAM cache based, zero disk I/O)
 	go func() {
 		for {
-			time.Sleep(300 * time.Millisecond)
+			time.Sleep(500 * time.Millisecond)
 			if a.ctx == nil {
 				continue
 			}
-			cfg, _ := config.LoadConfig()
-			if cfg != nil && cfg.MinimizeToTray {
+			if a.minimizeToTray.Load() {
 				if runtime.WindowIsMinimised(a.ctx) && !a.isAppMinimized {
 					a.isAppMinimized = true
 					runtime.WindowHide(a.ctx)
@@ -164,8 +173,7 @@ func (a *App) MinimizeToTray() {
 
 // ShowNotification displays native Windows Tray Balloon and Toast notification
 func (a *App) ShowNotification(title string, message string) {
-	cfg, _ := config.LoadConfig()
-	if cfg != nil && !cfg.EnableNotifications {
+	if !a.enableNotifications.Load() {
 		return
 	}
 
@@ -384,6 +392,9 @@ func (a *App) SaveConfig(cfg config.AppConfig) error {
 	if cfg.SelectedLanguage == "" {
 		cfg.SelectedLanguage = "tr"
 	}
+
+	a.minimizeToTray.Store(cfg.MinimizeToTray)
+	a.enableNotifications.Store(cfg.EnableNotifications)
 
 	if a.fileLogger != nil {
 		a.fileLogger.SetEnabled(cfg.EnableFileLogging)

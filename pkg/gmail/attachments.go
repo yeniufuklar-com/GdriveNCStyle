@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -318,8 +319,13 @@ func (e *GmailAttachmentEngine) StartSaveAttachments(ctx context.Context, cfg Gm
 			return
 		}
 
-		// 7. Concurrent Worker Pool Processing (5 Parallel Workers)
-		numWorkers := 5
+		// 7. Concurrent Worker Pool Processing (Dynamically scaled between 2 and 16 based on CPU cores)
+		numWorkers := runtime.NumCPU()
+		if numWorkers < 2 {
+			numWorkers = 2
+		} else if numWorkers > 16 {
+			numWorkers = 16
+		}
 		if int(totalCount) < numWorkers {
 			numWorkers = int(totalCount)
 		}

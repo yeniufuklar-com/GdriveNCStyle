@@ -260,7 +260,7 @@ func (s *SyncEngine) traverseAndQueue(ctx context.Context, folderID string, curr
 
 		call := s.srv.Files.List().
 			Q(query).
-			PageSize(100).
+			PageSize(1000).
 			Fields("nextPageToken, files(id, name, mimeType, modifiedTime, size, md5Checksum)").
 			PageToken(pageToken)
 
@@ -549,7 +549,8 @@ func sanitizePath(pathStr string) string {
 	parts := strings.Split(normalized, "/")
 	cleanParts := make([]string, 0, len(parts))
 	for _, part := range parts {
-		if part == "" {
+		part = strings.TrimSpace(part)
+		if part == "" || part == "." || part == ".." {
 			continue
 		}
 		cleanParts = append(cleanParts, sanitizeFileName(part))

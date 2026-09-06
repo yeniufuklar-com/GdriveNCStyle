@@ -41,6 +41,8 @@ func TestSanitizePath(t *testing.T) {
 		{"Path with Windows Backslashes", "Klasor\\AltKlasor\\Dosya.txt", filepath.Join("Klasor", "AltKlasor", "Dosya.txt")},
 		{"Path with Trailing Dots and Spaces in Folders", "Klasor... /AltKlasor. /Dosya.txt", filepath.Join("Klasor", "AltKlasor", "Dosya.txt")},
 		{"Path with Invalid Characters", "Proje:1/Detay*2/sonuc.pdf", filepath.Join("Proje_1", "Detay_2", "sonuc.pdf")},
+		{"Path Traversal with Parent Directory", "../../Windows/System32/calc.exe", filepath.Join("Windows", "System32", "calc.exe")},
+		{"Path with Current Directory Dots", "./Folder/./Subfolder/file.txt", filepath.Join("Folder", "Subfolder", "file.txt")},
 		{"Empty Path", "", ""},
 	}
 
