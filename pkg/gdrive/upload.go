@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"google.golang.org/api/drive/v3"
+	"google.golang.org/api/googleapi"
 )
 
 type UploadEngine struct {
@@ -596,7 +597,13 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 	}
 
 	// 3. Open local file handle for 0-RAM Streaming Upload
-	u.log("INFO", fmt.Sprintf("[Upload Worker #%d] Yükleniyor -> %s (%d bytes)", workerID, task.LocalPath, task.LocalSize))
+	chunkSize := CalculateOptimalChunkSize(task.LocalSize)
+	if chunkSize > 0 {
+		u.log("INFO", fmt.Sprintf("[Upload Worker #%d] 📦 Resumable Chunk Upload devrede -> '%s' (Boyut: %s, Parça: %s)",
+			workerID, task.FileName, formatBytes(task.LocalSize), formatBytes(int64(chunkSize))))
+	} else {
+		u.log("INFO", fmt.Sprintf("[Upload Worker #%d] Yükleniyor -> %s (%s)", workerID, task.LocalPath, formatBytes(task.LocalSize)))
+	}
 
 	file, err := os.Open(task.LocalPath)
 	if err != nil {
@@ -607,24 +614,55 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 
 	rateLimitedFile := NewRateLimitedReader(ctx, file, u.RateLimiter)
 
+	var mediaOptions []googleapi.MediaOption
+	var lastChunkReported int64
+	var progressUpdater googleapi.ProgressUpdater
+
+	if chunkSize > 0 {
+		mediaOptions = append(mediaOptions, googleapi.ChunkSize(chunkSize))
+		progressUpdater = func(current, total int64) {
+			if u.checkPauseAndStop() {
+				return
+			}
+			delta := current - lastChunkReported
+			if delta > 0 {
+				lastChunkReported = current
+				u.processedBytes.Add(delta)
+				u.emit("upload:progress", map[string]interface{}{
+					"processed":       u.processedCount.Load(),
+					"total":           u.totalTasks.Load(),
+					"processed_bytes": u.processedBytes.Load(),
+					"total_bytes":     u.totalBytes.Load(),
+					"current_file":    task.LocalPath,
+				})
+			}
+		}
+	}
+
 	driveFile := &drive.File{
 		Name:         uploadFileName,
 		Parents:      []string{targetDriveFolderID},
 		ModifiedTime: task.LocalMtime.Format(time.RFC3339),
 	}
 
-	u.log("DEBUG", fmt.Sprintf("[Upload Worker #%d] Drive API Files.Create akışlı yükleme başlatılıyor -> %s (ID: %s)...", workerID, task.LocalPath, targetDriveFolderID))
+	u.log("DEBUG", fmt.Sprintf("[Upload Worker #%d] Drive API akışlı yükleme başlatılıyor -> %s (Hedef: %s)...", workerID, task.LocalPath, targetDriveFolderID))
 
 	var resFile *drive.File
 	if existingFile != nil {
 		// Update existing file
 		updateCall := u.srv.Files.Update(existingFile.Id, &drive.File{
 			ModifiedTime: task.LocalMtime.Format(time.RFC3339),
-		}).Media(rateLimitedFile)
+		}).Media(rateLimitedFile, mediaOptions...)
+		if progressUpdater != nil {
+			updateCall = updateCall.ProgressUpdater(progressUpdater)
+		}
 		resFile, err = updateCall.Do()
 	} else {
 		// Create new file
-		createCall := u.srv.Files.Create(driveFile).Media(rateLimitedFile)
+		createCall := u.srv.Files.Create(driveFile).Media(rateLimitedFile, mediaOptions...)
+		if progressUpdater != nil {
+			createCall = createCall.ProgressUpdater(progressUpdater)
+		}
 		resFile, err = createCall.Do()
 	}
 
@@ -638,7 +676,22 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 	}
 
 	u.log("INFO", fmt.Sprintf("'%s' Drive'a başarıyla yüklendi (ID: %s).", task.LocalPath, resFile.Id))
-	u.skipTask(task)
+	u.completeTask(task, lastChunkReported)
+}
+
+func (u *UploadEngine) completeTask(task UploadTask, alreadyReportedBytes int64) {
+	remaining := task.LocalSize - alreadyReportedBytes
+	if remaining > 0 {
+		u.processedBytes.Add(remaining)
+	}
+	newCount := u.processedCount.Add(1)
+	u.emit("upload:progress", map[string]interface{}{
+		"processed":       newCount,
+		"total":           u.totalTasks.Load(),
+		"processed_bytes": u.processedBytes.Load(),
+		"total_bytes":     u.totalBytes.Load(),
+		"current_file":    task.LocalPath,
+	})
 }
 
 func (u *UploadEngine) skipTask(task UploadTask) {
@@ -651,6 +704,37 @@ func (u *UploadEngine) skipTask(task UploadTask) {
 		"total_bytes":     u.totalBytes.Load(),
 		"current_file":    task.LocalPath,
 	})
+}
+
+// CalculateOptimalChunkSize returns optimal chunk size for resumable upload in multiples of 256KB.
+// For files < 8MB, returns 0 (standard single-request upload).
+// For 8MB - 100MB, returns 8MB chunks.
+// For 100MB+, returns 16MB chunks.
+// For 1GB+, returns 32MB chunks.
+func CalculateOptimalChunkSize(fileSize int64) int {
+	if fileSize < 8*1024*1024 {
+		return 0
+	}
+	if fileSize < 100*1024*1024 {
+		return 8 * 1024 * 1024
+	}
+	if fileSize < 1024*1024*1024 {
+		return 16 * 1024 * 1024
+	}
+	return 32 * 1024 * 1024
+}
+
+func formatBytes(b int64) string {
+	const unit = 1024
+	if b < unit {
+		return fmt.Sprintf("%d B", b)
+	}
+	div, exp := int64(unit), 0
+	for n := b / unit; n >= unit; n /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %cB", float64(b)/float64(div), "KMGTPE"[exp])
 }
 
 func generateKeepBothUploadName(fileName string) string {
