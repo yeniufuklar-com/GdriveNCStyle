@@ -14,10 +14,31 @@ export namespace config {
 	        this.selectedFolders = source["selectedFolders"];
 	    }
 	}
+	export class DownloadTargetItem {
+	    id: string;
+	    name: string;
+	    is_folder: boolean;
+	    size: number;
+	    mime_type: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DownloadTargetItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.is_folder = source["is_folder"];
+	        this.size = source["size"];
+	        this.mime_type = source["mime_type"];
+	    }
+	}
 	export class AppConfig {
 	    drive_folder_id: string;
 	    local_sync_path: string;
 	    enable_file_logging: boolean;
+	    download_selected_targets?: Record<string, DownloadTargetItem>;
 	    upload_target_drive_id: string;
 	    upload_target_drive_name: string;
 	    upload_local_paths: string[];
@@ -51,6 +72,7 @@ export namespace config {
 	        this.drive_folder_id = source["drive_folder_id"];
 	        this.local_sync_path = source["local_sync_path"];
 	        this.enable_file_logging = source["enable_file_logging"];
+	        this.download_selected_targets = this.convertValues(source["download_selected_targets"], DownloadTargetItem, true);
 	        this.upload_target_drive_id = source["upload_target_drive_id"];
 	        this.upload_target_drive_name = source["upload_target_drive_name"];
 	        this.upload_local_paths = source["upload_local_paths"];
@@ -94,6 +116,7 @@ export namespace config {
 		    return a;
 		}
 	}
+	
 
 }
 
