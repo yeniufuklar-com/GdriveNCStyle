@@ -1,41 +1,32 @@
 // frontend/src/modules/settings.js
 // Settings, Configuration, Modals and Speed/Worker sliders module
 
-import { GetConfig, SaveConfig, EnsureAuthenticated, GetFolderDetails } from '../../wailsjs/go/main/App.js';
+import { GetConfig, SaveConfig } from '../../wailsjs/go/main/App.js';
 import { state } from './state.js';
-import { t, loadLanguage } from './i18n.js';
+import { t } from './i18n.js';
 import { showAppAlert } from './dialogs.js';
 import { logAction } from './logger.js';
 
-// DOM Elements
-export const localPathInput = document.getElementById('local-path-input');
-export const enableLoggingCheckbox = document.getElementById('enable-logging-checkbox');
-export const minimizeToTrayCheckbox = document.getElementById('minimize-to-tray-checkbox');
-export const enableNotificationsCheckbox = document.getElementById('enable-notifications-checkbox');
-export const uploadTargetDriveIDInput = document.getElementById('upload-target-drive-id');
-export const downloadConflictModeSelect = document.getElementById('download-conflict-mode-select');
-export const uploadConflictModeSelect = document.getElementById('upload-conflict-mode-select');
-export const concurrentWorkersSlider = document.getElementById('concurrent-workers-slider');
-export const maxSpeedSlider = document.getElementById('max-speed-slider');
-export const gmailTargetFolderIDInput = document.getElementById('gmail-target-folder-id');
-export const gmailTargetFolderInput = document.getElementById('gmail-target-folder-input');
-export const gmailAllowedExt = document.getElementById('gmail-allowed-ext');
-export const gmailStartDate = document.getElementById('gmail-start-date');
-export const gmailEndDate = document.getElementById('gmail-end-date');
-export const gmailNDaysBefore = document.getElementById('gmail-ndays-before');
-export const gmailSenderFilter = document.getElementById('gmail-sender-filter');
-export const gmailProcessLabel = document.getElementById('gmail-process-label');
-export const gmailSaveBodyAsImage = document.getElementById('gmail-save-body-as-image');
-
-export const btnOpenSettings = document.getElementById('btn-open-settings');
-export const settingsModal = document.getElementById('settings-modal');
-export const btnCloseSettingsModal = document.getElementById('btn-close-settings-modal');
-export const btnSaveAndCloseSettings = document.getElementById('btn-save-and-close-settings');
-export const btnSaveSettings = document.getElementById('btn-save-settings');
-export const btnClearLog = document.getElementById('btn-clear-log');
-export const logConsole = document.getElementById('log-console');
-
 export async function autoSaveConfig() {
+    const localPathInput = document.getElementById('local-path-input');
+    const enableLoggingCheckbox = document.getElementById('enable-logging-checkbox');
+    const minimizeToTrayCheckbox = document.getElementById('minimize-to-tray-checkbox');
+    const enableNotificationsCheckbox = document.getElementById('enable-notifications-checkbox');
+    const uploadTargetDriveIDInput = document.getElementById('upload-target-drive-id');
+    const downloadConflictModeSelect = document.getElementById('download-conflict-mode-select');
+    const uploadConflictModeSelect = document.getElementById('upload-conflict-mode-select');
+    const concurrentWorkersSlider = document.getElementById('concurrent-workers-slider');
+    const maxSpeedSlider = document.getElementById('max-speed-slider');
+    const gmailTargetFolderIDInput = document.getElementById('gmail-target-folder-id');
+    const gmailTargetFolderInput = document.getElementById('gmail-target-folder-input');
+    const gmailAllowedExt = document.getElementById('gmail-allowed-ext');
+    const gmailStartDate = document.getElementById('gmail-start-date');
+    const gmailEndDate = document.getElementById('gmail-end-date');
+    const gmailNDaysBefore = document.getElementById('gmail-ndays-before');
+    const gmailSenderFilter = document.getElementById('gmail-sender-filter');
+    const gmailProcessLabel = document.getElementById('gmail-process-label');
+    const gmailSaveBodyAsImage = document.getElementById('gmail-save-body-as-image');
+
     const localSyncPath = localPathInput ? localPathInput.value.trim() : '';
     const enableLogging = enableLoggingCheckbox ? enableLoggingCheckbox.checked : true;
     const minimizeToTray = minimizeToTrayCheckbox ? minimizeToTrayCheckbox.checked : true;
@@ -46,29 +37,29 @@ export async function autoSaveConfig() {
     const groupingType = groupingRadio ? groupingRadio.value : 'subject_grouped';
 
     const cfgObj = {
-        drive_folder_id: state.configuredRootID,
+        drive_folder_id: state.configuredRootID || 'root',
         local_sync_path: localSyncPath,
         enable_file_logging: enableLogging,
         minimize_to_tray: minimizeToTray,
         enable_notifications: enableNotifications,
         upload_target_drive_id: uploadTargetDriveID,
-        upload_target_drive_name: state.uploadTargetDriveName,
-        upload_local_paths: state.uploadLocalPaths,
-        active_tab: state.activeTab,
-        selected_language: state.currentLang,
+        upload_target_drive_name: state.uploadTargetDriveName || 'Google Drive Kök (root)',
+        upload_local_paths: state.uploadLocalPaths || [],
+        active_tab: state.activeTab || 'download',
+        selected_language: state.currentLang || 'tr',
         download_conflict_mode: downloadConflictModeSelect ? downloadConflictModeSelect.value : 'smart_skip',
         upload_conflict_mode: uploadConflictModeSelect ? uploadConflictModeSelect.value : 'smart_skip',
         concurrent_workers: concurrentWorkersSlider ? parseInt(concurrentWorkersSlider.value) || 6 : 6,
         max_speed_mbps: maxSpeedSlider ? parseInt(maxSpeedSlider.value) || 0 : 0,
         gmail_target_drive_folder_id: gmailTargetFolderIDInput ? gmailTargetFolderIDInput.value.trim() : '',
-        gmail_target_drive_folder_name: gmailTargetFolderInput ? gmailTargetFolderInput.value.trim() : 'Gelen Maillerim',
+        gmail_target_drive_folder_name: (gmailTargetFolderInput && gmailTargetFolderInput.value.trim()) || 'Gelen Maillerim',
         gmail_grouping_type: groupingType,
         gmail_allowed_extensions: gmailAllowedExt ? gmailAllowedExt.value.trim() : '',
         gmail_start_date: gmailStartDate ? gmailStartDate.value.trim() : '',
         gmail_end_date: gmailEndDate ? gmailEndDate.value.trim() : '',
         gmail_ndays_before: gmailNDaysBefore ? parseInt(gmailNDaysBefore.value) || 30 : 30,
         gmail_email_filter: gmailSenderFilter ? gmailSenderFilter.value.trim() : '',
-        gmail_process_label_name: gmailProcessLabel ? gmailProcessLabel.value.trim() : "Drive'a Kaydedildi",
+        gmail_process_label_name: (gmailProcessLabel && gmailProcessLabel.value.trim()) || "Drive'a Kaydedildi",
         gmail_save_body_as_image: gmailSaveBodyAsImage ? gmailSaveBodyAsImage.checked : false
     };
 
@@ -116,6 +107,22 @@ export function setupSortControls(onSortChanged) {
 }
 
 export function setupSettingsUI() {
+    const btnOpenSettings = document.getElementById('btn-open-settings');
+    const settingsModal = document.getElementById('settings-modal');
+    const btnCloseSettingsModal = document.getElementById('btn-close-settings-modal');
+    const btnSaveAndCloseSettings = document.getElementById('btn-save-and-close-settings');
+    const btnSaveSettings = document.getElementById('btn-save-settings');
+    const btnClearLog = document.getElementById('btn-clear-log');
+    const logConsole = document.getElementById('log-console');
+
+    const concurrentWorkersSlider = document.getElementById('concurrent-workers-slider');
+    const maxSpeedSlider = document.getElementById('max-speed-slider');
+    const minimizeToTrayCheckbox = document.getElementById('minimize-to-tray-checkbox');
+    const enableNotificationsCheckbox = document.getElementById('enable-notifications-checkbox');
+    const enableLoggingCheckbox = document.getElementById('enable-logging-checkbox');
+    const downloadConflictModeSelect = document.getElementById('download-conflict-mode-select');
+    const uploadConflictModeSelect = document.getElementById('upload-conflict-mode-select');
+
     if (btnOpenSettings && settingsModal) {
         btnOpenSettings.addEventListener('click', () => {
             settingsModal.style.display = 'flex';
@@ -133,7 +140,8 @@ export function setupSettingsUI() {
             try {
                 await autoSaveConfig();
                 settingsModal.style.display = 'none';
-                await showAppAlert(t('msg_config_saved'));
+                logAction('INFO', t('msg_config_saved') || 'Ayarlar kaydedildi.');
+                await showAppAlert(t('msg_config_saved') || 'Ayarlar başarıyla kaydedildi!');
             } catch (err) {
                 logAction('ERROR', `Ayarlar kaydedilemedi: ${err}`);
             }
@@ -152,7 +160,8 @@ export function setupSettingsUI() {
         btnSaveSettings.addEventListener('click', async () => {
             try {
                 await autoSaveConfig();
-                await showAppAlert(t('msg_config_saved'));
+                logAction('INFO', t('msg_config_saved') || 'Ayarlar kaydedildi.');
+                await showAppAlert(t('msg_config_saved') || 'Ayarlar başarıyla kaydedildi!');
             } catch (err) {
                 logAction('ERROR', `Ayarlar kaydedilemedi: ${err}`);
             }
@@ -161,7 +170,8 @@ export function setupSettingsUI() {
 
     if (btnClearLog && logConsole) {
         btnClearLog.addEventListener('click', () => {
-            logConsole.innerHTML = '';
+            const consoleEl = document.getElementById('log-console');
+            if (consoleEl) consoleEl.innerHTML = '';
             logAction('INFO', t('log_log_cleared'));
         });
     }

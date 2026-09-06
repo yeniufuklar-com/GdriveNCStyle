@@ -1,3 +1,6 @@
+// frontend/src/modules/tabUpload.js
+// Phase 1 & 2: Local to Drive Upload Tab module
+
 import {
     GetSubfolders,
     GetFolderDetails,
@@ -18,34 +21,18 @@ import { logAction } from './logger.js';
 import { openDriveContextMenu } from './driveTreeContextMenu.js';
 import { autoSaveConfig } from './settings.js';
 
-// DOM Elements
-export const tabBtnUpload = document.getElementById('tab-btn-upload');
-export const uploadTargetDriveInput = document.getElementById('upload-target-drive-input');
-export const uploadTargetDriveIDInput = document.getElementById('upload-target-drive-id');
-export const btnBrowseUploadTargetDrive = document.getElementById('btn-browse-upload-target-drive');
-export const targetDriveTreePanel = document.getElementById('target-drive-tree-panel');
-export const targetDriveTreeContainer = document.getElementById('target-drive-tree-container');
-export const btnCloseTargetDriveTree = document.getElementById('btn-close-target-drive-tree');
-export const targetDriveFolderStatus = document.getElementById('target-drive-folder-status');
-export const uploadPathsList = document.getElementById('upload-paths-list');
-export const btnBrowseUploadLocal = document.getElementById('btn-browse-upload-local');
-export const btnClearUploadPaths = document.getElementById('btn-clear-upload-paths');
-export const uploadConflictModeSelect = document.getElementById('upload-conflict-mode');
-export const btnStartUpload = document.getElementById('btn-start-upload');
-export const btnPauseUpload = document.getElementById('btn-pause-upload');
-export const btnStopUpload = document.getElementById('btn-stop-upload');
-export const uploadProgressSection = document.getElementById('upload-progress-section');
-export const uploadProgressBarFill = document.getElementById('upload-progress-bar-fill');
-export const uploadProgressPercent = document.getElementById('upload-progress-percent');
-export const uploadProgressCurrentFile = document.getElementById('upload-progress-current-file');
-export const syncProgressCard = document.getElementById('sync-progress-card');
-
 function togglerText(nodeElement, text) {
     const toggler = nodeElement.querySelector('.tree-toggler');
     if (toggler) toggler.textContent = text;
 }
 
 export function resetUploadProgressBar() {
+    const syncProgressCard = document.getElementById('sync-progress-card');
+    const uploadProgressSection = document.getElementById('upload-progress-section');
+    const uploadProgressBarFill = document.getElementById('upload-progress-bar-fill');
+    const uploadProgressPercent = document.getElementById('upload-progress-percent');
+    const uploadProgressCurrentFile = document.getElementById('upload-progress-current-file');
+
     if (syncProgressCard) syncProgressCard.style.display = 'block';
     if (uploadProgressSection) uploadProgressSection.style.display = 'block';
     if (uploadProgressBarFill) uploadProgressBarFill.style.width = '0%';
@@ -119,56 +106,59 @@ export function renderUploadPathsList() {
             icon = '📄';
             const sizeStr = meta.size > 0 ? ` (${formatFileSize(meta.size)})` : '';
             badgeText = `📄 Tekil Dosya${sizeStr}`;
-        } else if (selInfo && (selInfo.files >= 0 || selInfo.folders >= 0)) {
-            badgeText = `📂 ${selInfo.files} Dosya, ${selInfo.folders} Alt Klasör Seçildi`;
+        } else if (selInfo) {
+            badgeText = `🎯 ${selInfo.selectedFiles} Dosya, ${selInfo.selectedFolders} Klasör Seçildi`;
         }
-
-        const displayPath = formatDisplayName(path, 48);
 
         li.innerHTML = `
-            <div class="path-info-group">
-                <span class="path-text" title="${path}">${icon} ${displayPath}</span>
-                <span class="path-count-badge">${badgeText}</span>
+            <div class="path-info">
+                <span class="path-text" title="${path}">${icon} ${formatDisplayName(path, 45)}</span>
+                <span class="selection-badge">${badgeText}</span>
             </div>
-            <div class="path-action-btns">
-                ${!isFile ? `<button class="btn btn-outline btn-sm btn-inspect-path" data-path="${path}">${inspectBtnLabel}</button>` : ''}
-                <button class="btn btn-outline-danger btn-sm btn-remove-path" data-index="${index}">${removeBtnLabel}</button>
+            <div class="path-actions">
+                ${!isFile ? `<button class="btn btn-secondary btn-sm btn-inspect-path" data-path="${path}" title="Bu klasörün içinden yüklenecek alt klasör ve dosyaları seçin">${inspectBtnLabel}</button>` : ''}
+                <button class="btn btn-danger btn-sm btn-remove-path" data-index="${index}">${removeBtnLabel}</button>
             </div>
         `;
+        uploadPathsList.appendChild(li);
+    });
 
-        if (!isFile) {
-            const inspectBtn = li.querySelector('.btn-inspect-path');
-            if (inspectBtn) {
-                inspectBtn.addEventListener('click', () => {
-                    openFolderInspectorModal(path);
-                });
-            }
-        }
-
-        li.querySelector('.btn-remove-path').addEventListener('click', (e) => {
+    const removeBtns = uploadPathsList.querySelectorAll('.btn-remove-path');
+    removeBtns.forEach(btn => {
+        btn.addEventListener('click', (e) => {
             const idx = parseInt(e.target.dataset.index);
-            const rmPath = state.uploadLocalPaths[idx];
-            delete state.uploadPathSelections[rmPath];
-            delete state.uploadItemCustomStates[rmPath];
-            delete state.uploadItemCustomDefaults[rmPath];
-            delete state.uploadPathMeta[rmPath];
+            const removedPath = state.uploadLocalPaths[idx];
             state.uploadLocalPaths.splice(idx, 1);
+            if (removedPath) {
+                delete state.uploadPathSelections[removedPath];
+                delete state.uploadItemCustomStates[removedPath];
+                delete state.uploadItemCustomDefaults[removedPath];
+                delete state.uploadPathMeta[removedPath];
+            }
             renderUploadPathsList();
+            const msg = (t('log_local_folder_removed') || 'Yüklenecek klasör listeden çıkarıldı: {path}').replace('{path}', removedPath);
+            logAction('INFO', msg);
             autoSaveConfig();
         });
+    });
 
-        uploadPathsList.appendChild(li);
+    const inspectBtns = uploadPathsList.querySelectorAll('.btn-inspect-path');
+    inspectBtns.forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            const path = e.target.dataset.path;
+            openFolderInspectorModal(path);
+        });
     });
 }
 
 export async function addLocalPathToUpload(path) {
     if (!path) return false;
     const cleanPath = path.trim();
-    if (!cleanPath || state.uploadLocalPaths.includes(cleanPath)) return false;
+    if (!cleanPath) return false;
 
-    state.uploadLocalPaths.push(cleanPath);
-    if (!state.uploadItemCustomStates[cleanPath]) {
-        state.uploadItemCustomStates[cleanPath] = {};
+    if (state.uploadLocalPaths.includes(cleanPath)) {
+        logAction('WARNING', `Bu yol zaten yükleme listesinde mevcut: ${cleanPath}`);
+        return false;
     }
 
     try {
@@ -178,6 +168,10 @@ export async function addLocalPathToUpload(path) {
         }
     } catch (_) {}
 
+    state.uploadLocalPaths.push(cleanPath);
+    if (!state.uploadItemCustomStates[cleanPath]) {
+        state.uploadItemCustomStates[cleanPath] = {};
+    }
     return true;
 }
 
@@ -186,118 +180,124 @@ export async function handleDroppedPaths(paths, switchTabFunc) {
     const pathList = Array.isArray(paths) ? paths : [paths];
     if (pathList.length === 0) return;
 
-    if (typeof switchTabFunc === 'function') {
-        switchTabFunc('upload');
-    }
-
     let addedCount = 0;
     for (const p of pathList) {
-        const added = await addLocalPathToUpload(p);
-        if (added) addedCount++;
+        if (p && typeof p === 'string') {
+            const added = await addLocalPathToUpload(p);
+            if (added) addedCount++;
+        }
     }
 
     if (addedCount > 0) {
         renderUploadPathsList();
-        const logTmpl = t('log_items_dropped') || 'Sürükle & Bırak ile {count} adet öğe listeye eklendi.';
-        logAction('INFO', logTmpl.replace('{count}', addedCount));
+        if (typeof switchTabFunc === 'function') {
+            switchTabFunc('upload');
+        }
+        const msg = `${addedCount} adet dosya/klasör sürükle-bırak ile yükleme listesine eklendi.`;
+        logAction('INFO', msg);
         autoSaveConfig();
     }
 }
 
-export async function openFolderInspectorModal(dirPath) {
-    const folderInspectorModal = document.getElementById('folder-inspector-modal');
+export async function openFolderInspectorModal(rootPath) {
+    state.modalCurrentRootPath = rootPath;
     const modalPathTitle = document.getElementById('modal-path-title');
+    const folderInspectorModal = document.getElementById('folder-inspector-modal');
     const modalTreeContainer = document.getElementById('modal-tree-container');
-    if (!folderInspectorModal || !modalPathTitle || !modalTreeContainer) return;
 
-    state.activeInspectPath = dirPath;
-    modalPathTitle.textContent = `📂 ${dirPath}`;
-    modalPathTitle.title = dirPath;
-    modalTreeContainer.innerHTML = `<div class="tree-loading">${t('status_loading_folders')}</div>`;
-    folderInspectorModal.style.display = 'flex';
+    if (modalPathTitle) modalPathTitle.textContent = `📂 ${rootPath}`;
+    if (folderInspectorModal) folderInspectorModal.style.display = 'flex';
+    if (modalTreeContainer) modalTreeContainer.innerHTML = '<div class="tree-loading">Klasör içeriği taranıyor...</div>';
 
-    if (!state.uploadItemCustomStates[dirPath]) {
-        state.uploadItemCustomStates[dirPath] = {};
+    if (!state.uploadItemCustomStates[rootPath]) {
+        state.uploadItemCustomStates[rootPath] = {};
     }
 
     try {
-        const items = await GetLocalDirectoryContents(dirPath);
+        const contents = await GetLocalDirectoryContents(rootPath);
+        if (!modalTreeContainer) return;
         modalTreeContainer.innerHTML = '';
-        if (!items || items.length === 0) {
+
+        if (!contents || contents.length === 0) {
             modalTreeContainer.innerHTML = '<div class="tree-loading">Bu klasörün içi boş.</div>';
+            updateModalSelectedSummary();
             return;
         }
 
-        items.forEach(item => {
-            const node = createLocalInspectorNode(item);
+        contents.forEach(item => {
+            const node = createLocalInspectorNode(item, rootPath);
             modalTreeContainer.appendChild(node);
         });
 
+        updateIndeterminateStates(modalTreeContainer);
         updateModalSelectedSummary();
     } catch (err) {
-        modalTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">Hata: ${err}</div>`;
+        if (modalTreeContainer) {
+            modalTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">İçerik okunamadı: ${err}</div>`;
+        }
+        logAction('ERROR', `Klasör taranırken hata (${rootPath}): ${err}`);
     }
 }
 
-export function createLocalInspectorNode(item) {
+export function createLocalInspectorNode(item, rootPath) {
     const node = document.createElement('div');
-    node.className = `tree-node ${item.is_dir ? 'dir-node' : 'file-node'}`;
+    node.className = 'tree-node';
     node.dataset.path = item.path;
-    node.dataset.isDir = item.is_dir;
+    node.dataset.isDir = item.is_dir ? 'true' : 'false';
 
     const content = document.createElement('div');
     content.className = 'tree-node-content';
 
     const toggler = document.createElement('span');
     toggler.className = 'tree-toggler';
-    toggler.textContent = item.is_dir ? '▶' : '•';
+    if (item.is_dir) {
+        toggler.textContent = '▶';
+    } else {
+        toggler.textContent = '•';
+        toggler.style.visibility = 'hidden';
+    }
 
     const checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
-    checkbox.className = 'tree-checkbox modal-checkbox';
+    checkbox.className = 'tree-checkbox';
+    checkbox.dataset.path = item.path;
 
-    const rootStateMap = state.uploadItemCustomStates[state.activeInspectPath] || {};
-    const savedState = rootStateMap[item.path];
-    const defaultState = state.uploadItemCustomDefaults[state.activeInspectPath];
-
-    if (savedState === 'partial') {
-        checkbox.checked = false;
-        checkbox.indeterminate = true;
-        content.classList.add('partial-selected');
-        const badge = document.createElement('span');
-        badge.className = 'partial-badge';
-        badge.textContent = `(Kısmi Seçim)`;
-        content.appendChild(badge);
-    } else if (typeof savedState !== 'undefined') {
-        checkbox.checked = (savedState === true);
-        checkbox.indeterminate = false;
-    } else if (typeof defaultState !== 'undefined') {
-        checkbox.checked = defaultState;
-        checkbox.indeterminate = false;
+    const savedState = state.uploadItemCustomStates[rootPath][item.path];
+    if (savedState !== undefined) {
+        checkbox.checked = savedState;
     } else {
-        const parentNode = node.parentElement ? node.parentElement.closest('.tree-node') : null;
-        if (parentNode && parentNode.dataset.path && typeof rootStateMap[parentNode.dataset.path] !== 'undefined') {
-            const parentState = rootStateMap[parentNode.dataset.path];
-            if (parentState === 'partial') {
-                checkbox.checked = false;
-            } else {
-                checkbox.checked = (parentState === true);
-            }
-        } else {
-            checkbox.checked = true;
-        }
-        checkbox.indeterminate = false;
+        checkbox.checked = true;
     }
 
-    checkbox.addEventListener('change', () => {
-        recordModalItemState(checkbox);
+    checkbox.addEventListener('change', (e) => {
+        const isChecked = e.target.checked;
+        checkbox.indeterminate = false;
+        recordModalItemState(item.path, isChecked);
+
+        const childCheckboxes = node.querySelectorAll('.tree-checkbox');
+        childCheckboxes.forEach(cb => {
+            cb.checked = isChecked;
+            cb.indeterminate = false;
+            recordModalItemState(cb.dataset.path, isChecked);
+        });
+
+        const modalTreeContainer = document.getElementById('modal-tree-container');
+        if (modalTreeContainer) updateIndeterminateStates(modalTreeContainer);
         updateModalSelectedSummary();
     });
 
     const label = document.createElement('span');
     label.className = 'tree-label';
-    label.title = item.name;
-    label.textContent = `${item.is_dir ? '📁' : '📄'} ${formatDisplayName(item.name)}`;
+    label.title = item.path;
+    if (item.is_dir) {
+        label.textContent = `📁 ${formatDisplayName(item.name)}`;
+        label.style.fontWeight = '600';
+    } else {
+        const { icon } = getFileIconAndExt(item.name);
+        const sizeStr = item.size > 0 ? ` (${formatFileSize(item.size)})` : '';
+        label.textContent = `${icon} ${formatDisplayName(item.name)}${sizeStr}`;
+        label.style.fontWeight = '400';
+    }
 
     content.appendChild(toggler);
     content.appendChild(checkbox);
@@ -320,15 +320,32 @@ export function createLocalInspectorNode(item) {
                 childrenContainer.style.display = 'block';
                 toggler.textContent = '▼';
                 if (!node.dataset.loaded) {
-                    node.dataset.loaded = 'true';
+                    togglerText(node, '⏳');
                     try {
-                        const subItems = await GetLocalDirectoryContents(item.path);
-                        subItems.forEach(sub => {
-                            const subNode = createLocalInspectorNode(sub);
-                            childrenContainer.appendChild(subNode);
-                        });
-                        updateModalSelectedSummary();
-                    } catch (err) {}
+                        const subContents = await GetLocalDirectoryContents(item.path);
+                        node.dataset.loaded = 'true';
+                        togglerText(node, '▼');
+
+                        if (subContents && subContents.length > 0) {
+                            subContents.forEach(subItem => {
+                                const subNode = createLocalInspectorNode(subItem, rootPath);
+                                const subCb = subNode.querySelector(':scope > .tree-node-content > .tree-checkbox');
+                                if (subCb && state.uploadItemCustomStates[rootPath][subItem.path] === undefined) {
+                                    subCb.checked = checkbox.checked;
+                                    recordModalItemState(subItem.path, checkbox.checked);
+                                }
+                                childrenContainer.appendChild(subNode);
+                            });
+                            const modalTreeContainer = document.getElementById('modal-tree-container');
+                            if (modalTreeContainer) updateIndeterminateStates(modalTreeContainer);
+                            updateModalSelectedSummary();
+                        } else {
+                            togglerText(node, '•');
+                        }
+                    } catch (err) {
+                        togglerText(node, '▶');
+                        logAction('ERROR', `Alt dizin okunamadı (${item.path}): ${err}`);
+                    }
                 }
             }
         });
@@ -337,267 +354,175 @@ export function createLocalInspectorNode(item) {
     return node;
 }
 
-export function recordModalItemState(checkbox) {
-    if (!state.activeInspectPath) return;
-    const node = checkbox.closest('.tree-node');
-    if (!node || !node.dataset.path) return;
-
-    const currentPath = node.dataset.path;
-    const isChecked = checkbox.checked;
-    checkbox.indeterminate = false;
-
-    if (!state.uploadItemCustomStates[state.activeInspectPath]) {
-        state.uploadItemCustomStates[state.activeInspectPath] = {};
+export function recordModalItemState(path, isChecked) {
+    if (!state.modalCurrentRootPath) return;
+    if (!state.uploadItemCustomStates[state.modalCurrentRootPath]) {
+        state.uploadItemCustomStates[state.modalCurrentRootPath] = {};
     }
-    const rootMap = state.uploadItemCustomStates[state.activeInspectPath];
+    state.uploadItemCustomStates[state.modalCurrentRootPath][path] = isChecked;
+}
 
-    // Record user choice for this item
-    rootMap[currentPath] = isChecked;
+export function updateIndeterminateStates(container) {
+    if (!container) return;
+    const folderNodes = Array.from(container.querySelectorAll('.tree-node[data-is-dir="true"]')).reverse();
 
-    // If it's a directory, cascade choice to all child nodes in DOM and memory
-    if (node.dataset.isDir === 'true') {
-        const childCheckboxes = node.querySelectorAll('.modal-checkbox');
-        childCheckboxes.forEach(childCb => {
-            childCb.checked = isChecked;
-            childCb.indeterminate = false;
-            const childNode = childCb.closest('.tree-node');
-            if (childNode && childNode.dataset.path) {
-                rootMap[childNode.dataset.path] = isChecked;
+    folderNodes.forEach(node => {
+        const ownCb = node.querySelector(':scope > .tree-node-content > .tree-checkbox');
+        const children = node.querySelectorAll(':scope > .tree-children > .tree-node > .tree-node-content > .tree-checkbox');
+        if (!ownCb || children.length === 0) return;
+
+        let allChecked = true;
+        let noneChecked = true;
+        let hasIndeterminate = false;
+
+        children.forEach(cb => {
+            if (cb.indeterminate) {
+                hasIndeterminate = true;
+                allChecked = false;
+                noneChecked = false;
+            } else if (cb.checked) {
+                noneChecked = false;
+            } else {
+                allChecked = false;
             }
         });
 
-        // Also update memory for any deeper paths
-        for (let key in rootMap) {
-            if (isChildOf(currentPath, key)) {
-                rootMap[key] = isChecked;
-            }
-        }
-    }
-
-    // Update indeterminate states upwards
-    updateIndeterminateStates();
-}
-
-export function updateIndeterminateStates() {
-    if (!state.activeInspectPath) return;
-    const rootMap = state.uploadItemCustomStates[state.activeInspectPath] || {};
-    const modalTreeContainer = document.getElementById('modal-tree-container');
-    if (!modalTreeContainer) return;
-
-    const dirNodes = Array.from(modalTreeContainer.querySelectorAll('.tree-node.dir-node'));
-    // Process from deepest to shallowest
-    dirNodes.reverse().forEach(node => {
-        const checkbox = node.querySelector('.modal-checkbox');
-        const content = node.querySelector('.tree-node-content');
-        const folderPath = node.dataset.path;
-        if (!checkbox || !content || !folderPath) return;
-
-        const childrenContainer = node.querySelector('.tree-children');
-        const childNodes = childrenContainer ? Array.from(childrenContainer.children).filter(el => el.classList.contains('tree-node')) : [];
-
-        let existingBadge = content.querySelector('.partial-badge');
-        if (existingBadge) existingBadge.remove();
-
-        if (childNodes.length > 0) {
-            // Rendered DOM children (expanded folder)
-            let totalChildren = 0;
-            let checkedChildren = 0;
-            let hasPartial = false;
-
-            childNodes.forEach(childNode => {
-                const childCb = childNode.querySelector('.modal-checkbox');
-                if (!childCb) return;
-                totalChildren++;
-                if (childCb.indeterminate) {
-                    hasPartial = true;
-                } else if (childCb.checked) {
-                    checkedChildren++;
-                }
-            });
-
-            if (hasPartial || (checkedChildren > 0 && checkedChildren < totalChildren)) {
-                checkbox.checked = false;
-                checkbox.indeterminate = true;
-                content.classList.add('partial-selected');
-                rootMap[folderPath] = 'partial';
-
-                const badge = document.createElement('span');
-                badge.className = 'partial-badge';
-                badge.textContent = `(Kısmi: ${checkedChildren}/${totalChildren})`;
-                content.appendChild(badge);
-            } else if (checkedChildren === totalChildren && totalChildren > 0) {
-                checkbox.checked = true;
-                checkbox.indeterminate = false;
-                content.classList.remove('partial-selected');
-                rootMap[folderPath] = true;
-            } else {
-                checkbox.checked = false;
-                checkbox.indeterminate = false;
-                content.classList.remove('partial-selected');
-                rootMap[folderPath] = false;
-            }
-        } else {
-            // Unrendered / Collapsed folder: TRUST rootMap[folderPath] without resetting!
-            const saved = rootMap[folderPath];
-            if (saved === 'partial') {
-                checkbox.checked = false;
-                checkbox.indeterminate = true;
-                content.classList.add('partial-selected');
-                const badge = document.createElement('span');
-                badge.className = 'partial-badge';
-                badge.textContent = `(Kısmi Seçim)`;
-                content.appendChild(badge);
-            } else if (saved === true) {
-                checkbox.checked = true;
-                checkbox.indeterminate = false;
-                content.classList.remove('partial-selected');
-            } else if (saved === false) {
-                checkbox.checked = false;
-                checkbox.indeterminate = false;
-                content.classList.remove('partial-selected');
-            }
+        if (hasIndeterminate || (!allChecked && !noneChecked)) {
+            ownCb.indeterminate = true;
+            ownCb.checked = false;
+        } else if (allChecked) {
+            ownCb.indeterminate = false;
+            ownCb.checked = true;
+        } else if (noneChecked) {
+            ownCb.indeterminate = false;
+            ownCb.checked = false;
         }
     });
 }
 
 export function updateModalSelectedSummary() {
-    updateIndeterminateStates();
-    const modalTreeContainer = document.getElementById('modal-tree-container');
     const modalSelectedSummary = document.getElementById('modal-selected-summary');
-    if (!modalTreeContainer || !modalSelectedSummary) return;
+    const modalTreeContainer = document.getElementById('modal-tree-container');
+    if (!modalSelectedSummary || !modalTreeContainer) return;
 
-    const checkedCheckboxes = modalTreeContainer.querySelectorAll('.modal-checkbox:checked');
-    let fileCount = 0;
-    let folderCount = 0;
+    let totalCheckedFiles = 0;
+    let totalCheckedFolders = 0;
 
-    checkedCheckboxes.forEach(cb => {
+    const allCheckedBoxes = modalTreeContainer.querySelectorAll('.tree-checkbox:checked');
+    allCheckedBoxes.forEach(cb => {
         const node = cb.closest('.tree-node');
         if (node) {
             if (node.dataset.isDir === 'true') {
-                folderCount++;
+                totalCheckedFolders++;
             } else {
-                fileCount++;
+                totalCheckedFiles++;
             }
         }
     });
 
-    modalSelectedSummary.textContent = `${fileCount} Dosya, ${folderCount} Klasör Seçildi`;
+    modalSelectedSummary.textContent = `${totalCheckedFiles} Dosya, ${totalCheckedFolders} Klasör Seçildi`;
 }
 
 export function calculateAndApplyModalSelections() {
-    if (!state.activeInspectPath) return;
+    if (!state.modalCurrentRootPath) return;
     const modalTreeContainer = document.getElementById('modal-tree-container');
     if (!modalTreeContainer) return;
 
-    let fileCount = 0;
-    let folderCount = 0;
+    let selectedFiles = 0;
+    let selectedFolders = 0;
 
-    const checkedCheckboxes = modalTreeContainer.querySelectorAll('.modal-checkbox:checked');
-    checkedCheckboxes.forEach(cb => {
-        const node = cb.closest('.tree-node');
-        if (node) {
-            if (node.dataset.isDir === 'true') {
-                folderCount++;
-            } else {
-                fileCount++;
+    const allBoxes = modalTreeContainer.querySelectorAll('.tree-checkbox');
+    allBoxes.forEach(cb => {
+        if (cb.checked) {
+            const node = cb.closest('.tree-node');
+            if (node) {
+                if (node.dataset.isDir === 'true') selectedFolders++;
+                else selectedFiles++;
             }
         }
     });
 
-    state.uploadPathSelections[state.activeInspectPath] = { files: fileCount, folders: folderCount };
+    state.uploadPathSelections[state.modalCurrentRootPath] = {
+        selectedFiles,
+        selectedFolders
+    };
+
     renderUploadPathsList();
+    logAction('INFO', `Klasör içerik seçimi güncellendi (${state.modalCurrentRootPath}): ${selectedFiles} dosya, ${selectedFolders} alt klasör seçildi.`);
     autoSaveConfig();
 }
 
 export function selectAllModalItems() {
-    if (!state.activeInspectPath) return;
-    state.uploadItemCustomDefaults[state.activeInspectPath] = true;
     const modalTreeContainer = document.getElementById('modal-tree-container');
     if (!modalTreeContainer) return;
-    
-    const checkboxes = modalTreeContainer.querySelectorAll('.modal-checkbox');
-    checkboxes.forEach(cb => {
+    const allBoxes = modalTreeContainer.querySelectorAll('.tree-checkbox');
+    allBoxes.forEach(cb => {
         cb.checked = true;
         cb.indeterminate = false;
-        const node = cb.closest('.tree-node');
-        if (node && node.dataset.path) {
-            state.uploadItemCustomStates[state.activeInspectPath][node.dataset.path] = true;
-        }
+        recordModalItemState(cb.dataset.path, true);
     });
-
-    if (state.uploadItemCustomStates[state.activeInspectPath]) {
-        for (let key in state.uploadItemCustomStates[state.activeInspectPath]) {
-            state.uploadItemCustomStates[state.activeInspectPath][key] = true;
-        }
-    }
+    updateIndeterminateStates(modalTreeContainer);
     updateModalSelectedSummary();
 }
 
 export function deselectAllModalItems() {
-    if (!state.activeInspectPath) return;
-    state.uploadItemCustomDefaults[state.activeInspectPath] = false;
     const modalTreeContainer = document.getElementById('modal-tree-container');
     if (!modalTreeContainer) return;
-
-    const checkboxes = modalTreeContainer.querySelectorAll('.modal-checkbox');
-    checkboxes.forEach(cb => {
+    const allBoxes = modalTreeContainer.querySelectorAll('.tree-checkbox');
+    allBoxes.forEach(cb => {
         cb.checked = false;
         cb.indeterminate = false;
-        const node = cb.closest('.tree-node');
-        if (node && node.dataset.path) {
-            state.uploadItemCustomStates[state.activeInspectPath][node.dataset.path] = false;
-        }
+        recordModalItemState(cb.dataset.path, false);
     });
-
-    if (state.uploadItemCustomStates[state.activeInspectPath]) {
-        for (let key in state.uploadItemCustomStates[state.activeInspectPath]) {
-            state.uploadItemCustomStates[state.activeInspectPath][key] = false;
-        }
-    }
+    updateIndeterminateStates(modalTreeContainer);
     updateModalSelectedSummary();
 }
 
 export function toggleSelectModalItems() {
-    if (!state.activeInspectPath) return;
     const modalTreeContainer = document.getElementById('modal-tree-container');
     if (!modalTreeContainer) return;
-
-    const checkboxes = modalTreeContainer.querySelectorAll('.modal-checkbox');
-    checkboxes.forEach(cb => {
+    const allBoxes = modalTreeContainer.querySelectorAll('.tree-checkbox');
+    allBoxes.forEach(cb => {
         cb.checked = !cb.checked;
         cb.indeterminate = false;
-        const node = cb.closest('.tree-node');
-        if (node && node.dataset.path) {
-            state.uploadItemCustomStates[state.activeInspectPath][node.dataset.path] = cb.checked;
-        }
+        recordModalItemState(cb.dataset.path, cb.checked);
     });
+    updateIndeterminateStates(modalTreeContainer);
     updateModalSelectedSummary();
 }
 
 export function getTargetTreeNodeFullPath(nodeElement) {
-    const parts = [];
-    let curr = nodeElement;
-    while (curr && curr.classList && curr.classList.contains('tree-node')) {
-        if (curr.dataset && curr.dataset.name) {
-            parts.unshift(curr.dataset.name);
+    const pathParts = [];
+    let current = nodeElement;
+
+    while (current && current.classList.contains('tree-node')) {
+        const name = current.dataset.name;
+        if (name) {
+            pathParts.unshift(name);
         }
-        curr = curr.parentElement ? curr.parentElement.closest('.tree-node') : null;
+        const parentTreeChildren = current.parentElement;
+        if (parentTreeChildren && parentTreeChildren.classList.contains('tree-children')) {
+            current = parentTreeChildren.parentElement;
+        } else {
+            current = null;
+        }
     }
-    if (parts.length === 0) return 'Google Drive Kök (root)';
-    if (parts[0] === 'root') {
-        parts[0] = 'Google Drive Kök (root)';
+
+    if (pathParts.length > 0 && pathParts[0] === 'root') {
+        pathParts[0] = 'Google Drive Kök (root)';
     }
-    return parts.join(' / ');
+
+    return pathParts.join(' / ');
 }
 
 export function createTargetTreeNode(id, name, isExpanded = false) {
     const node = document.createElement('div');
-    node.className = 'tree-node';
+    node.className = 'tree-node target-tree-node';
     node.dataset.id = id;
     node.dataset.name = name;
 
     const content = document.createElement('div');
-    content.className = 'tree-node-content';
+    content.className = 'tree-node-content target-tree-node-content';
 
     const toggler = document.createElement('span');
     toggler.className = 'tree-toggler';
@@ -615,6 +540,7 @@ export function createTargetTreeNode(id, name, isExpanded = false) {
         const uploadTargetDriveIDInput = document.getElementById('upload-target-drive-id');
         const uploadTargetDriveInput = document.getElementById('upload-target-drive-input');
         const targetDriveFolderStatus = document.getElementById('target-drive-folder-status');
+        const targetDriveTreePanel = document.getElementById('target-drive-tree-panel');
 
         if (uploadTargetDriveIDInput) uploadTargetDriveIDInput.value = id;
         const fullDrivePath = getTargetTreeNodeFullPath(node);
@@ -627,6 +553,7 @@ export function createTargetTreeNode(id, name, isExpanded = false) {
             targetDriveFolderStatus.innerHTML = `Seçilen Hedef Klasör: <strong>📂 ${state.uploadTargetDriveName}</strong>`;
             targetDriveFolderStatus.title = state.uploadTargetDriveName;
         }
+        if (targetDriveTreePanel) targetDriveTreePanel.style.display = 'none';
         const msg = (t('log_target_folder_selected') || 'Hedef Drive yükleme klasörü seçildi: {name}').replace('{name}', state.uploadTargetDriveName);
         logAction('INFO', msg);
         autoSaveConfig();
@@ -727,6 +654,10 @@ export function setupUploadTab(switchTabFunc) {
     const modalTreeContainer = document.getElementById('modal-tree-container');
     const ctxSelectAll = document.getElementById('ctx-select-all');
     const ctxDeselectAll = document.getElementById('ctx-deselect-all');
+    const ctxToggleSelect = document.getElementById('ctx-toggle-select');
+    const syncStatus = document.getElementById('sync-status');
+    const uploadConflictModeSelect = document.getElementById('upload-conflict-mode-select');
+
     const tabBtnUpload = document.getElementById('tab-btn-upload');
     if (tabBtnUpload) {
         tabBtnUpload.addEventListener('click', () => {
@@ -822,25 +753,30 @@ export function setupUploadTab(switchTabFunc) {
         });
     }
 
-    if (btnBrowseTargetDriveFolder && targetDriveTreePanel) {
+    if (btnBrowseTargetDriveFolder) {
         btnBrowseTargetDriveFolder.addEventListener('click', () => {
-            if (targetDriveTreePanel.style.display === 'none') {
-                targetDriveTreePanel.style.display = 'flex';
-                loadTargetDriveFolderTree(state.configuredRootID);
-            } else {
-                targetDriveTreePanel.style.display = 'none';
+            const panel = document.getElementById('target-drive-tree-panel');
+            if (panel) {
+                if (panel.style.display === 'none' || !panel.style.display) {
+                    panel.style.display = 'flex';
+                    loadTargetDriveFolderTree(state.configuredRootID || 'root');
+                } else {
+                    panel.style.display = 'none';
+                }
             }
         });
     }
 
-    if (btnCloseTargetTree && targetDriveTreePanel) {
+    if (btnCloseTargetTree) {
         btnCloseTargetTree.addEventListener('click', () => {
-            targetDriveTreePanel.style.display = 'none';
+            const panel = document.getElementById('target-drive-tree-panel');
+            if (panel) panel.style.display = 'none';
         });
     }
 
     if (btnStartUpload) {
         btnStartUpload.addEventListener('click', async () => {
+            const uploadTargetDriveIDInput = document.getElementById('upload-target-drive-id');
             const targetDriveID = (uploadTargetDriveIDInput && uploadTargetDriveIDInput.value.trim()) || 'root';
 
             if (state.uploadLocalPaths.length === 0) {
@@ -851,6 +787,7 @@ export function setupUploadTab(switchTabFunc) {
             autoSaveConfig();
             resetUploadProgressBar();
             updateUploadProgressBar(0, 0, 'Yerel dosyalar ve alt klasör yapısı taranıyor...');
+            const syncStatus = document.getElementById('sync-status');
             if (syncStatus) syncStatus.textContent = 'Durum: Yerel dosyalar taranıyor ve analiz ediliyor...';
             const msg = (t('log_upload_starting') || '{count} yerel klasör için yükleme başlatılıyor...').replace('{count}', state.uploadLocalPaths.length);
             logAction('INFO', msg);
@@ -873,17 +810,21 @@ export function setupUploadTab(switchTabFunc) {
         });
     }
 
-    if (btnCloseModal && folderInspectorModal) {
+    if (btnCloseModal) {
         btnCloseModal.addEventListener('click', () => {
-            folderInspectorModal.style.display = 'none';
-            if (modalContextMenu) modalContextMenu.style.display = 'none';
+            const modal = document.getElementById('folder-inspector-modal');
+            const menu = document.getElementById('modal-context-menu');
+            if (modal) modal.style.display = 'none';
+            if (menu) menu.style.display = 'none';
         });
     }
 
-    if (btnApplyModalSelection && folderInspectorModal) {
+    if (btnApplyModalSelection) {
         btnApplyModalSelection.addEventListener('click', () => {
-            folderInspectorModal.style.display = 'none';
-            if (modalContextMenu) modalContextMenu.style.display = 'none';
+            const modal = document.getElementById('folder-inspector-modal');
+            const menu = document.getElementById('modal-context-menu');
+            if (modal) modal.style.display = 'none';
+            if (menu) menu.style.display = 'none';
             calculateAndApplyModalSelections();
         });
     }
@@ -907,7 +848,8 @@ export function setupUploadTab(switchTabFunc) {
             const ok = await showAppConfirm(t('msg_confirm_stop'));
             if (ok) {
                 btnStopUpload.disabled = true;
-                if (btnPauseUpload) btnPauseUpload.disabled = true;
+                const pauseBtn = document.getElementById('btn-pause-upload');
+                if (pauseBtn) pauseBtn.disabled = true;
                 logAction('WARNING', 'Lokal Yükleme işlemi durduruluyor...');
                 StopUpload().then(() => {
                     updateUploadButtonStates(false, false);
@@ -935,29 +877,33 @@ export function setupUploadTab(switchTabFunc) {
         });
     }
 
-    if (ctxSelectAll && modalContextMenu) {
+    if (ctxSelectAll) {
         ctxSelectAll.addEventListener('click', () => {
             selectAllModalItems();
-            modalContextMenu.style.display = 'none';
+            const menu = document.getElementById('modal-context-menu');
+            if (menu) menu.style.display = 'none';
         });
     }
 
-    if (ctxDeselectAll && modalContextMenu) {
+    if (ctxDeselectAll) {
         ctxDeselectAll.addEventListener('click', () => {
             deselectAllModalItems();
-            modalContextMenu.style.display = 'none';
+            const menu = document.getElementById('modal-context-menu');
+            if (menu) menu.style.display = 'none';
         });
     }
 
-    if (ctxToggleSelect && modalContextMenu) {
+    if (ctxToggleSelect) {
         ctxToggleSelect.addEventListener('click', () => {
             toggleSelectModalItems();
-            modalContextMenu.style.display = 'none';
+            const menu = document.getElementById('modal-context-menu');
+            if (menu) menu.style.display = 'none';
         });
     }
 
     document.addEventListener('keydown', (e) => {
-        if (folderInspectorModal && folderInspectorModal.style.display === 'flex') {
+        const modal = document.getElementById('folder-inspector-modal');
+        if (modal && modal.style.display === 'flex') {
             if (e.ctrlKey && (e.key === 'a' || e.key === 'A')) {
                 e.preventDefault();
                 selectAllModalItems();
@@ -967,4 +913,8 @@ export function setupUploadTab(switchTabFunc) {
             }
         }
     });
+
+    if (uploadConflictModeSelect) {
+        uploadConflictModeSelect.addEventListener('change', autoSaveConfig);
+    }
 }

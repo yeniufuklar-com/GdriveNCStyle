@@ -17,32 +17,18 @@ import { showAppAlert, showAppConfirm } from './dialogs.js';
 import { logAction } from './logger.js';
 import { autoSaveConfig } from './settings.js';
 
-// DOM Elements
-export const localPathInput = document.getElementById('local-path-input');
-export const btnBrowseLocal = document.getElementById('btn-browse-local');
-export const treeContainer = document.getElementById('tree-container');
-export const treeStatus = document.getElementById('tree-status');
-export const btnSelectAll = document.getElementById('btn-select-all');
-export const btnDeselectAll = document.getElementById('btn-deselect-all');
-export const btnRefreshTree = document.getElementById('btn-refresh-tree');
-export const btnChangeRoot = document.getElementById('btn-change-root');
-export const downloadConflictModeSelect = document.getElementById('download-conflict-mode');
-export const btnStartSync = document.getElementById('btn-start-sync');
-export const btnPauseDownload = document.getElementById('btn-pause-download');
-export const btnStopDownload = document.getElementById('btn-stop-download');
-
-export const downloadProgressSection = document.getElementById('download-progress-section');
-export const downloadProgressBarFill = document.getElementById('download-progress-bar-fill');
-export const downloadProgressPercent = document.getElementById('download-progress-percent');
-export const downloadProgressCurrentFile = document.getElementById('download-progress-current-file');
-export const syncProgressCard = document.getElementById('sync-progress-card');
-
 function togglerText(nodeElement, text) {
     const toggler = nodeElement.querySelector('.tree-toggler');
     if (toggler) toggler.textContent = text;
 }
 
 export function resetDownloadProgressBar() {
+    const syncProgressCard = document.getElementById('sync-progress-card');
+    const downloadProgressSection = document.getElementById('download-progress-section');
+    const downloadProgressBarFill = document.getElementById('download-progress-bar-fill');
+    const downloadProgressPercent = document.getElementById('download-progress-percent');
+    const downloadProgressCurrentFile = document.getElementById('download-progress-current-file');
+
     if (syncProgressCard) syncProgressCard.style.display = 'block';
     if (downloadProgressSection) downloadProgressSection.style.display = 'block';
     if (downloadProgressBarFill) downloadProgressBarFill.style.width = '0%';
@@ -51,6 +37,12 @@ export function resetDownloadProgressBar() {
 }
 
 export function updateDownloadProgressBar(processed, total, currentFile, processedBytes, totalBytes) {
+    const syncProgressCard = document.getElementById('sync-progress-card');
+    const downloadProgressSection = document.getElementById('download-progress-section');
+    const downloadProgressBarFill = document.getElementById('download-progress-bar-fill');
+    const downloadProgressPercent = document.getElementById('download-progress-percent');
+    const downloadProgressCurrentFile = document.getElementById('download-progress-current-file');
+
     if (syncProgressCard) syncProgressCard.style.display = 'block';
     if (downloadProgressSection) downloadProgressSection.style.display = 'block';
     const percent = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : 0;
@@ -63,6 +55,14 @@ export function updateDownloadProgressBar(processed, total, currentFile, process
 export function updateDownloadButtonStates(isRunning, isPaused) {
     state.isDownloadRunning = isRunning;
     state.isDownloadPausedLocally = isPaused;
+
+    const btnStartSync = document.getElementById('btn-start-sync');
+    const btnRefreshTree = document.getElementById('btn-refresh-tree');
+    const btnChangeRoot = document.getElementById('btn-change-root');
+    const btnSelectAll = document.getElementById('btn-select-all');
+    const btnDeselectAll = document.getElementById('btn-deselect-all');
+    const btnPauseDownload = document.getElementById('btn-pause-download');
+    const btnStopDownload = document.getElementById('btn-stop-download');
 
     if (btnStartSync) btnStartSync.disabled = isRunning;
     if (btnRefreshTree) btnRefreshTree.disabled = isRunning;
@@ -80,21 +80,24 @@ export function updateDownloadButtonStates(isRunning, isPaused) {
 }
 
 export async function loadFolderTree(rootID) {
-    if (!treeContainer || !treeStatus) return;
+    const treeContainer = document.getElementById('tree-container');
+    const treeStatus = document.getElementById('tree-status');
+    if (!treeContainer) return;
 
-    treeStatus.textContent = t('status_loading_folders');
+    if (treeStatus) treeStatus.textContent = t('status_loading_folders');
     treeContainer.innerHTML = `<div class="tree-loading">${t('status_loading_folders')}</div>`;
 
     try {
-        const rootDetails = await GetFolderDetails(rootID);
+        const targetID = rootID || state.configuredRootID || 'root';
+        const rootDetails = await GetFolderDetails(targetID);
         const rootNode = createTreeNode(rootDetails.id, rootDetails.name, true);
         treeContainer.innerHTML = '';
         treeContainer.appendChild(rootNode);
 
         await expandFolderNode(rootNode, rootDetails.id);
-        treeStatus.textContent = t('status_folder_list_loaded');
+        if (treeStatus) treeStatus.textContent = t('status_folder_list_loaded');
     } catch (err) {
-        treeStatus.textContent = t('status_folder_list_failed');
+        if (treeStatus) treeStatus.textContent = t('status_folder_list_failed');
         logAction('ERROR', `Klasör ağacı hatası: ${err}`);
         treeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">Hata: ${err}</div>`;
     }
@@ -205,6 +208,7 @@ export async function expandFolderNode(nodeElement, parentID) {
 
 export function getSelectedFolderTargets() {
     const targets = [];
+    const treeContainer = document.getElementById('tree-container');
     if (!treeContainer) return targets;
     const checkedCheckboxes = treeContainer.querySelectorAll('.tree-checkbox:checked');
 
@@ -248,6 +252,18 @@ export function getSelectedFolderTargets() {
 
 export function setupDownloadTab(switchTabCallback) {
     const tabBtnDownload = document.getElementById('tab-btn-download');
+    const localPathInput = document.getElementById('local-path-input');
+    const btnBrowseLocal = document.getElementById('btn-browse-local');
+    const btnRefreshTree = document.getElementById('btn-refresh-tree');
+    const btnChangeRoot = document.getElementById('btn-change-root');
+    const btnSelectAll = document.getElementById('btn-select-all');
+    const btnDeselectAll = document.getElementById('btn-deselect-all');
+    const btnStartSync = document.getElementById('btn-start-sync');
+    const btnPauseDownload = document.getElementById('btn-pause-download');
+    const btnStopDownload = document.getElementById('btn-stop-download');
+    const treeContainer = document.getElementById('tree-container');
+    const downloadConflictModeSelect = document.getElementById('download-conflict-mode-select');
+
     if (tabBtnDownload) {
         tabBtnDownload.addEventListener('click', () => {
             if (typeof switchTabCallback === 'function') {
@@ -260,7 +276,8 @@ export function setupDownloadTab(switchTabCallback) {
         btnBrowseLocal.addEventListener('click', async () => {
             const path = await SelectFolderDialog();
             if (path) {
-                if (localPathInput) localPathInput.value = path;
+                const input = document.getElementById('local-path-input');
+                if (input) input.value = path;
                 logAction('INFO', `Yerel hedef yol seçildi: ${path}`);
                 autoSaveConfig();
             }
@@ -289,23 +306,30 @@ export function setupDownloadTab(switchTabCallback) {
 
     if (btnSelectAll && treeContainer) {
         btnSelectAll.addEventListener('click', () => {
-            const checkboxes = treeContainer.querySelectorAll('.tree-checkbox');
-            checkboxes.forEach(cb => cb.checked = true);
-            logAction('INFO', t('log_all_selected'));
+            const currentTree = document.getElementById('tree-container');
+            if (currentTree) {
+                const checkboxes = currentTree.querySelectorAll('.tree-checkbox');
+                checkboxes.forEach(cb => cb.checked = true);
+                logAction('INFO', t('log_all_selected'));
+            }
         });
     }
 
     if (btnDeselectAll && treeContainer) {
         btnDeselectAll.addEventListener('click', () => {
-            const checkboxes = treeContainer.querySelectorAll('.tree-checkbox');
-            checkboxes.forEach(cb => cb.checked = false);
-            logAction('INFO', t('log_all_deselected'));
+            const currentTree = document.getElementById('tree-container');
+            if (currentTree) {
+                const checkboxes = currentTree.querySelectorAll('.tree-checkbox');
+                checkboxes.forEach(cb => cb.checked = false);
+                logAction('INFO', t('log_all_deselected'));
+            }
         });
     }
 
     if (btnStartSync) {
         btnStartSync.addEventListener('click', async () => {
-            const localPath = localPathInput ? localPathInput.value.trim() : '';
+            const input = document.getElementById('local-path-input');
+            const localPath = input ? input.value.trim() : '';
             const targets = getSelectedFolderTargets();
 
             if (targets.length === 0) {
@@ -349,7 +373,8 @@ export function setupDownloadTab(switchTabCallback) {
             const ok = await showAppConfirm(t('msg_confirm_stop'));
             if (ok) {
                 btnStopDownload.disabled = true;
-                if (btnPauseDownload) btnPauseDownload.disabled = true;
+                const pauseBtn = document.getElementById('btn-pause-download');
+                if (pauseBtn) pauseBtn.disabled = true;
                 logAction('WARNING', 'GDrive İndirme işlemi durduruluyor...');
                 StopDownload().then(() => {
                     updateDownloadButtonStates(false, false);
@@ -359,5 +384,9 @@ export function setupDownloadTab(switchTabCallback) {
                 });
             }
         });
+    }
+
+    if (downloadConflictModeSelect) {
+        downloadConflictModeSelect.addEventListener('change', autoSaveConfig);
     }
 }

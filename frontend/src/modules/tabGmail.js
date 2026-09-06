@@ -21,37 +21,17 @@ import { autoSaveConfig } from './settings.js';
 import { openDriveContextMenu } from './driveTreeContextMenu.js';
 import { getTargetTreeNodeFullPath } from './tabUpload.js';
 
-// DOM Elements
-export const tabBtnGmail = document.getElementById('tab-btn-gmail');
-export const tabPanelGmail = document.getElementById('tab-panel-gmail');
-export const gmailTargetFolderInput = document.getElementById('gmail-target-folder-input');
-export const gmailTargetFolderIDInput = document.getElementById('gmail-target-folder-id');
-export const btnBrowseGmailDrive = document.getElementById('btn-browse-gmail-drive');
-export const gmailDriveTreePanel = document.getElementById('gmail-drive-tree-panel');
-export const gmailDriveTreeContainer = document.getElementById('gmail-drive-tree-container');
-export const btnCloseGmailDriveTree = document.getElementById('btn-close-gmail-drive-tree');
-export const gmailAllowedExt = document.getElementById('gmail-allowed-ext');
-export const gmailStartDate = document.getElementById('gmail-start-date');
-export const gmailEndDate = document.getElementById('gmail-end-date');
-export const gmailNDaysBefore = document.getElementById('gmail-ndays-before');
-export const gmailSenderFilter = document.getElementById('gmail-sender-filter');
-export const gmailProcessLabel = document.getElementById('gmail-process-label');
-export const gmailSaveBodyAsImage = document.getElementById('gmail-save-body-as-image');
-export const btnStartGmailSave = document.getElementById('btn-start-gmail-save');
-export const btnPauseGmail = document.getElementById('btn-pause-gmail');
-export const btnStopGmail = document.getElementById('btn-stop-gmail');
-
-export const gmailProgressSection = document.getElementById('gmail-progress-section');
-export const gmailProgressBarFill = document.getElementById('gmail-progress-bar-fill');
-export const gmailProgressPercent = document.getElementById('gmail-progress-percent');
-export const gmailProgressCurrentMail = document.getElementById('gmail-progress-current-mail');
-
 function togglerText(nodeElement, text) {
     const toggler = nodeElement.querySelector('.tree-toggler');
     if (toggler) toggler.textContent = text;
 }
 
 export function resetGmailProgressBar() {
+    const gmailProgressBarFill = document.getElementById('gmail-progress-bar-fill');
+    const gmailProgressPercent = document.getElementById('gmail-progress-percent');
+    const gmailProgressCurrentMail = document.getElementById('gmail-progress-current-mail');
+    const gmailProgressSection = document.getElementById('gmail-progress-section');
+
     if (gmailProgressBarFill) gmailProgressBarFill.style.width = '0%';
     if (gmailProgressPercent) gmailProgressPercent.textContent = '0%';
     if (gmailProgressCurrentMail) gmailProgressCurrentMail.textContent = 'Hazırlanıyor...';
@@ -60,6 +40,10 @@ export function resetGmailProgressBar() {
 
 export function updateGmailButtonStates(isRunning, isPaused) {
     state.isGmailPausedLocally = isPaused;
+    const btnStartGmailSave = document.getElementById('btn-start-gmail-save');
+    const btnPauseGmail = document.getElementById('btn-pause-gmail');
+    const btnStopGmail = document.getElementById('btn-stop-gmail');
+
     if (btnStartGmailSave) btnStartGmailSave.disabled = isRunning;
 
     if (btnPauseGmail) {
@@ -72,6 +56,14 @@ export function updateGmailButtonStates(isRunning, isPaused) {
 }
 
 export function setupGmailTabLogic(switchTabCallback) {
+    const tabBtnGmail = document.getElementById('tab-btn-gmail');
+    const btnBrowseGmailDrive = document.getElementById('btn-browse-gmail-drive');
+    const btnCloseGmailDriveTree = document.getElementById('btn-close-gmail-drive-tree');
+    const btnStartGmailSave = document.getElementById('btn-start-gmail-save');
+    const btnPauseGmail = document.getElementById('btn-pause-gmail');
+    const btnStopGmail = document.getElementById('btn-stop-gmail');
+    const gmailSaveBodyAsImage = document.getElementById('gmail-save-body-as-image');
+
     if (tabBtnGmail) {
         tabBtnGmail.addEventListener('click', () => {
             if (typeof switchTabCallback === 'function') {
@@ -82,18 +74,22 @@ export function setupGmailTabLogic(switchTabCallback) {
 
     if (btnBrowseGmailDrive) {
         btnBrowseGmailDrive.addEventListener('click', () => {
-            if (gmailDriveTreePanel.style.display === 'none' || !gmailDriveTreePanel.style.display) {
-                gmailDriveTreePanel.style.display = 'flex';
-                loadGmailDriveFolderTree('root');
-            } else {
-                gmailDriveTreePanel.style.display = 'none';
+            const panel = document.getElementById('gmail-drive-tree-panel');
+            if (panel) {
+                if (panel.style.display === 'none' || !panel.style.display) {
+                    panel.style.display = 'flex';
+                    loadGmailDriveFolderTree(state.configuredRootID || 'root');
+                } else {
+                    panel.style.display = 'none';
+                }
             }
         });
     }
 
     if (btnCloseGmailDriveTree) {
         btnCloseGmailDriveTree.addEventListener('click', () => {
-            gmailDriveTreePanel.style.display = 'none';
+            const panel = document.getElementById('gmail-drive-tree-panel');
+            if (panel) panel.style.display = 'none';
         });
     }
 
@@ -101,6 +97,15 @@ export function setupGmailTabLogic(switchTabCallback) {
         btnStartGmailSave.addEventListener('click', async () => {
             const groupingRadio = document.querySelector('input[name="gmail-grouping-type"]:checked');
             const groupingType = groupingRadio ? groupingRadio.value : 'subject_grouped';
+            const gmailTargetFolderIDInput = document.getElementById('gmail-target-folder-id');
+            const gmailTargetFolderInput = document.getElementById('gmail-target-folder-input');
+            const gmailAllowedExt = document.getElementById('gmail-allowed-ext');
+            const gmailStartDate = document.getElementById('gmail-start-date');
+            const gmailEndDate = document.getElementById('gmail-end-date');
+            const gmailNDaysBefore = document.getElementById('gmail-ndays-before');
+            const gmailSenderFilter = document.getElementById('gmail-sender-filter');
+            const gmailProcessLabel = document.getElementById('gmail-process-label');
+            const gmailSaveBodyAsImage = document.getElementById('gmail-save-body-as-image');
 
             const cfg = {
                 target_drive_folder_id: gmailTargetFolderIDInput ? gmailTargetFolderIDInput.value.trim() : '',
@@ -148,7 +153,8 @@ export function setupGmailTabLogic(switchTabCallback) {
             const confirmed = await showAppConfirm(t('msg_confirm_stop'));
             if (confirmed) {
                 btnStopGmail.disabled = true;
-                if (btnPauseGmail) btnPauseGmail.disabled = true;
+                const pauseBtn = document.getElementById('btn-pause-gmail');
+                if (pauseBtn) pauseBtn.disabled = true;
                 logAction('WARNING', 'Gmail ek kaydetme durduruluyor...');
                 StopGmailAttachmentSave().then(() => {
                     updateGmailButtonStates(false, false);
@@ -166,7 +172,9 @@ export function setupGmailTabLogic(switchTabCallback) {
 }
 
 export async function loadGmailDriveFolderTree(rootID) {
+    const gmailDriveTreeContainer = document.getElementById('gmail-drive-tree-container');
     if (!gmailDriveTreeContainer) return;
+
     gmailDriveTreeContainer.innerHTML = `<div class="tree-loading">Drive klasörleri taranıyor...</div>`;
     try {
         const rootDetails = await GetFolderDetails(rootID);
@@ -201,6 +209,10 @@ export function createGmailTargetTreeNode(id, name, isExpanded = false) {
 
     content.addEventListener('click', (e) => {
         e.stopPropagation();
+        const gmailTargetFolderIDInput = document.getElementById('gmail-target-folder-id');
+        const gmailTargetFolderInput = document.getElementById('gmail-target-folder-input');
+        const gmailDriveTreePanel = document.getElementById('gmail-drive-tree-panel');
+
         if (gmailTargetFolderIDInput) gmailTargetFolderIDInput.value = id;
         const fullDrivePath = getTargetTreeNodeFullPath(node);
         if (gmailTargetFolderInput) gmailTargetFolderInput.value = fullDrivePath;

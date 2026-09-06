@@ -21,81 +21,51 @@ import { logAction, renderLogToConsole } from './modules/logger.js';
 import { setupDriveContextMenuListeners } from './modules/driveTreeContextMenu.js';
 import {
     setupSettingsUI,
+    setupSortControls,
     autoSaveConfig,
     updateConcurrentWorkersDisplay,
-    updateMaxSpeedDisplay,
-    enableLoggingCheckbox,
-    minimizeToTrayCheckbox,
-    enableNotificationsCheckbox,
-    concurrentWorkersSlider,
-    maxSpeedSlider
+    updateMaxSpeedDisplay
 } from './modules/settings.js';
 
 import {
     setupDownloadTab,
     loadFolderTree,
-    updateDownloadButtonStates,
-    downloadProgressSection,
-    downloadProgressBarFill,
-    downloadProgressPercent,
-    downloadProgressCurrentFile,
-    localPathInput,
-    downloadConflictModeSelect,
-    treeContainer
+    updateDownloadButtonStates
 } from './modules/tabDownload.js';
 
 import {
     setupUploadTab,
     renderUploadPathsList,
-    updateUploadButtonStates,
-    uploadProgressSection,
-    uploadProgressBarFill,
-    uploadProgressPercent,
-    uploadProgressCurrentFile,
-    uploadTargetDriveIDInput,
-    uploadTargetDriveInput,
-    targetDriveFolderStatus,
-    uploadConflictModeSelect
+    updateUploadButtonStates
 } from './modules/tabUpload.js';
 
 import {
-    setupCompareTabLogic,
-    tabBtnCompare,
-    tabPanelCompare
+    setupCompareTabLogic
 } from './modules/tabCompare.js';
 
 import {
     setupGmailTabLogic,
-    updateGmailButtonStates,
-    gmailProgressSection,
-    gmailProgressBarFill,
-    gmailProgressPercent,
-    gmailProgressCurrentMail,
-    gmailTargetFolderIDInput,
-    gmailTargetFolderInput,
-    gmailAllowedExt,
-    gmailStartDate,
-    gmailEndDate,
-    gmailNDaysBefore,
-    gmailSenderFilter,
-    gmailProcessLabel,
-    gmailSaveBodyAsImage
+    updateGmailButtonStates
 } from './modules/tabGmail.js';
-
-// Global Header & Status DOM Elements
-const syncStatus = document.getElementById('sync-status');
-const tabBtnDownload = document.getElementById('tab-btn-download');
-const tabBtnUpload = document.getElementById('tab-btn-upload');
-const tabBtnGmail = document.getElementById('tab-btn-gmail');
-const tabPanelDownload = document.getElementById('tab-panel-download');
-const tabPanelUpload = document.getElementById('tab-panel-upload');
-const tabPanelGmail = document.getElementById('tab-panel-gmail');
 
 /**
  * Switch the active tab between download, upload, compare, and gmail
  * @param {string} tabName 
+ * @param {boolean} [skipSave=false]
  */
-export function switchTab(tabName) {
+export function switchTab(tabName, skipSave = false) {
+    state.activeTab = tabName;
+
+    const tabBtnDownload = document.getElementById('tab-btn-download');
+    const tabBtnUpload = document.getElementById('tab-btn-upload');
+    const tabBtnCompare = document.getElementById('tab-btn-compare');
+    const tabBtnGmail = document.getElementById('tab-btn-gmail');
+
+    const tabPanelDownload = document.getElementById('tab-panel-download');
+    const tabPanelUpload = document.getElementById('tab-panel-upload');
+    const tabPanelCompare = document.getElementById('tab-panel-compare');
+    const tabPanelGmail = document.getElementById('tab-panel-gmail');
+
     const tabs = [
         { name: 'download', btn: tabBtnDownload, panel: tabPanelDownload },
         { name: 'upload', btn: tabBtnUpload, panel: tabPanelUpload },
@@ -113,7 +83,9 @@ export function switchTab(tabName) {
         }
     });
 
-    autoSaveConfig();
+    if (!skipSave) {
+        autoSaveConfig();
+    }
 }
 
 /**
@@ -128,6 +100,12 @@ function setupWailsEvents() {
 
     // --- DOWNLOAD EVENTS ---
     EventsOn('sync:start', (data) => {
+        const downloadProgressSection = document.getElementById('download-progress-section');
+        const downloadProgressBarFill = document.getElementById('download-progress-bar-fill');
+        const downloadProgressPercent = document.getElementById('download-progress-percent');
+        const downloadProgressCurrentFile = document.getElementById('download-progress-current-file');
+        const syncStatus = document.getElementById('sync-status');
+
         if (downloadProgressSection) downloadProgressSection.style.display = 'block';
         if (downloadProgressBarFill) downloadProgressBarFill.style.width = '0%';
         if (downloadProgressPercent) downloadProgressPercent.textContent = `0% (0 / ${data.total || 0})`;
@@ -137,6 +115,10 @@ function setupWailsEvents() {
     });
 
     EventsOn('sync:scan_progress', (data) => {
+        const downloadProgressSection = document.getElementById('download-progress-section');
+        const downloadProgressCurrentFile = document.getElementById('download-progress-current-file');
+        const syncStatus = document.getElementById('sync-status');
+
         if (downloadProgressSection) downloadProgressSection.style.display = 'block';
         if (data && data.current_file && downloadProgressCurrentFile) {
             downloadProgressCurrentFile.textContent = `🔍 Drive Taranıyor: ${formatDisplayName(data.current_file, 55)}`;
@@ -146,6 +128,12 @@ function setupWailsEvents() {
     });
 
     EventsOn('sync:progress', (data) => {
+        const downloadProgressSection = document.getElementById('download-progress-section');
+        const downloadProgressBarFill = document.getElementById('download-progress-bar-fill');
+        const downloadProgressPercent = document.getElementById('download-progress-percent');
+        const downloadProgressCurrentFile = document.getElementById('download-progress-current-file');
+        const syncStatus = document.getElementById('sync-status');
+
         if (downloadProgressSection) downloadProgressSection.style.display = 'block';
         if (typeof data === 'object' && data !== null) {
             const processed = data.processed || 0;
@@ -166,6 +154,10 @@ function setupWailsEvents() {
     });
 
     EventsOn('sync:finished', (data) => {
+        const downloadProgressBarFill = document.getElementById('download-progress-bar-fill');
+        const downloadProgressPercent = document.getElementById('download-progress-percent');
+        const syncStatus = document.getElementById('sync-status');
+
         updateDownloadButtonStates(false, false);
         const msg = data.stopped ? t('msg_sync_stopped') : t('msg_sync_finished');
         const total = data.total || 0;
@@ -180,6 +172,12 @@ function setupWailsEvents() {
 
     // --- UPLOAD EVENTS ---
     EventsOn('upload:start', (data) => {
+        const uploadProgressSection = document.getElementById('upload-progress-section');
+        const uploadProgressBarFill = document.getElementById('upload-progress-bar-fill');
+        const uploadProgressPercent = document.getElementById('upload-progress-percent');
+        const uploadProgressCurrentFile = document.getElementById('upload-progress-current-file');
+        const syncStatus = document.getElementById('sync-status');
+
         if (uploadProgressSection) uploadProgressSection.style.display = 'block';
         if (uploadProgressBarFill) uploadProgressBarFill.style.width = '0%';
         if (uploadProgressPercent) uploadProgressPercent.textContent = `0% (0 / ${data && data.total ? data.total : 0})`;
@@ -189,6 +187,10 @@ function setupWailsEvents() {
     });
 
     EventsOn('upload:scan_progress', (data) => {
+        const uploadProgressSection = document.getElementById('upload-progress-section');
+        const uploadProgressCurrentFile = document.getElementById('upload-progress-current-file');
+        const syncStatus = document.getElementById('sync-status');
+
         if (uploadProgressSection) uploadProgressSection.style.display = 'block';
         if (data && data.current_file && uploadProgressCurrentFile) {
             uploadProgressCurrentFile.textContent = `🔍 Taranıyor: ${formatDisplayName(data.current_file, 55)}`;
@@ -198,6 +200,12 @@ function setupWailsEvents() {
     });
 
     EventsOn('upload:progress', (data) => {
+        const uploadProgressSection = document.getElementById('upload-progress-section');
+        const uploadProgressBarFill = document.getElementById('upload-progress-bar-fill');
+        const uploadProgressPercent = document.getElementById('upload-progress-percent');
+        const uploadProgressCurrentFile = document.getElementById('upload-progress-current-file');
+        const syncStatus = document.getElementById('sync-status');
+
         if (uploadProgressSection) uploadProgressSection.style.display = 'block';
         if (typeof data === 'object' && data !== null) {
             const processed = data.processed || 0;
@@ -218,6 +226,10 @@ function setupWailsEvents() {
     });
 
     EventsOn('upload:finished', (data) => {
+        const uploadProgressBarFill = document.getElementById('upload-progress-bar-fill');
+        const uploadProgressPercent = document.getElementById('upload-progress-percent');
+        const syncStatus = document.getElementById('sync-status');
+
         updateUploadButtonStates(false, false);
         const msg = data.stopped ? t('msg_upload_stopped') : t('msg_upload_finished');
         const total = data.total || 0;
@@ -232,6 +244,12 @@ function setupWailsEvents() {
 
     // --- GMAIL EVENTS ---
     EventsOn('gmail:start', (data) => {
+        const gmailProgressSection = document.getElementById('gmail-progress-section');
+        const gmailProgressBarFill = document.getElementById('gmail-progress-bar-fill');
+        const gmailProgressPercent = document.getElementById('gmail-progress-percent');
+        const gmailProgressCurrentMail = document.getElementById('gmail-progress-current-mail');
+        const syncStatus = document.getElementById('sync-status');
+
         const total = data && data.total_mails ? data.total_mails : 0;
         if (gmailProgressSection) gmailProgressSection.style.display = 'block';
         if (gmailProgressBarFill) gmailProgressBarFill.style.width = '0%';
@@ -243,6 +261,12 @@ function setupWailsEvents() {
 
     EventsOn('gmail:progress', (data) => {
         if (data) {
+            const gmailProgressSection = document.getElementById('gmail-progress-section');
+            const gmailProgressBarFill = document.getElementById('gmail-progress-bar-fill');
+            const gmailProgressPercent = document.getElementById('gmail-progress-percent');
+            const gmailProgressCurrentMail = document.getElementById('gmail-progress-current-mail');
+            const syncStatus = document.getElementById('sync-status');
+
             if (gmailProgressSection) gmailProgressSection.style.display = 'block';
             const processed = data.processed_mails || 0;
             const total = data.total_mails || 1;
@@ -260,6 +284,10 @@ function setupWailsEvents() {
     });
 
     EventsOn('gmail:finished', (data) => {
+        const gmailProgressBarFill = document.getElementById('gmail-progress-bar-fill');
+        const gmailProgressPercent = document.getElementById('gmail-progress-percent');
+        const syncStatus = document.getElementById('sync-status');
+
         updateGmailButtonStates(false, false);
         const processed = data.processed_mails || 0;
         const saved = data.saved_files || 0;
@@ -277,6 +305,28 @@ function setupWailsEvents() {
 async function loadInitialData() {
     try {
         document.title = `Google Drive Senkronize Aracı v${APP_VERSION}`;
+
+        const localPathInput = document.getElementById('local-path-input');
+        const downloadConflictModeSelect = document.getElementById('download-conflict-mode-select');
+        const uploadConflictModeSelect = document.getElementById('upload-conflict-mode-select');
+        const enableLoggingCheckbox = document.getElementById('enable-logging-checkbox');
+        const minimizeToTrayCheckbox = document.getElementById('minimize-to-tray-checkbox');
+        const enableNotificationsCheckbox = document.getElementById('enable-notifications-checkbox');
+        const concurrentWorkersSlider = document.getElementById('concurrent-workers-slider');
+        const maxSpeedSlider = document.getElementById('max-speed-slider');
+        const uploadTargetDriveIDInput = document.getElementById('upload-target-drive-id');
+        const uploadTargetDriveInput = document.getElementById('upload-target-drive-input');
+        const targetDriveFolderStatus = document.getElementById('target-drive-folder-status');
+        const gmailTargetFolderIDInput = document.getElementById('gmail-target-folder-id');
+        const gmailTargetFolderInput = document.getElementById('gmail-target-folder-input');
+        const gmailAllowedExt = document.getElementById('gmail-allowed-ext');
+        const gmailStartDate = document.getElementById('gmail-start-date');
+        const gmailEndDate = document.getElementById('gmail-end-date');
+        const gmailNDaysBefore = document.getElementById('gmail-ndays-before');
+        const gmailSenderFilter = document.getElementById('gmail-sender-filter');
+        const gmailProcessLabel = document.getElementById('gmail-process-label');
+        const gmailSaveBodyAsImage = document.getElementById('gmail-save-body-as-image');
+        const treeContainer = document.getElementById('tree-container');
 
         const cfg = await GetConfig();
         if (cfg) {
@@ -317,6 +367,14 @@ async function loadInitialData() {
             }
             if (cfg.upload_target_drive_name) {
                 state.uploadTargetDriveName = cfg.upload_target_drive_name;
+                if (uploadTargetDriveInput) {
+                    uploadTargetDriveInput.value = state.uploadTargetDriveName;
+                    uploadTargetDriveInput.title = state.uploadTargetDriveName;
+                }
+                if (targetDriveFolderStatus) {
+                    targetDriveFolderStatus.innerHTML = `Seçilen Hedef Klasör: <strong>📂 ${state.uploadTargetDriveName}</strong>`;
+                    targetDriveFolderStatus.title = state.uploadTargetDriveName;
+                }
             }
             if (cfg.upload_local_paths && Array.isArray(cfg.upload_local_paths)) {
                 state.uploadLocalPaths = cfg.upload_local_paths;
@@ -366,18 +424,17 @@ async function loadInitialData() {
             if (typeof cfg.gmail_save_body_as_image !== 'undefined' && gmailSaveBodyAsImage) {
                 gmailSaveBodyAsImage.checked = cfg.gmail_save_body_as_image;
             }
-            if (cfg.active_tab) {
-                switchTab(cfg.active_tab);
-            } else {
-                switchTab('download');
-            }
+
+            switchTab(cfg.active_tab || 'download', true);
+        } else {
+            switchTab('download', true);
         }
 
         await loadLanguage(state.currentLang);
 
         const isAuth = await EnsureAuthenticated();
         if (isAuth) {
-            loadFolderTree(state.configuredRootID);
+            await loadFolderTree(state.configuredRootID || 'root');
 
             if (!cfg || !cfg.upload_target_drive_name) {
                 const uploadTargetID = (uploadTargetDriveIDInput && uploadTargetDriveIDInput.value.trim()) || 'root';
@@ -404,8 +461,8 @@ async function loadInitialData() {
     }
 }
 
-// Bootstrap application on DOM ready
-document.addEventListener('DOMContentLoaded', () => {
+// Bootstrap application safely
+function initApp() {
     // Setup context menus
     setupDriveContextMenuListeners();
 
@@ -417,10 +474,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Setup settings and sort controls
     setupSettingsUI();
+    setupSortControls(() => {
+        loadFolderTree(state.configuredRootID || 'root');
+    });
 
     // Setup Wails backend push events
     setupWailsEvents();
 
     // Load initial data and configuration
     loadInitialData();
-});
+}
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initApp);
+} else {
+    initApp();
+}
