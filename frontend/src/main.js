@@ -146,6 +146,10 @@ const enableLoggingCheckbox = document.getElementById('enable-logging-checkbox')
 const syncStatus = document.getElementById('sync-status');
 const logConsole = document.getElementById('log-console');
 
+const btnOpenSettings = document.getElementById('btn-open-settings');
+const settingsModal = document.getElementById('settings-modal');
+const btnCloseSettingsModal = document.getElementById('btn-close-settings-modal');
+const btnSaveAndCloseSettings = document.getElementById('btn-save-and-close-settings');
 const btnSaveSettings = document.getElementById('btn-save-settings');
 const btnClearLog = document.getElementById('btn-clear-log');
 
@@ -206,6 +210,11 @@ const fallbackTranslations = {
         label_minimize_to_tray: "Simge Durumuna Küçültüldüğünde Sistem Tepsisine (Saatin Yanına) Gizle",
         label_enable_notifications: "Masaüstü Bildirimleri Göster (İşlem bitiminde bildirim balonu)",
         label_enable_file_logging: "Dosya Log Kaydı Tut (Çalışma dizinindeki logs/ klasörüne)",
+        btn_settings: "⚙️ Ayarla",
+        modal_title_settings: "⚙️ Uygulama Ayarları & Seçenekler",
+        btn_save_and_close: "Tamam / Kaydet",
+        settings_log_section_title: "İşlem Günlüğü Logları",
+        settings_log_section_desc: "Ekranda görünen log konsolunu temizler",
         btn_save_settings: "Ayarları Kaydet",
         btn_pause: "Duraklat",
         btn_resume: "Devam Et",
@@ -1040,6 +1049,38 @@ function setupEventListeners() {
         modalContextMenu.style.display = 'none';
         calculateAndApplyModalSelections();
     });
+
+    if (btnOpenSettings && settingsModal) {
+        btnOpenSettings.addEventListener('click', () => {
+            settingsModal.style.display = 'flex';
+        });
+    }
+
+    if (btnCloseSettingsModal && settingsModal) {
+        btnCloseSettingsModal.addEventListener('click', () => {
+            settingsModal.style.display = 'none';
+        });
+    }
+
+    if (btnSaveAndCloseSettings && settingsModal) {
+        btnSaveAndCloseSettings.addEventListener('click', async () => {
+            try {
+                await autoSaveConfig();
+                settingsModal.style.display = 'none';
+                await showAppAlert(t('msg_config_saved'));
+            } catch (err) {
+                logAction('ERROR', `Ayarlar kaydedilemedi: ${err}`);
+            }
+        });
+    }
+
+    if (settingsModal) {
+        settingsModal.addEventListener('click', (e) => {
+            if (e.target === settingsModal) {
+                settingsModal.style.display = 'none';
+            }
+        });
+    }
 
     btnSaveSettings.addEventListener('click', async () => {
         try {
