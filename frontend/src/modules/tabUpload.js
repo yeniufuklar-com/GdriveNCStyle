@@ -151,6 +151,9 @@ export function renderUploadPathsList() {
     });
 }
 
+let lastDropTimestamp = 0;
+let lastDropKey = '';
+
 export async function addLocalPathToUpload(path) {
     if (!path) return false;
     const cleanPath = path.trim();
@@ -161,17 +164,20 @@ export async function addLocalPathToUpload(path) {
         return false;
     }
 
-    try {
-        const meta = await GetPathMetadata(cleanPath);
-        if (meta) {
-            state.uploadPathMeta[cleanPath] = meta;
-        }
-    } catch (_) {}
-
+    // Immediately push synchronously to prevent race conditions from concurrent calls
     state.uploadLocalPaths.push(cleanPath);
     if (!state.uploadItemCustomStates[cleanPath]) {
         state.uploadItemCustomStates[cleanPath] = {};
     }
+
+    // Retrieve file/directory metadata asynchronously
+    GetPathMetadata(cleanPath).then(meta => {
+        if (meta) {
+            state.uploadPathMeta[cleanPath] = meta;
+            renderUploadPathsList();
+        }
+    }).catch(() => {});
+
     return true;
 }
 
@@ -179,6 +185,14 @@ export async function handleDroppedPaths(paths, switchTabFunc) {
     if (!paths) return;
     const pathList = Array.isArray(paths) ? paths : [paths];
     if (pathList.length === 0) return;
+
+    const now = Date.now();
+    const dropKey = pathList.join('|');
+    if (now - lastDropTimestamp < 400 && dropKey === lastDropKey) {
+        return;
+    }
+    lastDropTimestamp = now;
+    lastDropKey = dropKey;
 
     let addedCount = 0;
     for (const p of pathList) {
@@ -688,26 +702,30 @@ export function setupUploadTab(switchTabFunc) {
         });
 
         ['dragenter', 'dragover'].forEach(evt => {
-            uploadDropZone.addEventListener(evt, () => {
+            uploadDropZone.addEventListener(evt, (e) => {
+                e.preventDefault();
+                e.stopPropagation();
                 uploadDropZone.classList.add('drag-over');
             });
         });
 
         ['dragleave', 'dragend'].forEach(evt => {
-            uploadDropZone.addEventListener(evt, () => {
+            uploadDropZone.addEventListener(evt, (e) => {
+                e.preventDefault();
+                e.stopPropagation();
                 uploadDropZone.classList.remove('drag-over');
             });
         });
 
         uploadDropZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
             uploadDropZone.classList.remove('drag-over');
-            if (e.dataTransfer) {
+            if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
                 const paths = [];
-                if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-                    for (let i = 0; i < e.dataTransfer.files.length; i++) {
-                        const f = e.dataTransfer.files[i];
-                        if (f.path) paths.push(f.path);
-                    }
+                for (let i = 0; i < e.dataTransfer.files.length; i++) {
+                    const f = e.dataTransfer.files[i];
+                    if (f.path) paths.push(f.path);
                 }
                 if (paths.length > 0) {
                     handleDroppedPaths(paths, switchTabFunc);
@@ -726,19 +744,6 @@ export function setupUploadTab(switchTabFunc) {
             console.warn("OnFileDrop kayıt hatası:", err);
         }
     }
-
-    EventsOn('wails:file-drop', (x, y, paths) => {
-        if (Array.isArray(paths) && paths.length > 0) {
-            handleDroppedPaths(paths, switchTabFunc);
-        } else if (Array.isArray(x) && x.length > 0) {
-            handleDroppedPaths(x, switchTabFunc);
-        }
-    });
-
-    EventsOn('file:drop', (data) => {
-        const paths = (data && data.paths) ? data.paths : data;
-        handleDroppedPaths(paths, switchTabFunc);
-    });
 
     if (btnClearUploadPaths) {
         btnClearUploadPaths.addEventListener('click', () => {
