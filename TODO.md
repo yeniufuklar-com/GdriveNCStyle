@@ -52,3 +52,6 @@ Bu doküman, projenin 4 ana fazını ve alt görevlerini içerir. Faz 1 ve Faz 2
   - Silinen dosyaların tamamen kaybolmasını engellemek için yerelde veya Drive'da silinmesi gereken dosyaları özel bir `_Arsiv_Silinenler` klasörüne taşıma opsiyonu.
 - [ ] **TODO-4.4: Raporlama ve Dışa Aktarma (Export):**
   - Tamamlanan senkronizasyon ve karşılaştırma sonuçlarını Excel (CSV) veya HTML/PDF raporu olarak dışa aktarabilme.
+- [ ] **TODO-4.5: Google Drive Arama Sonuçlarında Birebir Karakter/Alt Metin Eşleşmesi (Exact Substring Post-Filtering):**
+  - Drive API'nin token (kelime) bazlı arama kısıtını aşmak için, arama sonucunda dönen adayları Go arka yüzünde `strings.Contains` ile ikinci bir süzgeçten geçirme; `[2029-09-10]` gibi köşeli parantez, tire, özel karakter ve tam kelime öbeklerini harfi harfine filtreleme opsiyonu.
+

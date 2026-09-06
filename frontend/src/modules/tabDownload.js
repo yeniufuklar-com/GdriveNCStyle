@@ -119,6 +119,8 @@ export function createTreeNode(id, name, isExpanded = false, isFolder = true, si
     node.dataset.id = id;
     node.dataset.name = name;
     node.dataset.isFolder = isFolder ? 'true' : 'false';
+    node.dataset.size = size || 0;
+    node.dataset.mimeType = mimeType || '';
 
     const content = document.createElement('div');
     content.className = 'tree-node-content';
@@ -136,12 +138,46 @@ export function createTreeNode(id, name, isExpanded = false, isFolder = true, si
     checkbox.type = 'checkbox';
     checkbox.className = 'tree-checkbox';
     checkbox.dataset.id = id;
+    if (state.downloadSelectedTargets && state.downloadSelectedTargets[id]) {
+        checkbox.checked = true;
+    }
 
     checkbox.addEventListener('change', (e) => {
+        const isChecked = e.target.checked;
+        if (isChecked) {
+            state.downloadSelectedTargets[id] = {
+                id: id,
+                name: name,
+                is_folder: isFolder,
+                size: size,
+                mime_type: mimeType
+            };
+        } else {
+            delete state.downloadSelectedTargets[id];
+        }
+
         const childCheckboxes = node.querySelectorAll('.tree-checkbox');
         childCheckboxes.forEach(cb => {
-            cb.checked = e.target.checked;
+            cb.checked = isChecked;
+            const childNode = cb.closest('.tree-node');
+            const childID = cb.dataset.id;
+            if (childID && childNode) {
+                if (isChecked) {
+                    state.downloadSelectedTargets[childID] = {
+                        id: childID,
+                        name: childNode.dataset.name || '',
+                        is_folder: childNode.dataset.isFolder === 'true',
+                        size: Number(childNode.dataset.size || 0),
+                        mime_type: childNode.dataset.mimeType || ''
+                    };
+                } else {
+                    delete state.downloadSelectedTargets[childID];
+                }
+            }
         });
+
+        renderDownloadTargetsList();
+        autoSaveConfig();
     });
 
     const label = document.createElement('span');
@@ -216,45 +252,88 @@ export async function expandFolderNode(nodeElement, parentID) {
     }
 }
 
+export function renderDownloadTargetsList() {
+    const listContainer = document.getElementById('download-targets-list');
+    const badge = document.getElementById('download-targets-summary-badge');
+    if (!listContainer) return;
+
+    listContainer.innerHTML = '';
+    const targetKeys = Object.keys(state.downloadSelectedTargets || {});
+
+    if (targetKeys.length === 0) {
+        listContainer.innerHTML = `<li class="empty-list-msg" data-i18n="msg_no_download_targets">Henüz indirmek için bir klasör veya dosya seçilmedi. Yukarıdaki Drive ağacından veya arama kutusundan istediğiniz öğeleri işaretleyin.</li>`;
+        if (badge) {
+            badge.style.display = 'none';
+            badge.textContent = '';
+        }
+        return;
+    }
+
+    let folderCount = 0;
+    let fileCount = 0;
+
+    targetKeys.forEach(id => {
+        const item = state.downloadSelectedTargets[id];
+        if (!item) return;
+
+        if (item.is_folder) folderCount++;
+        else fileCount++;
+
+        const li = document.createElement('li');
+        const icon = item.is_folder ? '📁' : getFileIconAndExt(item.name, item.mime_type).icon;
+        const sizeStr = item.size > 0 ? ` (${formatFileSize(item.size)})` : '';
+        const typeBadge = item.is_folder ? '📁 Drive Klasörü' : `📄 Tekil Dosya${sizeStr}`;
+
+        li.innerHTML = `
+            <div class="path-info">
+                <span class="path-text" title="${item.name}">${icon} ${formatDisplayName(item.name, 45)}</span>
+                <span class="selection-badge">${typeBadge}</span>
+            </div>
+            <div class="path-actions">
+                <button class="btn btn-danger btn-sm btn-remove-download-target" data-id="${item.id}">Kaldır</button>
+            </div>
+        `;
+        listContainer.appendChild(li);
+    });
+
+    const removeBtns = listContainer.querySelectorAll('.btn-remove-download-target');
+    removeBtns.forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            const targetID = e.target.dataset.id;
+            if (targetID && state.downloadSelectedTargets[targetID]) {
+                delete state.downloadSelectedTargets[targetID];
+
+                const treeCb = document.querySelector(`#tree-container .tree-checkbox[data-id="${targetID}"]`);
+                if (treeCb) treeCb.checked = false;
+
+                renderDownloadTargetsList();
+                autoSaveConfig();
+            }
+        });
+    });
+
+    if (badge) {
+        badge.style.display = 'inline-block';
+        badge.textContent = `🎯 ${folderCount} Klasör, ${fileCount} Dosya Seçildi`;
+    }
+}
+
 export function getSelectedFolderTargets() {
     const targets = [];
-    const treeContainer = document.getElementById('tree-container');
-    if (!treeContainer) return targets;
-    const checkedCheckboxes = treeContainer.querySelectorAll('.tree-checkbox:checked');
+    const targetKeys = Object.keys(state.downloadSelectedTargets || {});
 
-    checkedCheckboxes.forEach(cb => {
-        const folderID = cb.dataset.id;
-        if (!folderID) return;
-
-        const nodeElement = cb.closest('.tree-node');
-        if (!nodeElement) return;
-
-        // If an ancestor folder of this node is ALREADY checked, skip this child so we don't duplicate
-        let parent = nodeElement.parentElement ? nodeElement.parentElement.closest('.tree-node') : null;
-        let isAncestorChecked = false;
-        while (parent) {
-            const parentCb = parent.querySelector(':scope > .tree-node-content > .tree-checkbox');
-            if (parentCb && parentCb.checked) {
-                isAncestorChecked = true;
-                break;
-            }
-            parent = parent.parentElement ? parent.parentElement.closest('.tree-node') : null;
-        }
-        if (isAncestorChecked) {
-            return;
-        }
-
-        const labelEl = nodeElement.querySelector(':scope > .tree-node-content > .tree-label');
-        const folderName = nodeElement.dataset.name || (labelEl ? labelEl.title : '');
+    targetKeys.forEach(id => {
+        const item = state.downloadSelectedTargets[id];
+        if (!item) return;
 
         let relativePath = '';
-        if (folderID === 'root' || folderID === state.configuredRootID) {
+        if (id === 'root' || id === state.configuredRootID) {
             relativePath = '';
         } else {
-            relativePath = folderName;
+            relativePath = item.name;
         }
 
-        targets.push({ id: folderID, relative_path: relativePath });
+        targets.push({ id: item.id, relative_path: relativePath });
     });
 
     return targets;
@@ -276,6 +355,7 @@ export function setupDownloadTab(switchTabCallback) {
     const downloadTreeSearch = document.getElementById('download-tree-search');
     const btnClearDownloadSearch = document.getElementById('btn-clear-download-search');
     const downloadTreeMatchBadge = document.getElementById('download-tree-match-badge');
+    const btnClearDownloadTargets = document.getElementById('btn-clear-download-targets');
 
     let searchAbortSeq = 0;
     if (downloadTreeSearch) {
@@ -403,7 +483,22 @@ export function setupDownloadTab(switchTabCallback) {
             const currentTree = document.getElementById('tree-container');
             if (currentTree) {
                 const checkboxes = currentTree.querySelectorAll('.tree-checkbox');
-                checkboxes.forEach(cb => cb.checked = true);
+                checkboxes.forEach(cb => {
+                    cb.checked = true;
+                    const node = cb.closest('.tree-node');
+                    const id = cb.dataset.id;
+                    if (id && node) {
+                        state.downloadSelectedTargets[id] = {
+                            id: id,
+                            name: node.dataset.name || '',
+                            is_folder: node.dataset.isFolder === 'true',
+                            size: Number(node.dataset.size || 0),
+                            mime_type: node.dataset.mimeType || ''
+                        };
+                    }
+                });
+                renderDownloadTargetsList();
+                autoSaveConfig();
                 logAction('INFO', t('log_all_selected'));
             }
         });
@@ -414,9 +509,31 @@ export function setupDownloadTab(switchTabCallback) {
             const currentTree = document.getElementById('tree-container');
             if (currentTree) {
                 const checkboxes = currentTree.querySelectorAll('.tree-checkbox');
-                checkboxes.forEach(cb => cb.checked = false);
+                checkboxes.forEach(cb => {
+                    cb.checked = false;
+                    const id = cb.dataset.id;
+                    if (id && state.downloadSelectedTargets[id]) {
+                        delete state.downloadSelectedTargets[id];
+                    }
+                });
+                renderDownloadTargetsList();
+                autoSaveConfig();
                 logAction('INFO', t('log_all_deselected'));
             }
+        });
+    }
+
+    if (btnClearDownloadTargets) {
+        btnClearDownloadTargets.addEventListener('click', () => {
+            state.downloadSelectedTargets = {};
+            const currentTree = document.getElementById('tree-container');
+            if (currentTree) {
+                const checkboxes = currentTree.querySelectorAll('.tree-checkbox');
+                checkboxes.forEach(cb => cb.checked = false);
+            }
+            renderDownloadTargetsList();
+            autoSaveConfig();
+            logAction('INFO', 'İndirilecekler listesi temizlendi.');
         });
     }
 
@@ -483,4 +600,6 @@ export function setupDownloadTab(switchTabCallback) {
     if (downloadConflictModeSelect) {
         downloadConflictModeSelect.addEventListener('change', autoSaveConfig);
     }
+
+    renderDownloadTargetsList();
 }

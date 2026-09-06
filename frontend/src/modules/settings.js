@@ -39,6 +39,7 @@ export async function autoSaveConfig() {
     const cfgObj = {
         drive_folder_id: state.configuredRootID || 'root',
         local_sync_path: localSyncPath,
+        download_selected_targets: state.downloadSelectedTargets || {},
         enable_file_logging: enableLogging,
         minimize_to_tray: minimizeToTray,
         enable_notifications: enableNotifications,

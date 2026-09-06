@@ -74,6 +74,20 @@
                     </div>
                 </div>
 
+                <!-- DOWNLOAD TARGETS CARD (PERSISTENT SELECTION LIST) -->
+                <div class="selected-paths-card" id="download-targets-card" style="margin-top: 14px;">
+                    <div class="panel-header" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
+                        <span data-i18n="panel_header_download_list">İndirilecek Klasörler ve Dosyalar Listesi</span>
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <span id="download-targets-summary-badge" class="selection-badge" style="display: none;">0 Öğe</span>
+                            <button id="btn-clear-download-targets" class="btn btn-outline-danger btn-sm" data-i18n="btn_clear_list">Listeyi Temizle</button>
+                        </div>
+                    </div>
+                    <ul id="download-targets-list" class="paths-list">
+                        <li class="empty-list-msg" data-i18n="msg_no_download_targets">Henüz indirmek için bir klasör veya dosya seçilmedi. Yukarıdaki Drive ağacından veya arama kutusundan istediğiniz öğeleri işaretleyin.</li>
+                    </ul>
+                </div>
+
                 <div class="controls-card">
                     <div class="form-group">
                         <label for="local-path-input" data-i18n="label_local_sync_path">Yerel Hedef Senkronizasyon Yolu (Diskiniz):</label>

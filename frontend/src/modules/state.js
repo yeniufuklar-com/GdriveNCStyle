@@ -4,6 +4,7 @@ export const APP_VERSION = '1.0';
 
 export const state = {
     configuredRootID: 'root',
+    downloadSelectedTargets: {}, // id -> { id, name, is_folder, size, mime_type }
     isDownloadRunning: false,
     isUploadRunning: false,
     isDownloadPausedLocally: false,

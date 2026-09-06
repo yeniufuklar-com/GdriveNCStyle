@@ -346,6 +346,9 @@ func (a *App) SaveConfig(cfg config.AppConfig) error {
 	if cfg.UploadLocalPaths == nil {
 		cfg.UploadLocalPaths = make([]string, 0)
 	}
+	if cfg.DownloadSelectedTargets == nil {
+		cfg.DownloadSelectedTargets = make(map[string]config.DownloadTargetItem)
+	}
 	if cfg.UploadTargetDriveID == "" {
 		cfg.UploadTargetDriveID = "root"
 		cfg.UploadTargetDriveName = "Google Drive Kök (root)"

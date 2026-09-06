@@ -14,6 +14,8 @@
   "status_folder_list_loaded": "Klasör listesi yüklendi.",
   "status_folder_list_failed": "Klasörler yüklenemedi.",
   "panel_header_drive_tree": "Google Drive Klasör Yapısı (İndirmek için kutucuğa tıklayın)",
+  "panel_header_download_list": "İndirilecek Klasörler ve Dosyalar Listesi",
+  "msg_no_download_targets": "Henüz indirmek için bir klasör veya dosya seçilmedi. Yukarıdaki Drive ağacından veya arama kutusundan istediğiniz öğeleri işaretleyin.",
   "label_local_sync_path": "Yerel Hedef Senkronizasyon Yolu (Diskiniz):",
   "btn_browse": "Gözat...",
   "btn_start_sync": "Seçilenleri İndir (GDrive -> Lokal)",

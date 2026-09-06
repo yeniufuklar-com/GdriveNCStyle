@@ -14,6 +14,8 @@
   "status_folder_list_loaded": "Folder list loaded.",
   "status_folder_list_failed": "Failed to load folders.",
   "panel_header_drive_tree": "Google Drive Folder Tree (Check box to select for download)",
+  "panel_header_download_list": "Folders and Files to Download",
+  "msg_no_download_targets": "No folder or file selected to download yet. Select items from the Drive tree or search above.",
   "label_local_sync_path": "Local Destination Sync Path (Your Disk):",
   "btn_browse": "Browse...",
   "btn_start_sync": "Download Selected (GDrive -> Local)",

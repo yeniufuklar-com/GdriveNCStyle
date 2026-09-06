@@ -11,10 +11,19 @@ type PathSelectionSummary struct {
 	SelectedFolders int `json:"selectedFolders"`
 }
 
+type DownloadTargetItem struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	IsFolder bool   `json:"is_folder"`
+	Size     int64  `json:"size"`
+	MimeType string `json:"mime_type"`
+}
+
 type AppConfig struct {
 	DriveFolderID              string                          `json:"drive_folder_id"`
 	LocalSyncPath              string                          `json:"local_sync_path"`
 	EnableFileLogging          bool                            `json:"enable_file_logging"`
+	DownloadSelectedTargets    map[string]DownloadTargetItem   `json:"download_selected_targets,omitempty"`
 	UploadTargetDriveID        string                          `json:"upload_target_drive_id"`
 	UploadTargetDriveName      string                          `json:"upload_target_drive_name"`
 	UploadLocalPaths           []string                        `json:"upload_local_paths"`
@@ -100,6 +109,9 @@ func LoadConfig() (*AppConfig, error) {
 	}
 	if cfg.UploadPathSelections == nil {
 		cfg.UploadPathSelections = make(map[string]PathSelectionSummary)
+	}
+	if cfg.DownloadSelectedTargets == nil {
+		cfg.DownloadSelectedTargets = make(map[string]DownloadTargetItem)
 	}
 	if cfg.UploadTargetDriveID == "" {
 		cfg.UploadTargetDriveID = "root"

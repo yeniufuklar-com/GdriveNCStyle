@@ -30,7 +30,8 @@ import {
 import {
     setupDownloadTab,
     loadFolderTree,
-    updateDownloadButtonStates
+    updateDownloadButtonStates,
+    renderDownloadTargetsList
 } from './modules/tabDownload.js';
 
 import {
@@ -334,6 +335,10 @@ async function loadInitialData() {
                 state.currentLang = cfg.selected_language;
             }
             if (cfg.drive_folder_id) state.configuredRootID = cfg.drive_folder_id;
+            if (cfg.download_selected_targets && typeof cfg.download_selected_targets === 'object') {
+                state.downloadSelectedTargets = cfg.download_selected_targets;
+                renderDownloadTargetsList();
+            }
             if (cfg.local_sync_path && localPathInput) localPathInput.value = cfg.local_sync_path;
             if (cfg.download_conflict_mode && downloadConflictModeSelect) {
                 downloadConflictModeSelect.value = cfg.download_conflict_mode;
