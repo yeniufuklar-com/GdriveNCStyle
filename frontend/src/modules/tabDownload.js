@@ -145,36 +145,85 @@ export function createTreeNode(id, name, isExpanded = false, isFolder = true, si
     checkbox.addEventListener('change', (e) => {
         const isChecked = e.target.checked;
         if (isChecked) {
-            state.downloadSelectedTargets[id] = {
-                id: id,
-                name: name,
-                is_folder: isFolder,
-                size: size,
-                mime_type: mimeType
-            };
+            // Check if an ancestor folder is already selected in downloadSelectedTargets
+            let ancestorNode = node.parentElement ? node.parentElement.closest('.tree-node') : null;
+            let ancestorSelected = false;
+            while (ancestorNode) {
+                const ancID = ancestorNode.dataset.id;
+                if (ancID && state.downloadSelectedTargets[ancID]) {
+                    ancestorSelected = true;
+                    break;
+                }
+                ancestorNode = ancestorNode.parentElement ? ancestorNode.parentElement.closest('.tree-node') : null;
+            }
+
+            if (!ancestorSelected) {
+                state.downloadSelectedTargets[id] = {
+                    id: id,
+                    name: name,
+                    is_folder: isFolder,
+                    size: size,
+                    mime_type: mimeType
+                };
+            }
+
+            // If this is a folder, check all child checkboxes visually in DOM,
+            // but remove them from downloadSelectedTargets because this parent folder encompasses them!
+            if (isFolder) {
+                const childNodes = node.querySelectorAll('.tree-node');
+                childNodes.forEach(cn => {
+                    const cID = cn.dataset.id;
+                    if (cID && state.downloadSelectedTargets[cID]) {
+                        delete state.downloadSelectedTargets[cID];
+                    }
+                    const cb = cn.querySelector(':scope > .tree-content > .tree-checkbox');
+                    if (cb) cb.checked = true;
+                });
+            }
         } else {
             delete state.downloadSelectedTargets[id];
-        }
 
-        const childCheckboxes = node.querySelectorAll('.tree-checkbox');
-        childCheckboxes.forEach(cb => {
-            cb.checked = isChecked;
-            const childNode = cb.closest('.tree-node');
-            const childID = cb.dataset.id;
-            if (childID && childNode) {
-                if (isChecked) {
-                    state.downloadSelectedTargets[childID] = {
-                        id: childID,
-                        name: childNode.dataset.name || '',
-                        is_folder: childNode.dataset.isFolder === 'true',
-                        size: Number(childNode.dataset.size || 0),
-                        mime_type: childNode.dataset.mimeType || ''
-                    };
-                } else {
-                    delete state.downloadSelectedTargets[childID];
+            // If an ancestor folder was selected, deselecting this child means the ancestor is no longer fully selected!
+            let ancestorNode = node.parentElement ? node.parentElement.closest('.tree-node') : null;
+            while (ancestorNode) {
+                const ancID = ancestorNode.dataset.id;
+                if (ancID && state.downloadSelectedTargets[ancID]) {
+                    delete state.downloadSelectedTargets[ancID];
+                    const ancCb = ancestorNode.querySelector(':scope > .tree-content > .tree-checkbox');
+                    if (ancCb) ancCb.checked = false;
+
+                    // Promote other checked siblings to targets so their selection isn't lost
+                    const siblingNodes = ancestorNode.querySelectorAll(':scope > .tree-children > .tree-node');
+                    siblingNodes.forEach(sib => {
+                        const sibCb = sib.querySelector(':scope > .tree-content > .tree-checkbox');
+                        const sibID = sib.dataset.id;
+                        if (sibCb && sibCb.checked && sibID && sibID !== id) {
+                            state.downloadSelectedTargets[sibID] = {
+                                id: sibID,
+                                name: sib.dataset.name || '',
+                                is_folder: sib.dataset.isFolder === 'true',
+                                size: Number(sib.dataset.size || 0),
+                                mime_type: sib.dataset.mimeType || ''
+                            };
+                        }
+                    });
                 }
+                ancestorNode = ancestorNode.parentElement ? ancestorNode.parentElement.closest('.tree-node') : null;
             }
-        });
+
+            // If this is a folder, uncheck all child checkboxes and remove them
+            if (isFolder) {
+                const childNodes = node.querySelectorAll('.tree-node');
+                childNodes.forEach(cn => {
+                    const cID = cn.dataset.id;
+                    if (cID && state.downloadSelectedTargets[cID]) {
+                        delete state.downloadSelectedTargets[cID];
+                    }
+                    const cb = cn.querySelector(':scope > .tree-content > .tree-checkbox');
+                    if (cb) cb.checked = false;
+                });
+            }
+        }
 
         renderDownloadTargetsList();
         autoSaveConfig();
@@ -241,9 +290,15 @@ export async function expandFolderNode(nodeElement, parentID) {
         togglerText(nodeElement, '▼');
         childrenContainer.style.display = 'block';
 
+        const isParentChecked = nodeElement.querySelector(':scope > .tree-content > .tree-checkbox')?.checked;
+
         const sorted = sortDriveItems(items);
         sorted.forEach(item => {
             const childNode = createTreeNode(item.id, item.name, false, item.is_folder, item.size, item.mime_type);
+            if (isParentChecked) {
+                const childCb = childNode.querySelector(':scope > .tree-content > .tree-checkbox');
+                if (childCb) childCb.checked = true;
+            }
             childrenContainer.appendChild(childNode);
         });
     } catch (err) {
@@ -306,7 +361,14 @@ export function renderDownloadTargetsList() {
                 delete state.downloadSelectedTargets[targetID];
 
                 const treeCb = document.querySelector(`#tree-container .tree-checkbox[data-id="${targetID}"]`);
-                if (treeCb) treeCb.checked = false;
+                if (treeCb) {
+                    treeCb.checked = false;
+                    const node = treeCb.closest('.tree-node');
+                    if (node) {
+                        const childCbs = node.querySelectorAll('.tree-checkbox');
+                        childCbs.forEach(cb => { cb.checked = false; });
+                    }
+                }
 
                 renderDownloadTargetsList();
                 autoSaveConfig();
@@ -485,11 +547,13 @@ export function setupDownloadTab(switchTabCallback) {
             const currentTree = document.getElementById('tree-container');
             if (currentTree) {
                 const checkboxes = currentTree.querySelectorAll('.tree-checkbox');
-                checkboxes.forEach(cb => {
-                    cb.checked = true;
-                    const node = cb.closest('.tree-node');
-                    const id = cb.dataset.id;
-                    if (id && node) {
+                checkboxes.forEach(cb => { cb.checked = true; });
+
+                state.downloadSelectedTargets = {};
+                const topNodes = currentTree.querySelectorAll(':scope > .tree-node');
+                topNodes.forEach(node => {
+                    const id = node.dataset.id;
+                    if (id) {
                         state.downloadSelectedTargets[id] = {
                             id: id,
                             name: node.dataset.name || '',
@@ -499,6 +563,7 @@ export function setupDownloadTab(switchTabCallback) {
                         };
                     }
                 });
+
                 renderDownloadTargetsList();
                 autoSaveConfig();
                 logAction('INFO', t('log_all_selected'));

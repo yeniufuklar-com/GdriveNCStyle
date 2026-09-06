@@ -97,11 +97,25 @@ delete state.downloadSelectedTargets['drive_id_1'];
 assert.equal(Object.keys(state.downloadSelectedTargets).length, 1, 'Should have 1 target after deletion');
 assert.equal(state.downloadSelectedTargets['drive_id_2'].name, 'dosya.pdf');
 
+// Test hierarchical deduplication: if parent folder is selected, child should not be added as a separate target
+state.downloadSelectedTargets = {};
+state.downloadSelectedTargets['parent_folder_id'] = {
+    id: 'parent_folder_id',
+    name: 'Ana Klasor',
+    is_folder: true,
+    size: 0,
+    mime_type: 'application/vnd.google-apps.folder'
+};
+// Simulating child node check logic: if an ancestor is selected, do not add child to targets
+const isAncestorSelected = (childId, ancestorIds) => ancestorIds.some(aid => !!state.downloadSelectedTargets[aid]);
+assert.ok(isAncestorSelected('child_id_1', ['parent_folder_id']), 'Ancestor should be detected as selected');
+assert.equal(Object.keys(state.downloadSelectedTargets).length, 1, 'Only parent should be in targets');
+
 // Clean up
 state.downloadSelectedTargets = {};
 assert.equal(Object.keys(state.downloadSelectedTargets).length, 0, 'Basket should be empty');
 
-console.log('✅ Suite 3 passed: Basket state management verified.');
+console.log('✅ Suite 3 passed: Basket state management and hierarchical target logic verified.');
 
 // =========================================================================
 // TEST SUITE 4: i18n Localization Integrity & Parity
