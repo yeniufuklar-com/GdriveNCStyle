@@ -160,12 +160,12 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 		defer func() {
 			u.isRunning.Store(false)
 			u.isPaused.Store(false)
-			u.emit("upload:finished", map[string]interface{}{
-				"processed":       u.processedCount.Load(),
-				"total":           u.totalTasks.Load(),
-				"processed_bytes": u.processedBytes.Load(),
-				"total_bytes":     u.totalBytes.Load(),
-				"stopped":         u.stopRequested.Load(),
+			u.emit("upload:finished", SyncFinishEvent{
+				Processed:      u.processedCount.Load(),
+				Total:          u.totalTasks.Load(),
+				ProcessedBytes: u.processedBytes.Load(),
+				TotalBytes:     u.totalBytes.Load(),
+				Stopped:        u.stopRequested.Load(),
 			})
 		}()
 

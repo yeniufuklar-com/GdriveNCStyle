@@ -51,6 +51,14 @@ type DownloadTask struct {
 	ExportMimeType string
 }
 
+type SyncFinishEvent struct {
+	Processed      int64 `json:"processed"`
+	Total          int64 `json:"total"`
+	ProcessedBytes int64 `json:"processed_bytes"`
+	TotalBytes     int64 `json:"total_bytes"`
+	Stopped        bool  `json:"stopped"`
+}
+
 func NewSyncEngine(srv *drive.Service, logger func(string, string), eventEmitter func(string, interface{})) *SyncEngine {
 	return &SyncEngine{
 		srv:          srv,
@@ -131,12 +139,12 @@ func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, loca
 		defer func() {
 			s.isRunning.Store(false)
 			s.isPaused.Store(false)
-			s.emit("sync:finished", map[string]interface{}{
-				"processed":       s.processedCount.Load(),
-				"total":           s.totalTasks.Load(),
-				"processed_bytes": s.processedBytes.Load(),
-				"total_bytes":     s.totalBytes.Load(),
-				"stopped":         s.stopRequested.Load(),
+			s.emit("sync:finished", SyncFinishEvent{
+				Processed:      s.processedCount.Load(),
+				Total:          s.totalTasks.Load(),
+				ProcessedBytes: s.processedBytes.Load(),
+				TotalBytes:     s.totalBytes.Load(),
+				Stopped:        s.stopRequested.Load(),
 			})
 		}()
 
@@ -550,6 +558,11 @@ func sanitizePath(pathStr string) string {
 }
 
 func sanitizeFileName(name string) string {
+	return SanitizeFileName(name)
+}
+
+// SanitizeFileName cleans Windows invalid characters from file/folder names
+func SanitizeFileName(name string) string {
 	invalidChars := []string{"/", "\\", ":", "*", "?", "\"", "<", ">", "|"}
 	clean := name
 	for _, char := range invalidChars {

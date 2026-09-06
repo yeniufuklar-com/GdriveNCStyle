@@ -450,84 +450,53 @@ func (a *App) CompareFolders(localRootPath string, driveFolderID string) (*gdriv
 	return a.compareEngine.CompareFolders(a.ctx, localRootPath, driveFolderID)
 }
 
-// GetSubfolders fetches immediate subfolders for Lazy Loading with invalid_grant auto-recovery
-func (a *App) GetSubfolders(parentID string) ([]gdrive.DriveItem, error) {
+// executeWithAuthRecovery runs a Drive operation with authentication check, debug logging, and automatic invalid_grant token recovery
+func executeWithAuthRecovery[T any](a *App, debugMsg string, op func() (T, error)) (T, error) {
 	if !a.EnsureAuthenticated() {
-		return nil, fmt.Errorf("Drive servisine bağlanılamadı")
+		var zero T
+		return zero, fmt.Errorf("Drive servisine bağlanılamadı")
 	}
-	a.LogToUI("DEBUG", fmt.Sprintf("Alt klasörler talep edildi (Parent ID: '%s')", parentID))
-	items, err := gdrive.GetSubfolders(a.srv, parentID)
-
+	if debugMsg != "" {
+		a.LogToUI("DEBUG", debugMsg)
+	}
+	res, err := op()
 	if err != nil && strings.Contains(err.Error(), "invalid_grant") {
 		a.LogToUI("WARNING", "OAuth token süresi dolmuş veya iptal edilmiş (invalid_grant). Oturum sıfırlanıp yeniden giriş isteniyor...")
 		_ = gdrive.RemoveTokenFile()
 		a.srv = nil
 		if a.EnsureAuthenticated() {
-			return gdrive.GetSubfolders(a.srv, parentID)
+			return op()
 		}
 	}
+	return res, err
+}
 
-	return items, err
+// GetSubfolders fetches immediate subfolders for Lazy Loading with invalid_grant auto-recovery
+func (a *App) GetSubfolders(parentID string) ([]gdrive.DriveItem, error) {
+	return executeWithAuthRecovery(a, fmt.Sprintf("Alt klasörler talep edildi (Parent ID: '%s')", parentID), func() ([]gdrive.DriveItem, error) {
+		return gdrive.GetSubfolders(a.srv, parentID)
+	})
 }
 
 // GetDriveItems fetches immediate folders and files for Tab 1 tree with invalid_grant auto-recovery
 func (a *App) GetDriveItems(parentID string) ([]gdrive.DriveItem, error) {
-	if !a.EnsureAuthenticated() {
-		return nil, fmt.Errorf("Drive servisine bağlanılamadı")
-	}
-	a.LogToUI("DEBUG", fmt.Sprintf("Drive öğeleri talep edildi (Parent ID: '%s')", parentID))
-	items, err := gdrive.GetDriveItems(a.srv, parentID)
-
-	if err != nil && strings.Contains(err.Error(), "invalid_grant") {
-		a.LogToUI("WARNING", "OAuth token süresi dolmuş veya iptal edilmiş (invalid_grant). Oturum sıfırlanıp yeniden giriş isteniyor...")
-		_ = gdrive.RemoveTokenFile()
-		a.srv = nil
-		if a.EnsureAuthenticated() {
-			return gdrive.GetDriveItems(a.srv, parentID)
-		}
-	}
-
-	return items, err
+	return executeWithAuthRecovery(a, fmt.Sprintf("Drive öğeleri talep edildi (Parent ID: '%s')", parentID), func() ([]gdrive.DriveItem, error) {
+		return gdrive.GetDriveItems(a.srv, parentID)
+	})
 }
 
 // GetFolderDetails fetches folder info with invalid_grant auto-recovery
 func (a *App) GetFolderDetails(folderID string) (*gdrive.DriveItem, error) {
-	if !a.EnsureAuthenticated() {
-		return nil, fmt.Errorf("Drive servisine bağlanılamadı")
-	}
-	a.LogToUI("DEBUG", fmt.Sprintf("Klasör detayları alınıyor (Folder ID: '%s')", folderID))
-	details, err := gdrive.GetFolderDetails(a.srv, folderID)
-
-	if err != nil && strings.Contains(err.Error(), "invalid_grant") {
-		a.LogToUI("WARNING", "OAuth token süresi dolmuş veya iptal edilmiş (invalid_grant). Oturum sıfırlanıp yeniden giriş isteniyor...")
-		_ = gdrive.RemoveTokenFile()
-		a.srv = nil
-		if a.EnsureAuthenticated() {
-			return gdrive.GetFolderDetails(a.srv, folderID)
-		}
-	}
-
-	return details, err
+	return executeWithAuthRecovery(a, fmt.Sprintf("Klasör detayları alınıyor (Folder ID: '%s')", folderID), func() (*gdrive.DriveItem, error) {
+		return gdrive.GetFolderDetails(a.srv, folderID)
+	})
 }
 
 // SearchDrive searches files/folders across the entire Google Drive recursively by name
 func (a *App) SearchDrive(query string, foldersOnly bool) ([]gdrive.DriveItem, error) {
-	if !a.EnsureAuthenticated() {
-		return nil, fmt.Errorf("Drive servisine bağlanılamadı")
-	}
-	a.LogToUI("DEBUG", fmt.Sprintf("Drive derin araması yapılıyor (Sorgu: '%s', Klasörler: %v)", query, foldersOnly))
-	items, err := gdrive.SearchDriveItems(a.srv, query, foldersOnly, 100)
-
-	if err != nil && strings.Contains(err.Error(), "invalid_grant") {
-		a.LogToUI("WARNING", "OAuth token süresi dolmuş veya iptal edilmiş (invalid_grant). Oturum sıfırlanıp yeniden giriş isteniyor...")
-		_ = gdrive.RemoveTokenFile()
-		a.srv = nil
-		if a.EnsureAuthenticated() {
-			return gdrive.SearchDriveItems(a.srv, query, foldersOnly, 100)
-		}
-	}
-
-	return items, err
+	return executeWithAuthRecovery(a, fmt.Sprintf("Drive derin araması yapılıyor (Sorgu: '%s', Klasörler: %v)", query, foldersOnly), func() ([]gdrive.DriveItem, error) {
+		return gdrive.SearchDriveItems(a.srv, query, foldersOnly, 100)
+	})
 }
 
 func getCautionSuffixByLang(lang string) string {

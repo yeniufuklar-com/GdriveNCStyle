@@ -44,6 +44,13 @@ type GmailAttachmentConfig struct {
 	SaveBodyAsImage       bool   `json:"save_body_as_image"`
 }
 
+type GmailFinishEvent struct {
+	ProcessedMails int64 `json:"processed_mails"`
+	TotalMails     int64 `json:"total_mails"`
+	SavedFiles     int64 `json:"saved_files"`
+	Stopped        bool  `json:"stopped"`
+}
+
 type GmailAttachmentEngine struct {
 	gmailSrv       *gmail.Service
 	driveSrv       *drive.Service
@@ -151,11 +158,11 @@ func (e *GmailAttachmentEngine) StartSaveAttachments(ctx context.Context, cfg Gm
 		defer func() {
 			e.isRunning.Store(false)
 			e.isPaused.Store(false)
-			e.emit("gmail:finished", map[string]interface{}{
-				"processed_mails": e.processedCount.Load(),
-				"total_mails":     e.totalMails.Load(),
-				"saved_files":     e.savedFiles.Load(),
-				"stopped":         e.stopRequested.Load(),
+			e.emit("gmail:finished", GmailFinishEvent{
+				ProcessedMails: e.processedCount.Load(),
+				TotalMails:     e.totalMails.Load(),
+				SavedFiles:     e.savedFiles.Load(),
+				Stopped:        e.stopRequested.Load(),
 			})
 		}()
 
@@ -1127,10 +1134,12 @@ func extractHeader(headers []*gmail.MessagePartHeader, name string) string {
 func sanitizeFolderName(name string) string {
 	rePrefix := regexp.MustCompile(`(?i)^(re|fwd|fw|ynt|ilt|wd|wg):\s*`)
 	clean := rePrefix.ReplaceAllString(name, "")
-	reInvalid := regexp.MustCompile(`[<>:"/\\|?*]`)
-	clean = reInvalid.ReplaceAllString(clean, "_")
-	clean = strings.TrimRight(clean, ". ")
+	clean = strings.TrimSpace(clean)
 	if clean == "" {
+		return "Konusuz"
+	}
+	clean = gdrive.SanitizeFileName(clean)
+	if clean == "" || clean == "isimsiz" {
 		clean = "Konusuz"
 	}
 	if len(clean) > 80 {
