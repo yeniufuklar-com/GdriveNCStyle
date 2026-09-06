@@ -6,31 +6,38 @@ import (
 	"path/filepath"
 )
 
+type PathSelectionSummary struct {
+	SelectedFiles   int `json:"selectedFiles"`
+	SelectedFolders int `json:"selectedFolders"`
+}
+
 type AppConfig struct {
-	DriveFolderID              string   `json:"drive_folder_id"`
-	LocalSyncPath              string   `json:"local_sync_path"`
-	EnableFileLogging          bool     `json:"enable_file_logging"`
-	UploadTargetDriveID        string   `json:"upload_target_drive_id"`
-	UploadTargetDriveName      string   `json:"upload_target_drive_name"`
-	UploadLocalPaths           []string `json:"upload_local_paths"`
-	ActiveTab                  string   `json:"active_tab"`
-	SelectedLanguage           string   `json:"selected_language"`
-	GmailTargetDriveFolderID   string   `json:"gmail_target_drive_folder_id"`
-	GmailTargetDriveFolderName string   `json:"gmail_target_drive_folder_name"`
-	GmailGroupingType          string   `json:"gmail_grouping_type"`
-	GmailAllowedExtensions     string   `json:"gmail_allowed_extensions"`
-	GmailStartDate             string   `json:"gmail_start_date"`
-	GmailEndDate               string   `json:"gmail_end_date"`
-	GmailNDaysBefore           int      `json:"gmail_ndays_before"`
-	GmailEmailFilter           string   `json:"gmail_email_filter"`
-	GmailProcessLabelName      string   `json:"gmail_process_label_name"`
-	GmailSaveBodyAsImage       bool     `json:"gmail_save_body_as_image"`
-	DownloadConflictMode       string   `json:"download_conflict_mode"`
-	UploadConflictMode         string   `json:"upload_conflict_mode"`
-	ConcurrentWorkers          int      `json:"concurrent_workers"`
-	MaxSpeedMBps               int      `json:"max_speed_mbps"`
-	MinimizeToTray             bool     `json:"minimize_to_tray"`
-	EnableNotifications        bool     `json:"enable_notifications"`
+	DriveFolderID              string                          `json:"drive_folder_id"`
+	LocalSyncPath              string                          `json:"local_sync_path"`
+	EnableFileLogging          bool                            `json:"enable_file_logging"`
+	UploadTargetDriveID        string                          `json:"upload_target_drive_id"`
+	UploadTargetDriveName      string                          `json:"upload_target_drive_name"`
+	UploadLocalPaths           []string                        `json:"upload_local_paths"`
+	UploadItemCustomStates     map[string]map[string]bool      `json:"upload_item_custom_states,omitempty"`
+	UploadPathSelections       map[string]PathSelectionSummary `json:"upload_path_selections,omitempty"`
+	ActiveTab                  string                          `json:"active_tab"`
+	SelectedLanguage           string                          `json:"selected_language"`
+	GmailTargetDriveFolderID   string                          `json:"gmail_target_drive_folder_id"`
+	GmailTargetDriveFolderName string                          `json:"gmail_target_drive_folder_name"`
+	GmailGroupingType          string                          `json:"gmail_grouping_type"`
+	GmailAllowedExtensions     string                          `json:"gmail_allowed_extensions"`
+	GmailStartDate             string                          `json:"gmail_start_date"`
+	GmailEndDate               string                          `json:"gmail_end_date"`
+	GmailNDaysBefore           int                             `json:"gmail_ndays_before"`
+	GmailEmailFilter           string                          `json:"gmail_email_filter"`
+	GmailProcessLabelName      string                          `json:"gmail_process_label_name"`
+	GmailSaveBodyAsImage       bool                            `json:"gmail_save_body_as_image"`
+	DownloadConflictMode       string                          `json:"download_conflict_mode"`
+	UploadConflictMode         string                          `json:"upload_conflict_mode"`
+	ConcurrentWorkers          int                             `json:"concurrent_workers"`
+	MaxSpeedMBps               int                             `json:"max_speed_mbps"`
+	MinimizeToTray             bool                            `json:"minimize_to_tray"`
+	EnableNotifications        bool                            `json:"enable_notifications"`
 }
 
 const ConfigFileName = "config.json"
@@ -87,6 +94,12 @@ func LoadConfig() (*AppConfig, error) {
 
 	if cfg.UploadLocalPaths == nil {
 		cfg.UploadLocalPaths = make([]string, 0)
+	}
+	if cfg.UploadItemCustomStates == nil {
+		cfg.UploadItemCustomStates = make(map[string]map[string]bool)
+	}
+	if cfg.UploadPathSelections == nil {
+		cfg.UploadPathSelections = make(map[string]PathSelectionSummary)
 	}
 	if cfg.UploadTargetDriveID == "" {
 		cfg.UploadTargetDriveID = "root"

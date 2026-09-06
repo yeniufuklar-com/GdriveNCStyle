@@ -1,5 +1,19 @@
 export namespace config {
 	
+	export class PathSelectionSummary {
+	    selectedFiles: number;
+	    selectedFolders: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new PathSelectionSummary(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.selectedFiles = source["selectedFiles"];
+	        this.selectedFolders = source["selectedFolders"];
+	    }
+	}
 	export class AppConfig {
 	    drive_folder_id: string;
 	    local_sync_path: string;
@@ -7,6 +21,8 @@ export namespace config {
 	    upload_target_drive_id: string;
 	    upload_target_drive_name: string;
 	    upload_local_paths: string[];
+	    upload_item_custom_states?: Record<string, any>;
+	    upload_path_selections?: Record<string, PathSelectionSummary>;
 	    active_tab: string;
 	    selected_language: string;
 	    gmail_target_drive_folder_id: string;
@@ -38,6 +54,8 @@ export namespace config {
 	        this.upload_target_drive_id = source["upload_target_drive_id"];
 	        this.upload_target_drive_name = source["upload_target_drive_name"];
 	        this.upload_local_paths = source["upload_local_paths"];
+	        this.upload_item_custom_states = source["upload_item_custom_states"];
+	        this.upload_path_selections = this.convertValues(source["upload_path_selections"], PathSelectionSummary, true);
 	        this.active_tab = source["active_tab"];
 	        this.selected_language = source["selected_language"];
 	        this.gmail_target_drive_folder_id = source["gmail_target_drive_folder_id"];
@@ -57,6 +75,24 @@ export namespace config {
 	        this.minimize_to_tray = source["minimize_to_tray"];
 	        this.enable_notifications = source["enable_notifications"];
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 
 }

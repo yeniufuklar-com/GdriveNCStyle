@@ -376,6 +376,12 @@ async function loadInitialData() {
                     targetDriveFolderStatus.title = state.uploadTargetDriveName;
                 }
             }
+            if (cfg.upload_item_custom_states && typeof cfg.upload_item_custom_states === 'object') {
+                state.uploadItemCustomStates = cfg.upload_item_custom_states;
+            }
+            if (cfg.upload_path_selections && typeof cfg.upload_path_selections === 'object') {
+                state.uploadPathSelections = cfg.upload_path_selections;
+            }
             if (cfg.upload_local_paths && Array.isArray(cfg.upload_local_paths)) {
                 state.uploadLocalPaths = cfg.upload_local_paths;
                 state.uploadLocalPaths.forEach(p => {

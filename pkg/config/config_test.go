@@ -64,6 +64,18 @@ func TestConfig_SaveAndLoadRoundTrip(t *testing.T) {
 		UploadTargetDriveID:        "target-456",
 		UploadTargetDriveName:      "Hedef Klasör",
 		UploadLocalPaths:           []string{"C:/Data/Folder1", "C:/Data/Folder2"},
+		UploadItemCustomStates: map[string]map[string]bool{
+			"C:/Data/Folder1": {
+				"C:/Data/Folder1/a.txt": true,
+				"C:/Data/Folder1/b.txt": false,
+			},
+		},
+		UploadPathSelections: map[string]PathSelectionSummary{
+			"C:/Data/Folder1": {
+				SelectedFiles:   1,
+				SelectedFolders: 0,
+			},
+		},
 		ActiveTab:                  "upload",
 		SelectedLanguage:           "en",
 		DownloadConflictMode:       "md5_verify",
@@ -113,5 +125,13 @@ func TestConfig_SaveAndLoadRoundTrip(t *testing.T) {
 
 	if len(loadedCfg.UploadLocalPaths) != 2 {
 		t.Errorf("expected 2 upload local paths, got %d", len(loadedCfg.UploadLocalPaths))
+	}
+
+	if len(loadedCfg.UploadItemCustomStates["C:/Data/Folder1"]) != 2 {
+		t.Errorf("expected 2 custom item states, got %d", len(loadedCfg.UploadItemCustomStates["C:/Data/Folder1"]))
+	}
+
+	if loadedCfg.UploadPathSelections["C:/Data/Folder1"].SelectedFiles != 1 {
+		t.Errorf("expected 1 selected file, got %d", loadedCfg.UploadPathSelections["C:/Data/Folder1"].SelectedFiles)
 	}
 }

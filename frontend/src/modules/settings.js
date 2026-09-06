@@ -45,6 +45,8 @@ export async function autoSaveConfig() {
         upload_target_drive_id: uploadTargetDriveID,
         upload_target_drive_name: state.uploadTargetDriveName || 'Google Drive Kök (root)',
         upload_local_paths: state.uploadLocalPaths || [],
+        upload_item_custom_states: state.uploadItemCustomStates || {},
+        upload_path_selections: state.uploadPathSelections || {},
         active_tab: state.activeTab || 'download',
         selected_language: state.currentLang || 'tr',
         download_conflict_mode: downloadConflictModeSelect ? downloadConflictModeSelect.value : 'smart_skip',
