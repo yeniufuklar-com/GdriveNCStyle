@@ -36,8 +36,9 @@ Bu doküman, projenin 4 ana fazını ve alt görevlerini içerir. Faz 1 ve Faz 2
   - İndirme, yükleme veya Gmail ek kaydetme bittiğinde Windows yerel bildirim balonu (Toast Notification) göstersin. *(Commit: `TODO-3.2`)*
 - [x] **TODO-3.3: Frontend Kod Modülerleştirmesi:**
   - `main.js` dosyasını sekme bazlı ES modüllerine bölerek kod okunabilirliğini ve yüklenme hızını artır (`modules/state.js`, `i18n.js`, `dialogs.js`, `logger.js`, `settings.js`, `tabDownload.js`, `tabUpload.js`, `tabCompare.js`, `tabGmail.js`, `driveTreeContextMenu.js`).
-- [ ] **TODO-3.4: Arama & Filtreleme Kutuları:**
-  - Drive klasör ağacında ve yerel seçim listelerinde hızlı arama/filtreleme input'u ekle.
+- [x] **TODO-3.4: Arama & Filtreleme Kutuları:**
+  - Drive klasör ağacında, yüklenecekler listesinde, hedef Drive ağacında ve yerel klasör içeriği modalında Türkçe uyumlu, hiyerarşi korumalı hızlı arama/filtreleme kutuları ve sayaç rozetleri eklendi (`modules/filterUtils.js`).
+
 
 ---
 

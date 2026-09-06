@@ -20,6 +20,8 @@ import { showAppAlert, showAppConfirm } from './dialogs.js';
 import { logAction } from './logger.js';
 import { openDriveContextMenu } from './driveTreeContextMenu.js';
 import { autoSaveConfig } from './settings.js';
+import { filterTreeNodes, filterListItems, debounce } from './filterUtils.js';
+
 
 function togglerText(nodeElement, text) {
     const toggler = nodeElement.querySelector('.tree-toggler');
@@ -149,6 +151,12 @@ export function renderUploadPathsList() {
             openFolderInspectorModal(path);
         });
     });
+
+    const uploadPathsSearch = document.getElementById('upload-paths-search');
+    const uploadPathsMatchBadge = document.getElementById('upload-paths-match-badge');
+    if (uploadPathsSearch && uploadPathsSearch.value.trim() !== '') {
+        filterListItems(uploadPathsList, uploadPathsSearch.value, uploadPathsMatchBadge);
+    }
 }
 
 let lastDropTimestamp = 0;
@@ -218,8 +226,17 @@ export async function openFolderInspectorModal(rootPath) {
     const modalPathTitle = document.getElementById('modal-path-title');
     const folderInspectorModal = document.getElementById('folder-inspector-modal');
     const modalTreeContainer = document.getElementById('modal-tree-container');
+    const modalTreeSearch = document.getElementById('modal-tree-search');
+    const btnClearModalSearch = document.getElementById('btn-clear-modal-search');
+    const modalTreeMatchBadge = document.getElementById('modal-tree-match-badge');
 
     if (modalPathTitle) modalPathTitle.textContent = `📂 ${rootPath}`;
+    if (modalTreeSearch) modalTreeSearch.value = '';
+    if (btnClearModalSearch) btnClearModalSearch.style.display = 'none';
+    if (modalTreeMatchBadge) {
+        modalTreeMatchBadge.style.display = 'none';
+        modalTreeMatchBadge.textContent = '';
+    }
     if (folderInspectorModal) folderInspectorModal.style.display = 'flex';
     if (modalTreeContainer) modalTreeContainer.innerHTML = '<div class="tree-loading">Klasör içeriği taranıyor...</div>';
 
@@ -257,6 +274,7 @@ export function createLocalInspectorNode(item, rootPath) {
     const node = document.createElement('div');
     node.className = 'tree-node';
     node.dataset.path = item.path;
+    node.dataset.name = item.name;
     node.dataset.isDir = item.is_dir ? 'true' : 'false';
 
     const content = document.createElement('div');
@@ -644,6 +662,12 @@ export async function loadTargetDriveFolderTree(rootID) {
         targetTreeContainer.appendChild(rootNode);
 
         await expandTargetFolderNode(rootNode, rootDetails.id);
+
+        const targetTreeSearch = document.getElementById('target-tree-search');
+        const targetTreeMatchBadge = document.getElementById('target-tree-match-badge');
+        if (targetTreeSearch && targetTreeSearch.value.trim() !== '') {
+            filterTreeNodes(targetTreeContainer, targetTreeSearch.value, targetTreeMatchBadge);
+        }
     } catch (err) {
         targetTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">Klasörler yüklenemedi: ${err}</div>`;
     }
@@ -671,6 +695,110 @@ export function setupUploadTab(switchTabFunc) {
     const ctxToggleSelect = document.getElementById('ctx-toggle-select');
     const syncStatus = document.getElementById('sync-status');
     const uploadConflictModeSelect = document.getElementById('upload-conflict-mode-select');
+
+    // Quick Search & Filter in Upload paths list
+    const uploadPathsSearch = document.getElementById('upload-paths-search');
+    const btnClearUploadSearch = document.getElementById('btn-clear-upload-search');
+    const uploadPathsMatchBadge = document.getElementById('upload-paths-match-badge');
+    const uploadPathsList = document.getElementById('upload-paths-list');
+
+    if (uploadPathsSearch) {
+        uploadPathsSearch.addEventListener('input', debounce((e) => {
+            const val = e.target.value;
+            if (btnClearUploadSearch) {
+                btnClearUploadSearch.style.display = val.trim() !== '' ? 'inline-flex' : 'none';
+            }
+            filterListItems(uploadPathsList, val, uploadPathsMatchBadge);
+        }, 150));
+
+        uploadPathsSearch.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                uploadPathsSearch.value = '';
+                if (btnClearUploadSearch) btnClearUploadSearch.style.display = 'none';
+                filterListItems(uploadPathsList, '', uploadPathsMatchBadge);
+            }
+        });
+    }
+
+    if (btnClearUploadSearch) {
+        btnClearUploadSearch.addEventListener('click', () => {
+            if (uploadPathsSearch) {
+                uploadPathsSearch.value = '';
+                uploadPathsSearch.focus();
+            }
+            btnClearUploadSearch.style.display = 'none';
+            filterListItems(uploadPathsList, '', uploadPathsMatchBadge);
+        });
+    }
+
+    // Quick Search & Filter in Target Drive Tree
+    const targetTreeSearch = document.getElementById('target-tree-search');
+    const btnClearTargetSearch = document.getElementById('btn-clear-target-search');
+    const targetTreeMatchBadge = document.getElementById('target-tree-match-badge');
+    const targetTreeContainer = document.getElementById('target-tree-container');
+
+    if (targetTreeSearch) {
+        targetTreeSearch.addEventListener('input', debounce((e) => {
+            const val = e.target.value;
+            if (btnClearTargetSearch) {
+                btnClearTargetSearch.style.display = val.trim() !== '' ? 'inline-flex' : 'none';
+            }
+            filterTreeNodes(targetTreeContainer, val, targetTreeMatchBadge);
+        }, 150));
+
+        targetTreeSearch.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                targetTreeSearch.value = '';
+                if (btnClearTargetSearch) btnClearTargetSearch.style.display = 'none';
+                filterTreeNodes(targetTreeContainer, '', targetTreeMatchBadge);
+            }
+        });
+    }
+
+    if (btnClearTargetSearch) {
+        btnClearTargetSearch.addEventListener('click', () => {
+            if (targetTreeSearch) {
+                targetTreeSearch.value = '';
+                targetTreeSearch.focus();
+            }
+            btnClearTargetSearch.style.display = 'none';
+            filterTreeNodes(targetTreeContainer, '', targetTreeMatchBadge);
+        });
+    }
+
+    // Quick Search & Filter in Folder Inspector Modal
+    const modalTreeSearch = document.getElementById('modal-tree-search');
+    const btnClearModalSearch = document.getElementById('btn-clear-modal-search');
+    const modalTreeMatchBadge = document.getElementById('modal-tree-match-badge');
+
+    if (modalTreeSearch) {
+        modalTreeSearch.addEventListener('input', debounce((e) => {
+            const val = e.target.value;
+            if (btnClearModalSearch) {
+                btnClearModalSearch.style.display = val.trim() !== '' ? 'inline-flex' : 'none';
+            }
+            filterTreeNodes(modalTreeContainer, val, modalTreeMatchBadge);
+        }, 150));
+
+        modalTreeSearch.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                modalTreeSearch.value = '';
+                if (btnClearModalSearch) btnClearModalSearch.style.display = 'none';
+                filterTreeNodes(modalTreeContainer, '', modalTreeMatchBadge);
+            }
+        });
+    }
+
+    if (btnClearModalSearch) {
+        btnClearModalSearch.addEventListener('click', () => {
+            if (modalTreeSearch) {
+                modalTreeSearch.value = '';
+                modalTreeSearch.focus();
+            }
+            btnClearModalSearch.style.display = 'none';
+            filterTreeNodes(modalTreeContainer, '', modalTreeMatchBadge);
+        });
+    }
 
     const tabBtnUpload = document.getElementById('tab-btn-upload');
     if (tabBtnUpload) {

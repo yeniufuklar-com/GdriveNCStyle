@@ -51,15 +51,23 @@
                 <div class="tree-panel">
                     <div class="panel-header" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
                         <span data-i18n="panel_header_drive_tree">Google Drive Klasör Yapısı (İndirmek için kutucuğa tıklayın)</span>
-                        <label style="font-size: 12px; display: flex; align-items: center; gap: 4px; color: var(--text-muted); margin-bottom: 0;">
-                            <span data-i18n="label_sort_by">Sırala:</span>
-                            <select class="drive-tree-sort-select form-control" style="padding: 2px 6px; font-size: 12px; height: 28px; border-radius: 4px; display: inline-block; width: auto;">
-                                <option value="name_desc" data-i18n="sort_name_desc">📅 İsim (Z ➔ A / Yeni Tarih Üstte)</option>
-                                <option value="name_asc" data-i18n="sort_name_asc">📅 İsim (A ➔ Z / Eski Tarih Üstte)</option>
-                                <option value="date_desc" data-i18n="sort_date_desc">🕒 Değiştirilme (En Yeni Üstte)</option>
-                                <option value="date_asc" data-i18n="sort_date_asc">🕒 Değiştirilme (En Eski Üstte)</option>
-                            </select>
-                        </label>
+                        <div class="tree-header-actions" style="display: flex; align-items: center; gap: 8px;">
+                            <div class="search-input-wrapper">
+                                <span class="search-icon">🔍</span>
+                                <input type="text" id="download-tree-search" class="tree-search-input" placeholder="Drive ağacında ara..." />
+                                <button id="btn-clear-download-search" class="btn-search-clear" title="Aramayı temizle" style="display: none;">✕</button>
+                                <span id="download-tree-match-badge" class="search-match-badge" style="display: none;"></span>
+                            </div>
+                            <label style="font-size: 12px; display: flex; align-items: center; gap: 4px; color: var(--text-muted); margin-bottom: 0;">
+                                <span data-i18n="label_sort_by">Sırala:</span>
+                                <select class="drive-tree-sort-select form-control" style="padding: 2px 6px; font-size: 12px; height: 28px; border-radius: 4px; display: inline-block; width: auto;">
+                                    <option value="name_desc" data-i18n="sort_name_desc">📅 İsim (Z ➔ A / Yeni Tarih Üstte)</option>
+                                    <option value="name_asc" data-i18n="sort_name_asc">📅 İsim (A ➔ Z / Eski Tarih Üstte)</option>
+                                    <option value="date_desc" data-i18n="sort_date_desc">🕒 Değiştirilme (En Yeni Üstte)</option>
+                                    <option value="date_asc" data-i18n="sort_date_asc">🕒 Değiştirilme (En Eski Üstte)</option>
+                                </select>
+                            </label>
+                        </div>
                     </div>
                     <div id="tree-container" class="tree-container">
                         <div class="tree-loading" data-i18n="status_loading_folders">Drive servisine bağlanılıyor...</div>
@@ -107,6 +115,12 @@
                         <div class="panel-header" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
                             <span data-i18n="panel_header_target_tree">Canlı Drive Klasör Ağacı (Yüklenecek hedef klasörün ismine tıklayın)</span>
                             <div style="display: flex; align-items: center; gap: 8px;">
+                                <div class="search-input-wrapper">
+                                    <span class="search-icon">🔍</span>
+                                    <input type="text" id="target-tree-search" class="tree-search-input" placeholder="Hedef klasör ara..." />
+                                    <button id="btn-clear-target-search" class="btn-search-clear" title="Aramayı temizle" style="display: none;">✕</button>
+                                    <span id="target-tree-match-badge" class="search-match-badge" style="display: none;"></span>
+                                </div>
                                 <label style="font-size: 12px; display: flex; align-items: center; gap: 4px; color: var(--text-muted); margin-bottom: 0;">
                                     <span data-i18n="label_sort_by">Sırala:</span>
                                     <select class="drive-tree-sort-select form-control" style="padding: 2px 6px; font-size: 12px; height: 28px; border-radius: 4px; display: inline-block; width: auto;">
@@ -142,9 +156,17 @@
                     </div>
 
                     <div class="selected-paths-card" style="--wails-drop-target: drop;">
-                        <div class="panel-header">
+                        <div class="panel-header" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
                             <span data-i18n="panel_header_upload_list">Yüklenecek Klasörler ve Dosyalar Listesi</span>
-                            <button id="btn-clear-upload-paths" class="btn btn-outline-danger btn-sm" data-i18n="btn_clear_list">Listeyi Temizle</button>
+                            <div style="display: flex; align-items: center; gap: 8px;">
+                                <div class="search-input-wrapper">
+                                    <span class="search-icon">🔍</span>
+                                    <input type="text" id="upload-paths-search" class="tree-search-input" placeholder="Listede ara..." />
+                                    <button id="btn-clear-upload-search" class="btn-search-clear" title="Aramayı temizle" style="display: none;">✕</button>
+                                    <span id="upload-paths-match-badge" class="search-match-badge" style="display: none;"></span>
+                                </div>
+                                <button id="btn-clear-upload-paths" class="btn btn-outline-danger btn-sm" data-i18n="btn_clear_list">Listeyi Temizle</button>
+                            </div>
                         </div>
                         <ul id="upload-paths-list" class="paths-list">
                             <li class="empty-list-msg" data-i18n="msg_no_local_folders">Henüz yerel klasör eklenmedi. "Yerel Klasör Ekle" butonuna basarak klasör seçin veya dosyaları sürükleyip bırakın.</li>
@@ -523,7 +545,15 @@
                 <button id="btn-close-modal" class="btn btn-sm btn-outline">✕</button>
             </div>
             <div class="modal-body">
-                <div id="modal-path-title" class="modal-path-badge">📂 D:\...</div>
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; flex-wrap: wrap;">
+                    <div id="modal-path-title" class="modal-path-badge" style="margin-bottom: 0;">📂 D:\...</div>
+                    <div class="search-input-wrapper" style="min-width: 220px;">
+                        <span class="search-icon">🔍</span>
+                        <input type="text" id="modal-tree-search" class="tree-search-input" placeholder="İçerikte ara (isim/uzantı)..." />
+                        <button id="btn-clear-modal-search" class="btn-search-clear" title="Aramayı temizle" style="display: none;">✕</button>
+                        <span id="modal-tree-match-badge" class="search-match-badge" style="display: none;"></span>
+                    </div>
+                </div>
                 <div id="modal-tree-container" class="tree-container modal-tree-container">
                     <div class="tree-loading">İçerik yükleniyor...</div>
                 </div>

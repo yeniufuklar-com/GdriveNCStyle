@@ -16,6 +16,8 @@ import { t } from './i18n.js';
 import { showAppAlert, showAppConfirm } from './dialogs.js';
 import { logAction } from './logger.js';
 import { autoSaveConfig } from './settings.js';
+import { filterTreeNodes, debounce } from './filterUtils.js';
+
 
 function togglerText(nodeElement, text) {
     const toggler = nodeElement.querySelector('.tree-toggler');
@@ -96,6 +98,12 @@ export async function loadFolderTree(rootID) {
 
         await expandFolderNode(rootNode, rootDetails.id);
         if (treeStatus) treeStatus.textContent = t('status_folder_list_loaded');
+
+        const downloadTreeSearch = document.getElementById('download-tree-search');
+        const downloadTreeMatchBadge = document.getElementById('download-tree-match-badge');
+        if (downloadTreeSearch && downloadTreeSearch.value.trim() !== '') {
+            filterTreeNodes(treeContainer, downloadTreeSearch.value, downloadTreeMatchBadge);
+        }
     } catch (err) {
         if (treeStatus) treeStatus.textContent = t('status_folder_list_failed');
         logAction('ERROR', `Klasör ağacı hatası: ${err}`);
@@ -263,6 +271,38 @@ export function setupDownloadTab(switchTabCallback) {
     const btnStopDownload = document.getElementById('btn-stop-download');
     const treeContainer = document.getElementById('tree-container');
     const downloadConflictModeSelect = document.getElementById('download-conflict-mode-select');
+    const downloadTreeSearch = document.getElementById('download-tree-search');
+    const btnClearDownloadSearch = document.getElementById('btn-clear-download-search');
+    const downloadTreeMatchBadge = document.getElementById('download-tree-match-badge');
+
+    if (downloadTreeSearch) {
+        downloadTreeSearch.addEventListener('input', debounce((e) => {
+            const val = e.target.value;
+            if (btnClearDownloadSearch) {
+                btnClearDownloadSearch.style.display = val.trim() !== '' ? 'inline-flex' : 'none';
+            }
+            filterTreeNodes(treeContainer, val, downloadTreeMatchBadge);
+        }, 150));
+
+        downloadTreeSearch.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                downloadTreeSearch.value = '';
+                if (btnClearDownloadSearch) btnClearDownloadSearch.style.display = 'none';
+                filterTreeNodes(treeContainer, '', downloadTreeMatchBadge);
+            }
+        });
+    }
+
+    if (btnClearDownloadSearch) {
+        btnClearDownloadSearch.addEventListener('click', () => {
+            if (downloadTreeSearch) {
+                downloadTreeSearch.value = '';
+                downloadTreeSearch.focus();
+            }
+            btnClearDownloadSearch.style.display = 'none';
+            filterTreeNodes(treeContainer, '', downloadTreeMatchBadge);
+        });
+    }
 
     if (tabBtnDownload) {
         tabBtnDownload.addEventListener('click', () => {
