@@ -161,7 +161,26 @@ if (Test-Path $pkgJsonPath) {
     Write-Host "  [OK] frontend/package.json -> version = `"$newVersion`"" -ForegroundColor Green
 }
 
-# D) main.go
+# D) frontend/src/modules/state.js
+$stateJsPath = Join-Path $rootDir "frontend\src\modules\state.js"
+if (Test-Path $stateJsPath) {
+    $stateContent = [System.IO.File]::ReadAllText($stateJsPath, [System.Text.Encoding]::UTF8)
+    $stateContent = $stateContent -replace "export const APP_VERSION = '[^']+';", "export const APP_VERSION = '$newVersion';"
+    [System.IO.File]::WriteAllText($stateJsPath, $stateContent, $utf8NoBom)
+    Write-Host "  [OK] frontend/src/modules/state.js -> APP_VERSION = '$newVersion'" -ForegroundColor Green
+}
+
+# E) frontend/index.html
+$indexHtmlPath = Join-Path $rootDir "frontend\index.html"
+if (Test-Path $indexHtmlPath) {
+    $indexContent = [System.IO.File]::ReadAllText($indexHtmlPath, [System.Text.Encoding]::UTF8)
+    $indexContent = $indexContent -replace '<title>Google Drive Senkronize Aracı v[^<]+</title>', "<title>Google Drive Senkronize Aracı v$newVersion</title>"
+    $indexContent = $indexContent -replace '<h1 data-i18n="app_title">Google Drive Senkronize Aracı v[^<]+</h1>', "<h1 data-i18n=`"app_title`">Google Drive Senkronize Aracı v$newVersion</h1>"
+    [System.IO.File]::WriteAllText($indexHtmlPath, $indexContent, $utf8NoBom)
+    Write-Host "  [OK] frontend/index.html -> v$newVersion" -ForegroundColor Green
+}
+
+# F) main.go
 $mainGoPath = Join-Path $rootDir "main.go"
 if (Test-Path $mainGoPath) {
     $mainContent = [System.IO.File]::ReadAllText($mainGoPath, [System.Text.Encoding]::UTF8)
