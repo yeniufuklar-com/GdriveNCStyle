@@ -1,19 +1,58 @@
-# README
+# Google Drive & Gmail Senkronizasyon Aracı (GDriveMirror)
 
-## About
+Wails v2 ve Go tabanlı, Google Drive ve Gmail ile yerel disk arasında yüksek performanslı, iki yönlü senkronizasyon ve yedekleme sağlayan masaüstü uygulaması.
 
-This is the official Wails Vanilla template.
+---
 
-You can configure the project by editing `wails.json`. More information about the project settings can be found
-here: https://wails.io/docs/reference/project-config
+## Özellikler
 
-## Live Development
+- **GDrive'dan Lokale İndirme:** Drive klasör yapısını dinamik olarak gezinme, hiyerarşik seçim sepeti, özyinelemeli indirme ve çakışma yönetimi (`smart_skip`, `newer_only`, `always_overwrite`, `keep_both`, `md5_verify`).
+- **Lokalden GDrive'a Yükleme:** Dosya/klasör seçimi, sürükle-bırak (Drag & Drop), otomatik MIME tipi belirleme, Google Workspace doküman dönüşümleri.
+- **Karşılaştırma & Fark Analizi:** Yerel dizin ile Drive klasörü arasında boyut, MD5 ve tarih bazlı fark analizi.
+- **Gmail Ek Kaydedici:** E-posta eklerini tarih, gönderen ve konu bazlı klasörleyerek yerel diske arşivleme, e-posta gövdesi görselleştirme.
+- **Sistem Tepsisi (Tray):** Arka planda sessiz çalışma, küçültme ve masaüstü bildirimleri.
 
-To run in live development mode, run `wails dev` in the project directory. This will run a Vite development
-server that will provide very fast hot reload of your frontend changes. If you want to develop in a browser
-and have access to your Go methods, there is also a dev server that runs on http://localhost:34115. Connect
-to this in your browser, and you can call your Go code from devtools.
+---
 
-## Building
+## Geliştirme ve Test Komutları
 
-To build a redistributable, production mode package, use `wails build`.
+### Gereksinimler
+- **Go:** 1.22+
+- **Node.js:** 20+
+- **Wails CLI:** `go install github.com/wailsapp/wails/v2/cmd/wails@v2.14.0`
+
+### Testleri Çalıştırma
+```bash
+# Tüm backend birim testleri (Go)
+go test -v -count=1 ./...
+
+# Frontend regresyon testleri
+cd frontend && npm run test:regression
+
+# Makefile ile tek komutla tüm testler
+make test
+```
+
+### Derleme (Build)
+```bash
+# Frontend üretim varlıklarını derleme
+cd frontend && npm run build
+
+# Masaüstü uygulamasını derleme (Wails)
+wails build
+
+# Makefile kullanarak derleme
+make build
+```
+
+---
+
+## CI / CD
+GitHub Actions iş akışı (`.github/workflows/ci.yml`) her push ve PR işleminde:
+1. `ubuntu-latest` üzerinde Go birim testlerini, frontend regresyon testlerini ve Vite derlemesini koşturur.
+2. `windows-latest` üzerinde `wails build` derleme doğrulaması gerçekleştirir.
+
+---
+
+## Lisans ve Telif Hakkı
+Tüm hakları saklıdır. Copyright 2026.

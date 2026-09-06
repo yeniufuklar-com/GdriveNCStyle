@@ -262,20 +262,29 @@ func (tm *TrayManager) messageLoop() {
 			}
 		}
 
-		// Fallback to build/windows/icon.ico if next to exe
+		// Fallback to build/windows/icon.ico if not extracted from binary PE resources
 		if hIcon == 0 {
-			icoPath := filepath.Join(filepath.Dir(exePath), "build", "windows", "icon.ico")
-			if _, statErr := os.Stat(icoPath); statErr == nil {
-				icoPathUTF16, _ := syscall.UTF16PtrFromString(icoPath)
-				loadedIcon, _, _ := procLoadImageW.Call(
-					0,
-					uintptr(unsafe.Pointer(icoPathUTF16)),
-					IMAGE_ICON,
-					0, 0,
-					LR_LOADFROMFILE|LR_DEFAULTSIZE,
-				)
-				if loadedIcon != 0 {
-					hIcon = loadedIcon
+			candidatePaths := []string{
+				filepath.Join(filepath.Dir(exePath), "..", "windows", "icon.ico"),
+				filepath.Join(filepath.Dir(exePath), "build", "windows", "icon.ico"),
+				filepath.Join(filepath.Dir(exePath), "windows", "icon.ico"),
+				filepath.Join(filepath.Dir(exePath), "icon.ico"),
+				filepath.Join(".", "build", "windows", "icon.ico"),
+			}
+			for _, icoPath := range candidatePaths {
+				if _, statErr := os.Stat(icoPath); statErr == nil {
+					icoPathUTF16, _ := syscall.UTF16PtrFromString(icoPath)
+					loadedIcon, _, _ := procLoadImageW.Call(
+						0,
+						uintptr(unsafe.Pointer(icoPathUTF16)),
+						IMAGE_ICON,
+						0, 0,
+						LR_LOADFROMFILE|LR_DEFAULTSIZE,
+					)
+					if loadedIcon != 0 {
+						hIcon = loadedIcon
+						break
+					}
 				}
 			}
 		}

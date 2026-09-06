@@ -1,0 +1,11 @@
+.git
+.github
+build/bin
+credentials.json
+token.json
+config.json
+frontend/node_modules
+frontend/dist
+*.exe
+*.log
+*.md5

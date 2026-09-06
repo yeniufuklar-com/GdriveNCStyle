@@ -20,3 +20,4 @@ config.json
 .vscode/
 .idea/
 *.log
+*.md5
