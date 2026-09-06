@@ -2,10 +2,20 @@
 
 package tray
 
-type TrayManager struct{}
+type TrayManager struct {
+	onRestore func()
+	onQuit    func()
+}
+
+func loword(l uint32) uint16 {
+	return uint16(l & 0xffff)
+}
 
 func NewTrayManager(onRestore func(), onQuit func()) *TrayManager {
-	return &TrayManager{}
+	return &TrayManager{
+		onRestore: onRestore,
+		onQuit:    onQuit,
+	}
 }
 
 func (tm *TrayManager) Start() error {
