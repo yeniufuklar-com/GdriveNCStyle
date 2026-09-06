@@ -928,28 +928,35 @@ function setupEventListeners() {
 
         ['dragenter', 'dragover'].forEach(evt => {
             uploadDropZone.addEventListener(evt, (e) => {
-                e.preventDefault();
-                e.stopPropagation();
                 uploadDropZone.classList.add('drag-over');
             });
         });
 
         ['dragleave', 'dragend'].forEach(evt => {
             uploadDropZone.addEventListener(evt, (e) => {
-                e.preventDefault();
-                e.stopPropagation();
                 uploadDropZone.classList.remove('drag-over');
             });
         });
 
         uploadDropZone.addEventListener('drop', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
             uploadDropZone.classList.remove('drag-over');
+            // Try extracting paths directly from HTML5 dataTransfer on Chromium/WebView2
+            if (e.dataTransfer) {
+                const paths = [];
+                if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                    for (let i = 0; i < e.dataTransfer.files.length; i++) {
+                        const f = e.dataTransfer.files[i];
+                        if (f.path) paths.push(f.path);
+                    }
+                }
+                if (paths.length > 0) {
+                    handleDroppedPaths(paths);
+                }
+            }
         });
     }
 
-    // Register Wails OnFileDrop handler
+    // Register Wails OnFileDrop runtime handler
     if (typeof OnFileDrop === 'function') {
         try {
             OnFileDrop((x, y, paths) => {
@@ -960,19 +967,19 @@ function setupEventListeners() {
         }
     }
 
-    // Register Backend OnFileDrop Fallback Event
+    // Listen to wails internal event directly
+    EventsOn('wails:file-drop', (x, y, paths) => {
+        if (Array.isArray(paths) && paths.length > 0) {
+            handleDroppedPaths(paths);
+        } else if (Array.isArray(x) && x.length > 0) {
+            handleDroppedPaths(x);
+        }
+    });
+
+    // Listen to backend startup event
     EventsOn('file:drop', (data) => {
         const paths = (data && data.paths) ? data.paths : data;
         handleDroppedPaths(paths);
-    });
-
-    // Prevent default browser behavior on whole window
-    window.addEventListener('dragover', (e) => {
-        e.preventDefault();
-    });
-    window.addEventListener('drop', (e) => {
-        e.preventDefault();
-        if (uploadDropZone) uploadDropZone.classList.remove('drag-over');
     });
 
     btnClearUploadPaths.addEventListener('click', () => {
