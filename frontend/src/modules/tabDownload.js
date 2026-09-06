@@ -130,6 +130,94 @@ export function isNodeOrAncestorChecked(node) {
     return false;
 }
 
+export function setDescendantsChecked(node, checked) {
+    if (!node) return;
+    const checkboxes = node.querySelectorAll('.tree-checkbox');
+    checkboxes.forEach(cb => {
+        cb.checked = checked;
+    });
+}
+
+export function uncheckAncestors(node) {
+    let curr = node ? (node.parentElement ? node.parentElement.closest('.tree-node') : null) : null;
+    while (curr) {
+        const cb = getNodeCheckbox(curr);
+        if (cb) {
+            cb.checked = false;
+        }
+        curr = curr.parentElement ? curr.parentElement.closest('.tree-node') : null;
+    }
+}
+
+export function updateAncestorsOnChildCheck(node) {
+    let curr = node ? (node.parentElement ? node.parentElement.closest('.tree-node') : null) : null;
+    while (curr && !curr.classList.contains('tree-root-node') && curr.dataset.id !== 'root' && curr.dataset.id !== state.configuredRootID) {
+        const siblings = curr.querySelectorAll(':scope > .tree-children > .tree-node');
+        let allChecked = siblings.length > 0;
+        siblings.forEach(sib => {
+            const sibCb = getNodeCheckbox(sib);
+            if (!sibCb || !sibCb.checked) {
+                allChecked = false;
+            }
+        });
+
+        const currCb = getNodeCheckbox(curr);
+        if (currCb) {
+            currCb.checked = allChecked;
+        }
+        if (!allChecked) {
+            break;
+        }
+        curr = curr.parentElement ? curr.parentElement.closest('.tree-node') : null;
+    }
+}
+
+export function syncDownloadTargetsFromTree() {
+    const currentTree = document.getElementById('tree-container');
+    if (!currentTree) return;
+
+    state.downloadSelectedTargets = {};
+
+    const allNodes = currentTree.querySelectorAll('.tree-node');
+    allNodes.forEach(n => {
+        // Root node is never a direct target
+        if (n.classList.contains('tree-root-node') || n.dataset.id === 'root' || n.dataset.id === state.configuredRootID) {
+            return;
+        }
+
+        const cb = getNodeCheckbox(n);
+        if (!cb || !cb.checked) return;
+
+        // Check if any non-root ancestor is checked
+        let parentNode = n.parentElement ? n.parentElement.closest('.tree-node') : null;
+        let isParentChecked = false;
+        while (parentNode && !parentNode.classList.contains('tree-root-node') && parentNode.dataset.id !== 'root' && parentNode.dataset.id !== state.configuredRootID) {
+            const pCb = getNodeCheckbox(parentNode);
+            if (pCb && pCb.checked) {
+                isParentChecked = true;
+                break;
+            }
+            parentNode = parentNode.parentElement ? parentNode.parentElement.closest('.tree-node') : null;
+        }
+
+        if (!isParentChecked) {
+            const id = n.dataset.id;
+            if (id) {
+                state.downloadSelectedTargets[id] = {
+                    id: id,
+                    name: n.dataset.name || '',
+                    is_folder: n.dataset.isFolder === 'true',
+                    size: Number(n.dataset.size || 0),
+                    mime_type: n.dataset.mimeType || ''
+                };
+            }
+        }
+    });
+
+    renderDownloadTargetsList();
+    autoSaveConfig();
+}
+
 export function createTreeNode(id, name, isExpanded = false, isFolder = true, size = 0, mimeType = '') {
     const node = document.createElement('div');
     node.className = 'tree-node';
@@ -164,150 +252,25 @@ export function createTreeNode(id, name, isExpanded = false, isFolder = true, si
         const isRoot = node.classList.contains('tree-root-node') || id === 'root' || id === state.configuredRootID;
 
         if (isRoot) {
-            // Root node acts as master toggle for direct children; root itself is never added to download targets
-            const directChildren = node.querySelectorAll(':scope > .tree-children > .tree-node');
-            const allCheckboxes = node.querySelectorAll('.tree-checkbox');
-            allCheckboxes.forEach(cb => { cb.checked = isChecked; });
-
-            state.downloadSelectedTargets = {};
-            if (isChecked) {
-                directChildren.forEach(child => {
-                    const cID = child.dataset.id;
-                    if (cID) {
-                        state.downloadSelectedTargets[cID] = {
-                            id: cID,
-                            name: child.dataset.name || '',
-                            is_folder: child.dataset.isFolder === 'true',
-                            size: Number(child.dataset.size || 0),
-                            mime_type: child.dataset.mimeType || ''
-                        };
-                    }
-                });
-            }
-            renderDownloadTargetsList();
-            autoSaveConfig();
+            setDescendantsChecked(node, isChecked);
+            syncDownloadTargetsFromTree();
             return;
         }
 
         if (isChecked) {
-            // 1. Check if an ancestor folder is already selected in downloadSelectedTargets
-            let ancestorNode = node.parentElement ? node.parentElement.closest('.tree-node') : null;
-            let ancestorSelected = false;
-            while (ancestorNode && !ancestorNode.classList.contains('tree-root-node')) {
-                const ancID = ancestorNode.dataset.id;
-                if (ancID && state.downloadSelectedTargets[ancID]) {
-                    ancestorSelected = true;
-                    break;
-                }
-                ancestorNode = ancestorNode.parentElement ? ancestorNode.parentElement.closest('.tree-node') : null;
-            }
-
-            if (!ancestorSelected) {
-                state.downloadSelectedTargets[id] = {
-                    id: id,
-                    name: name,
-                    is_folder: isFolder,
-                    size: size,
-                    mime_type: mimeType
-                };
-            }
-
-            // 2. If this is a folder, check all child checkboxes visually in DOM,
-            // and remove any descendants from downloadSelectedTargets (parent encompasses them)
-            if (isFolder) {
-                const childNodes = node.querySelectorAll('.tree-node');
-                childNodes.forEach(cn => {
-                    const cID = cn.dataset.id;
-                    if (cID && state.downloadSelectedTargets[cID]) {
-                        delete state.downloadSelectedTargets[cID];
-                    }
-                    const cb = getNodeCheckbox(cn);
-                    if (cb) cb.checked = true;
-                });
-            }
-
-            // 3. Check if all siblings under immediate non-root parent are now checked
-            let parentNode = node.parentElement ? node.parentElement.closest('.tree-node') : null;
-            if (parentNode && !parentNode.classList.contains('tree-root-node')) {
-                const siblings = parentNode.querySelectorAll(':scope > .tree-children > .tree-node');
-                let allSiblingsChecked = true;
-                siblings.forEach(sib => {
-                    const sibCb = getNodeCheckbox(sib);
-                    if (!sibCb || !sibCb.checked) allSiblingsChecked = false;
-                });
-
-                if (allSiblingsChecked && siblings.length > 0) {
-                    const parentID = parentNode.dataset.id;
-                    if (parentID) {
-                        siblings.forEach(sib => {
-                            const sibID = sib.dataset.id;
-                            if (sibID) delete state.downloadSelectedTargets[sibID];
-                        });
-                        const parentCb = getNodeCheckbox(parentNode);
-                        if (parentCb) parentCb.checked = true;
-
-                        state.downloadSelectedTargets[parentID] = {
-                            id: parentID,
-                            name: parentNode.dataset.name || '',
-                            is_folder: parentNode.dataset.isFolder === 'true',
-                            size: Number(parentNode.dataset.size || 0),
-                            mime_type: parentNode.dataset.mimeType || ''
-                        };
-                    }
-                }
-            }
+            // 1. Visually check all loaded descendants
+            setDescendantsChecked(node, true);
+            // 2. Propagate upward if all siblings are now checked
+            updateAncestorsOnChildCheck(node);
         } else {
-            // Unchecked
-            delete state.downloadSelectedTargets[id];
-
-            // 1. If this is a folder, uncheck all child checkboxes and remove them from targets
-            if (isFolder) {
-                const childNodes = node.querySelectorAll('.tree-node');
-                childNodes.forEach(cn => {
-                    const cID = cn.dataset.id;
-                    if (cID && state.downloadSelectedTargets[cID]) {
-                        delete state.downloadSelectedTargets[cID];
-                    }
-                    const cb = getNodeCheckbox(cn);
-                    if (cb) cb.checked = false;
-                });
-            }
-
-            // 2. If an ancestor folder was selected, deselecting this child means ancestor is no longer fully selected!
-            let ancestorNode = node.parentElement ? node.parentElement.closest('.tree-node') : null;
-            while (ancestorNode) {
-                const ancCb = getNodeCheckbox(ancestorNode);
-                const ancID = ancestorNode.dataset.id;
-
-                if (ancCb && ancCb.checked) {
-                    ancCb.checked = false;
-                }
-
-                if (ancID && state.downloadSelectedTargets[ancID]) {
-                    delete state.downloadSelectedTargets[ancID];
-
-                    // Promote other checked siblings to targets so their selection isn't lost
-                    const siblingNodes = ancestorNode.querySelectorAll(':scope > .tree-children > .tree-node');
-                    siblingNodes.forEach(sib => {
-                        const sibCb = getNodeCheckbox(sib);
-                        const sibID = sib.dataset.id;
-                        if (sibCb && sibCb.checked && sibID && sibID !== id) {
-                            state.downloadSelectedTargets[sibID] = {
-                                id: sibID,
-                                name: sib.dataset.name || '',
-                                is_folder: sib.dataset.isFolder === 'true',
-                                size: Number(sib.dataset.size || 0),
-                                mime_type: sib.dataset.mimeType || ''
-                            };
-                        }
-                    });
-                }
-                ancestorNode = ancestorNode.parentElement ? ancestorNode.parentElement.closest('.tree-node') : null;
-            }
+            // 1. Visually uncheck all loaded descendants
+            setDescendantsChecked(node, false);
+            // 2. Uncheck all ancestors because this branch is no longer fully checked
+            uncheckAncestors(node);
         }
 
-        renderDownloadTargetsList();
-        autoSaveConfig();
+        // 3. Deterministically recalculate topmost targets
+        syncDownloadTargetsFromTree();
     });
 
     const label = document.createElement('span');
@@ -440,39 +403,21 @@ export function renderDownloadTargetsList() {
         btn.addEventListener('click', (e) => {
             const targetID = e.target.dataset.id;
             if (targetID) {
-                delete state.downloadSelectedTargets[targetID];
-
                 const treeCb = document.querySelector(`#tree-container .tree-checkbox[data-id="${targetID}"]`);
                 if (treeCb) {
-                    treeCb.checked = false;
                     const node = treeCb.closest('.tree-node');
                     if (node) {
-                        const childCbs = node.querySelectorAll('.tree-checkbox');
-                        childCbs.forEach(cb => { cb.checked = false; });
-
-                        const childNodes = node.querySelectorAll('.tree-node');
-                        childNodes.forEach(cn => {
-                            const cID = cn.dataset.id;
-                            if (cID && state.downloadSelectedTargets[cID]) {
-                                delete state.downloadSelectedTargets[cID];
-                            }
-                        });
-
-                        let ancestorNode = node.parentElement ? node.parentElement.closest('.tree-node') : null;
-                        while (ancestorNode) {
-                            const ancCb = getNodeCheckbox(ancestorNode);
-                            if (ancCb) ancCb.checked = false;
-                            const ancID = ancestorNode.dataset.id;
-                            if (ancID && state.downloadSelectedTargets[ancID]) {
-                                delete state.downloadSelectedTargets[ancID];
-                            }
-                            ancestorNode = ancestorNode.parentElement ? ancestorNode.parentElement.closest('.tree-node') : null;
-                        }
+                        setDescendantsChecked(node, false);
+                        uncheckAncestors(node);
+                    } else {
+                        treeCb.checked = false;
                     }
+                    syncDownloadTargetsFromTree();
+                } else {
+                    delete state.downloadSelectedTargets[targetID];
+                    renderDownloadTargetsList();
+                    autoSaveConfig();
                 }
-
-                renderDownloadTargetsList();
-                autoSaveConfig();
             }
         });
     });
@@ -647,32 +592,8 @@ export function setupDownloadTab(switchTabCallback) {
         btnSelectAll.addEventListener('click', () => {
             const currentTree = document.getElementById('tree-container');
             if (currentTree) {
-                // Visually check all checkboxes in the tree
-                const checkboxes = currentTree.querySelectorAll('.tree-checkbox');
-                checkboxes.forEach(cb => { cb.checked = true; });
-
-                state.downloadSelectedTargets = {};
-                // Target direct children under root, NOT the monolithic root itself
-                const directChildren = currentTree.querySelectorAll('.tree-root-node > .tree-children > .tree-node');
-                const targetNodes = directChildren.length > 0
-                    ? directChildren
-                    : currentTree.querySelectorAll(':scope > .tree-node > .tree-children > .tree-node');
-
-                targetNodes.forEach(node => {
-                    const id = node.dataset.id;
-                    if (id) {
-                        state.downloadSelectedTargets[id] = {
-                            id: id,
-                            name: node.dataset.name || '',
-                            is_folder: node.dataset.isFolder === 'true',
-                            size: Number(node.dataset.size || 0),
-                            mime_type: node.dataset.mimeType || ''
-                        };
-                    }
-                });
-
-                renderDownloadTargetsList();
-                autoSaveConfig();
+                setDescendantsChecked(currentTree, true);
+                syncDownloadTargetsFromTree();
                 logAction('INFO', t('log_all_selected'));
             }
         });
@@ -682,11 +603,8 @@ export function setupDownloadTab(switchTabCallback) {
         btnDeselectAll.addEventListener('click', () => {
             const currentTree = document.getElementById('tree-container');
             if (currentTree) {
-                const checkboxes = currentTree.querySelectorAll('.tree-checkbox');
-                checkboxes.forEach(cb => { cb.checked = false; });
-                state.downloadSelectedTargets = {};
-                renderDownloadTargetsList();
-                autoSaveConfig();
+                setDescendantsChecked(currentTree, false);
+                syncDownloadTargetsFromTree();
                 logAction('INFO', t('log_all_deselected'));
             }
         });
@@ -694,14 +612,11 @@ export function setupDownloadTab(switchTabCallback) {
 
     if (btnClearDownloadTargets) {
         btnClearDownloadTargets.addEventListener('click', () => {
-            state.downloadSelectedTargets = {};
             const currentTree = document.getElementById('tree-container');
             if (currentTree) {
-                const checkboxes = currentTree.querySelectorAll('.tree-checkbox');
-                checkboxes.forEach(cb => cb.checked = false);
+                setDescendantsChecked(currentTree, false);
             }
-            renderDownloadTargetsList();
-            autoSaveConfig();
+            syncDownloadTargetsFromTree();
             logAction('INFO', 'İndirilecekler listesi temizlendi.');
         });
     }

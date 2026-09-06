@@ -111,11 +111,62 @@ const isAncestorSelected = (childId, ancestorIds) => ancestorIds.some(aid => !!s
 assert.ok(isAncestorSelected('child_id_1', ['parent_folder_id']), 'Ancestor should be detected as selected');
 assert.equal(Object.keys(state.downloadSelectedTargets).length, 1, 'Only parent should be in targets');
 
+// Test hierarchical multi-level nested deselection & topmost checked node logic
+const treeNodes = [
+    { id: 'root', parentId: null, checked: true, isRoot: true },
+    { id: 'folder_a', parentId: 'root', checked: false, isFolder: true },
+    { id: 'subfolder_b', parentId: 'folder_a', checked: false, isFolder: true },
+    { id: 'file_1', parentId: 'subfolder_b', checked: false, isFolder: false },
+    { id: 'file_2', parentId: 'subfolder_b', checked: true, isFolder: false },
+    { id: 'file_3', parentId: 'folder_a', checked: true, isFolder: false }
+];
+
+function computeTopmostTargets(nodes) {
+    const nodeMap = new Map(nodes.map(n => [n.id, n]));
+    const targets = {};
+    nodes.forEach(n => {
+        if (n.isRoot || !n.checked) return;
+        let p = nodeMap.get(n.parentId);
+        let isParentChecked = false;
+        while (p && !p.isRoot) {
+            if (p.checked) {
+                isParentChecked = true;
+                break;
+            }
+            p = nodeMap.get(p.parentId);
+        }
+        if (!isParentChecked) {
+            targets[n.id] = n;
+        }
+    });
+    return targets;
+}
+
+const targetsAfterDeselectingFile1 = computeTopmostTargets(treeNodes);
+assert.ok(targetsAfterDeselectingFile1['file_2'], 'file_2 must be promoted as topmost target');
+assert.ok(targetsAfterDeselectingFile1['file_3'], 'file_3 must be promoted as topmost target');
+assert.ok(!targetsAfterDeselectingFile1['folder_a'], 'folder_a must not be in targets when incomplete');
+assert.ok(!targetsAfterDeselectingFile1['subfolder_b'], 'subfolder_b must not be in targets when incomplete');
+assert.equal(Object.keys(targetsAfterDeselectingFile1).length, 2, 'Exactly 2 promoted targets');
+
+// Test re-promotion when file_1 is checked back
+treeNodes.find(n => n.id === 'file_1').checked = true;
+treeNodes.find(n => n.id === 'subfolder_b').checked = true;
+treeNodes.find(n => n.id === 'folder_a').checked = true;
+
+const targetsAfterRechecking = computeTopmostTargets(treeNodes);
+assert.ok(targetsAfterRechecking['folder_a'], 'folder_a must be the single re-promoted target');
+assert.ok(!targetsAfterRechecking['file_1'], 'children must not be separate targets');
+assert.ok(!targetsAfterRechecking['file_2'], 'children must not be separate targets');
+assert.ok(!targetsAfterRechecking['file_3'], 'children must not be separate targets');
+assert.ok(!targetsAfterRechecking['subfolder_b'], 'subfolder must be encompassed by folder_a');
+assert.equal(Object.keys(targetsAfterRechecking).length, 1, 'Only parent folder_a is in targets');
+
 // Clean up
 state.downloadSelectedTargets = {};
 assert.equal(Object.keys(state.downloadSelectedTargets).length, 0, 'Basket should be empty');
 
-console.log('✅ Suite 3 passed: Basket state management and hierarchical target logic verified.');
+console.log('✅ Suite 3 passed: Basket state management, hierarchical and multi-level nested target logic verified.');
 
 // =========================================================================
 // TEST SUITE 4: i18n Localization Integrity & Parity
