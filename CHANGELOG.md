@@ -7,6 +7,11 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [1.2.041] - 2026-09-06
+
+### Değiştirildi (Changed)
+- Sürüm v1.2.041 yayınlandı.
+
 ## [1.0.0] - 2026-09-06
 
 ### Eklendi (Added)

@@ -17,7 +17,7 @@ func main() {
 
 	// Create application with options
 	err := wails.Run(&options.App{
-		Title:  "Google Drive Senkronize Aracı v1.0.0",
+		Title:  "Google Drive Senkronize AracÄ± v1.2.041",
 		Width:  980,
 		Height: 880,
 		AssetServer: &assetserver.Options{

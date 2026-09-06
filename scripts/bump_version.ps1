@@ -165,7 +165,7 @@ if (Test-Path $pkgJsonPath) {
 $mainGoPath = Join-Path $rootDir "main.go"
 if (Test-Path $mainGoPath) {
     $mainContent = [System.IO.File]::ReadAllText($mainGoPath, [System.Text.Encoding]::UTF8)
-    $mainContent = $mainContent -replace 'Title:\s*"Google Drive Senkronize Aracı v[^"]+"', "Title:  `"Google Drive Senkronize Aracı v$newVersion`""
+    $mainContent = $mainContent -replace 'Title:\s*"[^"]+"', "Title:  `"Google Drive Senkronize Aracı v$newVersion`""
     [System.IO.File]::WriteAllText($mainGoPath, $mainContent, $utf8NoBom)
     Write-Host "  [OK] main.go -> Title = `"Google Drive Senkronize Aracı v$newVersion`"" -ForegroundColor Green
 }
