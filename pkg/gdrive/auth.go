@@ -160,7 +160,9 @@ func getClient(ctx context.Context, config *oauth2.Config, logger func(string, s
 			logger("DEBUG", fmt.Sprintf("Yeni Okuma/Yazma OAuth token kaydedildi: %s", tokenFile))
 		}
 	}
-	return config.Client(ctx, tok), nil
+	client := config.Client(ctx, tok)
+	client.Transport = NewBackoffTransport(client.Transport, logger)
+	return client, nil
 }
 
 func getTokenFromWeb(config *oauth2.Config, logger func(string, string)) (*oauth2.Token, error) {
