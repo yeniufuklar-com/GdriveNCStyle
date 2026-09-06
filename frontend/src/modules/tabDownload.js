@@ -1,0 +1,363 @@
+// frontend/src/modules/tabDownload.js
+// Phase 1 & 2: Download / Sync Tab module
+
+import {
+    GetDriveItems,
+    GetFolderDetails,
+    StartSync,
+    PauseDownload,
+    ResumeDownload,
+    StopDownload,
+    SelectFolderDialog
+} from '../../wailsjs/go/main/App.js';
+
+import { state, formatDisplayName, formatFileSize, formatBytesProgress, getFileIconAndExt, sortDriveItems } from './state.js';
+import { t } from './i18n.js';
+import { showAppAlert, showAppConfirm } from './dialogs.js';
+import { logAction } from './logger.js';
+import { autoSaveConfig } from './settings.js';
+
+// DOM Elements
+export const localPathInput = document.getElementById('local-path-input');
+export const btnBrowseLocal = document.getElementById('btn-browse-local');
+export const treeContainer = document.getElementById('tree-container');
+export const treeStatus = document.getElementById('tree-status');
+export const btnSelectAll = document.getElementById('btn-select-all');
+export const btnDeselectAll = document.getElementById('btn-deselect-all');
+export const btnRefreshTree = document.getElementById('btn-refresh-tree');
+export const btnChangeRoot = document.getElementById('btn-change-root');
+export const downloadConflictModeSelect = document.getElementById('download-conflict-mode');
+export const btnStartSync = document.getElementById('btn-start-sync');
+export const btnPauseDownload = document.getElementById('btn-pause-download');
+export const btnStopDownload = document.getElementById('btn-stop-download');
+
+export const downloadProgressSection = document.getElementById('download-progress-section');
+export const downloadProgressBarFill = document.getElementById('download-progress-bar-fill');
+export const downloadProgressPercent = document.getElementById('download-progress-percent');
+export const downloadProgressCurrentFile = document.getElementById('download-progress-current-file');
+export const syncProgressCard = document.getElementById('sync-progress-card');
+
+function togglerText(nodeElement, text) {
+    const toggler = nodeElement.querySelector('.tree-toggler');
+    if (toggler) toggler.textContent = text;
+}
+
+export function resetDownloadProgressBar() {
+    if (syncProgressCard) syncProgressCard.style.display = 'block';
+    if (downloadProgressSection) downloadProgressSection.style.display = 'block';
+    if (downloadProgressBarFill) downloadProgressBarFill.style.width = '0%';
+    if (downloadProgressPercent) downloadProgressPercent.textContent = '0% (0 / 0 Dosya)';
+    if (downloadProgressCurrentFile) downloadProgressCurrentFile.textContent = '-';
+}
+
+export function updateDownloadProgressBar(processed, total, currentFile, processedBytes, totalBytes) {
+    if (syncProgressCard) syncProgressCard.style.display = 'block';
+    if (downloadProgressSection) downloadProgressSection.style.display = 'block';
+    const percent = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : 0;
+    if (downloadProgressBarFill) downloadProgressBarFill.style.width = `${percent}%`;
+    const bytesFormatted = formatBytesProgress(processedBytes, totalBytes);
+    if (downloadProgressPercent) downloadProgressPercent.textContent = `${percent}% (${processed} / ${total} Dosya)${bytesFormatted}`;
+    if (currentFile && downloadProgressCurrentFile) downloadProgressCurrentFile.textContent = currentFile;
+}
+
+export function updateDownloadButtonStates(isRunning, isPaused) {
+    state.isDownloadRunning = isRunning;
+    state.isDownloadPausedLocally = isPaused;
+
+    if (btnStartSync) btnStartSync.disabled = isRunning;
+    if (btnRefreshTree) btnRefreshTree.disabled = isRunning;
+    if (btnChangeRoot) btnChangeRoot.disabled = isRunning;
+    if (btnSelectAll) btnSelectAll.disabled = isRunning;
+    if (btnDeselectAll) btnDeselectAll.disabled = isRunning;
+
+    if (btnPauseDownload) {
+        btnPauseDownload.disabled = !isRunning;
+        btnPauseDownload.textContent = isPaused ? t('btn_resume') : t('btn_pause');
+    }
+    if (btnStopDownload) {
+        btnStopDownload.disabled = !isRunning;
+    }
+}
+
+export async function loadFolderTree(rootID) {
+    if (!treeContainer || !treeStatus) return;
+
+    treeStatus.textContent = t('status_loading_folders');
+    treeContainer.innerHTML = `<div class="tree-loading">${t('status_loading_folders')}</div>`;
+
+    try {
+        const rootDetails = await GetFolderDetails(rootID);
+        const rootNode = createTreeNode(rootDetails.id, rootDetails.name, true);
+        treeContainer.innerHTML = '';
+        treeContainer.appendChild(rootNode);
+
+        await expandFolderNode(rootNode, rootDetails.id);
+        treeStatus.textContent = t('status_folder_list_loaded');
+    } catch (err) {
+        treeStatus.textContent = t('status_folder_list_failed');
+        logAction('ERROR', `Klasör ağacı hatası: ${err}`);
+        treeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">Hata: ${err}</div>`;
+    }
+}
+
+export function createTreeNode(id, name, isExpanded = false, isFolder = true, size = 0, mimeType = '') {
+    const node = document.createElement('div');
+    node.className = 'tree-node';
+    node.dataset.id = id;
+    node.dataset.name = name;
+    node.dataset.isFolder = isFolder ? 'true' : 'false';
+
+    const content = document.createElement('div');
+    content.className = 'tree-node-content';
+
+    const toggler = document.createElement('span');
+    toggler.className = 'tree-toggler';
+    if (isFolder) {
+        toggler.textContent = isExpanded ? '▼' : '▶';
+    } else {
+        toggler.textContent = '•';
+        toggler.style.visibility = 'hidden';
+    }
+
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.className = 'tree-checkbox';
+    checkbox.dataset.id = id;
+
+    checkbox.addEventListener('change', (e) => {
+        const childCheckboxes = node.querySelectorAll('.tree-checkbox');
+        childCheckboxes.forEach(cb => {
+            cb.checked = e.target.checked;
+        });
+    });
+
+    const label = document.createElement('span');
+    label.className = 'tree-label';
+    label.title = name;
+    if (isFolder) {
+        label.textContent = `📁 ${formatDisplayName(name)}`;
+        label.style.fontWeight = '600';
+    } else {
+        const { icon, ext } = getFileIconAndExt(name, mimeType);
+        const displayName = formatDisplayName(name + ext);
+        const sizeStr = size > 0 ? ` (${formatFileSize(size)})` : '';
+        label.textContent = `${icon} ${displayName}${sizeStr}`;
+        label.style.fontWeight = '400';
+    }
+
+    content.appendChild(toggler);
+    content.appendChild(checkbox);
+    content.appendChild(label);
+    node.appendChild(content);
+
+    if (isFolder) {
+        const childrenContainer = document.createElement('div');
+        childrenContainer.className = 'tree-children';
+        childrenContainer.style.display = isExpanded ? 'block' : 'none';
+        node.appendChild(childrenContainer);
+
+        toggler.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            const isOpen = childrenContainer.style.display === 'block';
+            if (isOpen) {
+                childrenContainer.style.display = 'none';
+                toggler.textContent = '▶';
+            } else {
+                childrenContainer.style.display = 'block';
+                toggler.textContent = '▼';
+                if (!node.dataset.loaded) {
+                    await expandFolderNode(node, id);
+                }
+            }
+        });
+    }
+
+    return node;
+}
+
+export async function expandFolderNode(nodeElement, parentID) {
+    const childrenContainer = nodeElement.querySelector('.tree-children');
+    if (!childrenContainer) return;
+    togglerText(nodeElement, '⏳');
+
+    try {
+        const items = await GetDriveItems(parentID);
+        nodeElement.dataset.loaded = 'true';
+
+        if (!items || items.length === 0) {
+            togglerText(nodeElement, '•');
+            return;
+        }
+
+        togglerText(nodeElement, '▼');
+        childrenContainer.style.display = 'block';
+
+        const sorted = sortDriveItems(items);
+        sorted.forEach(item => {
+            const childNode = createTreeNode(item.id, item.name, false, item.is_folder, item.size, item.mime_type);
+            childrenContainer.appendChild(childNode);
+        });
+    } catch (err) {
+        togglerText(nodeElement, '▶');
+        logAction('ERROR', `Drive öğeleri alınamadı (${parentID}): ${err}`);
+    }
+}
+
+export function getSelectedFolderTargets() {
+    const targets = [];
+    if (!treeContainer) return targets;
+    const checkedCheckboxes = treeContainer.querySelectorAll('.tree-checkbox:checked');
+
+    checkedCheckboxes.forEach(cb => {
+        const folderID = cb.dataset.id;
+        if (!folderID) return;
+
+        const nodeElement = cb.closest('.tree-node');
+        if (!nodeElement) return;
+
+        // If an ancestor folder of this node is ALREADY checked, skip this child so we don't duplicate
+        let parent = nodeElement.parentElement ? nodeElement.parentElement.closest('.tree-node') : null;
+        let isAncestorChecked = false;
+        while (parent) {
+            const parentCb = parent.querySelector(':scope > .tree-node-content > .tree-checkbox');
+            if (parentCb && parentCb.checked) {
+                isAncestorChecked = true;
+                break;
+            }
+            parent = parent.parentElement ? parent.parentElement.closest('.tree-node') : null;
+        }
+        if (isAncestorChecked) {
+            return;
+        }
+
+        const labelEl = nodeElement.querySelector(':scope > .tree-node-content > .tree-label');
+        const folderName = nodeElement.dataset.name || (labelEl ? labelEl.title : '');
+
+        let relativePath = '';
+        if (folderID === 'root' || folderID === state.configuredRootID) {
+            relativePath = '';
+        } else {
+            relativePath = folderName;
+        }
+
+        targets.push({ id: folderID, relative_path: relativePath });
+    });
+
+    return targets;
+}
+
+export function setupDownloadTab(switchTabCallback) {
+    const tabBtnDownload = document.getElementById('tab-btn-download');
+    if (tabBtnDownload) {
+        tabBtnDownload.addEventListener('click', () => {
+            if (typeof switchTabCallback === 'function') {
+                switchTabCallback('download');
+            }
+        });
+    }
+
+    if (btnBrowseLocal) {
+        btnBrowseLocal.addEventListener('click', async () => {
+            const path = await SelectFolderDialog();
+            if (path) {
+                if (localPathInput) localPathInput.value = path;
+                logAction('INFO', `Yerel hedef yol seçildi: ${path}`);
+                autoSaveConfig();
+            }
+        });
+    }
+
+    if (btnRefreshTree) {
+        btnRefreshTree.addEventListener('click', () => {
+            logAction('INFO', t('log_tree_refreshing'));
+            loadFolderTree(state.configuredRootID);
+        });
+    }
+
+    if (btnChangeRoot) {
+        btnChangeRoot.addEventListener('click', async () => {
+            const newID = prompt("Yeni Google Drive Kök Klasör ID'sini girin (Kök dizin için 'root' yazın):", state.configuredRootID);
+            if (newID !== null && newID.trim() !== '') {
+                state.configuredRootID = newID.trim();
+                const msg = (t('log_root_changed') || 'Yeni başlangıç klasör ID belirlendi: {id}').replace('{id}', state.configuredRootID);
+                logAction('INFO', msg);
+                loadFolderTree(state.configuredRootID);
+                autoSaveConfig();
+            }
+        });
+    }
+
+    if (btnSelectAll && treeContainer) {
+        btnSelectAll.addEventListener('click', () => {
+            const checkboxes = treeContainer.querySelectorAll('.tree-checkbox');
+            checkboxes.forEach(cb => cb.checked = true);
+            logAction('INFO', t('log_all_selected'));
+        });
+    }
+
+    if (btnDeselectAll && treeContainer) {
+        btnDeselectAll.addEventListener('click', () => {
+            const checkboxes = treeContainer.querySelectorAll('.tree-checkbox');
+            checkboxes.forEach(cb => cb.checked = false);
+            logAction('INFO', t('log_all_deselected'));
+        });
+    }
+
+    if (btnStartSync) {
+        btnStartSync.addEventListener('click', async () => {
+            const localPath = localPathInput ? localPathInput.value.trim() : '';
+            const targets = getSelectedFolderTargets();
+
+            if (targets.length === 0) {
+                await showAppAlert(t('msg_select_at_least_one_folder'));
+                return;
+            }
+            if (!localPath) {
+                await showAppAlert(t('msg_specify_local_path'));
+                return;
+            }
+
+            autoSaveConfig();
+            resetDownloadProgressBar();
+            const msg = (t('log_download_starting') || '{count} klasör hedefli indirme başlatılıyor...').replace('{count}', targets.length);
+            logAction('INFO', msg);
+            const res = await StartSync(targets, localPath);
+            if (res !== 'OK') {
+                await showAppAlert(res);
+            } else {
+                updateDownloadButtonStates(true, false);
+            }
+        });
+    }
+
+    if (btnPauseDownload) {
+        btnPauseDownload.addEventListener('click', () => {
+            state.isDownloadPausedLocally = !state.isDownloadPausedLocally;
+            updateDownloadButtonStates(true, state.isDownloadPausedLocally);
+            if (state.isDownloadPausedLocally) {
+                logAction('INFO', 'GDrive İndirme işlemi duraklatıldı.');
+                PauseDownload().catch(err => logAction('ERROR', `İndirme duraklatılamadı: ${err}`));
+            } else {
+                logAction('INFO', 'GDrive İndirme işlemi devam ettiriliyor.');
+                ResumeDownload().catch(err => logAction('ERROR', `İndirme devam ettirilemedi: ${err}`));
+            }
+        });
+    }
+
+    if (btnStopDownload) {
+        btnStopDownload.addEventListener('click', async () => {
+            const ok = await showAppConfirm(t('msg_confirm_stop'));
+            if (ok) {
+                btnStopDownload.disabled = true;
+                if (btnPauseDownload) btnPauseDownload.disabled = true;
+                logAction('WARNING', 'GDrive İndirme işlemi durduruluyor...');
+                StopDownload().then(() => {
+                    updateDownloadButtonStates(false, false);
+                }).catch(err => {
+                    logAction('ERROR', `İndirme durdurulamadı: ${err}`);
+                    updateDownloadButtonStates(false, false);
+                });
+            }
+        });
+    }
+}

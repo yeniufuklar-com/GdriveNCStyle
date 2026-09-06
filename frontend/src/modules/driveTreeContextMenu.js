@@ -1,0 +1,168 @@
+import { CreateDriveFolder, RenameDriveFolder } from '../../wailsjs/go/main/App.js';
+import { state, formatDisplayName } from './state.js';
+import { showAppAlert, showAppPrompt } from './dialogs.js';
+import { logAction } from './logger.js';
+
+let currentContextDriveFolderID = '';
+let currentContextDriveFolderName = '';
+let currentContextDriveNode = null;
+let currentContextRefreshFunc = null;
+
+export function openDriveContextMenu(e, folderID, folderName, nodeElement, refreshFunc) {
+    e.preventDefault();
+    e.stopPropagation();
+
+    currentContextDriveFolderID = folderID;
+    currentContextDriveFolderName = folderName;
+    currentContextDriveNode = nodeElement;
+    currentContextRefreshFunc = refreshFunc;
+
+    const driveFolderContextMenu = document.getElementById('drive-folder-context-menu');
+    const ctxDriveRenameFolder = document.getElementById('ctx-drive-rename-folder');
+    if (!driveFolderContextMenu) return;
+
+    let x = e.clientX;
+    let y = e.clientY;
+
+    driveFolderContextMenu.style.display = 'block';
+    const menuWidth = driveFolderContextMenu.offsetWidth || 180;
+    const menuHeight = driveFolderContextMenu.offsetHeight || 80;
+
+    if (x + menuWidth > window.innerWidth) {
+        x = window.innerWidth - menuWidth - 10;
+    }
+    if (y + menuHeight > window.innerHeight) {
+        y = window.innerHeight - menuHeight - 10;
+    }
+
+    driveFolderContextMenu.style.left = `${x}px`;
+    driveFolderContextMenu.style.top = `${y}px`;
+
+    if (folderID === 'root' || (folderID === state.configuredRootID && folderName.includes('Kök'))) {
+        if (ctxDriveRenameFolder) ctxDriveRenameFolder.style.display = 'none';
+    } else {
+        if (ctxDriveRenameFolder) ctxDriveRenameFolder.style.display = 'block';
+    }
+}
+
+export function hideDriveContextMenu() {
+    const driveFolderContextMenu = document.getElementById('drive-folder-context-menu');
+    if (driveFolderContextMenu) {
+        driveFolderContextMenu.style.display = 'none';
+    }
+}
+
+export function setupDriveContextMenuListeners(getTargetTreeNodeFullPath) {
+    const ctxDriveNewFolder = document.getElementById('ctx-drive-new-folder');
+    const ctxDriveRenameFolder = document.getElementById('ctx-drive-rename-folder');
+    const driveFolderContextMenu = document.getElementById('drive-folder-context-menu');
+    const uploadTargetDriveIDInput = document.getElementById('upload-target-drive-id');
+    const uploadTargetDriveInput = document.getElementById('upload-target-drive-input');
+
+    if (ctxDriveNewFolder) {
+        ctxDriveNewFolder.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            hideDriveContextMenu();
+            const targetID = currentContextDriveFolderID || 'root';
+            const targetNode = currentContextDriveNode;
+
+            const newName = await showAppPrompt(
+                `"${currentContextDriveFolderName || 'Drive'}" altında yeni bir klasör adı girin:`,
+                '',
+                '📁 Yeni Drive Klasörü Oluştur'
+            );
+
+            if (newName && newName.trim()) {
+                try {
+                    logAction('INFO', `Yeni Drive Klasörü oluşturuluyor: "${newName}"...`);
+                    const created = await CreateDriveFolder(targetID, newName.trim());
+                    showAppAlert(`"${created.name}" klasörü başarıyla oluşturuldu!`, 'Başarılı');
+
+                    if (targetNode) {
+                        const childrenContainer = targetNode.querySelector('.tree-children');
+                        const toggler = targetNode.querySelector('.tree-toggler');
+                        if (childrenContainer) {
+                            childrenContainer.style.display = 'block';
+                            if (toggler && toggler.textContent === '▶') toggler.textContent = '▼';
+                        }
+                        if (currentContextRefreshFunc) {
+                            await currentContextRefreshFunc(targetNode, targetID);
+                        }
+                    }
+                } catch (err) {
+                    showAppAlert(`Klasör oluşturulurken hata oluştu: ${err}`, 'Hata');
+                    logAction('ERROR', `Yeni klasör oluşturulamadı: ${err}`);
+                }
+            }
+        });
+    }
+
+    if (ctxDriveRenameFolder) {
+        ctxDriveRenameFolder.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            hideDriveContextMenu();
+            const folderID = currentContextDriveFolderID;
+            const currentName = currentContextDriveFolderName;
+            const targetNode = currentContextDriveNode;
+
+            if (!folderID || folderID === 'root') {
+                showAppAlert('Kök klasör yeniden adlandırılamaz.', 'Uyarı');
+                return;
+            }
+
+            const newName = await showAppPrompt(
+                `"${currentName}" için yeni ismi girin:`,
+                currentName,
+                '✏️ Drive Klasörünü Yeniden Adlandır'
+            );
+
+            if (newName && newName.trim() && newName.trim() !== currentName) {
+                try {
+                    logAction('INFO', `Drive Klasörü yeniden adlandırılıyor: "${currentName}" -> "${newName.trim()}"...`);
+                    await RenameDriveFolder(folderID, newName.trim());
+                    showAppAlert(`Klasör başarıyla "${newName.trim()}" olarak yeniden adlandırıldı!`, 'Başarılı');
+
+                    if (targetNode) {
+                        targetNode.dataset.name = newName.trim();
+                        const label = targetNode.querySelector('.tree-label');
+                        if (label) {
+                            label.title = newName.trim();
+                            label.textContent = `📁 ${formatDisplayName(newName.trim())}`;
+                        }
+
+                        if (uploadTargetDriveIDInput && uploadTargetDriveIDInput.value === folderID && typeof getTargetTreeNodeFullPath === 'function') {
+                            const fullDrivePath = getTargetTreeNodeFullPath(targetNode);
+                            state.uploadTargetDriveName = fullDrivePath;
+                            if (uploadTargetDriveInput) {
+                                uploadTargetDriveInput.value = state.uploadTargetDriveName;
+                                uploadTargetDriveInput.title = state.uploadTargetDriveName;
+                            }
+                        }
+                    }
+                } catch (err) {
+                    showAppAlert(`Klasör yeniden adlandırılırken hata oluştu: ${err}`, 'Hata');
+                    logAction('ERROR', `Klasör yeniden adlandırılamadı: ${err}`);
+                }
+            }
+        });
+    }
+
+    // Dismiss context menu on click/mousedown anywhere outside the menu
+    window.addEventListener('mousedown', (e) => {
+        if (driveFolderContextMenu && driveFolderContextMenu.style.display !== 'none') {
+            if (!driveFolderContextMenu.contains(e.target)) {
+                hideDriveContextMenu();
+            }
+        }
+    }, true);
+
+    // Dismiss context menu on Escape key
+    window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+            hideDriveContextMenu();
+        }
+    });
+
+    // Dismiss context menu on scroll inside tree containers
+    window.addEventListener('scroll', () => hideDriveContextMenu(), true);
+}

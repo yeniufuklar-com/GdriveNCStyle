@@ -1,0 +1,158 @@
+// In-App Custom Dialogs (Replaces native browser prompt/alert/confirm)
+
+export function showAppConfirm(message, title = '') {
+    return new Promise((resolve) => {
+        const modal = document.getElementById('app-dialog-modal');
+        const titleEl = document.getElementById('app-dialog-title');
+        const headerEl = document.getElementById('app-dialog-header');
+        const msgEl = document.getElementById('app-dialog-message');
+        const btnCancel = document.getElementById('btn-dialog-cancel');
+        const btnConfirm = document.getElementById('btn-dialog-confirm');
+        const btnClose = document.getElementById('btn-close-app-dialog');
+
+        if (titleEl) titleEl.textContent = title;
+        if (headerEl) headerEl.style.display = title ? 'flex' : 'none';
+
+        if (msgEl) msgEl.textContent = message;
+        if (btnCancel) btnCancel.style.display = 'inline-block';
+        if (modal) modal.style.display = 'flex';
+
+        function cleanup() {
+            if (modal) modal.style.display = 'none';
+            if (btnConfirm) btnConfirm.removeEventListener('click', onConfirm);
+            if (btnCancel) btnCancel.removeEventListener('click', onCancel);
+            if (btnClose) btnClose.removeEventListener('click', onCancel);
+            document.removeEventListener('keydown', onKeyDown);
+        }
+
+        function onConfirm() {
+            cleanup();
+            resolve(true);
+        }
+
+        function onCancel() {
+            cleanup();
+            resolve(false);
+        }
+
+        function onKeyDown(e) {
+            if (e.key === 'Escape') onCancel();
+            if (e.key === 'Enter') onConfirm();
+        }
+
+        if (btnConfirm) btnConfirm.addEventListener('click', onConfirm);
+        if (btnCancel) btnCancel.addEventListener('click', onCancel);
+        if (btnClose) btnClose.addEventListener('click', onCancel);
+        document.addEventListener('keydown', onKeyDown);
+
+        if (btnConfirm) setTimeout(() => btnConfirm.focus(), 50);
+    });
+}
+
+export function showAppAlert(message, title = '') {
+    return new Promise((resolve) => {
+        const modal = document.getElementById('app-dialog-modal');
+        const titleEl = document.getElementById('app-dialog-title');
+        const headerEl = document.getElementById('app-dialog-header');
+        const msgEl = document.getElementById('app-dialog-message');
+        const btnCancel = document.getElementById('btn-dialog-cancel');
+        const btnConfirm = document.getElementById('btn-dialog-confirm');
+        const btnClose = document.getElementById('btn-close-app-dialog');
+
+        if (titleEl) titleEl.textContent = title;
+        if (headerEl) headerEl.style.display = title ? 'flex' : 'none';
+
+        if (msgEl) msgEl.textContent = message;
+        if (btnCancel) btnCancel.style.display = 'none';
+        if (modal) modal.style.display = 'flex';
+
+        function cleanup() {
+            if (modal) modal.style.display = 'none';
+            if (btnConfirm) btnConfirm.removeEventListener('click', onConfirm);
+            if (btnClose) btnClose.removeEventListener('click', onCancel);
+            document.removeEventListener('keydown', onKeyDown);
+        }
+
+        function onConfirm() {
+            cleanup();
+            resolve(true);
+        }
+
+        function onCancel() {
+            cleanup();
+            resolve(false);
+        }
+
+        function onKeyDown(e) {
+            if (e.key === 'Escape' || e.key === 'Enter') onConfirm();
+        }
+
+        if (btnConfirm) btnConfirm.addEventListener('click', onConfirm);
+        if (btnClose) btnClose.addEventListener('click', onCancel);
+        document.addEventListener('keydown', onKeyDown);
+
+        if (btnConfirm) setTimeout(() => btnConfirm.focus(), 50);
+    });
+}
+
+export function showAppPrompt(message, defaultValue = '', title = '') {
+    return new Promise((resolve) => {
+        const modal = document.getElementById('app-dialog-modal');
+        const titleEl = document.getElementById('app-dialog-title');
+        const headerEl = document.getElementById('app-dialog-header');
+        const msgEl = document.getElementById('app-dialog-message');
+        const inputContainer = document.getElementById('app-dialog-input-container');
+        const inputEl = document.getElementById('app-dialog-input');
+        const btnCancel = document.getElementById('btn-dialog-cancel');
+        const btnConfirm = document.getElementById('btn-dialog-confirm');
+        const btnClose = document.getElementById('btn-close-app-dialog');
+
+        if (titleEl) titleEl.textContent = title;
+        if (headerEl) headerEl.style.display = title ? 'flex' : 'none';
+
+        if (msgEl) msgEl.textContent = message;
+        if (inputContainer) inputContainer.style.display = 'block';
+        if (inputEl) {
+            inputEl.value = defaultValue;
+        }
+        if (btnCancel) btnCancel.style.display = 'inline-block';
+        if (modal) modal.style.display = 'flex';
+
+        function cleanup() {
+            if (modal) modal.style.display = 'none';
+            if (inputContainer) inputContainer.style.display = 'none';
+            if (btnConfirm) btnConfirm.removeEventListener('click', onConfirm);
+            if (btnCancel) btnCancel.removeEventListener('click', onCancel);
+            if (btnClose) btnClose.removeEventListener('click', onCancel);
+            document.removeEventListener('keydown', onKeyDown);
+        }
+
+        function onConfirm() {
+            const val = inputEl ? inputEl.value.trim() : '';
+            cleanup();
+            resolve(val);
+        }
+
+        function onCancel() {
+            cleanup();
+            resolve(null);
+        }
+
+        function onKeyDown(e) {
+            if (e.key === 'Escape') onCancel();
+            if (e.key === 'Enter') onConfirm();
+        }
+
+        if (btnConfirm) btnConfirm.addEventListener('click', onConfirm);
+        if (btnCancel) btnCancel.addEventListener('click', onCancel);
+        if (btnClose) btnClose.addEventListener('click', onCancel);
+        document.addEventListener('keydown', onKeyDown);
+
+        if (inputEl) {
+            setTimeout(() => {
+                inputEl.focus();
+                inputEl.select();
+            }, 50);
+        }
+    });
+}

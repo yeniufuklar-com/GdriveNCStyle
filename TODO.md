@@ -34,8 +34,8 @@ Bu doküman, projenin 4 ana fazını ve alt görevlerini içerir. Faz 1 ve Faz 2
 - [x] **TODO-3.2: Masaüstü Sistem Tepsisi (System Tray) & Bildirimler:**
   - Uygulama simge durumuna küçültüldüğünde Windows Sistem Tepsisi'ne (saatin yanına) insin (`pkg/tray`, `Shell_NotifyIconW`, sağ tık menüsü, sol tık geri yükleme).
   - İndirme, yükleme veya Gmail ek kaydetme bittiğinde Windows yerel bildirim balonu (Toast Notification) göstersin. *(Commit: `TODO-3.2`)*
-- [ ] **TODO-3.3: Frontend Kod Modülerleştirmesi:**
-  - `main.js` dosyasını sekme bazlı ES modüllerine bölerek kod okunabilirliğini ve yüklenme hızını artır.
+- [x] **TODO-3.3: Frontend Kod Modülerleştirmesi:**
+  - `main.js` dosyasını sekme bazlı ES modüllerine bölerek kod okunabilirliğini ve yüklenme hızını artır (`modules/state.js`, `i18n.js`, `dialogs.js`, `logger.js`, `settings.js`, `tabDownload.js`, `tabUpload.js`, `tabCompare.js`, `tabGmail.js`, `driveTreeContextMenu.js`).
 - [ ] **TODO-3.4: Arama & Filtreleme Kutuları:**
   - Drive klasör ağacında ve yerel seçim listelerinde hızlı arama/filtreleme input'u ekle.
 
