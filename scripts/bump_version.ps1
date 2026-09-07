@@ -203,23 +203,23 @@ if (Test-Path $changelogPath) {
 ## [$newVersion] - $today
 "@
         if ($commitsBreaking.Count -gt 0) {
-            $newSection += "`n### ⚠️ Kırıcı Değişiklikler (Breaking Changes)`n"
+            $newSection += "`n### Breaking Changes`n"
             foreach ($c in $commitsBreaking) { $newSection += "- $c`n" }
         }
         if ($commitsAdded.Count -gt 0) {
-            $newSection += "`n### Eklendi (Added)`n"
+            $newSection += "`n### Added`n"
             foreach ($c in $commitsAdded) { $newSection += "- $c`n" }
         }
         if ($commitsFixed.Count -gt 0) {
-            $newSection += "`n### Düzeltildi (Fixed)`n"
+            $newSection += "`n### Fixed`n"
             foreach ($c in $commitsFixed) { $newSection += "- $c`n" }
         }
         if ($commitsOther.Count -gt 0 -and ($commitsAdded.Count -eq 0 -and $commitsFixed.Count -eq 0)) {
-            $newSection += "`n### Değiştirildi (Changed)`n"
+            $newSection += "`n### Changed`n"
             foreach ($c in $commitsOther) { $newSection += "- $c`n" }
         }
         if ($commitsBreaking.Count -eq 0 -and $commitsAdded.Count -eq 0 -and $commitsFixed.Count -eq 0 -and $commitsOther.Count -eq 0) {
-            $newSection += "`n### Değiştirildi (Changed)`n- Sürüm v$newVersion yayınlandı.`n"
+            $newSection += "`n### Changed`n- Release v$newVersion.`n"
         }
 
         if ($clContent.Contains($headerMarker)) {
