@@ -7,7 +7,27 @@ import { t } from './i18n.js';
 import { showAppAlert } from './dialogs.js';
 import { logAction } from './logger.js';
 
-export async function autoSaveConfig() {
+let autoSaveTimer = null;
+
+export function autoSaveConfig(immediate = false) {
+    if (autoSaveTimer) {
+        clearTimeout(autoSaveTimer);
+        autoSaveTimer = null;
+    }
+
+    if (immediate) {
+        return executeSaveConfig();
+    }
+
+    return new Promise((resolve) => {
+        autoSaveTimer = setTimeout(async () => {
+            await executeSaveConfig();
+            resolve();
+        }, 300);
+    });
+}
+
+async function executeSaveConfig() {
     const localPathInput = document.getElementById('local-path-input');
     const enableLoggingCheckbox = document.getElementById('enable-logging-checkbox');
     const minimizeToTrayCheckbox = document.getElementById('minimize-to-tray-checkbox');
