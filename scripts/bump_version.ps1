@@ -69,26 +69,29 @@ if ($Target -match '^\d+\.\d+\.\d+$') {
     # Conventional Commits Analizi
     Write-Host "Son commit geçmişi analiz ediliyor (Conventional Commits)..." -ForegroundColor Yellow
 
-    # Son tag'i bul veya son commit'leri listele
-    $lastTag = ""
+    # Son tag'i veya son release commit'ini bul
+    $lastRef = ""
     try {
-        $lastTag = (git describe --tags --abbrev=0 2>$null)
+        $lastRef = (git describe --tags --abbrev=0 2>$null)
     } catch {}
 
-    $gitLogCmd = "HEAD"
-    if (-not [string]::IsNullOrWhiteSpace($lastTag)) {
-        $gitLogCmd = "$lastTag..HEAD"
-        Write-Host "Son etiket ($lastTag) sonrasındaki commit'ler inceleniyor." -ForegroundColor Gray
-    } else {
-        Write-Host "Henüz etiket bulunamadı, son commit'ler taranıyor." -ForegroundColor Gray
+    if ([string]::IsNullOrWhiteSpace($lastRef)) {
+        try {
+            $lastReleaseCommit = (git log --grep="chore(release): bump version" -n 1 --format="%H" 2>$null)
+            if (-not [string]::IsNullOrWhiteSpace($lastReleaseCommit)) {
+                $lastRef = $lastReleaseCommit.Trim()
+            }
+        } catch {}
     }
 
     $commitLogs = @()
     try {
-        if (-not [string]::IsNullOrWhiteSpace($lastTag)) {
-            $commitLogs = git log "$lastTag..HEAD" --pretty=format:"%s" 2>$null
+        if (-not [string]::IsNullOrWhiteSpace($lastRef)) {
+            Write-Host "Son sürüm/etiket ($lastRef) sonrasındaki commit'ler inceleniyor." -ForegroundColor Gray
+            $commitLogs = git log "$lastRef..HEAD" --pretty=format:"%s" 2>$null
         } else {
-            $commitLogs = git log -n 20 --pretty=format:"%s" 2>$null
+            Write-Host "İlk sürüm taranıyor." -ForegroundColor Gray
+            $commitLogs = git log -n 5 --pretty=format:"%s" 2>$null
         }
     } catch {}
 

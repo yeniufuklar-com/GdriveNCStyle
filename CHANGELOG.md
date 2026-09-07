@@ -7,22 +7,14 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
-## [1.4.0] - 2026-09-07
-
-### Added
-- feat(release): Conventional Commits akilli surumleme ve hibrit yukseltme komutlari eklendi
-- feat(release): SemVer surum yonetimi, CHANGELOG ve GitHub Actions release is akisi eklendi
-- feat(logger): add log rotation, 14-day retention, 10MB size capping, and level filtering
+## [1.3.1] - 2026-09-07
 
 ### Fixed
-- fix(perf): autoSaveConfig fonksiyonuna 300ms debounce ekleyerek disk I/O ve IPC firtinasini onle
-- fix(i18n): fallbackTranslations nesnesini tum 108 anahtarla esitle ve UI ham anahtar riskini onle
-- fix(concurrency): isAppMinimized alanini atomic.Bool yaparak veri yarisini (Data Race) onle
-- fix(release): bump_version.ps1 regex kaliplarini ve index.html / wails.json basliklarini v1.3.0 ile senkronize et
-- fix(tray): tray_stub.go alanlarini ve loword yardimcisini Linux testleri icin uyumlu hale getir
-- fix(i18n): dil secim kutusuna anlik degisim dinleyicisi eklendi ve tum dil sozlukleri 108 anahtara esitlendi
-- fix(ui): frontend state.js ve index.html icindeki surum basligini senkronize et
-
+- **Eşzamanlılık & Data Race Önleme:** `app.go` içindeki `isAppMinimized` alanı `atomic.Bool` yapılarak thread-safe hale getirildi.
+- **i18n Fallback Tamamlama:** `i18n.js` yerel `fallbackTranslations.tr` sözlüğü 108 anahtarla eşitlendi, olası IPC gecikmelerinde ham anahtar render riski giderildi.
+- **Disk I/O Debounce:** `autoSaveConfig()` fonksiyonuna 300ms debounce eklenerek klavye ile dil ve ayar seçimlerinde diske gereksiz ardışık yazma baskısı önlendi.
+- **Sürüm Regex Standartlaştırma:** `bump_version.ps1` regex arama ve yazma kalıpları Unicode uyumlu hale getirilerek `index.html` ve `wails.json` başlık senkronizasyonu güvenceye alındı.
+- **Çapraz Platform Test Uyumluluğu:** `pkg/tray/tray_stub.go` alanları Linux/Ubuntu CI testleriyle tam uyumlu hale getirildi.
 
 ## [1.3.0] - 2026-09-06
 ### Eklendi (Added)
