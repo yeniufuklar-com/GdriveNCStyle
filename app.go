@@ -51,7 +51,7 @@ type App struct {
 	gmailEngine    *gmail.GmailAttachmentEngine
 	fileLogger     *logger.FileLogger
 	trayManager         *tray.TrayManager
-	isAppMinimized      bool
+	isAppMinimized      atomic.Bool
 	minimizeToTray      atomic.Bool
 	enableNotifications atomic.Bool
 }
@@ -138,8 +138,7 @@ func (a *App) startup(ctx context.Context) {
 				continue
 			}
 			if a.minimizeToTray.Load() {
-				if runtime.WindowIsMinimised(a.ctx) && !a.isAppMinimized {
-					a.isAppMinimized = true
+				if runtime.WindowIsMinimised(a.ctx) && a.isAppMinimized.CompareAndSwap(false, true) {
 					runtime.WindowHide(a.ctx)
 				}
 			}
@@ -159,7 +158,7 @@ func (a *App) RestoreFromTray() {
 	if a.ctx != nil {
 		runtime.WindowShow(a.ctx)
 		runtime.WindowUnminimise(a.ctx)
-		a.isAppMinimized = false
+		a.isAppMinimized.Store(false)
 	}
 }
 
@@ -167,7 +166,7 @@ func (a *App) RestoreFromTray() {
 func (a *App) MinimizeToTray() {
 	if a.ctx != nil {
 		runtime.WindowHide(a.ctx)
-		a.isAppMinimized = true
+		a.isAppMinimized.Store(true)
 	}
 }
 
