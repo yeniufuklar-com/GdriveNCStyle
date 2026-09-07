@@ -141,13 +141,15 @@ $appGoContent = $appGoContent -replace 'const AppVersion = "[^"]+"', "const AppV
 [System.IO.File]::WriteAllText($appGoPath, $appGoContent, $utf8NoBom)
 Write-Host "  [OK] app.go -> const AppVersion = `"$newVersion`"" -ForegroundColor Green
 
+$trTitle = "Google Drive Senkronize Arac$([char]0x0131) v$newVersion"
+
 # B) wails.json
 $wailsJsonPath = Join-Path $rootDir "wails.json"
 if (Test-Path $wailsJsonPath) {
     $wailsContent = [System.IO.File]::ReadAllText($wailsJsonPath, [System.Text.Encoding]::UTF8)
     $wailsContent = $wailsContent -replace '"productVersion":\s*"[^"]+"', "`"productVersion`": `"$newVersion`""
-    $wailsContent = $wailsContent -replace '"productName":\s*"Google Drive Senkronize Aracı v[^"]+"', "`"productName`": `"Google Drive Senkronize Aracı v$newVersion`""
-    $wailsContent = $wailsContent -replace '"comments":\s*"Google Drive Senkronize Aracı v[^"]+"', "`"comments`": `"Google Drive Senkronize Aracı v$newVersion`""
+    $wailsContent = $wailsContent -replace '"productName":\s*"[^"]+"', "`"productName`": `"$trTitle`""
+    $wailsContent = $wailsContent -replace '"comments":\s*"[^"]+"', "`"comments`": `"$trTitle`""
     [System.IO.File]::WriteAllText($wailsJsonPath, $wailsContent, $utf8NoBom)
     Write-Host "  [OK] wails.json -> productVersion = `"$newVersion`"" -ForegroundColor Green
 }
@@ -174,8 +176,8 @@ if (Test-Path $stateJsPath) {
 $indexHtmlPath = Join-Path $rootDir "frontend\index.html"
 if (Test-Path $indexHtmlPath) {
     $indexContent = [System.IO.File]::ReadAllText($indexHtmlPath, [System.Text.Encoding]::UTF8)
-    $indexContent = $indexContent -replace '<title>Google Drive Senkronize Aracı v[^<]+</title>', "<title>Google Drive Senkronize Aracı v$newVersion</title>"
-    $indexContent = $indexContent -replace '<h1 data-i18n="app_title">Google Drive Senkronize Aracı v[^<]+</h1>', "<h1 data-i18n=`"app_title`">Google Drive Senkronize Aracı v$newVersion</h1>"
+    $indexContent = $indexContent -replace '<title>[^<]+</title>', "<title>$trTitle</title>"
+    $indexContent = $indexContent -replace '<h1\s+data-i18n="app_title">[^<]+</h1>', "<h1 data-i18n=`"app_title`">$trTitle</h1>"
     [System.IO.File]::WriteAllText($indexHtmlPath, $indexContent, $utf8NoBom)
     Write-Host "  [OK] frontend/index.html -> v$newVersion" -ForegroundColor Green
 }
@@ -184,9 +186,9 @@ if (Test-Path $indexHtmlPath) {
 $mainGoPath = Join-Path $rootDir "main.go"
 if (Test-Path $mainGoPath) {
     $mainContent = [System.IO.File]::ReadAllText($mainGoPath, [System.Text.Encoding]::UTF8)
-    $mainContent = $mainContent -replace 'Title:\s*"[^"]+"', "Title:  `"Google Drive Senkronize Aracı v$newVersion`""
+    $mainContent = $mainContent -replace 'Title:\s*"[^"]+"', "Title:  `"$trTitle`""
     [System.IO.File]::WriteAllText($mainGoPath, $mainContent, $utf8NoBom)
-    Write-Host "  [OK] main.go -> Title = `"Google Drive Senkronize Aracı v$newVersion`"" -ForegroundColor Green
+    Write-Host "  [OK] main.go -> Title = `"$trTitle`"" -ForegroundColor Green
 }
 
 # E) CHANGELOG.md Güncellemesi
