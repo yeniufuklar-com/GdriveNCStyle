@@ -106,5 +106,6 @@
   "settings_log_section_title": "Gestión de Archivos de Registro (logs/)",
   "settings_log_section_desc": "Los archivos de registro se conservan hasta 14 días y rotan automáticamente cuando superan los 10 MB.",
   "ctx_drive_new_folder": "📁 Nueva carpeta aquí...",
-  "ctx_drive_rename_folder": "✏️ Renombrar carpeta..."
+  "ctx_drive_rename_folder": "✏️ Renombrar carpeta...",
+  "btn_clear_compare": "🧹 Limpiar pantalla"
 }

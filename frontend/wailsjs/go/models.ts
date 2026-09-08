@@ -135,6 +135,7 @@ export namespace gdrive {
 	    drive_mtime: string;
 	    status: string;
 	    newer_side: string;
+	    mime_type: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new CompareItem(source);
@@ -154,6 +155,7 @@ export namespace gdrive {
 	        this.drive_mtime = source["drive_mtime"];
 	        this.status = source["status"];
 	        this.newer_side = source["newer_side"];
+	        this.mime_type = source["mime_type"];
 	    }
 	}
 	export class CompareSummary {

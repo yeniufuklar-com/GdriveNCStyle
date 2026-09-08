@@ -244,6 +244,110 @@ func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, loca
 	}()
 }
 
+func (s *SyncEngine) EmitFinish(processed int64, total int64) {
+	s.emit("sync:finished", SyncFinishEvent{
+		Processed:      processed,
+		Total:          total,
+		ProcessedBytes: 0,
+		TotalBytes:     0,
+		Stopped:        false,
+	})
+}
+
+// StartDownloadExplicitTasks directly downloads a pre-filtered list of DownloadTask without scanning the Drive hierarchy.
+// Used for precise synchronization from Compare & Diff results or explicit batch queues.
+func (s *SyncEngine) StartDownloadExplicitTasks(ctx context.Context, tasks []DownloadTask, localBasePath string, workerCount int, maxSpeedMBps int) {
+	if s.isRunning.Swap(true) {
+		s.log("WARNING", "Senkronizasyon zaten çalışıyor.")
+		return
+	}
+
+	s.isPaused.Store(false)
+	s.stopRequested.Store(false)
+	s.processedCount.Store(0)
+	s.totalTasks.Store(int64(len(tasks)))
+	s.processedBytes.Store(0)
+
+	var totalBytes int64
+	for _, t := range tasks {
+		totalBytes += t.DriveSize
+	}
+	s.totalBytes.Store(totalBytes)
+
+	if maxSpeedMBps > 0 {
+		s.RateLimiter = NewRateLimiter(int64(maxSpeedMBps) * 1024 * 1024)
+	} else {
+		s.RateLimiter = NewRateLimiter(0)
+	}
+
+	go func() {
+		defer func() {
+			s.isRunning.Store(false)
+			s.isPaused.Store(false)
+			s.emit("sync:finished", SyncFinishEvent{
+				Processed:      s.processedCount.Load(),
+				Total:          s.totalTasks.Load(),
+				ProcessedBytes: s.processedBytes.Load(),
+				TotalBytes:     s.totalBytes.Load(),
+				Stopped:        s.stopRequested.Load(),
+			})
+		}()
+
+		if workerCount <= 0 || workerCount > 16 {
+			workerCount = 6
+		}
+
+		speedLog := "Sınırsız"
+		if maxSpeedMBps > 0 {
+			speedLog = fmt.Sprintf("%d MB/s", maxSpeedMBps)
+		}
+		s.log("INFO", fmt.Sprintf("Doğrudan fark indirme işlemi başlatılıyor (%d dosya, Paralel Worker: %d, Hız Limiti: %s, Hedef: '%s')...", len(tasks), workerCount, speedLog, localBasePath))
+		s.emit("sync:start", map[string]interface{}{
+			"total":       len(tasks),
+			"total_bytes": totalBytes,
+		})
+
+		taskChan := make(chan DownloadTask, 5000)
+		var wg sync.WaitGroup
+
+		for i := 1; i <= workerCount; i++ {
+			wg.Add(1)
+			go func(workerID int) {
+				defer wg.Done()
+				s.log("DEBUG", fmt.Sprintf("[Worker #%d] İndirme iş parçacığı başlatıldı.", workerID))
+				for task := range taskChan {
+					if s.checkPauseAndStop() {
+						return
+					}
+					s.processTask(ctx, workerID, task)
+				}
+				s.log("DEBUG", fmt.Sprintf("[Worker #%d] İş parçacığı tamamlandı.", workerID))
+			}(i)
+		}
+
+		// Ensure local parent directories exist and enqueue tasks
+		for _, task := range tasks {
+			if s.checkPauseAndStop() {
+				s.log("WARNING", "Durdurma isteği üzerine indirme kuyruğa alımı sonlandırıldı.")
+				break
+			}
+			parentDir := filepath.Dir(task.LocalPath)
+			_ = os.MkdirAll(parentDir, 0755)
+			taskChan <- task
+		}
+
+		close(taskChan)
+		wg.Wait()
+
+		totalCount := s.totalTasks.Load()
+		if s.stopRequested.Load() {
+			s.log("INFO", fmt.Sprintf("İndirme işlemi kullanıcı tarafından durduruldu. Toplam %d / %d dosya işlendi.", s.processedCount.Load(), totalCount))
+		} else {
+			s.log("INFO", fmt.Sprintf("Fark indirme işlemi başarıyla tamamlandı. Toplam %d / %d dosya işlendi.", s.processedCount.Load(), totalCount))
+		}
+	}()
+}
+
 func (s *SyncEngine) traverseAndQueue(ctx context.Context, folderID string, currentLocalPath string, taskChan chan<- DownloadTask) {
 	if s.checkPauseAndStop() {
 		return

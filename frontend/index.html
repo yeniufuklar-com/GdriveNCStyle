@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8"/>
     <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
-    <title>Google Drive Senkronize Aracı v1.4.0</title>
+    <title>Google Drive Senkronize Aracı v1.5.0</title>
     <link rel="stylesheet" href="./src/style.css"/>
 </head>
 <body>
@@ -11,7 +11,7 @@
         <!-- Top Header -->
         <header class="app-header">
             <div class="header-title">
-                <h1 data-i18n="app_title">Google Drive Senkronize Aracı v1.4.0</h1>
+                <h1 data-i18n="app_title">Google Drive Senkronize Aracı v1.5.0</h1>
                 <div class="header-right-tools">
                     <select id="lang-selector" class="lang-selector">
                         <option value="tr">🇹🇷 Türkçe</option>
@@ -221,6 +221,7 @@
                                 <input type="text" id="compare-drive-path-input" value="Google Drive Kök (root)" readonly />
                                 <input type="hidden" id="compare-drive-folder-id" value="root" />
                                 <button id="btn-browse-compare-drive" class="btn btn-secondary" data-i18n="btn_browse_target_drive">Drive'dan Değiştir / Seç...</button>
+                                <button id="btn-clear-compare" class="btn btn-secondary" data-i18n="btn_clear_compare" title="Karşılaştırma ekranını ve sonuçlarını temizle">🧹 Ekranı Temizle</button>
                             </div>
                         </div>
                         <div class="compare-toolbar-actions">
@@ -406,7 +407,7 @@
             </div>
 
             <!-- REAL-TIME PROGRESS BAR CARD (3-Way Compact Section) -->
-            <div id="sync-progress-card" class="progress-card">
+            <div id="sync-progress-card" class="progress-card" style="display: none;">
                 <!-- GDrive -> Local Download Section -->
                 <div id="download-progress-section" class="progress-section" style="display: none;">
                     <div class="progress-section-row">
@@ -417,7 +418,10 @@
                         <div class="progress-body-col">
                             <div class="progress-header">
                                 <span class="progress-title" style="color: #0d9488; font-weight: 700;">⬇️ GDrive ➔ Lokal İndirme</span>
-                                <span id="download-progress-percent" class="progress-percent">0% (0 / 0)</span>
+                                <div class="progress-header-right">
+                                    <span id="download-progress-percent" class="progress-percent">0% (0 / 0)</span>
+                                    <button id="btn-close-download-progress" class="btn-close-progress" style="display: none;" title="Kapat">✕</button>
+                                </div>
                             </div>
                             <div class="progress-bar-container">
                                 <div id="download-progress-bar-fill" class="progress-bar-fill" style="width: 0%; background: linear-gradient(90deg, #0d9488, #10b981);"></div>
@@ -439,7 +443,10 @@
                         <div class="progress-body-col">
                             <div class="progress-header">
                                 <span class="progress-title" style="color: #2563eb; font-weight: 700;">⬆️ Lokal ➔ GDrive Yükleme</span>
-                                <span id="upload-progress-percent" class="progress-percent">0% (0 / 0)</span>
+                                <div class="progress-header-right">
+                                    <span id="upload-progress-percent" class="progress-percent">0% (0 / 0)</span>
+                                    <button id="btn-close-upload-progress" class="btn-close-progress" style="display: none;" title="Kapat">✕</button>
+                                </div>
                             </div>
                             <div class="progress-bar-container">
                                 <div id="upload-progress-bar-fill" class="progress-bar-fill" style="width: 0%; background: linear-gradient(90deg, #2563eb, #3b82f6);"></div>
@@ -461,7 +468,10 @@
                         <div class="progress-body-col">
                             <div class="progress-header">
                                 <span class="progress-title" style="color: #7c3aed; font-weight: 700;">📧 Gmail Ek Kaydedici</span>
-                                <span id="gmail-progress-percent" class="progress-percent">0% (0 / 0 Mail)</span>
+                                <div class="progress-header-right">
+                                    <span id="gmail-progress-percent" class="progress-percent">0% (0 / 0 Mail)</span>
+                                    <button id="btn-close-gmail-progress" class="btn-close-progress" style="display: none;" title="Kapat">✕</button>
+                                </div>
                             </div>
                             <div class="progress-bar-container">
                                 <div id="gmail-progress-bar-fill" class="progress-bar-fill" style="width: 0%; background: linear-gradient(90deg, #7c3aed, #a855f7);"></div>

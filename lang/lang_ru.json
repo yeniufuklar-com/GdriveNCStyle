@@ -106,5 +106,6 @@
   "settings_log_section_title": "Управление файлами логов (logs/)",
   "settings_log_section_desc": "Лог-файлы хранятся до 14 дней и автоматически ротируются при превышении 10 МБ.",
   "ctx_drive_new_folder": "📁 Создать папку здесь...",
-  "ctx_drive_rename_folder": "✏️ Переименовать папку..."
+  "ctx_drive_rename_folder": "✏️ Переименовать папку...",
+  "btn_clear_compare": "🧹 Очистить экран"
 }

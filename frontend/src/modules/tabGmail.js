@@ -28,15 +28,19 @@ function togglerText(nodeElement, text) {
 }
 
 export function resetGmailProgressBar() {
+    const syncProgressCard = document.getElementById('sync-progress-card');
     const gmailProgressBarFill = document.getElementById('gmail-progress-bar-fill');
     const gmailProgressPercent = document.getElementById('gmail-progress-percent');
     const gmailProgressCurrentMail = document.getElementById('gmail-progress-current-mail');
     const gmailProgressSection = document.getElementById('gmail-progress-section');
+    const btnCloseGmailProgress = document.getElementById('btn-close-gmail-progress');
 
+    if (syncProgressCard) syncProgressCard.style.display = 'block';
     if (gmailProgressBarFill) gmailProgressBarFill.style.width = '0%';
     if (gmailProgressPercent) gmailProgressPercent.textContent = '0%';
     if (gmailProgressCurrentMail) gmailProgressCurrentMail.textContent = 'Hazırlanıyor...';
     if (gmailProgressSection) gmailProgressSection.style.display = 'block';
+    if (btnCloseGmailProgress) btnCloseGmailProgress.style.display = 'none';
 }
 
 export function updateGmailButtonStates(isRunning, isPaused) {

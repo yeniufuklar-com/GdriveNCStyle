@@ -227,6 +227,111 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 	}()
 }
 
+// StartUploadExplicitTasks streams and uploads an explicit pre-filtered list of tasks directly without local directory re-scanning.
+// This is used for precise synchronization from Compare & Diff results or explicit batch queues.
+func (u *UploadEngine) StartUploadExplicitTasks(ctx context.Context, tasks []UploadTask, rootTargetDriveFolderID string, conflictMode string, workerCount int, maxSpeedMBps int) {
+	if u.isRunning.Swap(true) {
+		u.log("WARNING", "Yükleme işlemi zaten çalışıyor.")
+		return
+	}
+
+	u.isPaused.Store(false)
+	u.stopRequested.Store(false)
+	u.processedCount.Store(0)
+	u.totalTasks.Store(int64(len(tasks)))
+	u.processedBytes.Store(0)
+
+	var totalBytes int64
+	for _, t := range tasks {
+		totalBytes += t.LocalSize
+	}
+	u.totalBytes.Store(totalBytes)
+
+	if rootTargetDriveFolderID == "" {
+		rootTargetDriveFolderID = "root"
+	}
+
+	if maxSpeedMBps > 0 {
+		u.RateLimiter = NewRateLimiter(int64(maxSpeedMBps) * 1024 * 1024)
+	} else {
+		u.RateLimiter = NewRateLimiter(0)
+	}
+
+	u.mu.Lock()
+	u.rootDriveFolderID = rootTargetDriveFolderID
+	u.conflictMode = conflictMode
+	u.folderCache = make(map[string]string)
+	u.folderCache[""] = rootTargetDriveFolderID
+	u.lastEmitTime = time.Time{}
+	u.lastLogTime = time.Time{}
+	u.mu.Unlock()
+
+	go func() {
+		defer func() {
+			u.isRunning.Store(false)
+			u.isPaused.Store(false)
+			u.emit("upload:finished", SyncFinishEvent{
+				Processed:      u.processedCount.Load(),
+				Total:          u.totalTasks.Load(),
+				ProcessedBytes: u.processedBytes.Load(),
+				TotalBytes:     u.totalBytes.Load(),
+				Stopped:        u.stopRequested.Load(),
+			})
+		}()
+
+		if workerCount <= 0 || workerCount > 16 {
+			workerCount = 6
+		}
+
+		speedLog := "Sınırsız"
+		if maxSpeedMBps > 0 {
+			speedLog = fmt.Sprintf("%d MB/s", maxSpeedMBps)
+		}
+		u.log("INFO", fmt.Sprintf("Doğrudan fark yükleme işlemi başlatılıyor (%d dosya, Paralel Worker: %d, Hız Limiti: %s, Hedef Drive ID: %s)...", len(tasks), workerCount, speedLog, rootTargetDriveFolderID))
+		u.emit("upload:start", map[string]interface{}{
+			"total":       len(tasks),
+			"total_bytes": totalBytes,
+		})
+
+		taskChan := make(chan UploadTask, 5000)
+		var wg sync.WaitGroup
+
+		for i := 1; i <= workerCount; i++ {
+			wg.Add(1)
+			go func(workerID int) {
+				defer wg.Done()
+				u.log("DEBUG", fmt.Sprintf("[Upload Worker #%d] Yükleme iş parçacığı başlatıldı.", workerID))
+				for task := range taskChan {
+					if u.checkPauseAndStop() {
+						return
+					}
+					u.processUploadTask(ctx, workerID, task)
+				}
+				u.log("DEBUG", fmt.Sprintf("[Upload Worker #%d] Yükleme iş parçacığı tamamlandı.", workerID))
+			}(i)
+		}
+
+		// Enqueue explicit tasks directly
+		for _, task := range tasks {
+			if u.checkPauseAndStop() {
+				u.log("WARNING", "Durdurma isteği üzerine görev kuyruğa alımı sonlandırıldı.")
+				break
+			}
+			taskChan <- task
+		}
+
+		close(taskChan)
+		wg.Wait()
+
+		totalCount := u.totalTasks.Load()
+		if u.stopRequested.Load() {
+			u.log("INFO", fmt.Sprintf("Yükleme işlemi kullanıcı tarafından durduruldu. Toplam %d / %d dosya işlendi.", u.processedCount.Load(), totalCount))
+		} else {
+			u.log("INFO", fmt.Sprintf("Fark yükleme işlemi başarıyla tamamlandı. Toplam %d / %d dosya işlendi.", u.processedCount.Load(), totalCount))
+		}
+	}()
+}
+
 func (u *UploadEngine) isPathSelected(path string, isDir bool, selectionMap map[string]bool, rootLocalPath string) (bool, bool) {
 	if selectionMap == nil || len(selectionMap) == 0 {
 		return true, false
@@ -461,6 +566,24 @@ func (u *UploadEngine) scanDirectoryResilient(ctx context.Context, currentDir st
 	}
 }
 
+// EnsureDriveFolder ensures that the full relative folder hierarchy exists under rootDriveFolderID on Google Drive
+func (u *UploadEngine) EnsureDriveFolder(rootDriveFolderID string, relativeFolderPath string) string {
+	if rootDriveFolderID == "" {
+		rootDriveFolderID = "root"
+	}
+	return u.getOrCreateDriveFolderID(rootDriveFolderID, relativeFolderPath)
+}
+
+func (u *UploadEngine) EmitFinish(processed int64, total int64) {
+	u.emit("upload:finished", SyncFinishEvent{
+		Processed:      processed,
+		Total:          total,
+		ProcessedBytes: 0,
+		TotalBytes:     0,
+		Stopped:        false,
+	})
+}
+
 // getOrCreateDriveFolderID is strictly mutex-guarded across all workers to prevent duplicate folder creation on Drive
 func (u *UploadEngine) getOrCreateDriveFolderID(rootDriveFolderID string, relativeFolderPath string) string {
 	if relativeFolderPath == "" || relativeFolderPath == "." {
@@ -469,6 +592,11 @@ func (u *UploadEngine) getOrCreateDriveFolderID(rootDriveFolderID string, relati
 
 	u.mu.Lock()
 	defer u.mu.Unlock()
+
+	if u.folderCache == nil {
+		u.folderCache = make(map[string]string)
+		u.folderCache[""] = rootDriveFolderID
+	}
 
 	parts := strings.Split(relativeFolderPath, "/")
 	currentParentID := rootDriveFolderID

@@ -82,3 +82,7 @@ export function StopGmailAttachmentSave():Promise<void>;
 export function StopSync():Promise<void>;
 
 export function StopUpload():Promise<void>;
+
+export function SyncCompareDownload(arg1:string,arg2:string,arg3:Array<gdrive.CompareItem>):Promise<string>;
+
+export function SyncCompareUpload(arg1:string,arg2:string,arg3:Array<gdrive.CompareItem>):Promise<string>;

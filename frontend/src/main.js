@@ -102,16 +102,20 @@ function setupWailsEvents() {
 
     // --- DOWNLOAD EVENTS ---
     EventsOn('sync:start', (data) => {
+        const syncProgressCard = document.getElementById('sync-progress-card');
         const downloadProgressSection = document.getElementById('download-progress-section');
         const downloadProgressBarFill = document.getElementById('download-progress-bar-fill');
         const downloadProgressPercent = document.getElementById('download-progress-percent');
         const downloadProgressCurrentFile = document.getElementById('download-progress-current-file');
+        const btnCloseDownloadProgress = document.getElementById('btn-close-download-progress');
         const syncStatus = document.getElementById('sync-status');
 
+        if (syncProgressCard) syncProgressCard.style.display = 'block';
         if (downloadProgressSection) downloadProgressSection.style.display = 'block';
         if (downloadProgressBarFill) downloadProgressBarFill.style.width = '0%';
         if (downloadProgressPercent) downloadProgressPercent.textContent = `0% (0 / ${data.total || 0})`;
         if (downloadProgressCurrentFile) downloadProgressCurrentFile.textContent = 'İndirme başlatılıyor...';
+        if (btnCloseDownloadProgress) btnCloseDownloadProgress.style.display = 'none';
         if (syncStatus) syncStatus.textContent = 'Durum: İndiriliyor...';
         updateDownloadButtonStates(true, false);
     });
@@ -158,6 +162,7 @@ function setupWailsEvents() {
     EventsOn('sync:finished', (data) => {
         const downloadProgressBarFill = document.getElementById('download-progress-bar-fill');
         const downloadProgressPercent = document.getElementById('download-progress-percent');
+        const btnCloseDownloadProgress = document.getElementById('btn-close-download-progress');
         const syncStatus = document.getElementById('sync-status');
 
         updateDownloadButtonStates(false, false);
@@ -169,21 +174,26 @@ function setupWailsEvents() {
         if (syncStatus) syncStatus.textContent = `Durum: ${msg}`;
         if (downloadProgressBarFill) downloadProgressBarFill.style.width = '100%';
         if (downloadProgressPercent) downloadProgressPercent.textContent = `100% (${data.processed || total} / ${total} Dosya)${bytesFormatted}`;
+        if (btnCloseDownloadProgress) btnCloseDownloadProgress.style.display = 'inline-flex';
         showAppAlert(data.stopped ? t('msg_sync_stopped') : t('msg_sync_finished'));
     });
 
     // --- UPLOAD EVENTS ---
     EventsOn('upload:start', (data) => {
+        const syncProgressCard = document.getElementById('sync-progress-card');
         const uploadProgressSection = document.getElementById('upload-progress-section');
         const uploadProgressBarFill = document.getElementById('upload-progress-bar-fill');
         const uploadProgressPercent = document.getElementById('upload-progress-percent');
         const uploadProgressCurrentFile = document.getElementById('upload-progress-current-file');
+        const btnCloseUploadProgress = document.getElementById('btn-close-upload-progress');
         const syncStatus = document.getElementById('sync-status');
 
+        if (syncProgressCard) syncProgressCard.style.display = 'block';
         if (uploadProgressSection) uploadProgressSection.style.display = 'block';
         if (uploadProgressBarFill) uploadProgressBarFill.style.width = '0%';
         if (uploadProgressPercent) uploadProgressPercent.textContent = `0% (0 / ${data && data.total ? data.total : 0})`;
         if (uploadProgressCurrentFile) uploadProgressCurrentFile.textContent = 'Yükleme başlatılıyor...';
+        if (btnCloseUploadProgress) btnCloseUploadProgress.style.display = 'none';
         if (syncStatus) syncStatus.textContent = 'Durum: Yükleniyor...';
         updateUploadButtonStates(true, false);
     });
@@ -230,6 +240,7 @@ function setupWailsEvents() {
     EventsOn('upload:finished', (data) => {
         const uploadProgressBarFill = document.getElementById('upload-progress-bar-fill');
         const uploadProgressPercent = document.getElementById('upload-progress-percent');
+        const btnCloseUploadProgress = document.getElementById('btn-close-upload-progress');
         const syncStatus = document.getElementById('sync-status');
 
         updateUploadButtonStates(false, false);
@@ -241,22 +252,27 @@ function setupWailsEvents() {
         if (syncStatus) syncStatus.textContent = `Durum: ${msg}`;
         if (uploadProgressBarFill) uploadProgressBarFill.style.width = '100%';
         if (uploadProgressPercent) uploadProgressPercent.textContent = `100% (${data.processed || total} / ${total} Dosya)${bytesFormatted}`;
+        if (btnCloseUploadProgress) btnCloseUploadProgress.style.display = 'inline-flex';
         showAppAlert(data.stopped ? t('msg_upload_stopped') : t('msg_upload_finished'));
     });
 
     // --- GMAIL EVENTS ---
     EventsOn('gmail:start', (data) => {
+        const syncProgressCard = document.getElementById('sync-progress-card');
         const gmailProgressSection = document.getElementById('gmail-progress-section');
         const gmailProgressBarFill = document.getElementById('gmail-progress-bar-fill');
         const gmailProgressPercent = document.getElementById('gmail-progress-percent');
         const gmailProgressCurrentMail = document.getElementById('gmail-progress-current-mail');
+        const btnCloseGmailProgress = document.getElementById('btn-close-gmail-progress');
         const syncStatus = document.getElementById('sync-status');
 
         const total = data && data.total_mails ? data.total_mails : 0;
+        if (syncProgressCard) syncProgressCard.style.display = 'block';
         if (gmailProgressSection) gmailProgressSection.style.display = 'block';
         if (gmailProgressBarFill) gmailProgressBarFill.style.width = '0%';
         if (gmailProgressPercent) gmailProgressPercent.textContent = `0% (0 / ${total} E-Posta)`;
         if (gmailProgressCurrentMail) gmailProgressCurrentMail.textContent = 'Gmail taranıyor...';
+        if (btnCloseGmailProgress) btnCloseGmailProgress.style.display = 'none';
         if (syncStatus) syncStatus.textContent = 'Durum: Gmail E-postaları Taranıyor...';
         updateGmailButtonStates(true, false);
     });
@@ -288,6 +304,7 @@ function setupWailsEvents() {
     EventsOn('gmail:finished', (data) => {
         const gmailProgressBarFill = document.getElementById('gmail-progress-bar-fill');
         const gmailProgressPercent = document.getElementById('gmail-progress-percent');
+        const btnCloseGmailProgress = document.getElementById('btn-close-gmail-progress');
         const syncStatus = document.getElementById('sync-status');
 
         updateGmailButtonStates(false, false);
@@ -297,8 +314,52 @@ function setupWailsEvents() {
         if (syncStatus) syncStatus.textContent = `Durum: ${msg}`;
         if (gmailProgressBarFill) gmailProgressBarFill.style.width = '100%';
         if (gmailProgressPercent) gmailProgressPercent.textContent = `100% (${processed} E-Posta, ${saved} Ek Kaydedildi)`;
+        if (btnCloseGmailProgress) btnCloseGmailProgress.style.display = 'inline-flex';
         showAppAlert(msg);
     });
+
+    // Close buttons for progress bars
+    const btnCloseDownloadProgress = document.getElementById('btn-close-download-progress');
+    if (btnCloseDownloadProgress) {
+        btnCloseDownloadProgress.addEventListener('click', () => {
+            const dlSection = document.getElementById('download-progress-section');
+            if (dlSection) dlSection.style.display = 'none';
+            checkAndHideProgressCard();
+        });
+    }
+
+    const btnCloseUploadProgress = document.getElementById('btn-close-upload-progress');
+    if (btnCloseUploadProgress) {
+        btnCloseUploadProgress.addEventListener('click', () => {
+            const upSection = document.getElementById('upload-progress-section');
+            if (upSection) upSection.style.display = 'none';
+            checkAndHideProgressCard();
+        });
+    }
+
+    const btnCloseGmailProgress = document.getElementById('btn-close-gmail-progress');
+    if (btnCloseGmailProgress) {
+        btnCloseGmailProgress.addEventListener('click', () => {
+            const gmSection = document.getElementById('gmail-progress-section');
+            if (gmSection) gmSection.style.display = 'none';
+            checkAndHideProgressCard();
+        });
+    }
+}
+
+export function checkAndHideProgressCard() {
+    const syncProgressCard = document.getElementById('sync-progress-card');
+    const dlSection = document.getElementById('download-progress-section');
+    const upSection = document.getElementById('upload-progress-section');
+    const gmSection = document.getElementById('gmail-progress-section');
+
+    const dlVisible = dlSection && dlSection.style.display !== 'none';
+    const upVisible = upSection && upSection.style.display !== 'none';
+    const gmVisible = gmSection && gmSection.style.display !== 'none';
+
+    if (syncProgressCard) {
+        syncProgressCard.style.display = (dlVisible || upVisible || gmVisible) ? 'block' : 'none';
+    }
 }
 
 /**

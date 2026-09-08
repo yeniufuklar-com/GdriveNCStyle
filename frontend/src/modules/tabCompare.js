@@ -6,7 +6,9 @@ import {
     CompareFolders,
     GetFolderDetails,
     GetSubfolders,
-    StartSync
+    StartSync,
+    SyncCompareUpload,
+    SyncCompareDownload
 } from '../../wailsjs/go/main/App';
 import {
     state,
@@ -19,7 +21,7 @@ import { t } from './i18n.js';
 import { showAppAlert, showAppConfirm } from './dialogs.js';
 import { logAction } from './logger.js';
 import { openDriveContextMenu } from './driveTreeContextMenu.js';
-import { getTargetTreeNodeFullPath, renderUploadPathsList } from './tabUpload.js';
+import { getTargetTreeNodeFullPath, resetUploadProgressBar, updateUploadButtonStates } from './tabUpload.js';
 import { resetDownloadProgressBar, updateDownloadButtonStates } from './tabDownload.js';
 
 let compareRawData = null;
@@ -39,6 +41,7 @@ export function setupCompareTabLogic(switchTabCallback) {
     const compareDriveFolderId = document.getElementById('compare-drive-folder-id');
     const compareDriveTreePanel = document.getElementById('compare-drive-tree-panel');
     const btnCloseCompareDriveTree = document.getElementById('btn-close-compare-drive-tree');
+    const btnClearCompare = document.getElementById('btn-clear-compare');
     const btnRunCompare = document.getElementById('btn-run-compare');
     const btnCompareUploadSelected = document.getElementById('btn-compare-upload-selected');
     const btnCompareDownloadSelected = document.getElementById('btn-compare-download-selected');
@@ -86,6 +89,16 @@ export function setupCompareTabLogic(switchTabCallback) {
         });
     }
 
+    if (btnClearCompare) {
+        btnClearCompare.addEventListener('click', () => {
+            const hadData = compareRawData !== null;
+            clearCompareScreen();
+            if (hadData) {
+                logAction('INFO', 'Karşılaştırma ekranı ve analiz sonuçları temizlendi.');
+            }
+        });
+    }
+
     if (btnRunCompare) {
         btnRunCompare.addEventListener('click', async () => {
             const localInput = document.getElementById('compare-local-path-input');
@@ -99,6 +112,9 @@ export function setupCompareTabLogic(switchTabCallback) {
                 await showAppAlert('Lütfen karşılaştırılacak bir yerel klasör seçin.');
                 return;
             }
+
+            // Ekranda daha önceden kalan analiz sonuçları varsa temizle ve sıfırdan başla
+            clearCompareScreen();
 
             btnRunCompare.disabled = true;
             btnRunCompare.textContent = '⏳ Karşılaştırılıyor...';
@@ -156,45 +172,30 @@ export function setupCompareTabLogic(switchTabCallback) {
             if (!compareRawData || !compareRawData.items) return;
             const localInput = document.getElementById('compare-local-path-input');
             const driveIdInput = document.getElementById('compare-drive-folder-id');
-            const drivePathInput = document.getElementById('compare-drive-path-input');
 
             const localRoot = localInput ? localInput.value.trim() : '';
             const targetDriveID = (driveIdInput && driveIdInput.value.trim()) || 'root';
 
+            // Filter diff items that need to be uploaded to Drive (both files and folders)
             const uploadItems = compareRawData.items.filter(item => 
                 item.status === 'local_only' || (item.status === 'modified' && item.newer_side === 'local')
             );
 
             if (uploadItems.length === 0) {
-                await showAppAlert('Yüklenecek farklı veya güncel yerel dosya bulunamadı.');
+                await showAppAlert('Yüklenecek farklı veya güncel yerel dosya/klasör bulunamadı.');
                 return;
             }
 
-            const ok = await showAppConfirm(`${uploadItems.length} adet farklı yerel dosya Google Drive'a yüklensin mi?`);
+            const ok = await showAppConfirm(`${uploadItems.length} adet farklı yerel öğe (dosya ve klasör) doğrudan Google Drive'a yüklensin mi?`);
             if (ok) {
-                state.uploadLocalPaths = [localRoot];
-                const uploadTargetDriveIDInput = document.getElementById('upload-target-drive-id');
-                if (uploadTargetDriveIDInput) {
-                    uploadTargetDriveIDInput.value = targetDriveID;
+                resetUploadProgressBar();
+                updateUploadButtonStates(true, false);
+                logAction('INFO', `Karşılaştırma sonucundaki ${uploadItems.length} öğe için doğrudan Drive yüklemesi başlatılıyor... Hedef ID: '${targetDriveID}'`);
+                const res = await SyncCompareUpload(localRoot, targetDriveID, uploadItems);
+                if (res !== 'OK') {
+                    updateUploadButtonStates(false, false);
+                    await showAppAlert(res);
                 }
-                state.uploadTargetDriveName = drivePathInput ? drivePathInput.value : '';
-
-                // Build precise selection map so ONLY selected diff items are scanned/uploaded
-                const selMap = {};
-                selMap[localRoot] = false;
-                uploadItems.forEach(item => {
-                    if (item.local_path) {
-                        selMap[item.local_path] = true;
-                    }
-                });
-                state.uploadItemCustomStates[localRoot] = selMap;
-
-                renderUploadPathsList();
-                if (typeof switchTabCallback === 'function') {
-                    switchTabCallback('upload');
-                }
-                const btnStartUpload = document.getElementById('btn-start-upload');
-                if (btnStartUpload) btnStartUpload.click();
             }
         });
     }
@@ -208,30 +209,25 @@ export function setupCompareTabLogic(switchTabCallback) {
             const localRoot = localInput ? localInput.value.trim() : '';
             const targetDriveID = (driveIdInput && driveIdInput.value.trim()) || 'root';
 
+            // Filter diff items that need to be downloaded from Drive (both files and folders)
             const downloadItems = compareRawData.items.filter(item =>
                 item.status === 'drive_only' || (item.status === 'modified' && item.newer_side === 'drive')
             );
 
             if (downloadItems.length === 0) {
-                await showAppAlert('İndirilecek farklı veya güncel Drive dosyası bulunamadı.');
+                await showAppAlert('İndirilecek farklı veya güncel Drive dosyası/klasörü bulunamadı.');
                 return;
             }
 
-            const ok = await showAppConfirm(`${downloadItems.length} adet farklı Drive dosyası bilgisayarınıza indirilsin mi?`);
+            const ok = await showAppConfirm(`${downloadItems.length} adet farklı Drive öğesi (dosya ve klasör) doğrudan bilgisayarınıza indirilsin mi?`);
             if (ok) {
-                const targets = [{
-                    id: targetDriveID,
-                    relative_path: ""
-                }];
-                const localPathInput = document.getElementById('local-path-input');
-                if (localPathInput) localPathInput.value = localRoot;
                 resetDownloadProgressBar();
-                logAction('INFO', `Karşılaştırma sonucundaki ${downloadItems.length} dosya için Drive'dan indirme başlatılıyor... Hedef: '${localRoot}'`);
-                const res = await StartSync(targets, localRoot);
+                updateDownloadButtonStates(true, false);
+                logAction('INFO', `Karşılaştırma sonucundaki ${downloadItems.length} öğe için doğrudan Drive'dan indirme başlatılıyor... Hedef: '${localRoot}'`);
+                const res = await SyncCompareDownload(localRoot, targetDriveID, downloadItems);
                 if (res !== 'OK') {
+                    updateDownloadButtonStates(false, false);
                     await showAppAlert(res);
-                } else {
-                    updateDownloadButtonStates(true, false);
                 }
             }
         });
@@ -240,33 +236,81 @@ export function setupCompareTabLogic(switchTabCallback) {
     if (btnCompareAutoSync) {
         btnCompareAutoSync.addEventListener('click', async () => {
             if (!compareRawData || !compareRawData.items) return;
-            const summary = compareRawData.summary;
-            const diffCount = summary.modified_count + summary.local_only_count + summary.drive_only_count;
+            const localInput = document.getElementById('compare-local-path-input');
+            const driveIdInput = document.getElementById('compare-drive-folder-id');
 
-            if (diffCount === 0) {
+            const localRoot = localInput ? localInput.value.trim() : '';
+            const targetDriveID = (driveIdInput && driveIdInput.value.trim()) || 'root';
+
+            const uploadItems = compareRawData.items.filter(item => 
+                item.status === 'local_only' || (item.status === 'modified' && item.newer_side === 'local')
+            );
+            const downloadItems = compareRawData.items.filter(item =>
+                item.status === 'drive_only' || (item.status === 'modified' && item.newer_side === 'drive')
+            );
+
+            const totalDiffCount = uploadItems.length + downloadItems.length;
+            if (totalDiffCount === 0) {
                 await showAppAlert('Tüm dosyalar zaten birebir güncel! Aksiyon gerekmiyor.');
                 return;
             }
 
-            const ok = await showAppConfirm(`Akıllı İki Yönlü Eşitleme Başlatılsın mı?\n\n- ${summary.local_only_count} Yerel dosya Drive'a yüklenecek\n- ${summary.drive_only_count} Drive dosyası Lokale indirilecek\n- ${summary.modified_count} Değişen dosyada YENİ OLAN eskisinin üzerine yazılacak`);
+            const ok = await showAppConfirm(`Akıllı İki Yönlü Eşitleme Başlatılsın mı?\n\n- ${uploadItems.length} Yerel öğe Drive'a yüklenecek\n- ${downloadItems.length} Drive öğesi Lokale indirilecek\n(Değişen dosyalarda her zaman yeni olan korunur)`);
             if (ok) {
-                const uploadItems = compareRawData.items.filter(item => 
-                    item.status === 'local_only' || (item.status === 'modified' && item.newer_side === 'local')
-                );
-                const downloadItems = compareRawData.items.filter(item =>
-                    item.status === 'drive_only' || (item.status === 'modified' && item.newer_side === 'drive')
-                );
-
                 if (uploadItems.length > 0) {
-                    const uploadBtn = document.getElementById('btn-compare-upload-selected');
-                    if (uploadBtn) uploadBtn.click();
-                } else if (downloadItems.length > 0) {
-                    const downloadBtn = document.getElementById('btn-compare-download-selected');
-                    if (downloadBtn) downloadBtn.click();
+                    resetUploadProgressBar();
+                    updateUploadButtonStates(true, false);
+                    logAction('INFO', `[İki Yönlü Eşitleme] 1/2: ${uploadItems.length} öğe Drive'a yükleniyor...`);
+                    const res = await SyncCompareUpload(localRoot, targetDriveID, uploadItems);
+                    if (res !== 'OK') {
+                        updateUploadButtonStates(false, false);
+                        await showAppAlert(`Yükleme hatası: ${res}`);
+                        return;
+                    }
+                }
+                if (downloadItems.length > 0) {
+                    resetDownloadProgressBar();
+                    updateDownloadButtonStates(true, false);
+                    logAction('INFO', `[İki Yönlü Eşitleme] 2/2: ${downloadItems.length} öğe Drive'dan indiriliyor...`);
+                    const res = await SyncCompareDownload(localRoot, targetDriveID, downloadItems);
+                    if (res !== 'OK') {
+                        updateDownloadButtonStates(false, false);
+                        await showAppAlert(`İndirme hatası: ${res}`);
+                        return;
+                    }
                 }
             }
         });
     }
+}
+
+export function clearCompareScreen() {
+    compareRawData = null;
+    compareCurrentFilter = 'all';
+
+    const compareSummaryBar = document.getElementById('compare-summary-bar');
+    const compareFilterBar = document.getElementById('compare-filter-bar');
+    const compareActionBar = document.getElementById('compare-action-bar');
+    const compareSplitView = document.getElementById('compare-split-view');
+    const compareDriveTreePanel = document.getElementById('compare-drive-tree-panel');
+    const compareLocalContainer = document.getElementById('compare-local-container');
+    const compareDriveContainer = document.getElementById('compare-drive-container');
+    const compareLocalSubtitle = document.getElementById('compare-local-subtitle');
+    const compareDriveSubtitle = document.getElementById('compare-drive-subtitle');
+
+    if (compareSummaryBar) compareSummaryBar.style.display = 'none';
+    if (compareFilterBar) compareFilterBar.style.display = 'none';
+    if (compareActionBar) compareActionBar.style.display = 'none';
+    if (compareSplitView) compareSplitView.style.display = 'none';
+    if (compareDriveTreePanel) compareDriveTreePanel.style.display = 'none';
+
+    if (compareLocalContainer) compareLocalContainer.innerHTML = '<div class="tree-loading">Henüz karşılaştırma yapılmadı.</div>';
+    if (compareDriveContainer) compareDriveContainer.innerHTML = '<div class="tree-loading">Henüz karşılaştırma yapılmadı.</div>';
+    if (compareLocalSubtitle) compareLocalSubtitle.textContent = '-';
+    if (compareDriveSubtitle) compareDriveSubtitle.textContent = '-';
+
+    const radioAll = document.querySelector('input[name="compare-filter"][value="all"]');
+    if (radioAll) radioAll.checked = true;
 }
 
 export function renderCompareResults(result) {

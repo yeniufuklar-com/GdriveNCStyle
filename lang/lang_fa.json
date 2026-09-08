@@ -106,5 +106,6 @@
   "settings_log_section_title": "مدیریت لاگ‌ها و گزارش‌ها (logs/)",
   "settings_log_section_desc": "فایل‌های گزارش تا ۱۴ روز نگهداری می‌شوند و در صورت عبور از ۱۰ مگابایت به طور خودکار چرخش می‌یابند.",
   "ctx_drive_new_folder": "📁 ایجاد پوشه جدید در اینجا...",
-  "ctx_drive_rename_folder": "✏️ تغییر نام پوشه..."
+  "ctx_drive_rename_folder": "✏️ تغییر نام پوشه...",
+  "btn_clear_compare": "🧹 پاک کردن صفحه"
 }

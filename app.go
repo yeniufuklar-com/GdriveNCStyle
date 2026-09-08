@@ -26,7 +26,7 @@ import (
 //go:embed lang/*.json
 var langFS embed.FS
 
-const AppVersion = "1.4.0"
+const AppVersion = "1.5.0"
 
 func (a *App) GetAppVersion() string {
 	return AppVersion
@@ -486,6 +486,172 @@ func (a *App) CompareFolders(localRootPath string, driveFolderID string) (*gdriv
 	}
 
 	return a.compareEngine.CompareFolders(a.ctx, localRootPath, driveFolderID)
+}
+
+// SyncCompareUpload uploads explicit diff items directly to the target Drive folder, preserving relative subfolder structures.
+func (a *App) SyncCompareUpload(localRootPath string, driveFolderID string, diffItems []gdrive.CompareItem) string {
+	if !a.EnsureAuthenticated() {
+		return "Drive servisine bağlanılamadı."
+	}
+	if a.uploadEngine != nil && a.uploadEngine.IsRunning() {
+		return "Yükleme işlemi zaten çalışıyor."
+	}
+	if len(diffItems) == 0 {
+		return "Yüklenecek farklı dosya bulunamadı."
+	}
+	if driveFolderID == "" {
+		driveFolderID = "root"
+	}
+
+	cfg, err := config.LoadConfig()
+	conflictMode := "always_overwrite"
+	workerCount := 6
+	maxSpeedMBps := 0
+	if err == nil {
+		if cfg.UploadConflictMode != "" {
+			conflictMode = cfg.UploadConflictMode
+		}
+		if cfg.ConcurrentWorkers > 0 {
+			workerCount = cfg.ConcurrentWorkers
+		}
+		if cfg.MaxSpeedMBps >= 0 {
+			maxSpeedMBps = cfg.MaxSpeedMBps
+		}
+	}
+
+	tasks := make([]gdrive.UploadTask, 0, len(diffItems))
+	dirCount := 0
+
+	for _, item := range diffItems {
+		if item.IsDir {
+			relDir := strings.ReplaceAll(item.RelativePath, "\\", "/")
+			if relDir != "" && relDir != "." {
+				driveID := a.uploadEngine.EnsureDriveFolder(driveFolderID, relDir)
+				if driveID != "" {
+					dirCount++
+					a.LogToUI("INFO", fmt.Sprintf("Drive üzerinde klasör oluşturuldu/doğrulandı: '%s'", relDir))
+				}
+			}
+			continue
+		}
+
+		filePath := item.LocalPath
+		if filePath == "" && localRootPath != "" {
+			filePath = filepath.Join(localRootPath, filepath.FromSlash(item.RelativePath))
+		}
+
+		fi, err := os.Stat(filePath)
+		if err != nil {
+			a.LogToUI("WARNING", fmt.Sprintf("Fark dosyası yerelde bulunamadı, atlanıyor: '%s'", filePath))
+			continue
+		}
+
+		relDir := filepath.ToSlash(filepath.Dir(item.RelativePath))
+		if relDir == "." {
+			relDir = ""
+		}
+
+		tasks = append(tasks, gdrive.UploadTask{
+			LocalPath:          filePath,
+			FileName:           item.FileName,
+			RelativeFolderPath: relDir,
+			LocalSize:          fi.Size(),
+			LocalMtime:         fi.ModTime(),
+		})
+	}
+
+	if len(tasks) == 0 {
+		if dirCount > 0 {
+			a.LogToUI("INFO", fmt.Sprintf("Toplam %d adet klasör Drive üzerinde başarıyla oluşturuldu.", dirCount))
+			a.uploadEngine.EmitFinish(int64(dirCount), int64(dirCount))
+			return "OK"
+		}
+		return "Yüklenecek geçerli yerel dosya veya klasör bulunamadı."
+	}
+
+	a.LogToUI("INFO", fmt.Sprintf("Karşılaştırma Fark Yüklemesi başlatılıyor: %d dosya (Hedef Drive ID: %s, Worker: %d)...", len(tasks), driveFolderID, workerCount))
+	a.uploadEngine.StartUploadExplicitTasks(a.ctx, tasks, driveFolderID, conflictMode, workerCount, maxSpeedMBps)
+	return "OK"
+}
+
+// SyncCompareDownload downloads explicit diff items directly to localRootPath, preserving relative subfolder structures.
+func (a *App) SyncCompareDownload(localRootPath string, driveFolderID string, diffItems []gdrive.CompareItem) string {
+	if !a.EnsureAuthenticated() {
+		return "Drive servisine bağlanılamadı."
+	}
+	if a.syncEngine != nil && a.syncEngine.IsRunning() {
+		return "İndirme işlemi zaten çalışıyor."
+	}
+	if len(diffItems) == 0 {
+		return "İndirilecek farklı dosya bulunamadı."
+	}
+	if localRootPath == "" {
+		return "Lütfen yerel hedef klasör yolunu belirtin."
+	}
+
+	cfg, err := config.LoadConfig()
+	workerCount := 6
+	maxSpeedMBps := 0
+	conflictMode := "always_overwrite"
+	if err == nil {
+		if cfg.DownloadConflictMode != "" {
+			conflictMode = cfg.DownloadConflictMode
+		}
+		if cfg.ConcurrentWorkers > 0 {
+			workerCount = cfg.ConcurrentWorkers
+		}
+		if cfg.MaxSpeedMBps >= 0 {
+			maxSpeedMBps = cfg.MaxSpeedMBps
+		}
+	}
+	a.syncEngine.ConflictMode = conflictMode
+
+	tasks := make([]gdrive.DownloadTask, 0, len(diffItems))
+	dirCount := 0
+
+	for _, item := range diffItems {
+		if item.IsDir {
+			targetDirPath := filepath.Join(localRootPath, filepath.FromSlash(item.RelativePath))
+			if err := os.MkdirAll(targetDirPath, 0755); err == nil {
+				dirCount++
+				a.LogToUI("INFO", fmt.Sprintf("Yerel klasör oluşturuldu: '%s'", targetDirPath))
+			}
+			continue
+		}
+
+		targetLocalPath := filepath.Join(localRootPath, filepath.FromSlash(item.RelativePath))
+		cleanName := gdrive.SanitizeFileName(item.FileName)
+		exportMime, ext, isWorkspace := gdrive.GetGoogleWorkspaceExportInfo(item.MimeType)
+		if isWorkspace && !strings.HasSuffix(strings.ToLower(cleanName), ext) {
+			cleanName += ext
+			if !strings.HasSuffix(strings.ToLower(targetLocalPath), ext) {
+				targetLocalPath += ext
+			}
+		}
+
+		tasks = append(tasks, gdrive.DownloadTask{
+			FileID:         item.DriveID,
+			FileName:       cleanName,
+			LocalPath:      targetLocalPath,
+			DriveMtime:     item.DriveMtime,
+			DriveSize:      item.DriveSize,
+			MimeType:       item.MimeType,
+			ExportMimeType: exportMime,
+		})
+	}
+
+	if len(tasks) == 0 {
+		if dirCount > 0 {
+			a.LogToUI("INFO", fmt.Sprintf("Toplam %d adet klasör bilgisayarınızda başarıyla oluşturuldu.", dirCount))
+			a.syncEngine.EmitFinish(int64(dirCount), int64(dirCount))
+			return "OK"
+		}
+		return "İndirilecek geçerli Drive dosyası veya klasörü bulunamadı."
+	}
+
+	a.LogToUI("INFO", fmt.Sprintf("Karşılaştırma Fark İndirmesi başlatılıyor: %d dosya (Yerel Hedef: '%s', Worker: %d)...", len(tasks), localRootPath, workerCount))
+	a.syncEngine.StartDownloadExplicitTasks(a.ctx, tasks, localRootPath, workerCount, maxSpeedMBps)
+	return "OK"
 }
 
 // executeWithAuthRecovery runs a Drive operation with authentication check, debug logging, and automatic invalid_grant token recovery

@@ -106,5 +106,6 @@
   "settings_log_section_title": "Protokolldateiverwaltung (logs/)",
   "settings_log_section_desc": "Protokolldateien werden maximal 14 Tage aufbewahrt und automatisch rotiert, wenn sie 10 MB überschreiten.",
   "ctx_drive_new_folder": "📁 Neuer Ordner hier...",
-  "ctx_drive_rename_folder": "✏️ Ordner umbenennen..."
+  "ctx_drive_rename_folder": "✏️ Ordner umbenennen...",
+  "btn_clear_compare": "🧹 Bildschirm leeren"
 }

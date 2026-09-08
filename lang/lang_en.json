@@ -106,5 +106,6 @@
   "label_max_speed": "🚀 Max Speed Limit (MB/s):",
   "unit_workers": "Workers",
   "speed_unlimited_badge": "Unlimited (Maximum)",
-  "opt_speed_unlimited": "0 (Unlimited)"
+  "opt_speed_unlimited": "0 (Unlimited)",
+  "btn_clear_compare": "🧹 Clear Screen"
 }

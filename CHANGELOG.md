@@ -7,6 +7,22 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-09-08
+
+### Added
+- **Doğrudan Fark Senkronizasyonu (Compare & Diff Direct Sync):** Karşılaştır & Fark Analizi modülünde "Lokalden Drive'a Yükle" ve "Drive'dan Lokale İndir" işlemleri sekme atlamadan (tab jump olmadan) doğrudan karşılaştırma ekranında gerçek zamanlı ilerleme ile çalışır hale getirildi.
+- **Boş Klasör Senkronizasyonu (Empty Directory Sync):** Fark listesinde tespit edilen boş klasörlerin (`is_dir: true`) Google Drive'da `CreateFolder` ve yerel diskte `os.MkdirAll` ile eksiksiz oluşturulması sağlandı.
+- **Karşılaştırma Ekranını Temizleme Butonu:** "Drive'dan Değiştir / Seç..." butonunun sağına eklenen "Ekranı Temizle" butonu ile mevcut analiz sonuçları, dosya ağacı ve sayaçlar anında sıfırlanabilir.
+- **Otomatik Karşılaştırma Sıfırlaması:** "Karşılaştır & Fark Bul" butonuna basıldığında ekranda eski bir analiz varsa otomatik olarak sıfırlanıp temiz bir tarama başlatılması güvenceye alındı.
+- **Kapatılabilir İlerleme Kartları (Dismissible Progress Bars):** İndirme, Yükleme ve Gmail Ek Kaydedici ilerleme bölümlerine, yalnızca işlem başarıyla tamamlandığında veya durdurulduğunda sağ üstte beliren şık bir kapatma butonu (`✕`) eklendi.
+- **Regresyon Test Paketi Genişletmesi (Suite 7):** Karşılaştırma ekranı temizleme, otomatik sıfırlama, boş klasör fark yönetimi ve kapatılabilir işlem barı mekanizmalarını doğrulayan 12 yeni otomatik test eklendi.
+
+### Changed
+- **Çok Dilli Destek Genişletmesi:** 9 dilde (`tr`, `en`, `de`, `fr`, `es`, `ru`, `ar`, `fa`, `el`) `btn_clear_compare` ve ilgili arayüz çevirileri %100 simetrik olarak güncellendi.
+- **İlerleme Kartı Durum Yönetimi:** İşlem yürütülürken kapatma butonunun gizlenmesi, işlem bittiğinde görünür olması ve tıklandığında DOM temizliğiyle birlikte kartın gizlenmesi sağlandı.
+
+
+
 ## [1.4.0] - 2026-09-08
 
 ### Added

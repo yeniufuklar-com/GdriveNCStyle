@@ -27,6 +27,7 @@ export const fallbackTranslations = {
         label_target_drive_folder: "Google Drive Hedef Klasörü:",
         selected_target_drive_folder: "Seçilen Hedef Klasör: 📂 {name}",
         btn_browse_target_drive: "Drive'dan Değiştir / Seç...",
+        btn_clear_compare: "🧹 Ekranı Temizle",
         panel_header_target_tree: "Canlı Drive Klasör Ağacı (Yüklenecek hedef klasörün ismine tıklayın)",
         btn_close: "Kapat ✕",
         label_upload_local_folders: "Yüklenecek Klasörler ve Dosyalar:",

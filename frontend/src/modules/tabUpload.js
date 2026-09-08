@@ -37,12 +37,14 @@ export function resetUploadProgressBar() {
     const uploadProgressBarFill = document.getElementById('upload-progress-bar-fill');
     const uploadProgressPercent = document.getElementById('upload-progress-percent');
     const uploadProgressCurrentFile = document.getElementById('upload-progress-current-file');
+    const btnCloseUploadProgress = document.getElementById('btn-close-upload-progress');
 
     if (syncProgressCard) syncProgressCard.style.display = 'block';
     if (uploadProgressSection) uploadProgressSection.style.display = 'block';
     if (uploadProgressBarFill) uploadProgressBarFill.style.width = '0%';
     if (uploadProgressPercent) uploadProgressPercent.textContent = '0% (0 / 0 Dosya)';
     if (uploadProgressCurrentFile) uploadProgressCurrentFile.textContent = '-';
+    if (btnCloseUploadProgress) btnCloseUploadProgress.style.display = 'none';
 }
 
 export function updateUploadProgressBar(processed, total, currentFile, processedBytes, totalBytes) {

@@ -106,5 +106,6 @@
   "label_max_speed": "🚀 Maksimum Hız Limiti (MB/s):",
   "unit_workers": "İş Parçacığı",
   "speed_unlimited_badge": "Sınırsız (Maksimum)",
-  "opt_speed_unlimited": "0 (Sınırsız)"
+  "opt_speed_unlimited": "0 (Sınırsız)",
+  "btn_clear_compare": "🧹 Ekranı Temizle"
 }

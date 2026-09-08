@@ -36,6 +36,7 @@ type CompareItem struct {
 	DriveMtime   string        `json:"drive_mtime"`
 	Status       CompareStatus `json:"status"`
 	NewerSide    string        `json:"newer_side"` // "local", "drive", or "equal"
+	MimeType     string        `json:"mime_type"`
 }
 
 type CompareSummary struct {
@@ -168,6 +169,7 @@ func (c *CompareEngine) CompareFolders(ctx context.Context, localRootPath string
 			item.DriveParentID = dEntry.ParentID
 			item.DriveSize = dEntry.Size
 			item.DriveMtime = dEntry.ModifiedTime.Format(time.RFC3339)
+			item.MimeType = dEntry.MimeType
 			if !hasLocal {
 				item.IsDir = dEntry.IsDir
 			}

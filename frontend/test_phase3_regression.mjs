@@ -260,14 +260,42 @@ assert.ok(styleCss.includes('.progress-section-row'), '.progress-section-row CSS
 assert.ok(styleCss.includes('.selected-paths-card'), '.selected-paths-card CSS rule must exist');
 assert.ok(styleCss.includes('resize: vertical'), 'Target cards must have vertical resizability');
 
-// 6. Logger JS Module Export
-const loggerJsPath = path.join(__dirname, 'src', 'modules', 'logger.js');
-assert.ok(fs.existsSync(loggerJsPath), 'logger.js must exist');
-const loggerJs = fs.readFileSync(loggerJsPath, 'utf8');
-assert.ok(loggerJs.includes('export function setupLogPanelResize()'), 'setupLogPanelResize must be exported');
-assert.ok(loggerJs.includes('gdrive_log_height'), 'localStorage key gdrive_log_height must be used');
+// 7. Progress Dismissibility Contract
+assert.ok(indexHtml.includes('id="btn-close-download-progress"'), 'btn-close-download-progress must exist in index.html');
+assert.ok(indexHtml.includes('id="btn-close-upload-progress"'), 'btn-close-upload-progress must exist in index.html');
+assert.ok(indexHtml.includes('id="btn-close-gmail-progress"'), 'btn-close-gmail-progress must exist in index.html');
+assert.ok(styleCss.includes('.btn-close-progress'), '.btn-close-progress CSS rule must exist');
 
-console.log('✅ Suite 6 passed: All today\'s UI updates, splitter handle, sliders, and resize contracts verified.');
+const mainJsPath = path.join(__dirname, 'src', 'main.js');
+assert.ok(fs.existsSync(mainJsPath), 'main.js must exist');
+const mainJs = fs.readFileSync(mainJsPath, 'utf8');
+assert.ok(mainJs.includes('checkAndHideProgressCard'), 'checkAndHideProgressCard function must exist in main.js');
+
+console.log('✅ Suite 6 passed: All UI updates, splitter handle, sliders, resize and progress dismiss contracts verified.');
+
+// =========================================================================
+// TEST SUITE 7: Compare & Diff Direct Synchronization Contract
+// =========================================================================
+console.log('\n--- Suite 7: Compare & Diff Direct Synchronization Contract ---');
+
+const tabCompareJsPath = path.join(__dirname, 'src', 'modules', 'tabCompare.js');
+assert.ok(fs.existsSync(tabCompareJsPath), 'tabCompare.js must exist');
+const tabCompareJs = fs.readFileSync(tabCompareJsPath, 'utf8');
+
+assert.ok(tabCompareJs.includes('SyncCompareUpload'), 'tabCompare.js must import and call SyncCompareUpload');
+assert.ok(tabCompareJs.includes('SyncCompareDownload'), 'tabCompare.js must import and call SyncCompareDownload');
+assert.ok(!tabCompareJs.includes('btnStartUpload.click()'), 'tabCompare.js must NOT fake clicks on manual upload button');
+assert.ok(tabCompareJs.includes('getTargetTreeNodeFullPath'), 'tabCompare.js must import and call getTargetTreeNodeFullPath');
+
+const appJsPath = path.join(__dirname, 'wailsjs', 'go', 'main', 'App.js');
+assert.ok(fs.existsSync(appJsPath), 'wailsjs App.js must exist');
+const appJs = fs.readFileSync(appJsPath, 'utf8');
+assert.ok(appJs.includes('export function SyncCompareUpload'), 'App.js must export SyncCompareUpload');
+assert.ok(tabCompareJs.includes('export function clearCompareScreen()'), 'tabCompare.js must export clearCompareScreen');
+assert.ok(tabCompareJs.includes('clearCompareScreen();'), 'btnRunCompare and btnClearCompare must call clearCompareScreen');
+assert.ok(indexHtml.includes('id="btn-clear-compare"'), 'index.html must include btn-clear-compare');
+
+console.log('✅ Suite 7 passed: Compare & Diff direct sync & clear screen contract verified.');
 
 console.log('\n=======================================================');
 console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED!');

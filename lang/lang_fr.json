@@ -106,5 +106,6 @@
   "settings_log_section_title": "Gestion des Journaux (logs/)",
   "settings_log_section_desc": "Les fichiers journaux sont conservés pendant 14 jours maximum et pivotent automatiquement lorsqu'ils dépassent 10 Mo.",
   "ctx_drive_new_folder": "📁 Nouveau dossier ici...",
-  "ctx_drive_rename_folder": "✏️ Renommer le dossier..."
+  "ctx_drive_rename_folder": "✏️ Renommer le dossier...",
+  "btn_clear_compare": "🧹 Effacer l'écran"
 }

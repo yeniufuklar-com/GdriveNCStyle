@@ -106,5 +106,6 @@
   "settings_log_section_title": "Διαχείριση Αρχείων Καταγραφής (logs/)",
   "settings_log_section_desc": "Τα αρχεία καταγραφής διατηρούνται για έως 14 ημέρες και εναλλάσσονται αυτόματα όταν υπερβαίνουν τα 10MB.",
   "ctx_drive_new_folder": "📁 Δημιουργία νέου φακέλου εδώ...",
-  "ctx_drive_rename_folder": "✏️ Μετονομασία φακέλου..."
+  "ctx_drive_rename_folder": "✏️ Μετονομασία φακέλου...",
+  "btn_clear_compare": "🧹 Καθαρισμός οθόνης"
 }

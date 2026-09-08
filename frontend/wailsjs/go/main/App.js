@@ -157,3 +157,11 @@ export function StopSync() {
 export function StopUpload() {
   return window['go']['main']['App']['StopUpload']();
 }
+
+export function SyncCompareDownload(arg1, arg2, arg3) {
+  return window['go']['main']['App']['SyncCompareDownload'](arg1, arg2, arg3);
+}
+
+export function SyncCompareUpload(arg1, arg2, arg3) {
+  return window['go']['main']['App']['SyncCompareUpload'](arg1, arg2, arg3);
+}

@@ -32,12 +32,14 @@ export function resetDownloadProgressBar() {
     const downloadProgressBarFill = document.getElementById('download-progress-bar-fill');
     const downloadProgressPercent = document.getElementById('download-progress-percent');
     const downloadProgressCurrentFile = document.getElementById('download-progress-current-file');
+    const btnCloseDownloadProgress = document.getElementById('btn-close-download-progress');
 
     if (syncProgressCard) syncProgressCard.style.display = 'block';
     if (downloadProgressSection) downloadProgressSection.style.display = 'block';
     if (downloadProgressBarFill) downloadProgressBarFill.style.width = '0%';
     if (downloadProgressPercent) downloadProgressPercent.textContent = '0% (0 / 0 Dosya)';
     if (downloadProgressCurrentFile) downloadProgressCurrentFile.textContent = '-';
+    if (btnCloseDownloadProgress) btnCloseDownloadProgress.style.display = 'none';
 }
 
 export function updateDownloadProgressBar(processed, total, currentFile, processedBytes, totalBytes) {

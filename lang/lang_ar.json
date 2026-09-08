@@ -106,5 +106,6 @@
   "settings_log_section_title": "إدارة ملفات السجلات (logs/)",
   "settings_log_section_desc": "يتم الاحتفاظ بملفات السجلات لمدة تصل إلى 14 يومًا ويتم تدويرها تلقائيًا عند تجاوز 10 ميغابايت.",
   "ctx_drive_new_folder": "📁 إنشاء مجلد جديد هنا...",
-  "ctx_drive_rename_folder": "✏️ إعادة تسمية المجلد..."
+  "ctx_drive_rename_folder": "✏️ إعادة تسمية المجلد...",
+  "btn_clear_compare": "🧹 مسح الشاشة"
 }
