@@ -31,3 +31,105 @@ export function logAction(level, message) {
         renderLogToConsole(level, message);
     });
 }
+
+/**
+ * Setup 3-way user-friendly log panel resizing:
+ * 1. Top splitter drag bar (drag up/down anywhere along the top edge)
+ * 2. Quick size buttons (Compact 105px, Expand 260px, Maximize 420px)
+ * 3. Double-click on header to toggle between compact and expanded
+ */
+export function setupLogPanelResize() {
+    const logCard = document.getElementById('log-card');
+    const resizer = document.getElementById('log-resizer-handle');
+    const header = document.getElementById('log-header');
+    const btnCompact = document.getElementById('btn-log-compact');
+    const btnExpand = document.getElementById('btn-log-expand');
+    const btnMaximize = document.getElementById('btn-log-maximize');
+
+    if (!logCard) return;
+
+    const DEFAULT_COMPACT = 105;
+    const DEFAULT_EXPAND = 260;
+    const DEFAULT_MAX = 420;
+    const MIN_HEIGHT = 65;
+    const MAX_HEIGHT = 500;
+
+    // Restore saved height from localStorage if valid
+    const savedHeight = parseInt(localStorage.getItem('gdrive_log_height'), 10);
+    if (!isNaN(savedHeight) && savedHeight >= MIN_HEIGHT && savedHeight <= MAX_HEIGHT) {
+        logCard.style.height = `${savedHeight}px`;
+    }
+
+    const setLogHeight = (height, save = true) => {
+        const clamped = Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, height));
+        logCard.style.height = `${clamped}px`;
+        if (save) {
+            localStorage.setItem('gdrive_log_height', clamped);
+        }
+    };
+
+    // 1. Top Splitter Drag Handle
+    if (resizer) {
+        let startY = 0;
+        let startHeight = 0;
+        let isDragging = false;
+
+        const onMouseMove = (e) => {
+            if (!isDragging) return;
+            const deltaY = startY - e.clientY; // pulling up increases height
+            setLogHeight(startHeight + deltaY, false);
+        };
+
+        const onMouseUp = () => {
+            if (!isDragging) return;
+            isDragging = false;
+            logCard.classList.remove('is-dragging');
+            resizer.classList.remove('is-dragging');
+            document.body.style.cursor = '';
+            document.body.style.userSelect = '';
+            window.removeEventListener('mousemove', onMouseMove);
+            window.removeEventListener('mouseup', onMouseUp);
+            localStorage.setItem('gdrive_log_height', parseInt(logCard.style.height, 10));
+        };
+
+        resizer.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+            isDragging = true;
+            startY = e.clientY;
+            startHeight = logCard.getBoundingClientRect().height;
+            logCard.classList.add('is-dragging');
+            resizer.classList.add('is-dragging');
+            document.body.style.cursor = 'ns-resize';
+            document.body.style.userSelect = 'none';
+            window.addEventListener('mousemove', onMouseMove);
+            window.addEventListener('mouseup', onMouseUp);
+        });
+    }
+
+    // 2. Quick Size Buttons
+    btnCompact?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setLogHeight(DEFAULT_COMPACT);
+    });
+
+    btnExpand?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setLogHeight(DEFAULT_EXPAND);
+    });
+
+    btnMaximize?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setLogHeight(DEFAULT_MAX);
+    });
+
+    // 3. Double-Click on Header to toggle Compact / Expanded
+    header?.addEventListener('dblclick', (e) => {
+        if (e.target.closest('.btn-log-size')) return;
+        const currentH = logCard.getBoundingClientRect().height;
+        if (currentH <= 160) {
+            setLogHeight(DEFAULT_EXPAND);
+        } else {
+            setLogHeight(DEFAULT_COMPACT);
+        }
+    });
+}

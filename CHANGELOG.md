@@ -7,6 +7,23 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-09-08
+
+### Added
+- **İşlem Günlüğü Üst Ayırıcı Çubuğu (Top Splitter / Drag Handle):** Canlı konsol paneline boydan boya uzanan yukarı/aşağı boyutlandırma tutamacı eklendi ve seçilen yükseklik `localStorage` ile oturumlar arasında kalıcı hale getirildi.
+- **Hızlı Boyutlandırma Butonları & Başlık Etkileşimi:** Konsol başlığına 5 satırlık mini (`▼`), 15 satırlık orta (`▲`) ve tam genişletme (`⤢`) butonları ile başlığa çift tıklayarak geçiş yapma desteği eklendi.
+- **In-Memory Mock Google Drive v3 API & Kaos Simülasyon Test Paketi:** Ağ kesintileri (429 Rate-Limit, 503 Retry), derin klasör ağaçları, Google Workspace ihracı ve yüksek eşzamanlılık durum makinesi stres testlerini içeren bağımsız simülasyon motoru (`scripts/run_simulation.ps1`) eklendi.
+- **Regresyon Test Paketi Genişletmesi (Suite 6):** Yeni arayüz bileşenleri, CSS kuralları, slider ve boyutlandırma sözleşmelerini doğrulayan otomatik testler eklendi.
+
+### Changed
+- **Düşük Çözünürlük ve Küçük Ekran Uyumluluğu:** 768p ve düşük çözünürlüklü ekranlarda menü ve kontrollerin üst üste binmesini önlemek için pencerelerin asgari boyutları `840x540` ve varsayılan boyut `980x760` olarak optimize edildi.
+- **Kompakt Kontrol Düzeni:** Eşzamanlı İş Parçacığı ve Hız Limiti kaydırıcıları Ayar butonlarıyla aynı yatay satıra eşit paylaşılacak şekilde yerleştirildi.
+- **Slider İkon Çakışma Düzeltmesi:** 🚀 ve ⚡ simgeleri ile slider başparmak dairesinin çakışması CSS marjin ve boyut optimizasyonuyla giderildi.
+- **Kompakt İlerleme Bölümleri:** Duraklat ve Durdur butonları sol sütuna dikey hizalanarak dikey ekran alanından tasarruf sağlandı.
+- **Yeniden Boyutlandırılabilir Hedef Kartları:** Yüklenecek ve İndirilecek hedef listeleri kullanıcı tarafından dikey boyutlandırılabilir hale getirildi.
+
+
+
 ## [1.3.1] - 2026-09-07
 
 ### Fixed

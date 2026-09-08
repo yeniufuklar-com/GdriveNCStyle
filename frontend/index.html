@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8"/>
     <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
-    <title>Google Drive Senkronize Aracı v1.3.1</title>
+    <title>Google Drive Senkronize Aracı v1.4.0</title>
     <link rel="stylesheet" href="./src/style.css"/>
 </head>
 <body>
@@ -11,7 +11,7 @@
         <!-- Top Header -->
         <header class="app-header">
             <div class="header-title">
-                <h1 data-i18n="app_title">Google Drive Senkronize Aracı v1.3.1</h1>
+                <h1 data-i18n="app_title">Google Drive Senkronize Aracı v1.4.0</h1>
                 <div class="header-right-tools">
                     <select id="lang-selector" class="lang-selector">
                         <option value="tr">🇹🇷 Türkçe</option>
@@ -405,107 +405,138 @@
                 </div>
             </div>
 
-            <!-- REAL-TIME PROGRESS BAR CARD (3-Way Section) -->
+            <!-- REAL-TIME PROGRESS BAR CARD (3-Way Compact Section) -->
             <div id="sync-progress-card" class="progress-card">
                 <!-- GDrive -> Local Download Section -->
                 <div id="download-progress-section" class="progress-section" style="display: none;">
-                    <div class="progress-header">
-                        <span class="progress-title" style="color: #0d9488; font-weight: 700;">⬇️ GDrive ➔ Lokal İndirme İlerlemesi</span>
-                        <span id="download-progress-percent" class="progress-percent">0% (0 / 0)</span>
-                    </div>
-                    <div class="progress-bar-container">
-                        <div id="download-progress-bar-fill" class="progress-bar-fill" style="width: 0%; background: linear-gradient(90deg, #0d9488, #10b981);"></div>
-                    </div>
-                    <div class="progress-file-info">
-                        <span data-i18n="progress_processing">İşleniyor:</span> <strong id="download-progress-current-file">-</strong>
-                    </div>
-                    <div class="progress-actions">
-                        <button id="btn-pause-download" class="btn btn-warning btn-sm" disabled data-i18n="btn_pause">Duraklat</button>
-                        <button id="btn-stop-download" class="btn btn-danger btn-sm" disabled data-i18n="btn_stop">Durdur</button>
+                    <div class="progress-section-row">
+                        <div class="progress-ctrl-col">
+                            <button id="btn-pause-download" class="btn btn-warning btn-compact" disabled data-i18n="btn_pause">Duraklat</button>
+                            <button id="btn-stop-download" class="btn btn-danger btn-compact" disabled data-i18n="btn_stop">Durdur</button>
+                        </div>
+                        <div class="progress-body-col">
+                            <div class="progress-header">
+                                <span class="progress-title" style="color: #0d9488; font-weight: 700;">⬇️ GDrive ➔ Lokal İndirme</span>
+                                <span id="download-progress-percent" class="progress-percent">0% (0 / 0)</span>
+                            </div>
+                            <div class="progress-bar-container">
+                                <div id="download-progress-bar-fill" class="progress-bar-fill" style="width: 0%; background: linear-gradient(90deg, #0d9488, #10b981);"></div>
+                            </div>
+                            <div class="progress-file-info">
+                                <span data-i18n="progress_processing">İşleniyor:</span> <strong id="download-progress-current-file">-</strong>
+                            </div>
+                        </div>
                     </div>
                 </div>
 
                 <!-- Local -> GDrive Upload Section -->
-                <div id="upload-progress-section" class="progress-section" style="display: none; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border-color);">
-                    <div class="progress-header">
-                        <span class="progress-title" style="color: #2563eb; font-weight: 700;">⬆️ Lokal ➔ GDrive Yükleme İlerlemesi</span>
-                        <span id="upload-progress-percent" class="progress-percent">0% (0 / 0)</span>
-                    </div>
-                    <div class="progress-bar-container">
-                        <div id="upload-progress-bar-fill" class="progress-bar-fill" style="width: 0%; background: linear-gradient(90deg, #2563eb, #3b82f6);"></div>
-                    </div>
-                    <div class="progress-file-info">
-                        <span data-i18n="progress_processing">İşleniyor:</span> <strong id="upload-progress-current-file">-</strong>
-                    </div>
-                    <div class="progress-actions">
-                        <button id="btn-pause-upload" class="btn btn-warning btn-sm" disabled data-i18n="btn_pause">Duraklat</button>
-                        <button id="btn-stop-upload" class="btn btn-danger btn-sm" disabled data-i18n="btn_stop">Durdur</button>
+                <div id="upload-progress-section" class="progress-section" style="display: none;">
+                    <div class="progress-section-row">
+                        <div class="progress-ctrl-col">
+                            <button id="btn-pause-upload" class="btn btn-warning btn-compact" disabled data-i18n="btn_pause">Duraklat</button>
+                            <button id="btn-stop-upload" class="btn btn-danger btn-compact" disabled data-i18n="btn_stop">Durdur</button>
+                        </div>
+                        <div class="progress-body-col">
+                            <div class="progress-header">
+                                <span class="progress-title" style="color: #2563eb; font-weight: 700;">⬆️ Lokal ➔ GDrive Yükleme</span>
+                                <span id="upload-progress-percent" class="progress-percent">0% (0 / 0)</span>
+                            </div>
+                            <div class="progress-bar-container">
+                                <div id="upload-progress-bar-fill" class="progress-bar-fill" style="width: 0%; background: linear-gradient(90deg, #2563eb, #3b82f6);"></div>
+                            </div>
+                            <div class="progress-file-info">
+                                <span data-i18n="progress_processing">İşleniyor:</span> <strong id="upload-progress-current-file">-</strong>
+                            </div>
+                        </div>
                     </div>
                 </div>
 
                 <!-- Gmail Attachment Saver Section -->
-                <div id="gmail-progress-section" class="progress-section" style="display: none; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border-color);">
-                    <div class="progress-header">
-                        <span class="progress-title" style="color: #7c3aed; font-weight: 700;">📧 Gmail Ek Kaydedici İlerlemesi</span>
-                        <span id="gmail-progress-percent" class="progress-percent">0% (0 / 0 Mail)</span>
-                    </div>
-                    <div class="progress-bar-container">
-                        <div id="gmail-progress-bar-fill" class="progress-bar-fill" style="width: 0%; background: linear-gradient(90deg, #7c3aed, #a855f7);"></div>
-                    </div>
-                    <div class="progress-file-info">
-                        <span>İşlenen Mail:</span> <strong id="gmail-progress-current-mail">-</strong>
-                    </div>
-                    <div class="progress-actions">
-                        <button id="btn-pause-gmail" class="btn btn-warning btn-sm" disabled data-i18n="btn_pause">Duraklat</button>
-                        <button id="btn-stop-gmail" class="btn btn-danger btn-sm" disabled data-i18n="btn_stop">Durdur</button>
+                <div id="gmail-progress-section" class="progress-section" style="display: none;">
+                    <div class="progress-section-row">
+                        <div class="progress-ctrl-col">
+                            <button id="btn-pause-gmail" class="btn btn-warning btn-compact" disabled data-i18n="btn_pause">Duraklat</button>
+                            <button id="btn-stop-gmail" class="btn btn-danger btn-compact" disabled data-i18n="btn_stop">Durdur</button>
+                        </div>
+                        <div class="progress-body-col">
+                            <div class="progress-header">
+                                <span class="progress-title" style="color: #7c3aed; font-weight: 700;">📧 Gmail Ek Kaydedici</span>
+                                <span id="gmail-progress-percent" class="progress-percent">0% (0 / 0 Mail)</span>
+                            </div>
+                            <div class="progress-bar-container">
+                                <div id="gmail-progress-bar-fill" class="progress-bar-fill" style="width: 0%; background: linear-gradient(90deg, #7c3aed, #a855f7);"></div>
+                            </div>
+                            <div class="progress-file-info">
+                                <span>İşlenen Mail:</span> <strong id="gmail-progress-current-mail">-</strong>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </div>
 
             <!-- SHARED CONTROLS & LOG CONSOLE (Active across all tabs) -->
             <div class="controls-card shared-controls">
-                <div class="settings-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 15px; margin-bottom: 12px;">
-                    <!-- Concurrent Workers Slider -->
-                    <div class="form-group slider-group">
-                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-                            <label for="concurrent-workers-slider" style="font-weight: 600; font-size: 13px; margin-bottom: 0;" data-i18n="label_concurrent_workers">⚡ Eşzamanlı İş Parçacığı (Worker):</label>
-                            <span id="concurrent-workers-val" class="badge-slider-val" style="background: var(--bg-card); border: 1px solid var(--border-color); padding: 2px 8px; border-radius: 4px; font-weight: 700; font-size: 12px; color: #1a73e8;">6 İş Parçacığı</span>
-                        </div>
-                        <input type="range" id="concurrent-workers-slider" min="1" max="16" value="6" step="1" style="width: 100%; cursor: pointer;" />
-                        <div style="display: flex; justify-content: space-between; font-size: 10.5px; color: var(--text-muted); margin-top: 2px;">
-                            <span>1 (Min)</span>
-                            <span>6 (Önerilen)</span>
-                            <span>16 (Max)</span>
-                        </div>
+                <div class="shared-controls-row">
+                    <!-- Action Buttons on Left -->
+                    <div class="shared-action-buttons">
+                        <button id="btn-open-settings" class="btn btn-outline" data-i18n="btn_settings">⚙️ Ayarla</button>
+                        <button id="btn-save-settings" class="btn btn-secondary" data-i18n="btn_save_settings">Ayarları Kaydet</button>
                     </div>
 
-                    <!-- Max Speed Throttling Slider -->
-                    <div class="form-group slider-group">
-                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-                            <label for="max-speed-slider" style="font-weight: 600; font-size: 13px; margin-bottom: 0;" data-i18n="label_max_speed">🚀 Maksimum Hız Limiti (MB/s):</label>
-                            <span id="max-speed-val" class="badge-slider-val" style="background: var(--bg-card); border: 1px solid var(--border-color); padding: 2px 8px; border-radius: 4px; font-weight: 700; font-size: 12px; color: #0d9488;">Sınırsız (Maksimum)</span>
+                    <!-- Slider Controls Sharing Remaining Width Equally on Right -->
+                    <div class="shared-sliders-grid">
+                        <!-- Concurrent Workers Slider -->
+                        <div class="form-group slider-group-compact">
+                            <div class="slider-header-compact">
+                                <label for="concurrent-workers-slider" data-i18n="label_concurrent_workers">⚡ İş Parçacığı:</label>
+                                <span id="concurrent-workers-val" class="badge-slider-val-compact">6 İş Parçacığı</span>
+                            </div>
+                            <input type="range" id="concurrent-workers-slider" min="1" max="16" value="6" step="1" />
+                            <div class="slider-ticks-compact">
+                                <span>1 (Min)</span>
+                                <span>6 (Önerilen)</span>
+                                <span>16 (Max)</span>
+                            </div>
                         </div>
-                        <input type="range" id="max-speed-slider" min="0" max="100" value="0" step="1" style="width: 100%; cursor: pointer;" />
-                        <div style="display: flex; justify-content: space-between; font-size: 10.5px; color: var(--text-muted); margin-top: 2px;">
-                            <span data-i18n="opt_speed_unlimited">0 (Sınırsız)</span>
-                            <span>25 MB/s</span>
-                            <span>50 MB/s</span>
-                            <span>100 MB/s</span>
+
+                        <!-- Max Speed Throttling Slider -->
+                        <div class="form-group slider-group-compact">
+                            <div class="slider-header-compact">
+                                <label for="max-speed-slider" data-i18n="label_max_speed">🚀 Hız Limiti:</label>
+                                <span id="max-speed-val" class="badge-slider-val-compact">Sınırsız</span>
+                            </div>
+                            <input type="range" id="max-speed-slider" min="0" max="100" value="0" step="1" />
+                            <div class="slider-ticks-compact">
+                                <span data-i18n="opt_speed_unlimited">0 (Sınırsız)</span>
+                                <span>25 MB/s</span>
+                                <span>50 MB/s</span>
+                                <span>100 MB/s</span>
+                            </div>
                         </div>
                     </div>
-                </div>
-
-                <div class="action-buttons" style="display: flex; gap: 8px; margin-top: 4px;">
-                    <button id="btn-open-settings" class="btn btn-outline" data-i18n="btn_settings">⚙️ Ayarla</button>
-                    <button id="btn-save-settings" class="btn btn-secondary" data-i18n="btn_save_settings">Ayarları Kaydet</button>
                 </div>
             </div>
 
-            <!-- Realtime Status & Log Console -->
-            <div class="log-card">
-                <div class="log-header">
-                    <span data-i18n="panel_header_log_console">İşlem Günlüğü (Live Console)</span>
-                    <span id="sync-status" class="sync-status-badge" data-i18n="status_idle">Durum: Beklemede</span>
+            <!-- Realtime Status & Log Console (Resizable & Interactive) -->
+            <div id="log-card" class="log-card">
+                <!-- Top Splitter Drag Handle (Boydan Boya Üst Tutamaç) -->
+                <div id="log-resizer-handle" class="log-resizer-handle" title="Yüksekliği ayarlamak için yukarı/aşağı sürükleyin">
+                    <div class="resizer-grip-line"></div>
+                </div>
+
+                <div id="log-header" class="log-header" title="Genişletmek / Daraltmak için çift tıklayın">
+                    <div class="log-header-left">
+                        <span class="log-header-icon">📋</span>
+                        <span data-i18n="panel_header_log_console">İşlem Günlüğü (Live Console)</span>
+                    </div>
+                    <div class="log-header-right">
+                        <span id="sync-status" class="sync-status-badge" data-i18n="status_idle">Durum: Beklemede</span>
+                        <div class="log-size-btn-group">
+                            <button id="btn-log-compact" class="btn-log-size" title="Kompakt Görünüm (5 Satır)">▼</button>
+                            <button id="btn-log-expand" class="btn-log-size" title="Geniş Görünüm (15 Satır)">▲</button>
+                            <button id="btn-log-maximize" class="btn-log-size" title="Maksimum Boyut">⤢</button>
+                        </div>
+                    </div>
                 </div>
                 <div id="log-console" class="log-console">
                     <div class="log-line log-info" data-i18n="msg_app_started">Uygulama başlatıldı.</div>

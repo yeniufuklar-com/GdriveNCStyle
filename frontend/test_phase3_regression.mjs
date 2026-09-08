@@ -221,6 +221,55 @@ assert.equal(escapeHtml(undefined), '', 'Undefined must return empty string');
 
 console.log('✅ Suite 5 passed: escapeHtml correctly neutralizes HTML and quotes.');
 
+// =========================================================================
+// TEST SUITE 6: Responsive UI, Splitter & Log Resize Contract
+// =========================================================================
+console.log('\n--- Suite 6: Responsive UI, Splitter & Log Resize Contract ---');
+
+const indexHtmlPath = path.join(__dirname, 'index.html');
+assert.ok(fs.existsSync(indexHtmlPath), 'index.html must exist');
+const indexHtml = fs.readFileSync(indexHtmlPath, 'utf8');
+
+// 1. Top Splitter Drag Handle
+assert.ok(indexHtml.includes('id="log-resizer-handle"'), 'log-resizer-handle element must exist in index.html');
+assert.ok(indexHtml.includes('class="resizer-grip-line"'), 'resizer-grip-line must exist inside splitter');
+
+// 2. Quick Resize Buttons
+assert.ok(indexHtml.includes('id="btn-log-compact"'), 'btn-log-compact button must exist');
+assert.ok(indexHtml.includes('id="btn-log-expand"'), 'btn-log-expand button must exist');
+assert.ok(indexHtml.includes('id="btn-log-maximize"'), 'btn-log-maximize button must exist');
+
+// 3. Compact Slider & Control Layout
+assert.ok(indexHtml.includes('shared-controls-row'), 'shared-controls-row layout container must exist');
+assert.ok(indexHtml.includes('slider-group-compact'), 'slider-group-compact must exist for workers & speed');
+
+// 4. Compact Progress Rows (Buttons stacked on left)
+assert.ok(indexHtml.includes('progress-section-row'), 'progress-section-row must exist for download & upload');
+assert.ok(indexHtml.includes('progress-ctrl-col'), 'progress-ctrl-col must exist for stacked buttons');
+assert.ok(indexHtml.includes('btn-compact'), 'btn-compact class must be applied to control buttons');
+
+// 5. CSS Rules Verification
+const styleCssPath = path.join(__dirname, 'src', 'style.css');
+assert.ok(fs.existsSync(styleCssPath), 'style.css must exist');
+const styleCss = fs.readFileSync(styleCssPath, 'utf8');
+
+assert.ok(styleCss.includes('.log-resizer-handle'), '.log-resizer-handle CSS rule must exist');
+assert.ok(styleCss.includes('cursor: ns-resize'), 'Splitter must have cursor: ns-resize');
+assert.ok(styleCss.includes('.btn-log-size'), '.btn-log-size CSS rule must exist');
+assert.ok(styleCss.includes('.progress-section-row'), '.progress-section-row CSS rule must exist');
+assert.ok(styleCss.includes('.selected-paths-card'), '.selected-paths-card CSS rule must exist');
+assert.ok(styleCss.includes('resize: vertical'), 'Target cards must have vertical resizability');
+
+// 6. Logger JS Module Export
+const loggerJsPath = path.join(__dirname, 'src', 'modules', 'logger.js');
+assert.ok(fs.existsSync(loggerJsPath), 'logger.js must exist');
+const loggerJs = fs.readFileSync(loggerJsPath, 'utf8');
+assert.ok(loggerJs.includes('export function setupLogPanelResize()'), 'setupLogPanelResize must be exported');
+assert.ok(loggerJs.includes('gdrive_log_height'), 'localStorage key gdrive_log_height must be used');
+
+console.log('✅ Suite 6 passed: All today\'s UI updates, splitter handle, sliders, and resize contracts verified.');
+
 console.log('\n=======================================================');
 console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED!');
 console.log('=======================================================\n');
+

@@ -18,7 +18,7 @@ import {
 } from './modules/state.js';
 import { loadLanguage, setupLanguageSelector, t } from './modules/i18n.js';
 import { showAppAlert } from './modules/dialogs.js';
-import { logAction, renderLogToConsole } from './modules/logger.js';
+import { logAction, renderLogToConsole, setupLogPanelResize } from './modules/logger.js';
 import { setupDriveContextMenuListeners } from './modules/driveTreeContextMenu.js';
 import {
     setupSettingsUI,
@@ -486,6 +486,7 @@ function initApp() {
 
     // Setup settings and sort controls
     setupSettingsUI();
+    setupLogPanelResize();
     setupSortControls(() => {
         loadFolderTree(state.configuredRootID || 'root');
     });
