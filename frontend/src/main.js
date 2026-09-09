@@ -52,6 +52,7 @@ import {
 
 import {
     setupNCommanderTab,
+    onNCommanderTabActivated,
     onNCommanderLanguageChanged
 } from './modules/tabNCommander.js';
 
@@ -92,6 +93,10 @@ export function switchTab(tabName, skipSave = false) {
             if (tItem.panel) tItem.panel.classList.remove('active');
         }
     });
+
+    if (tabName === 'ncommander') {
+        onNCommanderTabActivated();
+    }
 
     if (!skipSave) {
         autoSaveConfig();
@@ -552,11 +557,7 @@ function initApp() {
     setupUploadTab(switchTab);
     setupCompareTabLogic(switchTab);
     setupGmailTabLogic(switchTab);
-    setupNCommanderTab();
-
-    document.getElementById('tab-btn-ncommander')?.addEventListener('click', () => {
-        switchTab('ncommander');
-    });
+    setupNCommanderTab(switchTab);
 
     // Setup settings and sort controls
     setupSettingsUI();

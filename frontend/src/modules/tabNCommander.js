@@ -179,22 +179,58 @@ export function updateSortIndicators(panelId) {
 /**
  * Initialize NCommander Tab
  */
-export function setupNCommanderTab() {
-    initTheme();
-    initColumnConfig();
-    applyColumnConfig();
-    loadDrives();
-    loadRemoteProfiles();
-    setupDOMListeners();
-    setupHeaderClickSorting();
-    setupColumnResizers();
-    setupHeaderContextMenu();
-    setupWailsEventListeners();
-    setActivePanel('left');
+export function setupNCommanderTab(switchTabCallback) {
+    const tabBtn = document.getElementById('tab-btn-ncommander');
+    if (tabBtn) {
+        tabBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            if (typeof switchTabCallback === 'function') {
+                switchTabCallback('ncommander');
+            }
+        });
+    }
 
-    // Initial load for both panels
-    loadPanel('left', '');
-    loadPanel('right', '/');
+    try {
+        initTheme();
+        initColumnConfig();
+        applyColumnConfig();
+        loadDrives();
+        loadRemoteProfiles();
+        setupDOMListeners();
+        setupHeaderClickSorting();
+        setupColumnResizers();
+        setupHeaderContextMenu();
+        setupWailsEventListeners();
+        setActivePanel('left');
+
+        // Initial load for both panels
+        loadPanel('left', '');
+        loadPanel('right', '/');
+    } catch (err) {
+        console.error('[NCommander] setup error:', err);
+    }
+}
+
+/**
+ * Handle when NCommander tab becomes active
+ */
+export function onNCommanderTabActivated() {
+    try {
+        applyThemeColors(ncState.currentTheme, false);
+        applyColumnConfig();
+        loadDrives();
+        loadRemoteProfiles();
+        setActivePanel(ncState.activePanelId || 'left');
+
+        if (!ncState.panels.left.entries || ncState.panels.left.entries.length === 0) {
+            loadPanel('left', ncState.panels.left.currentPath || '');
+        }
+        if (!ncState.panels.right.entries || ncState.panels.right.entries.length === 0) {
+            loadPanel('right', ncState.panels.right.currentPath || '/');
+        }
+    } catch (err) {
+        console.warn('[NCommander] tab activated hook error:', err);
+    }
 }
 
 /**

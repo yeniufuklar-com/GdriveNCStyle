@@ -7,6 +7,11 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [1.5.4] - 2026-09-09
+
+### Fixed
+- **NCommander Sekme Aktivasyonu Düzeltmesi:** NCommander sekmesine tıklandığında panellerin açılmaması sorunu giderildi; sekme buton olayı doğrudan başlatıcıya bağlandı ve `onNCommanderTabActivated` kancasıyla dinamik panel yüklemesi güvenceye alındı.
+
 ## [1.5.3] - 2026-09-09
 
 ### Added
