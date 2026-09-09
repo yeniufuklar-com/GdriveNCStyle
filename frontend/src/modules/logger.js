@@ -3,9 +3,9 @@ import { LogFromUI } from '../../wailsjs/go/main/App.js';
 export function stripDriveIDsFromMessage(msg) {
     if (!msg) return '';
     let clean = msg
-        .replace(/\s*\((?:Folder |Parent |Hedef Drive |Hedef |İndirme )?ID:\s*[^)]+\)/gi, '')
-        .replace(/(?:Hedef|Hedef ID|İndirme ID):\s*['"]?[a-zA-Z0-9_\-]{20,50}['"]?\s*,?/gi, '')
-        .replace(/\b[a-zA-Z0-9_\-]{25,50}\b/g, '')
+        .replace(/\s*\((?:Folder |Parent |Hedef Drive |Hedef |İndirme |Klasör )?ID:\s*[^)]+\)/gi, '')
+        .replace(/,\s*(?:Folder |Parent |Hedef Drive |Hedef |İndirme |Klasör )?ID:\s*['"]?[a-zA-Z0-9_\-]{20,60}['"]?/gi, '')
+        .replace(/(?:Hedef|Hedef ID|İndirme ID|Folder ID|Parent ID|Klasör ID):\s*['"]?[a-zA-Z0-9_\-]{20,60}['"]?\s*,?/gi, '')
         .replace(/\(\s*\)/g, '')
         .replace(/\s{2,}/g, ' ')
         .replace(/\s+,/g, ',')
