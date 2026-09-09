@@ -50,8 +50,13 @@ import {
     updateGmailButtonStates
 } from './modules/tabGmail.js';
 
+import {
+    setupNCommanderTab,
+    onNCommanderLanguageChanged
+} from './modules/tabNCommander.js';
+
 /**
- * Switch the active tab between download, upload, compare, and gmail
+ * Switch the active tab between download, upload, compare, gmail, and ncommander
  * @param {string} tabName 
  * @param {boolean} [skipSave=false]
  */
@@ -62,17 +67,20 @@ export function switchTab(tabName, skipSave = false) {
     const tabBtnUpload = document.getElementById('tab-btn-upload');
     const tabBtnCompare = document.getElementById('tab-btn-compare');
     const tabBtnGmail = document.getElementById('tab-btn-gmail');
+    const tabBtnNCommander = document.getElementById('tab-btn-ncommander');
 
     const tabPanelDownload = document.getElementById('tab-panel-download');
     const tabPanelUpload = document.getElementById('tab-panel-upload');
     const tabPanelCompare = document.getElementById('tab-panel-compare');
     const tabPanelGmail = document.getElementById('tab-panel-gmail');
+    const tabPanelNCommander = document.getElementById('tab-panel-ncommander');
 
     const tabs = [
         { name: 'download', btn: tabBtnDownload, panel: tabPanelDownload },
         { name: 'upload', btn: tabBtnUpload, panel: tabPanelUpload },
         { name: 'compare', btn: tabBtnCompare, panel: tabPanelCompare },
-        { name: 'gmail', btn: tabBtnGmail, panel: tabPanelGmail }
+        { name: 'gmail', btn: tabBtnGmail, panel: tabPanelGmail },
+        { name: 'ncommander', btn: tabBtnNCommander, panel: tabPanelNCommander }
     ];
 
     tabs.forEach(tItem => {
@@ -544,6 +552,11 @@ function initApp() {
     setupUploadTab(switchTab);
     setupCompareTabLogic(switchTab);
     setupGmailTabLogic(switchTab);
+    setupNCommanderTab();
+
+    document.getElementById('tab-btn-ncommander')?.addEventListener('click', () => {
+        switchTab('ncommander');
+    });
 
     // Setup settings and sort controls
     setupSettingsUI();
@@ -563,6 +576,7 @@ function initApp() {
         if (workersSlider) updateConcurrentWorkersDisplay(workersSlider.value);
         const speedSlider = document.getElementById('max-speed-slider');
         if (speedSlider) updateMaxSpeedDisplay(speedSlider.value);
+        onNCommanderLanguageChanged();
     });
 
     // Setup Wails backend push events

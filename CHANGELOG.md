@@ -7,6 +7,16 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-09-09
+
+### Added
+- **NCommander Çift Panelli Dosya Yöneticisi:** Yerel disk ve Google Drive arasında bağımsız çift panelli (Dual-Panel) Norton Commander benzeri dosya yöneticisi modülü eklendi.
+- **F1-F10 Fonksiyon Tuşları & Kısayollar:** F1 (Yardım), F3 (Görüntüle/Önizleme), F4 (Düzenle), F5 (Kopyala), F6 (Taşı), F7 (Yeni Klasör), F8 (Sil), F9 (Karşılaştır), F10 (Tema) kısayolları ve bağlam menüsü entegrasyonu.
+- **Kolon Başlıkları Yönetimi:** Kolon genişliklerinin fareyle sürüklenerek ayarlanması, çift tıklamayla sıfırlanması, kolon başlıklarına tıklayarak artan/azalan (▲ / ▼) sıralama yapılması.
+- **Kolon Sağ Tık Görünürlük Menüsü:** Kolon başlıklarına sağ tıklayarak istenen kolonların (Tür, Boyut, Tarih) gizlenip açılabilmesi ve sıralama ölçütünün seçilmesi.
+- **9 Dilde Tam Yerelleştirme (i18n):** NCommander arayüzünün, pencerelerinin, hata mesajlarının ve kolon yapısının 9 dilde (`tr`, `en`, `de`, `fr`, `es`, `ru`, `ar`, `fa`, `el`) anlık ve eksiksiz dil değişimi desteği.
+- **Kalıcı Ayarlar:** Kolon genişlikleri, görünürlük tercihleri ve tema slotlarının `localStorage` üzerinde oturumlar arası kalıcılığı.
+
 ## [1.5.0] - 2026-09-08
 
 ### Added

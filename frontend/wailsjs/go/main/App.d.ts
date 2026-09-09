@@ -3,6 +3,7 @@
 import {gdrive} from '../models';
 import {config} from '../models';
 import {main} from '../models';
+import {ncommander} from '../models';
 import {gmail} from '../models';
 
 export function CompareFolders(arg1:string,arg2:string):Promise<gdrive.CompareResult>;
@@ -38,6 +39,30 @@ export function LogFromUI(arg1:string,arg2:string):Promise<void>;
 export function LogToUI(arg1:string,arg2:string):Promise<void>;
 
 export function MinimizeToTray():Promise<void>;
+
+export function NCCancelOperation():Promise<void>;
+
+export function NCCompare(arg1:Array<ncommander.FileEntry>,arg2:Array<ncommander.FileEntry>):Promise<Record<string, Array<ncommander.FileEntry>>>;
+
+export function NCCopy(arg1:string,arg2:Array<string>,arg3:string,arg4:string,arg5:string):Promise<void>;
+
+export function NCCreateFolder(arg1:string,arg2:string,arg3:string):Promise<void>;
+
+export function NCDelete(arg1:string,arg2:Array<string>):Promise<void>;
+
+export function NCGetContent(arg1:string,arg2:string):Promise<string>;
+
+export function NCGetDrives():Promise<Array<ncommander.FileEntry>>;
+
+export function NCGetPreview(arg1:string,arg2:string):Promise<ncommander.FilePreview>;
+
+export function NCListEntries(arg1:string,arg2:string):Promise<Array<ncommander.FileEntry>>;
+
+export function NCMove(arg1:string,arg2:Array<string>,arg3:string,arg4:string,arg5:string):Promise<void>;
+
+export function NCOpenFile(arg1:string,arg2:string):Promise<void>;
+
+export function NCSaveContent(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function PauseDownload():Promise<void>;
 

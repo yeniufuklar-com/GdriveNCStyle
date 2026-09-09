@@ -1285,6 +1285,12 @@ body[dir="rtl"] .status-text {
     color: var(--primary);
 }
 
+.context-menu-separator {
+    height: 1px;
+    background: var(--border-color, #e2e8f0);
+    margin: 4px 0;
+}
+
 kbd {
     background: #f1f5f9;
     border: 1px solid #cbd5e1;
@@ -1652,6 +1658,804 @@ kbd {
     font-style: italic;
     margin-top: 2px;
 }
+
+/* ==========================================================================
+   NCOMMANDER DUAL-PANEL FILE MANAGER STYLES
+   ========================================================================== */
+
+#tab-panel-ncommander {
+    display: none;
+    flex-direction: column;
+    gap: 8px;
+    height: calc(100vh - 125px);
+    min-height: 520px;
+}
+
+#tab-panel-ncommander.active {
+    display: flex;
+}
+
+.nc-top-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--bg-card, #ffffff);
+    padding: 6px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border-color, #e2e8f0);
+    box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+}
+
+.nc-toolbar-left,
+.nc-toolbar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.nc-app-badge {
+    font-weight: 800;
+    font-size: 13.5px;
+    color: #1e40af;
+    background: #dbeafe;
+    padding: 3px 8px;
+    border-radius: 6px;
+    border: 1px solid #bfdbfe;
+}
+
+.nc-indicator-badge {
+    font-size: 12px;
+    font-weight: 700;
+    color: #047857;
+    background: #d1fae5;
+    padding: 3px 8px;
+    border-radius: 6px;
+    border: 1px solid #a7f3d0;
+}
+
+.nc-hint-pill {
+    font-size: 11.5px;
+    color: var(--text-muted, #64748b);
+}
+
+.nc-hint-pill kbd,
+.nc-help-table kbd {
+    background: #f1f5f9;
+    border: 1px solid #cbd5e1;
+    border-radius: 3px;
+    padding: 1px 4px;
+    font-size: 10.5px;
+    font-family: monospace;
+    font-weight: 700;
+    color: #334155;
+}
+
+/* Dual Panel Layout */
+.nc-dual-container {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.nc-panel {
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-card, #ffffff);
+    border: 2px solid var(--border-color, #cbd5e1);
+    border-radius: 8px;
+    overflow: hidden;
+    outline: none;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.nc-panel.nc-panel-active {
+    border-color: #2563eb;
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2);
+}
+
+/* Panel Header */
+.nc-panel-header {
+    background: #f8fafc;
+    border-bottom: 1px solid var(--border-color, #e2e8f0);
+    padding: 6px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.nc-header-row-1,
+.nc-header-row-2,
+.nc-header-row-3 {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.nc-source-select {
+    padding: 4px 8px;
+    font-size: 12px;
+    font-weight: 600;
+    border-radius: 5px;
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    color: #0f172a;
+    outline: none;
+}
+
+.nc-drive-buttons {
+    display: flex;
+    gap: 3px;
+    flex-wrap: wrap;
+}
+
+.nc-btn-drive {
+    padding: 2px 7px;
+    font-size: 11px;
+    font-weight: 700;
+    border-radius: 4px;
+    background: #e2e8f0;
+    color: #334155;
+    border: 1px solid #cbd5e1;
+    cursor: pointer;
+}
+
+.nc-btn-drive:hover {
+    background: #2563eb;
+    color: #ffffff;
+    border-color: #2563eb;
+}
+
+.nc-path-input {
+    flex: 1;
+    padding: 4px 8px;
+    font-size: 12px;
+    font-family: 'Consolas', monospace;
+    border: 1px solid #cbd5e1;
+    border-radius: 5px;
+    background: #ffffff;
+    color: #0f172a;
+    outline: none;
+}
+
+.nc-path-input:focus {
+    border-color: #2563eb;
+}
+
+.nc-filter-input {
+    flex: 1;
+    padding: 3px 8px;
+    font-size: 11.5px;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    background: #ffffff;
+    color: #0f172a;
+    outline: none;
+}
+
+/* File Table */
+.nc-table-container {
+    flex: 1;
+    overflow-y: auto;
+    overflow-x: hidden;
+    user-select: none;
+    background: #ffffff;
+}
+
+.nc-file-table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+    font-size: 12px;
+    text-align: left;
+}
+
+.nc-file-table thead {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: #f1f5f9;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+}
+
+.nc-file-table th {
+    padding: 6px 8px;
+    font-weight: 700;
+    color: #475569;
+    border-bottom: 1px solid #cbd5e1;
+    cursor: pointer;
+    position: relative;
+    user-select: none;
+    overflow: hidden;
+}
+
+.nc-file-table th .th-content {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    width: 100%;
+}
+
+.nc-file-table th.col-size .th-content,
+.nc-file-table th.col-date .th-content {
+    justify-content: flex-end;
+}
+
+.nc-file-table th.col-size { text-align: right; }
+.nc-file-table th.col-date { text-align: right; padding-right: 12px; }
+
+.nc-col-resizer {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 7px;
+    bottom: 0;
+    cursor: col-resize;
+    user-select: none;
+    z-index: 10;
+}
+
+.nc-col-resizer:hover,
+.nc-col-resizing {
+    background-color: #2563eb !important;
+    opacity: 0.7;
+}
+
+.nc-sort-arrow {
+    font-size: 10px;
+    margin-left: 4px;
+    display: inline-block;
+    font-weight: 800;
+    color: #2563eb;
+}
+
+#tab-panel-ncommander .nc-sort-arrow {
+    color: var(--nc-selected-bg, #2563eb);
+}
+
+/* Hide Column Utility Classes */
+.nc-hide-col-ext th.col-ext,
+.nc-hide-col-ext td.col-ext,
+.nc-hide-col-ext col.nc-col-ext {
+    display: none !important;
+}
+
+.nc-hide-col-size th.col-size,
+.nc-hide-col-size td.col-size,
+.nc-hide-col-size col.nc-col-size {
+    display: none !important;
+}
+
+.nc-hide-col-date th.col-date,
+.nc-hide-col-date td.col-date,
+.nc-hide-col-date col.nc-col-date {
+    display: none !important;
+}
+
+/* Header Context Menu Specifics */
+.nc-header-menu .context-menu-header {
+    padding: 6px 12px 3px 12px;
+    font-size: 11px;
+    font-weight: 700;
+    color: #64748b;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    background: rgba(0, 0, 0, 0.03);
+    user-select: none;
+}
+
+.nc-col-checkbox-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    width: 100%;
+    font-size: 12.5px;
+    user-select: none;
+}
+
+.nc-col-checkbox-label input[type="checkbox"] {
+    cursor: pointer;
+    width: 15px;
+    height: 15px;
+    accent-color: #2563eb;
+}
+
+.nc-menu-check {
+    margin-left: auto;
+    font-weight: 700;
+    color: #2563eb;
+}
+
+.nc-file-table td.col-size { text-align: right; font-family: monospace; }
+.nc-file-table td.col-date { text-align: right; padding-right: 12px; font-family: monospace; }
+
+.nc-row {
+    cursor: pointer;
+    border-bottom: 1px solid #f1f5f9;
+    transition: background 0.05s ease;
+}
+
+.nc-row td {
+    padding: 4px 8px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.nc-row:hover {
+    background: #f8fafc;
+}
+
+/* Active Cursor Row */
+.nc-row-cursor {
+    background: #e0e7ff !important;
+    color: #1e3a8a;
+    font-weight: 600;
+}
+
+/* Multi-Selected Row */
+.nc-row-selected {
+    background: #fef08a !important;
+    color: #854d0e !important;
+    font-weight: 700;
+}
+
+.nc-row-cursor.nc-row-selected {
+    background: #fde047 !important;
+    color: #713f12 !important;
+    box-shadow: inset 0 0 0 1px #ca8a04;
+}
+
+.nc-icon {
+    display: inline-block;
+    width: 18px;
+    text-align: center;
+    margin-right: 4px;
+}
+
+.nc-loading-cell,
+.nc-error-cell,
+.nc-empty-cell {
+    text-align: center;
+    padding: 30px !important;
+    color: var(--text-muted);
+}
+
+.nc-error-cell {
+    color: #dc2626 !important;
+}
+
+/* Panel Footer */
+.nc-panel-footer {
+    padding: 4px 8px;
+    background: #f8fafc;
+    border-top: 1px solid var(--border-color, #e2e8f0);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #475569;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+/* Progress Bar Card */
+.nc-progress-card {
+    background: #f8fafc;
+    border: 1px solid #93c5fd;
+    border-radius: 8px;
+    padding: 8px 12px;
+    box-shadow: 0 4px 12px rgba(37, 99, 235, 0.1);
+}
+
+.nc-progress-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+}
+
+.nc-op-title {
+    font-weight: 700;
+    font-size: 13px;
+    color: #1e40af;
+}
+
+.nc-op-percent {
+    font-weight: 800;
+    font-size: 13px;
+    color: #2563eb;
+}
+
+.nc-op-current-file {
+    font-size: 12px;
+    margin-top: 4px;
+    color: #334155;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Function Key Bar (F1-F10) */
+.nc-fkey-bar {
+    display: grid;
+    grid-template-columns: repeat(10, 1fr);
+    gap: 4px;
+    background: #1e293b;
+    padding: 5px;
+    border-radius: 8px;
+    user-select: none;
+}
+
+.nc-fkey-btn {
+    background: #334155;
+    color: #f8fafc;
+    border: 1px solid #475569;
+    border-radius: 5px;
+    padding: 6px 2px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    cursor: pointer;
+    font-size: 12px;
+    transition: background 0.1s ease, transform 0.05s ease;
+}
+
+.nc-fkey-btn:hover {
+    background: #2563eb;
+    border-color: #3b82f6;
+}
+
+.nc-fkey-btn:active {
+    transform: translateY(1px);
+}
+
+.fkey-num {
+    background: #0f172a;
+    color: #38bdf8;
+    padding: 1px 4px;
+    border-radius: 3px;
+    font-weight: 800;
+    font-size: 11px;
+}
+
+.fkey-label {
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* ==========================================================================
+   NCOMMANDER DYNAMIC THEME SYSTEM (Scoped strictly to #tab-panel-ncommander)
+   ========================================================================== */
+
+#tab-panel-ncommander {
+    --nc-panel-bg: #0000a8;
+    --nc-panel-fg: #ffffff;
+    --nc-selected-bg: #ffff55;
+    --nc-selected-fg: #000000;
+    --nc-active-border: #ffff55;
+    --nc-inactive-border: #00aaaa;
+    --nc-window-bg: #000080;
+    --nc-window-fg: #00ffff;
+    background: var(--nc-window-bg);
+    color: var(--nc-window-fg);
+}
+
+#tab-panel-ncommander .nc-dual-container {
+    background: var(--nc-window-bg);
+}
+
+#tab-panel-ncommander .nc-panel {
+    background: var(--nc-panel-bg);
+    border: 2px solid var(--nc-inactive-border);
+    color: var(--nc-panel-fg);
+}
+
+#tab-panel-ncommander .nc-panel.nc-panel-active {
+    border-color: var(--nc-active-border);
+    box-shadow: 0 0 10px rgba(0, 0, 0, 0.4);
+}
+
+#tab-panel-ncommander .nc-panel-header,
+#tab-panel-ncommander .nc-panel-footer {
+    background: var(--nc-window-bg);
+    border-color: var(--nc-inactive-border);
+    color: var(--nc-window-fg);
+}
+
+#tab-panel-ncommander .nc-path-input,
+#tab-panel-ncommander .nc-filter-input,
+#tab-panel-ncommander .nc-source-select {
+    background: var(--nc-panel-bg);
+    border-color: var(--nc-inactive-border);
+    color: var(--nc-panel-fg);
+    font-family: 'Consolas', monospace;
+}
+
+#tab-panel-ncommander .nc-btn-drive {
+    background: var(--nc-panel-bg);
+    border-color: var(--nc-inactive-border);
+    color: var(--nc-panel-fg);
+}
+
+#tab-panel-ncommander .nc-btn-drive:hover {
+    background: var(--nc-inactive-border);
+    color: var(--nc-panel-bg);
+}
+
+#tab-panel-ncommander .nc-table-container {
+    background: var(--nc-panel-bg);
+}
+
+#tab-panel-ncommander .nc-file-table thead {
+    background: var(--nc-inactive-border);
+}
+
+#tab-panel-ncommander .nc-file-table th {
+    color: var(--nc-panel-bg);
+    border-color: var(--nc-window-bg);
+}
+
+#tab-panel-ncommander .nc-row {
+    border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+    color: var(--nc-panel-fg);
+}
+
+#tab-panel-ncommander .nc-row:hover {
+    background: rgba(128, 128, 128, 0.15);
+}
+
+#tab-panel-ncommander .nc-row-cursor {
+    background: var(--nc-inactive-border) !important;
+    color: var(--nc-panel-bg) !important;
+    font-weight: 700;
+}
+
+#tab-panel-ncommander .nc-row-selected {
+    color: var(--nc-selected-bg) !important;
+    font-weight: 800;
+}
+
+#tab-panel-ncommander .nc-row-cursor.nc-row-selected {
+    background: var(--nc-selected-bg) !important;
+    color: var(--nc-selected-fg) !important;
+}
+
+#tab-panel-ncommander .nc-fkey-bar {
+    background: #000000;
+}
+
+#tab-panel-ncommander .nc-fkey-btn {
+    background: var(--nc-inactive-border);
+    color: var(--nc-panel-bg);
+    border-color: var(--nc-window-bg);
+}
+
+#tab-panel-ncommander .nc-fkey-btn:hover {
+    background: var(--nc-selected-bg);
+    color: var(--nc-selected-fg);
+}
+
+#tab-panel-ncommander .fkey-num {
+    background: #000000;
+    color: #ffffff;
+}
+
+/* Theme Modal Elements */
+.nc-color-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 4px 6px;
+    border-radius: 6px;
+    transition: background 0.1s ease;
+}
+
+.nc-color-row:hover {
+    background: #f1f5f9;
+}
+
+.nc-color-label {
+    font-size: 12.5px;
+    color: var(--text-color);
+    font-weight: 500;
+}
+
+.nc-color-picker-wrapper {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.nc-color-picker {
+    -webkit-appearance: none;
+    -moz-appearance: none;
+    appearance: none;
+    width: 38px;
+    height: 26px;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    cursor: pointer;
+    background: transparent;
+    padding: 0;
+}
+
+.nc-color-picker::-webkit-color-swatch-wrapper {
+    padding: 0;
+}
+
+.nc-color-picker::-webkit-color-swatch {
+    border: none;
+    border-radius: 3px;
+}
+
+.nc-hex-badge {
+    font-family: 'Consolas', monospace;
+    font-size: 11.5px;
+    color: var(--text-muted);
+    min-width: 60px;
+}
+
+.nc-slot-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 6px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border-color, #e2e8f0);
+    background: var(--bg-card, #ffffff);
+}
+
+.nc-slot-name {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-color);
+    flex: 1;
+}
+
+.nc-slot-name.empty {
+    color: var(--text-muted);
+    font-weight: 400;
+}
+
+.nc-mini-swatches {
+    display: flex;
+    gap: 3px;
+    margin: 0 10px;
+}
+
+.nc-mini-swatch {
+    width: 14px;
+    height: 14px;
+    border-radius: 3px;
+    border: 1px solid rgba(0, 0, 0, 0.2);
+}
+
+/* NC Retro Context Menu */
+.nc-theme-retro .context-menu,
+.nc-theme-retro #nc-context-menu {
+    background: #000080;
+    border: 2px solid #00aaaa;
+    box-shadow: 4px 4px 0px rgba(0, 0, 0, 0.7);
+}
+
+.nc-theme-retro .context-menu-item,
+.nc-theme-retro #nc-context-menu .context-menu-item {
+    color: #00ffff;
+    font-family: 'Consolas', monospace;
+    font-size: 13px;
+}
+
+.nc-theme-retro .context-menu-item:hover,
+.nc-theme-retro #nc-context-menu .context-menu-item:hover {
+    background: #00aaaa;
+    color: #000000;
+}
+
+.nc-theme-retro .context-menu-separator,
+.nc-theme-retro #nc-context-menu .context-menu-separator {
+    background: #00aaaa;
+}
+
+.nc-theme-retro #nc-context-menu kbd {
+    background: #000055;
+    color: #ffff55;
+    border-color: #00aaaa;
+    font-family: 'Consolas', monospace;
+}
+
+/* NCommander F1 Help Modal Responsiveness & Scrolling */
+#nc-help-modal .modal-card {
+    max-width: 620px;
+    width: 92vw;
+    max-height: 85vh;
+    height: auto;
+    display: flex;
+    flex-direction: column;
+}
+
+#nc-help-modal .modal-body {
+    overflow-y: auto;
+    max-height: calc(85vh - 120px);
+    flex: 1;
+    min-height: 0;
+    padding: 12px 16px;
+}
+
+.nc-help-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.nc-help-table tr {
+    border-bottom: 1px solid var(--border-color, #e2e8f0);
+}
+
+.nc-help-table tr:last-child {
+    border-bottom: none;
+}
+
+.nc-help-table td {
+    padding: 6px 8px;
+    font-size: 12.5px;
+    vertical-align: middle;
+}
+
+.nc-help-table td:first-child {
+    white-space: nowrap;
+    width: 36%;
+}
+
+/* Retro Theme F1 Help Modal */
+.nc-theme-retro #nc-help-modal .modal-card {
+    background: #000080;
+    border: 2px solid #00aaaa;
+    box-shadow: 6px 6px 0px rgba(0, 0, 0, 0.7);
+    color: #ffffff;
+}
+
+.nc-theme-retro #nc-help-modal .modal-header,
+.nc-theme-retro #nc-help-modal .modal-footer {
+    background: #000055;
+    border-color: #00aaaa;
+}
+
+.nc-theme-retro #nc-help-modal .modal-header h3 {
+    color: #ffff55;
+    font-family: 'Consolas', monospace;
+}
+
+.nc-theme-retro #nc-help-modal .modal-body {
+    background: #000080;
+    color: #ffffff;
+    scrollbar-color: #00aaaa #000055;
+}
+
+.nc-theme-retro .nc-help-table tr {
+    border-bottom: 1px solid rgba(0, 170, 170, 0.25);
+}
+
+.nc-theme-retro .nc-help-table td {
+    color: #ffffff;
+    font-family: 'Consolas', monospace;
+}
+
+.nc-theme-retro .nc-help-table kbd {
+    background: #000055;
+    border-color: #00aaaa;
+    color: #ffff55;
+}
+
+
+
 
 
 

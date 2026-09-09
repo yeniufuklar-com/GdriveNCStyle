@@ -1,0 +1,21 @@
+package ncommander
+
+import (
+	"context"
+	"io"
+	"time"
+)
+
+// FileSource is the unified interface for all backends (Local, Google Drive, FTP, SFTP)
+type FileSource interface {
+	Kind() FileSourceKind
+	List(ctx context.Context, path string) ([]FileEntry, error)
+	Download(ctx context.Context, remotePath string, target io.Writer, progress func(transferred int64, total int64)) error
+	Upload(ctx context.Context, source io.Reader, remotePath string, totalBytes int64, modTime *time.Time, progress func(transferred int64, total int64)) error
+	Delete(ctx context.Context, path string) error
+	CreateDirectory(ctx context.Context, path string) error
+	Exists(ctx context.Context, path string) (bool, error)
+	GetContent(ctx context.Context, path string) (string, error)
+	SaveContent(ctx context.Context, path string, content string) error
+	OpenDefault(ctx context.Context, path string) error
+}

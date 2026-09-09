@@ -16,6 +16,7 @@ import (
 	"gdrive_mirror_wails/pkg/gdrive"
 	"gdrive_mirror_wails/pkg/gmail"
 	"gdrive_mirror_wails/pkg/logger"
+	"gdrive_mirror_wails/pkg/ncommander"
 	"gdrive_mirror_wails/pkg/tray"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -26,7 +27,7 @@ import (
 //go:embed lang/*.json
 var langFS embed.FS
 
-const AppVersion = "1.5.0"
+const AppVersion = "1.5.1"
 
 func (a *App) GetAppVersion() string {
 	return AppVersion
@@ -51,6 +52,7 @@ type App struct {
 	gmailEngine    *gmail.GmailAttachmentEngine
 	fileLogger     *logger.FileLogger
 	trayManager         *tray.TrayManager
+	ncManager           *ncommander.Manager
 	isAppMinimized      atomic.Bool
 	minimizeToTray      atomic.Bool
 	enableNotifications atomic.Bool
@@ -96,6 +98,7 @@ func NewApp() *App {
 
 	app := &App{
 		fileLogger: logger.NewFileLogger(enabled),
+		ncManager:  ncommander.NewManager(nil),
 	}
 	app.minimizeToTray.Store(minToTray)
 	app.enableNotifications.Store(enableNotif)
@@ -454,6 +457,9 @@ func (a *App) EnsureAuthenticated() bool {
 
 	a.srv = srv
 	a.gmailSrv = gmailSrv
+	if a.ncManager != nil {
+		a.ncManager.SetDriveService(srv)
+	}
 	a.syncEngine = gdrive.NewSyncEngine(a.srv, a.LogToUI, func(event string, data interface{}) {
 		runtime.EventsEmit(a.ctx, event, data)
 		if event == "sync:finished" {
@@ -1009,5 +1015,198 @@ func (a *App) RenameDriveFolder(folderID string, newName string) error {
 	a.LogToUI("INFO", fmt.Sprintf("Drive Klasörü Başarıyla Yeniden Adlandırıldı: '%s' (ID: %s)", item.Name, item.ID))
 	return nil
 }
+
+// --- NCOMMANDER WAILS API METHODS ---
+
+// NCGetDrives returns all available local Windows drives
+func (a *App) NCGetDrives() []ncommander.FileEntry {
+	if a.ncManager == nil {
+		return ncommander.GetDrives()
+	}
+	return a.ncManager.GetDrives()
+}
+
+// NCListEntries lists files and folders for the given source kind and path
+func (a *App) NCListEntries(sourceKind string, targetPath string) ([]ncommander.FileEntry, error) {
+	kind := ncommander.FileSourceKind(sourceKind)
+	if kind == ncommander.SourceGDrive {
+		if !a.EnsureAuthenticated() {
+			return nil, fmt.Errorf("Google Drive bağlantısı kurulamadı")
+		}
+	}
+	return a.ncManager.ListEntries(a.ctx, kind, targetPath)
+}
+
+// NCCopy copies selected items from source to target with streaming progress
+func (a *App) NCCopy(srcKind string, items []string, targetKind string, targetDir string, conflictAction string) error {
+	sKind := ncommander.FileSourceKind(srcKind)
+	tKind := ncommander.FileSourceKind(targetKind)
+	if sKind == ncommander.SourceGDrive || tKind == ncommander.SourceGDrive {
+		if !a.EnsureAuthenticated() {
+			return fmt.Errorf("Google Drive bağlantısı kurulamadı")
+		}
+	}
+
+	a.LogToUI("INFO", fmt.Sprintf("NCommander: Kopyalama başlatıldı (%s -> %s, %d öğe)", srcKind, targetKind, len(items)))
+
+	err := a.ncManager.Copy(
+		a.ctx,
+		sKind,
+		items,
+		tKind,
+		targetDir,
+		ncommander.ConflictAction(conflictAction),
+		func(p ncommander.TransferProgress) {
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "nc:progress", p)
+			}
+		},
+	)
+
+	if err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("NCommander kopyalama hatası: %v", err))
+		return err
+	}
+
+	a.LogToUI("INFO", "NCommander: Kopyalama başarıyla tamamlandı")
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "nc:completed", map[string]string{
+			"action": "copy",
+		})
+	}
+	return nil
+}
+
+// NCMove moves selected items from source to target
+func (a *App) NCMove(srcKind string, items []string, targetKind string, targetDir string, conflictAction string) error {
+	sKind := ncommander.FileSourceKind(srcKind)
+	tKind := ncommander.FileSourceKind(targetKind)
+	if sKind == ncommander.SourceGDrive || tKind == ncommander.SourceGDrive {
+		if !a.EnsureAuthenticated() {
+			return fmt.Errorf("Google Drive bağlantısı kurulamadı")
+		}
+	}
+
+	a.LogToUI("INFO", fmt.Sprintf("NCommander: Taşıma başlatıldı (%s -> %s, %d öğe)", srcKind, targetKind, len(items)))
+
+	err := a.ncManager.Move(
+		a.ctx,
+		sKind,
+		items,
+		tKind,
+		targetDir,
+		ncommander.ConflictAction(conflictAction),
+		func(p ncommander.TransferProgress) {
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "nc:progress", p)
+			}
+		},
+	)
+
+	if err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("NCommander taşıma hatası: %v", err))
+		return err
+	}
+
+	a.LogToUI("INFO", "NCommander: Taşıma başarıyla tamamlandı")
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "nc:completed", map[string]string{
+			"action": "move",
+		})
+	}
+	return nil
+}
+
+// NCDelete deletes selected items
+func (a *App) NCDelete(sourceKind string, items []string) error {
+	kind := ncommander.FileSourceKind(sourceKind)
+	if kind == ncommander.SourceGDrive {
+		if !a.EnsureAuthenticated() {
+			return fmt.Errorf("Google Drive bağlantısı kurulamadı")
+		}
+	}
+
+	a.LogToUI("INFO", fmt.Sprintf("NCommander: Silme işlemi (%s, %d öğe)", sourceKind, len(items)))
+	err := a.ncManager.Delete(a.ctx, kind, items)
+	if err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("NCommander silme hatası: %v", err))
+		return err
+	}
+	return nil
+}
+
+// NCCreateFolder creates a new folder in given source
+func (a *App) NCCreateFolder(sourceKind string, parentPath string, name string) error {
+	kind := ncommander.FileSourceKind(sourceKind)
+	if kind == ncommander.SourceGDrive {
+		if !a.EnsureAuthenticated() {
+			return fmt.Errorf("Google Drive bağlantısı kurulamadı")
+		}
+	}
+	a.LogToUI("INFO", fmt.Sprintf("NCommander: Klasör oluşturuluyor '%s' (%s, %s)", name, sourceKind, parentPath))
+	return a.ncManager.CreateFolder(a.ctx, kind, parentPath, name)
+}
+
+// NCCancelOperation cancels currently running NCommander copy or move
+func (a *App) NCCancelOperation() {
+	a.LogToUI("WARNING", "NCommander: İşlem kullanıcı tarafından iptal edildi")
+	if a.ncManager != nil {
+		a.ncManager.Cancel()
+	}
+}
+
+// NCOpenFile opens file using default operating system application or web URL
+func (a *App) NCOpenFile(sourceKind string, itemPath string) error {
+	kind := ncommander.FileSourceKind(sourceKind)
+	if kind == ncommander.SourceGDrive {
+		if !a.EnsureAuthenticated() {
+			return fmt.Errorf("Google Drive bağlantısı kurulamadı")
+		}
+	}
+	return a.ncManager.OpenFile(a.ctx, kind, itemPath)
+}
+
+// NCGetContent retrieves text content for F3 View modal
+func (a *App) NCGetContent(sourceKind string, itemPath string) (string, error) {
+	kind := ncommander.FileSourceKind(sourceKind)
+	if kind == ncommander.SourceGDrive {
+		if !a.EnsureAuthenticated() {
+			return "", fmt.Errorf("Google Drive bağlantısı kurulamadı")
+		}
+	}
+	return a.ncManager.GetContent(a.ctx, kind, itemPath)
+}
+
+// NCGetPreview retrieves rich preview data (image, docx text, text, hex) for F3 View modal
+func (a *App) NCGetPreview(sourceKind string, itemPath string) (*ncommander.FilePreview, error) {
+	kind := ncommander.FileSourceKind(sourceKind)
+	if kind == ncommander.SourceGDrive {
+		if !a.EnsureAuthenticated() {
+			return nil, fmt.Errorf("Google Drive bağlantısı kurulamadı")
+		}
+	}
+	return a.ncManager.GetPreview(a.ctx, kind, itemPath)
+}
+
+// NCSaveContent saves edited text content for F4 Edit modal
+func (a *App) NCSaveContent(sourceKind string, itemPath string, content string) error {
+	kind := ncommander.FileSourceKind(sourceKind)
+	if kind == ncommander.SourceGDrive {
+		if !a.EnsureAuthenticated() {
+			return fmt.Errorf("Google Drive bağlantısı kurulamadı")
+		}
+	}
+	return a.ncManager.SaveContent(a.ctx, kind, itemPath, content)
+}
+
+// NCCompare compares left and right panel entries
+func (a *App) NCCompare(leftItems []ncommander.FileEntry, rightItems []ncommander.FileEntry) map[string][]ncommander.FileEntry {
+	leftDiff, rightDiff := ncommander.CompareDirectories(leftItems, rightItems)
+	return map[string][]ncommander.FileEntry{
+		"left_differing":  leftDiff,
+		"right_differing": rightDiff,
+	}
+}
+
 
 

@@ -70,6 +70,54 @@ export function MinimizeToTray() {
   return window['go']['main']['App']['MinimizeToTray']();
 }
 
+export function NCCancelOperation() {
+  return window['go']['main']['App']['NCCancelOperation']();
+}
+
+export function NCCompare(arg1, arg2) {
+  return window['go']['main']['App']['NCCompare'](arg1, arg2);
+}
+
+export function NCCopy(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['main']['App']['NCCopy'](arg1, arg2, arg3, arg4, arg5);
+}
+
+export function NCCreateFolder(arg1, arg2, arg3) {
+  return window['go']['main']['App']['NCCreateFolder'](arg1, arg2, arg3);
+}
+
+export function NCDelete(arg1, arg2) {
+  return window['go']['main']['App']['NCDelete'](arg1, arg2);
+}
+
+export function NCGetContent(arg1, arg2) {
+  return window['go']['main']['App']['NCGetContent'](arg1, arg2);
+}
+
+export function NCGetDrives() {
+  return window['go']['main']['App']['NCGetDrives']();
+}
+
+export function NCGetPreview(arg1, arg2) {
+  return window['go']['main']['App']['NCGetPreview'](arg1, arg2);
+}
+
+export function NCListEntries(arg1, arg2) {
+  return window['go']['main']['App']['NCListEntries'](arg1, arg2);
+}
+
+export function NCMove(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['main']['App']['NCMove'](arg1, arg2, arg3, arg4, arg5);
+}
+
+export function NCOpenFile(arg1, arg2) {
+  return window['go']['main']['App']['NCOpenFile'](arg1, arg2);
+}
+
+export function NCSaveContent(arg1, arg2, arg3) {
+  return window['go']['main']['App']['NCSaveContent'](arg1, arg2, arg3);
+}
+
 export function PauseDownload() {
   return window['go']['main']['App']['PauseDownload']();
 }
