@@ -1869,7 +1869,7 @@ kbd {
     cursor: pointer;
     position: relative;
     user-select: none;
-    overflow: hidden;
+    overflow: visible;
 }
 
 .nc-file-table th:last-child {
@@ -1897,18 +1897,18 @@ kbd {
 .nc-col-resizer {
     position: absolute;
     top: 0;
-    right: 0;
-    width: 7px;
+    right: -4px;
+    width: 9px;
     bottom: 0;
     cursor: col-resize;
     user-select: none;
-    z-index: 10;
+    z-index: 25;
 }
 
 .nc-col-resizer:hover,
 .nc-col-resizing {
     background-color: #2563eb !important;
-    opacity: 0.7;
+    opacity: 0.85;
 }
 
 .nc-sort-arrow {
@@ -2300,8 +2300,8 @@ kbd {
 
 #tab-panel-ncommander .nc-file-table th {
     color: var(--nc-panel-bg);
-    border-bottom: 1px solid var(--nc-window-bg);
-    border-right: 1px solid var(--nc-window-bg);
+    border-bottom: 2px solid var(--nc-inactive-border);
+    border-right: 1px solid var(--nc-inactive-border);
 }
 
 #tab-panel-ncommander .nc-file-table th:last-child {
@@ -2463,37 +2463,72 @@ kbd {
     border: 1px solid rgba(0, 0, 0, 0.2);
 }
 
-/* NC Retro Context Menu */
-.nc-theme-retro .context-menu,
-.nc-theme-retro #nc-context-menu {
-    background: #000080;
-    border: 2px solid #00aaaa;
+/* NCommander Context Menus */
+#nc-context-menu,
+#nc-header-context-menu {
+    position: fixed;
+    z-index: 10008;
+    background: var(--nc-menu-bg, #000080);
+    color: var(--nc-menu-fg, #00ffff);
+    border: 2px solid var(--nc-menu-border, #00aaaa);
+    border-radius: 4px;
     box-shadow: 4px 4px 0px rgba(0, 0, 0, 0.7);
-}
-
-.nc-theme-retro .context-menu-item,
-.nc-theme-retro #nc-context-menu .context-menu-item {
-    color: #00ffff;
+    padding: 4px 0;
+    min-width: 220px;
     font-family: 'Consolas', monospace;
     font-size: 13px;
+    user-select: none;
 }
 
-.nc-theme-retro .context-menu-item:hover,
-.nc-theme-retro #nc-context-menu .context-menu-item:hover {
-    background: #00aaaa;
-    color: #000000;
+#nc-context-menu .context-menu-item,
+#nc-header-context-menu .context-menu-item {
+    padding: 6px 14px;
+    color: var(--nc-menu-fg, #00ffff);
+    cursor: pointer;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 13px;
+    transition: background 0.1s ease;
 }
 
-.nc-theme-retro .context-menu-separator,
-.nc-theme-retro #nc-context-menu .context-menu-separator {
-    background: #00aaaa;
+#nc-context-menu .context-menu-item:hover,
+#nc-header-context-menu .context-menu-item:hover {
+    background: var(--nc-menu-hover-bg, #00aaaa);
+    color: var(--nc-menu-hover-fg, #000000);
 }
 
-.nc-theme-retro #nc-context-menu kbd {
+#nc-context-menu .context-menu-separator,
+#nc-header-context-menu .context-menu-separator {
+    height: 1px;
+    background: var(--nc-menu-border, #00aaaa);
+    margin: 4px 0;
+}
+
+#nc-context-menu kbd {
     background: #000055;
     color: #ffff55;
-    border-color: #00aaaa;
+    border: 1px solid var(--nc-menu-border, #00aaaa);
+    border-radius: 3px;
+    padding: 1px 5px;
+    font-size: 11px;
     font-family: 'Consolas', monospace;
+}
+
+#nc-header-context-menu .context-menu-header {
+    padding: 6px 12px 3px 12px;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--nc-menu-border, #00aaaa);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    background: rgba(0, 0, 0, 0.25);
+    user-select: none;
+}
+
+#nc-header-context-menu .nc-menu-check {
+    font-weight: 700;
+    color: #ffff55;
 }
 
 /* NCommander F1 Help Modal Responsiveness & Scrolling */

@@ -90,19 +90,19 @@ export function saveColumnConfig() {
 
 export function applyColumnConfig() {
     const cfg = ncState.columnConfig;
+    if (!cfg || !cfg.widths || !cfg.visible) return;
+
     ['left', 'right'].forEach(panelId => {
         const table = document.getElementById(`nc-${panelId}-table`);
         if (!table) return;
 
-        const colName = table.querySelector('col.nc-col-name');
-        const colExt = table.querySelector('col.nc-col-ext');
-        const colSize = table.querySelector('col.nc-col-size');
-        const colDate = table.querySelector('col.nc-col-date');
-
-        if (colName) colName.style.width = `${cfg.widths.name}%`;
-        if (colExt) colExt.style.width = `${cfg.widths.ext}%`;
-        if (colSize) colSize.style.width = `${cfg.widths.size}%`;
-        if (colDate) colDate.style.width = `${cfg.widths.date}%`;
+        ['name', 'ext', 'size', 'date'].forEach(colKey => {
+            const col = table.querySelector(`col.nc-col-${colKey}`);
+            const th = table.querySelector(`th.col-${colKey}`);
+            const w = `${cfg.widths[colKey]}%`;
+            if (col) col.style.width = w;
+            if (th) th.style.width = w;
+        });
 
         table.classList.toggle('nc-hide-col-ext', !cfg.visible.ext);
         table.classList.toggle('nc-hide-col-size', !cfg.visible.size);
@@ -182,32 +182,32 @@ export function updateSortIndicators(panelId) {
 export function setupNCommanderTab(switchTabCallback) {
     const tabBtn = document.getElementById('tab-btn-ncommander');
     if (tabBtn) {
-        tabBtn.addEventListener('click', (e) => {
+        tabBtn.onclick = (e) => {
             e.preventDefault();
             if (typeof switchTabCallback === 'function') {
                 switchTabCallback('ncommander');
             }
-        });
+        };
     }
 
-    try {
-        initTheme();
-        initColumnConfig();
-        applyColumnConfig();
-        loadDrives();
-        loadRemoteProfiles();
-        setupDOMListeners();
-        setupHeaderClickSorting();
-        setupColumnResizers();
-        setupHeaderContextMenu();
-        setupWailsEventListeners();
-        setActivePanel('left');
+    try { initTheme(); } catch (err) { console.error('[NCommander] initTheme error:', err); }
+    try { initColumnConfig(); } catch (err) { console.error('[NCommander] initColumnConfig error:', err); }
+    try { applyColumnConfig(); } catch (err) { console.error('[NCommander] applyColumnConfig error:', err); }
+    try { loadDrives(); } catch (err) { console.error('[NCommander] loadDrives error:', err); }
+    try { loadRemoteProfiles(); } catch (err) { console.error('[NCommander] loadRemoteProfiles error:', err); }
+    try { setupDOMListeners(); } catch (err) { console.error('[NCommander] setupDOMListeners error:', err); }
+    try { setupHeaderClickSorting(); } catch (err) { console.error('[NCommander] setupHeaderClickSorting error:', err); }
+    try { setupColumnResizers(); } catch (err) { console.error('[NCommander] setupColumnResizers error:', err); }
+    try { setupHeaderContextMenu(); } catch (err) { console.error('[NCommander] setupHeaderContextMenu error:', err); }
+    try { setupWailsEventListeners(); } catch (err) { console.error('[NCommander] setupWailsEventListeners error:', err); }
+    try { setActivePanel('left'); } catch (err) { console.error('[NCommander] setActivePanel error:', err); }
 
-        // Initial load for both panels
+    // Initial load for both panels
+    try {
         loadPanel('left', '');
         loadPanel('right', '/');
     } catch (err) {
-        console.error('[NCommander] setup error:', err);
+        console.error('[NCommander] loadPanel error:', err);
     }
 }
 
@@ -220,6 +220,9 @@ export function onNCommanderTabActivated() {
         applyColumnConfig();
         loadDrives();
         loadRemoteProfiles();
+        setupHeaderClickSorting();
+        setupColumnResizers();
+        setupHeaderContextMenu();
         setActivePanel(ncState.activePanelId || 'left');
 
         if (!ncState.panels.left.entries || ncState.panels.left.entries.length === 0) {
@@ -411,6 +414,17 @@ export function applyThemeColors(colors, persist = true) {
         container.style.setProperty('--nc-window-bg', normalizeHex(colors.window_bg));
         container.style.setProperty('--nc-window-fg', normalizeHex(colors.window_fg));
     }
+
+    const ctxMenu = document.getElementById('nc-context-menu');
+    const hdrMenu = document.getElementById('nc-header-context-menu');
+    [ctxMenu, hdrMenu].forEach(m => {
+        if (!m) return;
+        m.style.setProperty('--nc-menu-bg', normalizeHex(colors.window_bg || '#000080'));
+        m.style.setProperty('--nc-menu-fg', normalizeHex(colors.window_fg || '#00ffff'));
+        m.style.setProperty('--nc-menu-border', normalizeHex(colors.active_border || '#00aaaa'));
+        m.style.setProperty('--nc-menu-hover-bg', normalizeHex(colors.selected_bg || '#00aaaa'));
+        m.style.setProperty('--nc-menu-hover-fg', normalizeHex(colors.selected_fg || '#000000'));
+    });
 
     if (persist) {
         localStorage.setItem('nc_current_theme', JSON.stringify(ncState.currentTheme));
@@ -1601,6 +1615,201 @@ let viewingEntry = null;
 let viewingSource = 'local';
 
 /**
+ * F3 Viewer Modal
+ */
+export async function openViewModal() {
+    const panel = ncState.panels[ncState.activePanelId];
+    const current = panel.filteredEntries[panel.selectedIndex];
+    if (!current || current.is_dir) {
+        showAppAlert(t('nc_select_file_to_view', 'Görüntülemek için bir dosya seçin.'), 'Bilgi');
+        return;
+    }
+
+    viewingEntry = current;
+    viewingSource = panel.source;
+
+    const modal = document.getElementById('nc-view-modal');
+    const title = document.getElementById('nc-view-title');
+    const body = document.getElementById('nc-view-body');
+    const info = document.getElementById('nc-view-info');
+
+    if (title) title.textContent = `👁️ ${t('nc_f3', 'Görüntüle')} (F3): ${current.name}`;
+    if (info) info.textContent = `${current.size_display || ''} | ${current.mod_time_str || ''}`;
+    if (body) {
+        body.innerHTML = `<div class="nc-loading-cell">⏳ ${t('progress_processing', 'Önizleme hazırlanıyor...')}</div>`;
+    }
+    if (modal) modal.style.display = 'flex';
+
+    try {
+        const preview = await callApp('NCGetPreview', panel.source, current.full_path);
+        if (info && preview?.info) info.textContent = preview.info;
+
+        if (!body) return;
+
+        if (preview?.type === 'image') {
+            body.innerHTML = `
+                <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 200px; padding: 10px;">
+                    <img src="data:${preview.mime_type};base64,${preview.content}" 
+                         alt="${escapeHtml(current.name)}"
+                         style="max-width: 100%; max-height: calc(80vh - 150px); object-fit: contain; border-radius: 6px; box-shadow: 0 4px 16px rgba(0,0,0,0.25);" />
+                </div>
+            `;
+        } else {
+            // Text, Docx, or Hex
+            body.innerHTML = `<pre id="nc-view-content" style="font-family: 'Consolas', monospace; font-size: 12.5px; white-space: pre-wrap; margin: 0; user-select: text; padding: 10px;"></pre>`;
+            const preEl = document.getElementById('nc-view-content');
+            if (preEl) preEl.textContent = preview?.content || 'Boş dosya.';
+        }
+    } catch (err) {
+        if (body) {
+            body.innerHTML = `<div class="nc-error-cell">⚠️ Önizleme açılamadı: ${escapeHtml(err.message || String(err))}</div>`;
+        }
+    }
+}
+
+/**
+ * F4 Editor Modal
+ */
+let editingFilePath = '';
+export async function openEditModal() {
+    const panel = ncState.panels[ncState.activePanelId];
+    const current = panel.filteredEntries[panel.selectedIndex];
+    if (!current || current.is_dir) {
+        showAppAlert(t('nc_select_file_to_edit', 'Düzenlemek için bir metin dosyası seçin.'), 'Bilgi');
+        return;
+    }
+
+    editingFilePath = current.full_path;
+    const modal = document.getElementById('nc-edit-modal');
+    const title = document.getElementById('nc-edit-title');
+    const textarea = document.getElementById('nc-edit-textarea');
+    const status = document.getElementById('nc-edit-status');
+
+    if (title) title.textContent = `✏️ ${t('nc_f4', 'Düzenle')} (F4): ${current.name}`;
+    if (textarea) textarea.value = 'Yükleniyor...';
+    if (status) status.textContent = 'Dosya içeriği yükleniyor...';
+    if (modal) modal.style.display = 'flex';
+
+    try {
+        const text = await callApp('NCGetContent', panel.source, current.full_path);
+        if (textarea) {
+            textarea.value = text;
+            textarea.focus();
+        }
+        if (status) status.textContent = `Yüklendi (${text.length} karakter).`;
+    } catch (err) {
+        if (textarea) textarea.value = '';
+        if (status) status.textContent = `⚠️ Hata: ${err.message || String(err)}`;
+    }
+}
+
+async function saveEditedFile() {
+    if (!editingFilePath) return;
+    const textarea = document.getElementById('nc-edit-textarea');
+    const status = document.getElementById('nc-edit-status');
+    const modal = document.getElementById('nc-edit-modal');
+    const content = textarea?.value || '';
+
+    const panel = ncState.panels[ncState.activePanelId];
+    if (status) status.textContent = 'Kaydediliyor...';
+
+    try {
+        await callApp('NCSaveContent', panel.source, editingFilePath, content);
+        if (status) status.textContent = '✅ Başarıyla kaydedildi.';
+        setTimeout(() => {
+            if (modal) modal.style.display = 'none';
+            loadPanel(ncState.activePanelId, panel.currentPath, true);
+        }, 600);
+    } catch (err) {
+        if (status) status.textContent = `⚠️ Kaydetme hatası: ${err.message || String(err)}`;
+    }
+}
+
+/**
+ * F9 Compare Directories
+ */
+export async function comparePanels() {
+    const leftEntries = ncState.panels.left.filteredEntries;
+    const rightEntries = ncState.panels.right.filteredEntries;
+
+    if (leftEntries.length === 0 && rightEntries.length === 0) {
+        showAppAlert(t('msg_select_at_least_one_folder', 'Karşılaştırılacak dosya bulunamadı.'), 'Bilgi');
+        return;
+    }
+
+    try {
+        const res = await callApp('NCCompare', leftEntries, rightEntries);
+        const leftDiff = res.left_differing || [];
+        const rightDiff = res.right_differing || [];
+
+        ncState.panels.left.selectedItems.clear();
+        leftDiff.forEach(e => ncState.panels.left.selectedItems.add(e.full_path));
+
+        ncState.panels.right.selectedItems.clear();
+        rightDiff.forEach(e => ncState.panels.right.selectedItems.add(e.full_path));
+
+        renderTable('left');
+        renderTable('right');
+
+        const totalDiff = leftDiff.length + rightDiff.length;
+        if (totalDiff === 0) {
+            showAppAlert(t('nc_alert_compare_equal', 'Her iki panel de tamamen aynı içeriğe sahip!'), `${t('nc_f9', 'Karşılaştır')} (F9)`);
+        } else {
+            const msg = t('nc_alert_compare_diff', 'Karşılaştırma tamamlandı: {diffCount} farklı dosya tespit edildi ve seçildi.').replace('{diffCount}', totalDiff);
+            showAppAlert(msg, `${t('nc_f9', 'Karşılaştır')} (F9)`);
+        }
+    } catch (err) {
+        showAppAlert(`Karşılaştırma hatası: ${err.message || String(err)}`, 'Hata');
+    }
+}
+
+/**
+ * Unified Function Key Dispatcher (F1 - F10)
+ */
+export function executeNCFunction(fKey) {
+    const key = String(fKey || '').toUpperCase();
+    switch (key) {
+        case 'F1': {
+            const helpModal = document.getElementById('nc-help-modal');
+            if (helpModal) helpModal.style.display = 'flex';
+            break;
+        }
+        case 'F2': {
+            const panel = ncState.panels[ncState.activePanelId];
+            const cur = panel.filteredEntries[panel.selectedIndex];
+            const pEl = document.getElementById(`nc-panel-${ncState.activePanelId}`);
+            const rect = pEl ? pEl.getBoundingClientRect() : { left: 100, top: 120 };
+            showContextMenu(rect.left + 60, rect.top + 100);
+            break;
+        }
+        case 'F3':
+            openViewModal();
+            break;
+        case 'F4':
+            openEditModal();
+            break;
+        case 'F5':
+            performCopy();
+            break;
+        case 'F6':
+            performMove();
+            break;
+        case 'F7':
+            openMkDirModal();
+            break;
+        case 'F8':
+            performDelete();
+            break;
+        case 'F9':
+            comparePanels();
+            break;
+        case 'F10':
+            openThemeModal();
+            break;
+    }
+}
+
+/**
  * Progress Bar UI helpers
  */
 export function showOperationProgress(opType, srcKind, tgtKind, workers, totalFiles) {
@@ -1826,27 +2035,16 @@ function setupDOMListeners() {
         hideOperationProgress();
     });
 
-    // F-key buttons
-    document.getElementById('btn-nc-f1')?.addEventListener('click', () => {
-        document.getElementById('nc-help-modal').style.display = 'flex';
-    });
-    document.getElementById('btn-nc-f2')?.addEventListener('click', () => {
-        showAppAlert('Kullanıcı Menüsü: Hızlı komutlar ve araçlar bu menüden tetiklenecektir.', 'Menü (F2)');
-    });
-    document.getElementById('btn-nc-f3')?.addEventListener('click', openViewModal);
-    document.getElementById('btn-nc-f4')?.addEventListener('click', openEditModal);
-    document.getElementById('btn-nc-f5')?.addEventListener('click', performCopy);
-    document.getElementById('btn-nc-f6')?.addEventListener('click', performMove);
-    document.getElementById('btn-nc-f7')?.addEventListener('click', openMkDirModal);
-    document.getElementById('btn-nc-f8')?.addEventListener('click', performDelete);
-    document.getElementById('btn-nc-f9')?.addEventListener('click', comparePanels);
-    const btnF10 = document.getElementById('btn-nc-f10');
-    if (btnF10) {
-        btnF10.onclick = (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            openThemeModal();
-        };
+    // F-key buttons (F1 - F10)
+    for (let i = 1; i <= 10; i++) {
+        const btn = document.getElementById(`btn-nc-f${i}`);
+        if (btn) {
+            btn.onclick = (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                executeNCFunction(`F${i}`);
+            };
+        }
     }
 
     // Remote connection modal buttons & handlers
@@ -2047,14 +2245,17 @@ export function hideHeaderContextMenu() {
  */
 function setupHeaderClickSorting() {
     ['left', 'right'].forEach(panelId => {
-        const ths = document.querySelectorAll(`#nc-${panelId}-table th[data-sort]`);
+        const table = document.getElementById(`nc-${panelId}-table`);
+        if (!table) return;
+        const ths = table.querySelectorAll('thead th[data-sort]');
         ths.forEach(th => {
-            th.addEventListener('click', (e) => {
+            th.onclick = (e) => {
                 if (e.target.closest('.nc-col-resizer')) return;
                 const field = th.dataset.sort;
+                if (!field) return;
                 setActivePanel(panelId);
                 setPanelSort(panelId, field);
-            });
+            };
         });
     });
 }
@@ -2074,7 +2275,7 @@ function setupColumnResizers() {
         const deltaX = e.clientX - startX;
         const deltaPercent = (deltaX / tableWidth) * 100;
 
-        const visibleCols = ['name', 'ext', 'size', 'date'].filter(c => ncState.columnConfig.visible[c]);
+        const visibleCols = ['name', 'ext', 'size', 'date'].filter(c => ncState.columnConfig?.visible?.[c]);
         const colIdx = visibleCols.indexOf(resizingCol);
         if (colIdx < 0 || colIdx >= visibleCols.length - 1) return;
 
@@ -2104,6 +2305,8 @@ function setupColumnResizers() {
     const onMouseUp = () => {
         if (resizingCol) {
             document.querySelectorAll('.nc-col-resizer').forEach(r => r.classList.remove('nc-col-resizing'));
+            document.body.style.cursor = '';
+            document.body.style.userSelect = '';
             resizingCol = null;
             resizingTable = null;
             saveColumnConfig();
@@ -2113,7 +2316,7 @@ function setupColumnResizers() {
     };
 
     document.querySelectorAll('.nc-col-resizer').forEach(resizer => {
-        resizer.addEventListener('mousedown', (e) => {
+        resizer.onmousedown = (e) => {
             e.preventDefault();
             e.stopPropagation();
 
@@ -2121,7 +2324,7 @@ function setupColumnResizers() {
             const table = resizer.closest('.nc-file-table');
             if (!table) return;
 
-            const visibleCols = ['name', 'ext', 'size', 'date'].filter(c => ncState.columnConfig.visible[c]);
+            const visibleCols = ['name', 'ext', 'size', 'date'].filter(c => ncState.columnConfig?.visible?.[c]);
             const colIdx = visibleCols.indexOf(col);
             if (colIdx < 0 || colIdx >= visibleCols.length - 1) return;
 
@@ -2132,16 +2335,18 @@ function setupColumnResizers() {
             startWidths = Object.assign({}, ncState.columnConfig.widths);
 
             resizer.classList.add('nc-col-resizing');
+            document.body.style.cursor = 'col-resize';
+            document.body.style.userSelect = 'none';
 
             window.addEventListener('mousemove', onMouseMove);
             window.addEventListener('mouseup', onMouseUp);
-        });
+        };
 
-        resizer.addEventListener('dblclick', (e) => {
+        resizer.ondblclick = (e) => {
             e.preventDefault();
             e.stopPropagation();
             resetColumnWidths();
-        });
+        };
     });
 }
 
@@ -2156,7 +2361,7 @@ function setupHeaderContextMenu() {
         const thead = document.querySelector(`#nc-${panelId}-table thead`);
         if (!thead) return;
 
-        thead.addEventListener('contextmenu', (e) => {
+        thead.oncontextmenu = (e) => {
             e.preventDefault();
             e.stopPropagation();
             hideContextMenu();
@@ -2183,19 +2388,32 @@ function setupHeaderContextMenu() {
             headerMenu.style.left = `${posX}px`;
             headerMenu.style.top = `${posY}px`;
             headerMenu.style.visibility = 'visible';
-        });
+        };
     });
 
     ['ext', 'size', 'date'].forEach(col => {
         const chk = document.getElementById(`nc-col-chk-${col}`);
         if (!chk) return;
-        chk.addEventListener('change', () => {
+        chk.onchange = () => {
             ncState.columnConfig.visible[col] = chk.checked;
             applyColumnConfig();
             saveColumnConfig();
             renderTable('left');
             renderTable('right');
-        });
+        };
+    });
+
+    // Support clicking anywhere on the item row to toggle checkbox
+    document.querySelectorAll('.nc-col-toggle-item').forEach(item => {
+        item.onclick = (e) => {
+            const col = item.dataset.col;
+            if (!col || col === 'name') return;
+            const chk = document.getElementById(`nc-col-chk-${col}`);
+            if (chk && e.target !== chk) {
+                chk.checked = !chk.checked;
+                chk.dispatchEvent(new Event('change'));
+            }
+        };
     });
 
     const sortItems = [
@@ -2206,25 +2424,34 @@ function setupHeaderContextMenu() {
     ];
 
     sortItems.forEach(item => {
-        document.getElementById(item.id)?.addEventListener('click', () => {
-            setPanelSort(ncState.activePanelId, item.field);
+        const el = document.getElementById(item.id);
+        if (el) {
+            el.onclick = () => {
+                setPanelSort(ncState.activePanelId, item.field);
+                hideHeaderContextMenu();
+            };
+        }
+    });
+
+    const dirToggle = document.getElementById('nc-sort-toggle-dir');
+    if (dirToggle) {
+        dirToggle.onclick = () => {
+            const panel = ncState.panels[ncState.activePanelId];
+            panel.sortAsc = !panel.sortAsc;
+            sortEntries(ncState.activePanelId);
+            renderTable(ncState.activePanelId);
+            updateSortIndicators(ncState.activePanelId);
             hideHeaderContextMenu();
-        });
-    });
+        };
+    }
 
-    document.getElementById('nc-sort-toggle-dir')?.addEventListener('click', () => {
-        const panel = ncState.panels[ncState.activePanelId];
-        panel.sortAsc = !panel.sortAsc;
-        sortEntries(ncState.activePanelId);
-        renderTable(ncState.activePanelId);
-        updateSortIndicators(ncState.activePanelId);
-        hideHeaderContextMenu();
-    });
-
-    document.getElementById('nc-col-reset-widths')?.addEventListener('click', () => {
-        resetColumnWidths();
-        hideHeaderContextMenu();
-    });
+    const resetBtn = document.getElementById('nc-col-reset-widths');
+    if (resetBtn) {
+        resetBtn.onclick = () => {
+            resetColumnWidths();
+            hideHeaderContextMenu();
+        };
+    }
 }
 
 /**
@@ -2261,10 +2488,6 @@ function promptSelectPattern(panelId, select) {
 function handleGlobalKeydown(e) {
     if (state.activeTab !== 'ncommander') return;
 
-    // If an input/textarea inside a modal is focused, let it handle standard typing
-    const activeEl = document.activeElement;
-    const isEditing = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
-
     if (e.key === 'Escape') {
         hideContextMenu();
         hideHeaderContextMenu();
@@ -2278,12 +2501,39 @@ function handleGlobalKeydown(e) {
         return;
     }
 
-    if (e.key === 'F10' || e.code === 'F10') {
+    const panelId = ncState.activePanelId;
+    const panel = ncState.panels[panelId];
+
+    // Detect F1 through F10 (support both e.key and e.code)
+    let fMatch = null;
+    if (e.key && /^F([1-9]|10)$/i.test(e.key)) {
+        fMatch = e.key.toUpperCase();
+    } else if (e.code && /^F([1-9]|10)$/i.test(e.code)) {
+        fMatch = e.code.toUpperCase();
+    }
+
+    // Ctrl + F3..F6 Sorting shortcuts
+    if ((e.ctrlKey || e.metaKey) && fMatch) {
         e.preventDefault();
         e.stopPropagation();
-        openThemeModal();
+        if (fMatch === 'F3') setPanelSort(panelId, 'name');
+        else if (fMatch === 'F4') setPanelSort(panelId, 'ext');
+        else if (fMatch === 'F5') setPanelSort(panelId, 'date');
+        else if (fMatch === 'F6') setPanelSort(panelId, 'size');
         return;
     }
+
+    // Intercept physical F1..F10 keys globally in NCommander
+    if (fMatch) {
+        e.preventDefault();
+        e.stopPropagation();
+        executeNCFunction(fMatch);
+        return;
+    }
+
+    // If an input/textarea inside a modal or panel is focused, let it handle standard typing
+    const activeEl = document.activeElement;
+    const isEditing = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
 
     if (isEditing) {
         if (e.key === 'Enter' && activeEl.id === 'nc-mkdir-input') {
@@ -2292,31 +2542,8 @@ function handleGlobalKeydown(e) {
         return;
     }
 
-    const panelId = ncState.activePanelId;
-    const panel = ncState.panels[panelId];
-
     // Ctrl shortcuts
     if (e.ctrlKey || e.metaKey) {
-        if (e.key === 'F3' || e.code === 'F3') {
-            e.preventDefault();
-            setPanelSort(panelId, 'name');
-            return;
-        }
-        if (e.key === 'F4' || e.code === 'F4') {
-            e.preventDefault();
-            setPanelSort(panelId, 'ext');
-            return;
-        }
-        if (e.key === 'F5' || e.code === 'F5') {
-            e.preventDefault();
-            setPanelSort(panelId, 'date');
-            return;
-        }
-        if (e.key === 'F6' || e.code === 'F6') {
-            e.preventDefault();
-            setPanelSort(panelId, 'size');
-            return;
-        }
         if (e.key === 'a' || e.key === 'A') {
             e.preventDefault();
             selectAll(panelId);
@@ -2412,7 +2639,6 @@ function handleGlobalKeydown(e) {
             break;
         case 'Enter':
             e.preventDefault();
-            const panel = ncState.panels[panelId];
             const curEntry = panel.filteredEntries[panel.selectedIndex];
             if (curEntry) {
                 openEntry(panelId, curEntry);
@@ -2423,42 +2649,9 @@ function handleGlobalKeydown(e) {
             e.preventDefault();
             toggleItemSelection(panelId);
             break;
-        case 'F1':
-            e.preventDefault();
-            document.getElementById('nc-help-modal').style.display = 'flex';
-            break;
-        case 'F3':
-            e.preventDefault();
-            openViewModal();
-            break;
-        case 'F4':
-            e.preventDefault();
-            openEditModal();
-            break;
-        case 'F5':
-            e.preventDefault();
-            performCopy();
-            break;
-        case 'F6':
-            e.preventDefault();
-            performMove();
-            break;
-        case 'F7':
-            e.preventDefault();
-            openMkDirModal();
-            break;
-        case 'F8':
         case 'Delete':
             e.preventDefault();
             performDelete();
-            break;
-        case 'F9':
-            e.preventDefault();
-            comparePanels();
-            break;
-        case 'F10':
-            e.preventDefault();
-            openThemeModal();
             break;
     }
 }
