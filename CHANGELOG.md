@@ -7,6 +7,15 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [1.5.3] - 2026-09-09
+
+### Added
+- **FTP / FTPS / SFTP Uzak Sunucu Entegrasyonu:** NCommander panellerine uzak FTP, FTPS (TLS) ve SFTP (SSH) sunucularını doğrudan bağlayabilme özelliği eklendi.
+- **Uzak Sunucu Bağlantı Yöneticisi:** Kayıtlı sunucu profillerini saklama, düzenleme, silme ve sunucu bağlantısını canlı test etme (`NCTestRemoteConnection`) modal penceresi eklendi.
+- **SSH Private Key Kimlik Doğrulama:** SFTP bağlantılarında hem parola hem de SSH özel anahtarı (`.pem`, `.id_rsa`) ile güvenli kimlik doğrulama desteği sağlandı.
+- **NCommander Çoklu Worker Aktarım & İşlem Barı:** Yerel Disk, Google Drive, FTP ve SFTP kaynakları arasında çok kanallı eşzamanlı kopyalama ve taşıma (`TransferEngine`), anlık hız ölçümü, dosya bazlı canlı ilerleme ve duraklatma/durdurma kontrolleri entegre edildi.
+- **9 Dilde Uzak Sunucu Çevirileri:** FTP/SFTP arayüz metinleri, hata uyarıları ve işlem bildirimleri 9 dilde (`tr`, `en`, `de`, `fr`, `es`, `ru`, `ar`, `fa`, `el`) eksiksiz olarak yerelleştirildi.
+
 ## [1.5.1] - 2026-09-09
 
 ### Added

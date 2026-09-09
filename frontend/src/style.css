@@ -1865,10 +1865,15 @@ kbd {
     font-weight: 700;
     color: #475569;
     border-bottom: 1px solid #cbd5e1;
+    border-right: 1px solid #cbd5e1;
     cursor: pointer;
     position: relative;
     user-select: none;
     overflow: hidden;
+}
+
+.nc-file-table th:last-child {
+    border-right: none;
 }
 
 .nc-file-table th .th-content {
@@ -1986,6 +1991,11 @@ kbd {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    border-right: 1px solid #e2e8f0;
+}
+
+.nc-row td:last-child {
+    border-right: none;
 }
 
 .nc-row:hover {
@@ -2051,34 +2061,123 @@ kbd {
     border-radius: 8px;
     padding: 8px 12px;
     box-shadow: 0 4px 12px rgba(37, 99, 235, 0.1);
+    margin-bottom: 4px;
+}
+
+.nc-progress-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.nc-progress-ctrls {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex-shrink: 0;
+    min-width: 90px;
+}
+
+.nc-progress-body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
 }
 
 .nc-progress-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: 6px;
+    gap: 8px;
+}
+
+.nc-progress-header-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
 }
 
 .nc-op-title {
     font-weight: 700;
     font-size: 13px;
     color: #1e40af;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .nc-op-percent {
     font-weight: 800;
-    font-size: 13px;
+    font-size: 12.5px;
     color: #2563eb;
+    white-space: nowrap;
 }
 
-.nc-op-current-file {
+.nc-bar-fill {
+    background: linear-gradient(90deg, #2563eb, #0d9488);
+    transition: width 0.12s ease;
+}
+
+.nc-op-file-info {
     font-size: 12px;
-    margin-top: 4px;
     color: #334155;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.nc-op-file-info strong {
+    max-width: 450px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.nc-speed-badge {
+    margin-left: auto;
+    background: #0f172a;
+    color: #38bdf8;
+    padding: 1px 7px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 700;
+    font-family: monospace;
+    flex-shrink: 0;
+}
+
+/* Theme overrides for #tab-panel-ncommander .nc-progress-card */
+#tab-panel-ncommander .nc-progress-card {
+    background: var(--nc-window-bg);
+    border: 1px solid var(--nc-inactive-border);
+    color: var(--nc-window-fg);
+}
+
+#tab-panel-ncommander .nc-op-title {
+    color: var(--nc-selected-bg, #00ffff);
+}
+
+#tab-panel-ncommander .nc-op-percent {
+    color: var(--nc-panel-fg, #ffffff);
+}
+
+#tab-panel-ncommander .nc-op-file-info {
+    color: var(--nc-window-fg, #ffffff);
+}
+
+#tab-panel-ncommander .nc-bar-fill {
+    background: var(--nc-inactive-border, #00aaaa);
+}
+
+#tab-panel-ncommander .nc-speed-badge {
+    background: var(--nc-panel-bg);
+    color: var(--nc-selected-bg);
+    border: 1px solid var(--nc-inactive-border);
 }
 
 /* Function Key Bar (F1-F10) */
@@ -2201,12 +2300,25 @@ kbd {
 
 #tab-panel-ncommander .nc-file-table th {
     color: var(--nc-panel-bg);
-    border-color: var(--nc-window-bg);
+    border-bottom: 1px solid var(--nc-window-bg);
+    border-right: 1px solid var(--nc-window-bg);
+}
+
+#tab-panel-ncommander .nc-file-table th:last-child {
+    border-right: none;
 }
 
 #tab-panel-ncommander .nc-row {
     border-bottom: 1px solid rgba(128, 128, 128, 0.2);
     color: var(--nc-panel-fg);
+}
+
+#tab-panel-ncommander .nc-row td {
+    border-right: 1px solid var(--nc-inactive-border);
+}
+
+#tab-panel-ncommander .nc-row td:last-child {
+    border-right: none;
 }
 
 #tab-panel-ncommander .nc-row:hover {
@@ -2219,14 +2331,26 @@ kbd {
     font-weight: 700;
 }
 
+#tab-panel-ncommander .nc-row-cursor td {
+    border-right-color: var(--nc-window-bg);
+}
+
 #tab-panel-ncommander .nc-row-selected {
     color: var(--nc-selected-bg) !important;
     font-weight: 800;
 }
 
+#tab-panel-ncommander .nc-row-selected td {
+    border-right-color: var(--nc-window-bg);
+}
+
 #tab-panel-ncommander .nc-row-cursor.nc-row-selected {
     background: var(--nc-selected-bg) !important;
     color: var(--nc-selected-fg) !important;
+}
+
+#tab-panel-ncommander .nc-row-cursor.nc-row-selected td {
+    border-right-color: var(--nc-window-bg);
 }
 
 #tab-panel-ncommander .nc-fkey-bar {

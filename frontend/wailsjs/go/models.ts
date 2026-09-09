@@ -1,5 +1,37 @@
 export namespace config {
 	
+	export class RemoteServerProfile {
+	    id: string;
+	    name: string;
+	    protocol: string;
+	    host: string;
+	    port: number;
+	    username: string;
+	    password: string;
+	    key_path?: string;
+	    root_path: string;
+	    passive: boolean;
+	    tls: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new RemoteServerProfile(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.protocol = source["protocol"];
+	        this.host = source["host"];
+	        this.port = source["port"];
+	        this.username = source["username"];
+	        this.password = source["password"];
+	        this.key_path = source["key_path"];
+	        this.root_path = source["root_path"];
+	        this.passive = source["passive"];
+	        this.tls = source["tls"];
+	    }
+	}
 	export class PathSelectionSummary {
 	    selectedFiles: number;
 	    selectedFolders: number;
@@ -62,6 +94,7 @@ export namespace config {
 	    max_speed_mbps: number;
 	    minimize_to_tray: boolean;
 	    enable_notifications: boolean;
+	    remote_profiles?: RemoteServerProfile[];
 	
 	    static createFrom(source: any = {}) {
 	        return new AppConfig(source);
@@ -96,6 +129,7 @@ export namespace config {
 	        this.max_speed_mbps = source["max_speed_mbps"];
 	        this.minimize_to_tray = source["minimize_to_tray"];
 	        this.enable_notifications = source["enable_notifications"];
+	        this.remote_profiles = this.convertValues(source["remote_profiles"], RemoteServerProfile);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -116,6 +150,7 @@ export namespace config {
 		    return a;
 		}
 	}
+	
 	
 
 }
@@ -391,6 +426,34 @@ export namespace ncommander {
 	        this.size = source["size"];
 	        this.name = source["name"];
 	        this.info = source["info"];
+	    }
+	}
+	export class TransferStatusSummary {
+	    is_running: boolean;
+	    is_paused: boolean;
+	    processed: number;
+	    total: number;
+	    processed_bytes: number;
+	    total_bytes: number;
+	    speed_str: string;
+	    current_file: string;
+	    op_type: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new TransferStatusSummary(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.is_running = source["is_running"];
+	        this.is_paused = source["is_paused"];
+	        this.processed = source["processed"];
+	        this.total = source["total"];
+	        this.processed_bytes = source["processed_bytes"];
+	        this.total_bytes = source["total_bytes"];
+	        this.speed_str = source["speed_str"];
+	        this.current_file = source["current_file"];
+	        this.op_type = source["op_type"];
 	    }
 	}
 

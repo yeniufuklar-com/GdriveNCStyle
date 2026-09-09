@@ -78,16 +78,16 @@ export function NCCompare(arg1, arg2) {
   return window['go']['main']['App']['NCCompare'](arg1, arg2);
 }
 
+export function NCConnectRemote(arg1) {
+  return window['go']['main']['App']['NCConnectRemote'](arg1);
+}
+
 export function NCCopy(arg1, arg2, arg3, arg4, arg5) {
   return window['go']['main']['App']['NCCopy'](arg1, arg2, arg3, arg4, arg5);
 }
 
-export function NCCreateFolder(arg1, arg2, arg3) {
-  return window['go']['main']['App']['NCCreateFolder'](arg1, arg2, arg3);
-}
-
-export function NCDelete(arg1, arg2) {
-  return window['go']['main']['App']['NCDelete'](arg1, arg2);
+export function NCDeleteRemoteProfile(arg1) {
+  return window['go']['main']['App']['NCDeleteRemoteProfile'](arg1);
 }
 
 export function NCGetContent(arg1, arg2) {
@@ -102,6 +102,14 @@ export function NCGetPreview(arg1, arg2) {
   return window['go']['main']['App']['NCGetPreview'](arg1, arg2);
 }
 
+export function NCGetRemoteProfiles() {
+  return window['go']['main']['App']['NCGetRemoteProfiles']();
+}
+
+export function NCGetTransferStatus() {
+  return window['go']['main']['App']['NCGetTransferStatus']();
+}
+
 export function NCListEntries(arg1, arg2) {
   return window['go']['main']['App']['NCListEntries'](arg1, arg2);
 }
@@ -114,8 +122,36 @@ export function NCOpenFile(arg1, arg2) {
   return window['go']['main']['App']['NCOpenFile'](arg1, arg2);
 }
 
+export function NCPauseTransfer() {
+  return window['go']['main']['App']['NCPauseTransfer']();
+}
+
+export function NCResumeTransfer() {
+  return window['go']['main']['App']['NCResumeTransfer']();
+}
+
 export function NCSaveContent(arg1, arg2, arg3) {
   return window['go']['main']['App']['NCSaveContent'](arg1, arg2, arg3);
+}
+
+export function NCSaveRemoteProfile(arg1) {
+  return window['go']['main']['App']['NCSaveRemoteProfile'](arg1);
+}
+
+export function NCStartCopy(arg1, arg2, arg3, arg4, arg5, arg6, arg7) {
+  return window['go']['main']['App']['NCStartCopy'](arg1, arg2, arg3, arg4, arg5, arg6, arg7);
+}
+
+export function NCStartMove(arg1, arg2, arg3, arg4, arg5, arg6, arg7) {
+  return window['go']['main']['App']['NCStartMove'](arg1, arg2, arg3, arg4, arg5, arg6, arg7);
+}
+
+export function NCStopTransfer() {
+  return window['go']['main']['App']['NCStopTransfer']();
+}
+
+export function NCTestRemoteConnection(arg1) {
+  return window['go']['main']['App']['NCTestRemoteConnection'](arg1);
 }
 
 export function PauseDownload() {

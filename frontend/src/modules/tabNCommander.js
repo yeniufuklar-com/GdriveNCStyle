@@ -3,7 +3,7 @@
 
 import { EventsOn } from '../../wailsjs/runtime/runtime';
 import { showAppAlert, showAppConfirm } from './dialogs.js';
-import { state } from './state.js';
+import { state, formatBytesProgress } from './state.js';
 import { t } from './i18n.js';
 
 // Safe wrapper for Wails App methods
@@ -19,6 +19,7 @@ export const ncState = {
     theme: 'retro',
     currentTheme: null,
     themeSlots: [null, null, null, null, null],
+    remoteProfiles: [],
     isBusy: false,
     drives: [],
     panels: {
@@ -183,6 +184,7 @@ export function setupNCommanderTab() {
     initColumnConfig();
     applyColumnConfig();
     loadDrives();
+    loadRemoteProfiles();
     setupDOMListeners();
     setupHeaderClickSorting();
     setupColumnResizers();
@@ -213,6 +215,8 @@ export function isComputerRoot(panel) {
  * Handle language switch across NCommander UI
  */
 export function onNCommanderLanguageChanged() {
+    updateSourceSelects();
+    updateRemoteModalProfileList();
     ['left', 'right'].forEach(panelId => {
         const panel = ncState.panels[panelId];
         const pathInput = document.getElementById(`nc-${panelId}-path-input`);
@@ -581,6 +585,306 @@ function renderDriveButtons(panelId) {
         };
         container.appendChild(btn);
     });
+}
+
+/**
+ * Remote Server (FTP / FTPS / SFTP) Management
+ */
+let selectedRemoteProfileId = null;
+let currentRemoteTargetPanelId = 'left';
+
+export async function loadRemoteProfiles() {
+    try {
+        const profiles = await callApp('NCGetRemoteProfiles');
+        ncState.remoteProfiles = Array.isArray(profiles) ? profiles : [];
+        updateSourceSelects();
+        updateRemoteModalProfileList();
+    } catch (err) {
+        console.warn('Uzak sunucu profilleri alınamadı:', err);
+    }
+}
+
+export function updateSourceSelects() {
+    ['left', 'right'].forEach(panelId => {
+        const sel = document.getElementById(`nc-${panelId}-source-select`);
+        if (!sel) return;
+        const curVal = sel.value || ncState.panels[panelId].source || 'local';
+
+        let html = `
+            <option value="local">💻 ${t('nc_source_local', 'Yerel Disk / Bu Bilgisayar')}</option>
+            <option value="gdrive">☁️ ${t('nc_source_gdrive', 'Google Drive')}</option>
+        `;
+
+        if (ncState.remoteProfiles && ncState.remoteProfiles.length > 0) {
+            html += `<optgroup label="${t('nc_remote_servers', 'Uzak Sunucular (FTP / SFTP)')}">`;
+            ncState.remoteProfiles.forEach(p => {
+                const isSFTP = (p.protocol || 'ftp').toLowerCase() === 'sftp';
+                const protoIcon = isSFTP ? '🔐' : '🌐';
+                const protoName = (p.protocol || 'FTP').toUpperCase();
+                const label = `${protoIcon} [${protoName}] ${p.name || p.host}`;
+                html += `<option value="${escapeHtml(p.id)}">${escapeHtml(label)}</option>`;
+            });
+            html += `</optgroup>`;
+        }
+
+        sel.innerHTML = html;
+        const hasOption = Array.from(sel.options).some(opt => opt.value === curVal);
+        sel.value = hasOption ? curVal : 'local';
+        ncState.panels[panelId].source = sel.value;
+    });
+}
+
+export function updateRemoteModalProfileList() {
+    const sel = document.getElementById('nc-remote-saved-select');
+    if (!sel) return;
+
+    let html = `<option value="new">${t('nc_remote_new_profile', '➕ Yeni Bağlantı Ekle...')}</option>`;
+    ncState.remoteProfiles.forEach(p => {
+        const isSFTP = (p.protocol || 'ftp').toLowerCase() === 'sftp';
+        const protoIcon = isSFTP ? '🔐' : '🌐';
+        const protoName = (p.protocol || 'FTP').toUpperCase();
+        html += `<option value="${escapeHtml(p.id)}">${protoIcon} [${protoName}] ${escapeHtml(p.name || p.host)} (${escapeHtml(p.host)}:${p.port})</option>`;
+    });
+
+    sel.innerHTML = html;
+    if (selectedRemoteProfileId && ncState.remoteProfiles.some(p => p.id === selectedRemoteProfileId)) {
+        sel.value = selectedRemoteProfileId;
+    } else {
+        sel.value = 'new';
+    }
+    toggleDeleteProfileBtn();
+}
+
+function toggleDeleteProfileBtn() {
+    const btnDel = document.getElementById('btn-nc-remote-delete-profile');
+    const sel = document.getElementById('nc-remote-saved-select');
+    if (btnDel && sel) {
+        btnDel.style.display = (sel.value && sel.value !== 'new') ? 'inline-flex' : 'none';
+    }
+}
+
+export function openRemoteModal(panelId = 'left') {
+    currentRemoteTargetPanelId = panelId;
+    const modal = document.getElementById('nc-remote-modal');
+    if (!modal) return;
+
+    // Reset status box
+    const statusEl = document.getElementById('nc-remote-status');
+    if (statusEl) {
+        statusEl.style.display = 'none';
+        statusEl.textContent = '';
+    }
+
+    updateRemoteModalProfileList();
+    const sel = document.getElementById('nc-remote-saved-select');
+    if (sel && sel.value && sel.value !== 'new') {
+        const found = ncState.remoteProfiles.find(p => p.id === sel.value);
+        if (found) populateRemoteForm(found);
+    } else {
+        clearRemoteForm();
+    }
+
+    modal.style.display = 'flex';
+}
+
+export function closeRemoteModal() {
+    const modal = document.getElementById('nc-remote-modal');
+    if (modal) modal.style.display = 'none';
+}
+
+export function clearRemoteForm() {
+    selectedRemoteProfileId = null;
+    const nameInp = document.getElementById('nc-remote-name');
+    const protoSel = document.getElementById('nc-remote-proto');
+    const hostInp = document.getElementById('nc-remote-host');
+    const portInp = document.getElementById('nc-remote-port');
+    const userInp = document.getElementById('nc-remote-user');
+    const passInp = document.getElementById('nc-remote-pass');
+    const keyRow = document.getElementById('nc-remote-keypath-row');
+    const keyInp = document.getElementById('nc-remote-keypath');
+    const rootInp = document.getElementById('nc-remote-root');
+    const passiveChk = document.getElementById('nc-remote-passive');
+
+    if (nameInp) nameInp.value = '';
+    if (protoSel) protoSel.value = 'ftp';
+    if (hostInp) hostInp.value = '';
+    if (portInp) portInp.value = '21';
+    if (userInp) userInp.value = 'anonymous';
+    if (passInp) passInp.value = '';
+    if (keyRow) keyRow.style.display = 'none';
+    if (keyInp) keyInp.value = '';
+    if (rootInp) rootInp.value = '/';
+    if (passiveChk) passiveChk.checked = true;
+
+    toggleDeleteProfileBtn();
+}
+
+export function populateRemoteForm(profile) {
+    if (!profile) return;
+    selectedRemoteProfileId = profile.id || null;
+
+    const nameInp = document.getElementById('nc-remote-name');
+    const protoSel = document.getElementById('nc-remote-proto');
+    const hostInp = document.getElementById('nc-remote-host');
+    const portInp = document.getElementById('nc-remote-port');
+    const userInp = document.getElementById('nc-remote-user');
+    const passInp = document.getElementById('nc-remote-pass');
+    const keyRow = document.getElementById('nc-remote-keypath-row');
+    const keyInp = document.getElementById('nc-remote-keypath');
+    const rootInp = document.getElementById('nc-remote-root');
+    const passiveChk = document.getElementById('nc-remote-passive');
+
+    if (nameInp) nameInp.value = profile.name || '';
+    const proto = (profile.protocol || 'ftp').toLowerCase();
+    if (protoSel) protoSel.value = proto;
+    if (hostInp) hostInp.value = profile.host || '';
+    if (portInp) portInp.value = profile.port || (proto === 'sftp' ? 22 : 21);
+    if (userInp) userInp.value = profile.username || profile.user || '';
+    if (passInp) passInp.value = profile.password || '';
+    if (keyRow) keyRow.style.display = proto === 'sftp' ? 'block' : 'none';
+    if (keyInp) keyInp.value = profile.key_path || profile.private_key_path || '';
+    if (rootInp) rootInp.value = profile.root_path || '/';
+    if (passiveChk) passiveChk.checked = (profile.passive !== undefined ? profile.passive : profile.passive_mode !== false);
+
+    toggleDeleteProfileBtn();
+}
+
+export function getRemoteFormData() {
+    const protoSel = document.getElementById('nc-remote-proto');
+    const proto = (protoSel ? protoSel.value : 'ftp').toLowerCase();
+    const portVal = parseInt(document.getElementById('nc-remote-port')?.value || '0', 10);
+    const defPort = proto === 'sftp' ? 22 : 21;
+
+    let id = selectedRemoteProfileId;
+    if (!id || id === 'new') {
+        id = `remote_${Date.now()}`;
+    }
+
+    const userVal = (document.getElementById('nc-remote-user')?.value || '').trim();
+    const keyPathVal = (document.getElementById('nc-remote-keypath')?.value || '').trim();
+    const isPassive = document.getElementById('nc-remote-passive')?.checked ?? true;
+
+    return {
+        id: id,
+        name: (document.getElementById('nc-remote-name')?.value || '').trim() || (document.getElementById('nc-remote-host')?.value || '').trim() || 'Remote Server',
+        protocol: proto,
+        host: (document.getElementById('nc-remote-host')?.value || '').trim(),
+        port: (portVal > 0) ? portVal : defPort,
+        username: userVal,
+        user: userVal,
+        password: document.getElementById('nc-remote-pass')?.value || '',
+        key_path: keyPathVal,
+        private_key_path: keyPathVal,
+        root_path: (document.getElementById('nc-remote-root')?.value || '').trim() || '/',
+        passive: isPassive,
+        passive_mode: isPassive,
+        tls: proto === 'ftps'
+    };
+}
+
+function showRemoteStatus(msg, isSuccess = true) {
+    const statusEl = document.getElementById('nc-remote-status');
+    if (!statusEl) return;
+    statusEl.style.display = 'block';
+    statusEl.style.background = isSuccess ? 'rgba(34, 197, 94, 0.15)' : 'rgba(239, 68, 68, 0.15)';
+    statusEl.style.color = isSuccess ? '#16a34a' : '#dc2626';
+    statusEl.style.border = isSuccess ? '1px solid #86efac' : '1px solid #fca5a5';
+    statusEl.textContent = (isSuccess ? '✅ ' : '❌ ') + msg;
+}
+
+export async function testRemoteConnection() {
+    const profile = getRemoteFormData();
+    if (!profile.host) {
+        showRemoteStatus(t('nc_remote_err_no_host', 'Lütfen geçerli bir sunucu adresi (Host) girin.'), false);
+        return;
+    }
+
+    showRemoteStatus(t('nc_remote_testing', 'Bağlantı test ediliyor...'), true);
+
+    try {
+        const ok = await callApp('NCTestRemoteConnection', profile);
+        if (ok) {
+            showRemoteStatus(t('nc_remote_test_ok', 'Bağlantı başarılı! Sunucu ve dizin doğrulandı.'), true);
+        } else {
+            showRemoteStatus(t('nc_remote_test_failed', 'Bağlantı başarısız! Lütfen bilgileri kontrol edin.'), false);
+        }
+    } catch (err) {
+        showRemoteStatus(`${t('nc_remote_test_failed', 'Bağlantı başarısız')}: ${err.message || String(err)}`, false);
+    }
+}
+
+export async function saveRemoteProfile() {
+    const profile = getRemoteFormData();
+    if (!profile.host) {
+        showRemoteStatus(t('nc_remote_err_no_host', 'Lütfen geçerli bir sunucu adresi (Host) girin.'), false);
+        return;
+    }
+
+    try {
+        await callApp('NCSaveRemoteProfile', profile);
+        selectedRemoteProfileId = profile.id;
+        await loadRemoteProfiles();
+        const sel = document.getElementById('nc-remote-saved-select');
+        if (sel) sel.value = profile.id;
+        toggleDeleteProfileBtn();
+        showRemoteStatus(t('nc_remote_saved_msg', 'Uzak sunucu profili başarıyla kaydedildi.'), true);
+    } catch (err) {
+        showRemoteStatus(`Kaydetme hatası: ${err.message || String(err)}`, false);
+    }
+}
+
+export async function deleteRemoteProfile() {
+    const sel = document.getElementById('nc-remote-saved-select');
+    const id = sel ? sel.value : null;
+    if (!id || id === 'new') return;
+
+    const confirmed = await showAppConfirm(
+        t('nc_remote_confirm_delete', 'Bu kayıtlı uzak sunucu profilini silmek istediğinize emin misiniz?'),
+        t('btn_delete', 'Sil')
+    );
+    if (!confirmed) return;
+
+    try {
+        await callApp('NCDeleteRemoteProfile', id);
+        selectedRemoteProfileId = null;
+        await loadRemoteProfiles();
+        clearRemoteForm();
+        if (sel) sel.value = 'new';
+        showRemoteStatus(t('nc_remote_deleted_msg', 'Profil başarıyla silindi.'), true);
+    } catch (err) {
+        showRemoteStatus(`Silme hatası: ${err.message || String(err)}`, false);
+    }
+}
+
+export async function connectRemoteProfile() {
+    const profile = getRemoteFormData();
+    if (!profile.host) {
+        showRemoteStatus(t('nc_remote_err_no_host', 'Lütfen geçerli bir sunucu adresi (Host) girin.'), false);
+        return;
+    }
+
+    showRemoteStatus(t('nc_remote_connecting', 'Bağlanılıyor...'), true);
+
+    try {
+        // Automatically save/update profile in settings
+        await callApp('NCSaveRemoteProfile', profile);
+        selectedRemoteProfileId = profile.id;
+        await loadRemoteProfiles();
+
+        const rootPath = await callApp('NCConnectRemote', profile);
+        const panelId = currentRemoteTargetPanelId || 'left';
+        
+        ncState.panels[panelId].source = profile.id;
+        const sourceSel = document.getElementById(`nc-${panelId}-source-select`);
+        if (sourceSel) {
+            sourceSel.value = profile.id;
+        }
+
+        closeRemoteModal();
+        loadPanel(panelId, rootPath || profile.root_path || '/');
+    } catch (err) {
+        showRemoteStatus(`Bağlantı hatası: ${err.message || String(err)}`, false);
+    }
 }
 
 /**
@@ -1132,6 +1436,26 @@ function getEffectiveSelection(panelId) {
     return [];
 }
 
+function getWorkerCount() {
+    const slider = document.getElementById('concurrent-workers-slider');
+    if (slider && slider.value) {
+        const val = parseInt(slider.value, 10);
+        if (!isNaN(val) && val >= 1 && val <= 16) {
+            return val;
+        }
+    }
+    return 6;
+}
+
+function getMaxSpeedMBps() {
+    const speedInp = document.getElementById('max-speed-limit');
+    if (speedInp && speedInp.value) {
+        const val = parseInt(speedInp.value, 10);
+        if (!isNaN(val) && val > 0) return val;
+    }
+    return 0;
+}
+
 /**
  * Operations: F5 Copy, F6 Move, F7 MkDir, F8 Delete
  */
@@ -1150,14 +1474,15 @@ export async function performCopy() {
     const confirmed = await showAppConfirm(confirmMsg, `${t('nc_f5', 'Kopyala')} (F5)`);
     if (!confirmed) return;
 
-    showOperationProgress(t('nc_f5', 'Kopyala') + '...', items[0]);
+    const workers = getWorkerCount();
+    const maxSpeed = getMaxSpeedMBps();
+
+    showOperationProgress('copy', srcPanel.source, tgtPanel.source, workers, items.length);
     try {
-        await callApp('NCCopy', srcPanel.source, items, tgtPanel.source, tgtPanel.currentPath, 'overwrite');
-        loadPanel(tgtPanelId, tgtPanel.currentPath);
+        await callApp('NCStartCopy', srcPanel.source, items, tgtPanel.source, tgtPanel.currentPath, 'overwrite', workers, maxSpeed);
     } catch (err) {
-        showAppAlert(`Kopyalama sırasında hata: ${err.message || String(err)}`, 'Hata');
-    } finally {
         hideOperationProgress();
+        showAppAlert(`Kopyalama başlatılamadı: ${err.message || String(err)}`, 'Hata');
     }
 }
 
@@ -1176,16 +1501,15 @@ export async function performMove() {
     const confirmed = await showAppConfirm(confirmMsg, `${t('nc_f6', 'Taşı')} (F6)`);
     if (!confirmed) return;
 
-    showOperationProgress(t('nc_f6', 'Taşı') + '...', items[0]);
+    const workers = getWorkerCount();
+    const maxSpeed = getMaxSpeedMBps();
+
+    showOperationProgress('move', srcPanel.source, tgtPanel.source, workers, items.length);
     try {
-        await callApp('NCMove', srcPanel.source, items, tgtPanel.source, tgtPanel.currentPath, 'overwrite');
-        srcPanel.selectedItems.clear();
-        loadPanel(ncState.activePanelId, srcPanel.currentPath);
-        loadPanel(tgtPanelId, tgtPanel.currentPath);
+        await callApp('NCStartMove', srcPanel.source, items, tgtPanel.source, tgtPanel.currentPath, 'overwrite', workers, maxSpeed);
     } catch (err) {
-        showAppAlert(`Taşıma sırasında hata: ${err.message || String(err)}`, 'Hata');
-    } finally {
         hideOperationProgress();
+        showAppAlert(`Taşıma başlatılamadı: ${err.message || String(err)}`, 'Hata');
     }
 }
 
@@ -1241,184 +1565,110 @@ let viewingEntry = null;
 let viewingSource = 'local';
 
 /**
- * F3 Viewer Modal
- */
-export async function openViewModal() {
-    const panel = ncState.panels[ncState.activePanelId];
-    const current = panel.filteredEntries[panel.selectedIndex];
-    if (!current || current.is_dir) {
-        showAppAlert('Görüntülemek için bir dosya seçin.', 'Bilgi');
-        return;
-    }
-
-    viewingEntry = current;
-    viewingSource = panel.source;
-
-    const modal = document.getElementById('nc-view-modal');
-    const title = document.getElementById('nc-view-title');
-    const body = document.getElementById('nc-view-body');
-    const info = document.getElementById('nc-view-info');
-
-    if (title) title.textContent = `👁️ Görüntüleyici (F3): ${current.name}`;
-    if (info) info.textContent = `${current.size_display || ''} | ${current.mod_time_str || ''}`;
-    if (body) {
-        body.innerHTML = `<div class="nc-loading-cell">⏳ Önizleme hazırlanıyor...</div>`;
-    }
-    if (modal) modal.style.display = 'flex';
-
-    try {
-        const preview = await callApp('NCGetPreview', panel.source, current.full_path);
-        if (info && preview?.info) info.textContent = preview.info;
-
-        if (!body) return;
-
-        if (preview?.type === 'image') {
-            body.innerHTML = `
-                <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 200px; padding: 10px;">
-                    <img src="data:${preview.mime_type};base64,${preview.content}" 
-                         alt="${escapeHtml(current.name)}"
-                         style="max-width: 100%; max-height: calc(80vh - 150px); object-fit: contain; border-radius: 6px; box-shadow: 0 4px 16px rgba(0,0,0,0.25);" />
-                </div>
-            `;
-        } else {
-            // Text, Docx, or Hex
-            body.innerHTML = `<pre id="nc-view-content" style="font-family: 'Consolas', monospace; font-size: 12.5px; white-space: pre-wrap; margin: 0; user-select: text; padding: 10px;"></pre>`;
-            const preEl = document.getElementById('nc-view-content');
-            if (preEl) preEl.textContent = preview?.content || 'Boş dosya.';
-        }
-    } catch (err) {
-        if (body) {
-            body.innerHTML = `<div class="nc-error-cell">⚠️ Önizleme açılamadı: ${escapeHtml(err.message || String(err))}</div>`;
-        }
-    }
-}
-
-/**
- * F4 Editor Modal
- */
-let editingFilePath = '';
-export async function openEditModal() {
-    const panel = ncState.panels[ncState.activePanelId];
-    const current = panel.filteredEntries[panel.selectedIndex];
-    if (!current || current.is_dir) {
-        showAppAlert('Düzenlemek için bir metin dosyası seçin.', 'Bilgi');
-        return;
-    }
-
-    editingFilePath = current.full_path;
-    const modal = document.getElementById('nc-edit-modal');
-    const title = document.getElementById('nc-edit-title');
-    const textarea = document.getElementById('nc-edit-textarea');
-    const status = document.getElementById('nc-edit-status');
-
-    if (title) title.textContent = `✏️ Düzenleyici (F4): ${current.name}`;
-    if (textarea) textarea.value = 'Yükleniyor...';
-    if (status) status.textContent = 'Dosya içeriği yükleniyor...';
-    if (modal) modal.style.display = 'flex';
-
-    try {
-        const text = await callApp('NCGetContent', panel.source, current.full_path);
-        if (textarea) {
-            textarea.value = text;
-            textarea.focus();
-        }
-        if (status) status.textContent = `Yüklendi (${text.length} karakter).`;
-    } catch (err) {
-        if (textarea) textarea.value = '';
-        if (status) status.textContent = `⚠️ Hata: ${err.message || String(err)}`;
-    }
-}
-
-async function saveEditedFile() {
-    if (!editingFilePath) return;
-    const textarea = document.getElementById('nc-edit-textarea');
-    const status = document.getElementById('nc-edit-status');
-    const modal = document.getElementById('nc-edit-modal');
-    const content = textarea?.value || '';
-
-    const panel = ncState.panels[ncState.activePanelId];
-    if (status) status.textContent = 'Kaydediliyor...';
-
-    try {
-        await callApp('NCSaveContent', panel.source, editingFilePath, content);
-        if (status) status.textContent = '✅ Başarıyla kaydedildi.';
-        setTimeout(() => {
-            if (modal) modal.style.display = 'none';
-            loadPanel(ncState.activePanelId, panel.currentPath, true);
-        }, 600);
-    } catch (err) {
-        if (status) status.textContent = `⚠️ Kaydetme hatası: ${err.message || String(err)}`;
-    }
-}
-
-/**
- * F9 Compare Directories
- */
-export async function comparePanels() {
-    const leftEntries = ncState.panels.left.filteredEntries;
-    const rightEntries = ncState.panels.right.filteredEntries;
-
-    if (leftEntries.length === 0 && rightEntries.length === 0) {
-        showAppAlert(t('msg_select_at_least_one_folder', 'Karşılaştırılacak dosya bulunamadı.'), 'Bilgi');
-        return;
-    }
-
-    try {
-        const res = await callApp('NCCompare', leftEntries, rightEntries);
-        const leftDiff = res.left_differing || [];
-        const rightDiff = res.right_differing || [];
-
-        ncState.panels.left.selectedItems.clear();
-        leftDiff.forEach(e => ncState.panels.left.selectedItems.add(e.full_path));
-
-        ncState.panels.right.selectedItems.clear();
-        rightDiff.forEach(e => ncState.panels.right.selectedItems.add(e.full_path));
-
-        renderTable('left');
-        renderTable('right');
-
-        const totalDiff = leftDiff.length + rightDiff.length;
-        if (totalDiff === 0) {
-            showAppAlert(t('nc_alert_compare_equal', 'Her iki panel de tamamen aynı içeriğe sahip!'), `${t('nc_f9', 'Karşılaştır')} (F9)`);
-        } else {
-            const msg = t('nc_alert_compare_diff', 'Karşılaştırma tamamlandı: {diffCount} farklı dosya tespit edildi ve seçildi.').replace('{diffCount}', totalDiff);
-            showAppAlert(msg, `${t('nc_f9', 'Karşılaştır')} (F9)`);
-        }
-    } catch (err) {
-        showAppAlert(`Karşılaştırma hatası: ${err.message || String(err)}`, 'Hata');
-    }
-}
-
-/**
  * Progress Bar UI helpers
  */
-function showOperationProgress(title, filename) {
+export function showOperationProgress(opType, srcKind, tgtKind, workers, totalFiles) {
     ncState.isBusy = true;
     const card = document.getElementById('nc-operation-progress-card');
     const tEl = document.getElementById('nc-op-title');
     const fEl = document.getElementById('nc-op-current-filename');
     const pEl = document.getElementById('nc-op-percent');
     const bEl = document.getElementById('nc-op-progress-bar-fill');
+    const sBadge = document.getElementById('nc-op-speed-badge');
+    const btnPause = document.getElementById('btn-nc-pause-op');
+    const btnResume = document.getElementById('btn-nc-resume-op');
+    const btnStop = document.getElementById('btn-nc-stop-op');
+    const btnClose = document.getElementById('btn-nc-close-op');
 
-    if (tEl) tEl.textContent = title;
-    if (fEl) fEl.textContent = filename || '-';
-    if (pEl) pEl.textContent = '0%';
+    const opLabel = opType === 'move' ? t('nc_f6', 'Taşı') : t('nc_f5', 'Kopyala');
+    const getSourceLabel = (src) => {
+        if (src === 'gdrive') return 'GDrive';
+        if (src === 'local') return t('nc_local_disk', 'Lokal');
+        const prof = ncState.remoteProfiles.find(p => p.id === src);
+        if (prof) return `${prof.name || prof.host} (${(prof.protocol || 'FTP').toUpperCase()})`;
+        return (src || '').toUpperCase();
+    };
+    const srcName = getSourceLabel(srcKind);
+    const tgtName = getSourceLabel(tgtKind);
+
+    if (tEl) tEl.textContent = `📁 NCommander: ${opLabel} (${srcName} ➔ ${tgtName}) [${workers} ${t('label_concurrent_workers', 'İş Parçacığı').replace(':', '')}]`;
+    if (fEl) fEl.textContent = t('nc_status_loading', 'Taranıyor ve hazırlanıyor...');
+    if (pEl) pEl.textContent = `0% (0 / ${totalFiles || 0})`;
     if (bEl) bEl.style.width = '0%';
+    if (sBadge) {
+        sBadge.style.display = 'inline-block';
+        sBadge.textContent = '⚡ 0 KB/s';
+    }
+    if (btnPause) {
+        btnPause.style.display = 'inline-flex';
+        btnPause.disabled = false;
+    }
+    if (btnResume) btnResume.style.display = 'none';
+    if (btnStop) {
+        btnStop.style.display = 'inline-flex';
+        btnStop.disabled = false;
+    }
+    if (btnClose) btnClose.style.display = 'none';
     if (card) card.style.display = 'block';
 }
 
-function updateOperationProgress(percent, filename) {
+export function updateOperationProgress(p) {
+    if (!p) return;
     const fEl = document.getElementById('nc-op-current-filename');
     const pEl = document.getElementById('nc-op-percent');
     const bEl = document.getElementById('nc-op-progress-bar-fill');
+    const sBadge = document.getElementById('nc-op-speed-badge');
 
-    const pFixed = Math.min(100, Math.max(0, percent)).toFixed(0);
-    if (pEl) pEl.textContent = `${pFixed}%`;
-    if (bEl) bEl.style.width = `${pFixed}%`;
-    if (filename && fEl) fEl.textContent = filename;
+    const percent = Math.min(100, Math.max(0, p.percent || 0)).toFixed(0);
+    const bytesFormatted = formatBytesProgress(p.bytes_transferred, p.total_bytes);
+
+    if (pEl) pEl.textContent = `${percent}% (${p.current_index || 0} / ${p.total_files || 0})${bytesFormatted}`;
+    if (bEl) bEl.style.width = `${percent}%`;
+    if (p.current_file && fEl) {
+        fEl.textContent = p.current_file;
+        fEl.title = p.current_file;
+    }
+    if (sBadge && p.speed_str) {
+        sBadge.style.display = 'inline-block';
+        sBadge.textContent = `⚡ ${p.speed_str}`;
+    }
 }
 
-function hideOperationProgress() {
+export function onTransferFinished(finishData) {
+    ncState.isBusy = false;
+    const fEl = document.getElementById('nc-op-current-filename');
+    const pEl = document.getElementById('nc-op-percent');
+    const bEl = document.getElementById('nc-op-progress-bar-fill');
+    const btnPause = document.getElementById('btn-nc-pause-op');
+    const btnResume = document.getElementById('btn-nc-resume-op');
+    const btnStop = document.getElementById('btn-nc-stop-op');
+    const btnClose = document.getElementById('btn-nc-close-op');
+
+    if (btnPause) btnPause.style.display = 'none';
+    if (btnResume) btnResume.style.display = 'none';
+    if (btnStop) btnStop.style.display = 'none';
+    if (btnClose) btnClose.style.display = 'inline-flex';
+
+    const stopped = !!finishData?.stopped;
+    const total = finishData?.total || 0;
+    const processed = finishData?.processed || total;
+    const bytesFormatted = formatBytesProgress(finishData?.processed_bytes, finishData?.total_bytes);
+
+    if (bEl) bEl.style.width = stopped ? `${Math.round((processed / (total || 1)) * 100)}%` : '100%';
+    if (pEl) pEl.textContent = `${stopped ? t('msg_sync_stopped', 'Durduruldu') : '100%'} (${processed} / ${total})${bytesFormatted}`;
+    if (fEl) fEl.textContent = stopped ? t('msg_sync_stopped', 'İşlem kullanıcı tarafından durduruldu.') : `✅ ${t('nc_op_completed_success', 'İşlem başarıyla tamamlandı.')}`;
+
+    // Refresh both panels
+    ['left', 'right'].forEach(pId => {
+        loadPanel(pId, ncState.panels[pId].currentPath, true);
+    });
+
+    if (finishData?.errors && finishData.errors.length > 0) {
+        showAppAlert(`${t('nc_op_completed_with_errors', 'İşlem tamamlandı ancak bazı hatalar oluştu')}:\n\n${finishData.errors.slice(0, 5).join('\n')}`, 'Aktarım Uyarısı');
+    }
+}
+
+export function hideOperationProgress() {
     ncState.isBusy = false;
     const card = document.getElementById('nc-operation-progress-card');
     if (card) card.style.display = 'none';
@@ -1498,7 +1748,47 @@ function setupDOMListeners() {
         };
     }
     document.getElementById('btn-nc-compare')?.addEventListener('click', comparePanels);
-    document.getElementById('btn-nc-cancel-op')?.addEventListener('click', () => callApp('NCCancelOperation'));
+    
+    // Operation card controls (Multi-Worker)
+    document.getElementById('btn-nc-pause-op')?.addEventListener('click', async () => {
+        try {
+            await callApp('NCPauseTransfer');
+            const btnPause = document.getElementById('btn-nc-pause-op');
+            const btnResume = document.getElementById('btn-nc-resume-op');
+            if (btnPause) btnPause.style.display = 'none';
+            if (btnResume) btnResume.style.display = 'inline-flex';
+            const fEl = document.getElementById('nc-op-current-filename');
+            if (fEl) fEl.textContent = '⏸️ ' + t('msg_sync_paused', 'İşlem duraklatıldı...');
+        } catch (err) {
+            console.error('Pause error:', err);
+        }
+    });
+
+    document.getElementById('btn-nc-resume-op')?.addEventListener('click', async () => {
+        try {
+            await callApp('NCResumeTransfer');
+            const btnPause = document.getElementById('btn-nc-pause-op');
+            const btnResume = document.getElementById('btn-nc-resume-op');
+            if (btnPause) btnPause.style.display = 'inline-flex';
+            if (btnResume) btnResume.style.display = 'none';
+        } catch (err) {
+            console.error('Resume error:', err);
+        }
+    });
+
+    document.getElementById('btn-nc-stop-op')?.addEventListener('click', async () => {
+        try {
+            await callApp('NCStopTransfer');
+            const fEl = document.getElementById('nc-op-current-filename');
+            if (fEl) fEl.textContent = '🛑 ' + t('msg_sync_stopped', 'Durduruluyor...');
+        } catch (err) {
+            console.error('Stop error:', err);
+        }
+    });
+
+    document.getElementById('btn-nc-close-op')?.addEventListener('click', () => {
+        hideOperationProgress();
+    });
 
     // F-key buttons
     document.getElementById('btn-nc-f1')?.addEventListener('click', () => {
@@ -1522,6 +1812,55 @@ function setupDOMListeners() {
             openThemeModal();
         };
     }
+
+    // Remote connection modal buttons & handlers
+    document.getElementById('nc-left-btn-remote')?.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openRemoteModal('left');
+    });
+    document.getElementById('nc-right-btn-remote')?.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openRemoteModal('right');
+    });
+
+    const remoteModal = document.getElementById('nc-remote-modal');
+    if (remoteModal) {
+        remoteModal.addEventListener('click', (e) => {
+            if (e.target === remoteModal) closeRemoteModal();
+        });
+    }
+
+    document.getElementById('btn-close-nc-remote')?.addEventListener('click', closeRemoteModal);
+    document.getElementById('btn-nc-remote-cancel')?.addEventListener('click', closeRemoteModal);
+    document.getElementById('btn-nc-remote-test')?.addEventListener('click', testRemoteConnection);
+    document.getElementById('btn-nc-remote-save')?.addEventListener('click', saveRemoteProfile);
+    document.getElementById('btn-nc-remote-delete-profile')?.addEventListener('click', deleteRemoteProfile);
+    document.getElementById('btn-nc-remote-connect')?.addEventListener('click', connectRemoteProfile);
+
+    document.getElementById('nc-remote-saved-select')?.addEventListener('change', (e) => {
+        const val = e.target.value;
+        if (!val || val === 'new') {
+            clearRemoteForm();
+        } else {
+            const prof = ncState.remoteProfiles.find(p => p.id === val);
+            if (prof) populateRemoteForm(prof);
+        }
+    });
+
+    document.getElementById('nc-remote-proto')?.addEventListener('change', (e) => {
+        const proto = (e.target.value || 'ftp').toLowerCase();
+        const portInp = document.getElementById('nc-remote-port');
+        const keyRow = document.getElementById('nc-remote-keypath-row');
+        if (proto === 'sftp') {
+            if (keyRow) keyRow.style.display = 'block';
+            if (portInp && (portInp.value === '21' || !portInp.value)) portInp.value = '22';
+        } else {
+            if (keyRow) keyRow.style.display = 'none';
+            if (portInp && (portInp.value === '22' || !portInp.value)) portInp.value = '21';
+        }
+    });
 
     // Modal backdrop clicks
     const themeModal = document.getElementById('nc-theme-modal');
@@ -1893,7 +2232,7 @@ function handleGlobalKeydown(e) {
     if (e.key === 'Escape') {
         hideContextMenu();
         hideHeaderContextMenu();
-        const modals = ['nc-help-modal', 'nc-view-modal', 'nc-edit-modal', 'nc-mkdir-modal', 'nc-theme-modal'];
+        const modals = ['nc-help-modal', 'nc-view-modal', 'nc-edit-modal', 'nc-mkdir-modal', 'nc-theme-modal', 'nc-remote-modal'];
         modals.forEach(mId => {
             const m = document.getElementById(mId);
             if (m && m.style.display !== 'none') {
@@ -2092,14 +2431,31 @@ function handleGlobalKeydown(e) {
  * Wails Events
  */
 function setupWailsEventListeners() {
-    EventsOn('nc:progress', (p) => {
-        if (p) {
-            updateOperationProgress(p.percent || 0, p.current_file || '');
+    EventsOn('nc:start', (data) => {
+        // Transfer started
+    });
+
+    EventsOn('nc:scan_progress', (data) => {
+        const fEl = document.getElementById('nc-op-current-filename');
+        if (fEl && data) {
+            const found = data.found_files || 0;
+            const bytesFmt = formatBytes(data.found_bytes || 0);
+            fEl.textContent = `🔍 ${t('progress_processing', 'Taranıyor')}: ${data.current_folder || ''} (${found} ${t('nc_op_file', 'dosya')}, ${bytesFmt})`;
         }
     });
 
+    EventsOn('nc:progress', (p) => {
+        if (p) {
+            updateOperationProgress(p);
+        }
+    });
+
+    EventsOn('nc:finished', (finishData) => {
+        onTransferFinished(finishData);
+    });
+
     EventsOn('nc:completed', (d) => {
-        hideOperationProgress();
+        onTransferFinished(d);
     });
 }
 

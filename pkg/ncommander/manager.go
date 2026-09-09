@@ -11,21 +11,24 @@ import (
 	"sync"
 
 	"google.golang.org/api/drive/v3"
+	"gdrive_mirror_wails/pkg/config"
 )
 
-// Manager is the top-level facade coordinating sources and operations
+// Manager is the top-level facade coordinating sources, remote connections, and operations
 type Manager struct {
-	localSource  *LocalFileSource
-	gdriveSource *GDriveFileSource
-	opsService   *OperationsService
-	mu           sync.RWMutex
+	localSource    *LocalFileSource
+	gdriveSource   *GDriveFileSource
+	remoteSources  map[string]FileSource
+	transferEngine *TransferEngine
+	mu             sync.RWMutex
 }
 
-func NewManager(driveSrv *drive.Service) *Manager {
+func NewManager(driveSrv *drive.Service, logger func(string, string), eventEmitter func(string, interface{})) *Manager {
 	return &Manager{
-		localSource:  NewLocalFileSource(),
-		gdriveSource: NewGDriveFileSource(driveSrv),
-		opsService:   NewOperationsService(),
+		localSource:    NewLocalFileSource(),
+		gdriveSource:   NewGDriveFileSource(driveSrv),
+		remoteSources:  make(map[string]FileSource),
+		transferEngine: NewTransferEngine(logger, eventEmitter),
 	}
 }
 
@@ -35,17 +38,78 @@ func (m *Manager) SetDriveService(srv *drive.Service) {
 	m.gdriveSource.SetService(srv)
 }
 
-func (m *Manager) GetSource(kind FileSourceKind) (FileSource, error) {
+func (m *Manager) SetCallbacks(logger func(string, string), eventEmitter func(string, interface{})) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.transferEngine.Logger = logger
+	m.transferEngine.EventEmitter = eventEmitter
+}
+
+func (m *Manager) RegisterRemoteProfile(profile config.RemoteServerProfile) FileSource {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var src FileSource
+	if strings.EqualFold(profile.Protocol, "sftp") {
+		src = NewSFTPFileSource(profile)
+	} else {
+		src = NewFTPFileSource(profile)
+	}
+
+	m.remoteSources[profile.ID] = src
+	if profile.Protocol != "" {
+		m.remoteSources[strings.ToLower(profile.Protocol)] = src
+	}
+	return src
+}
+
+func (m *Manager) RemoveRemoteProfile(profileID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.remoteSources, profileID)
+}
+
+func (m *Manager) TestConnection(ctx context.Context, profile config.RemoteServerProfile) (bool, error) {
+	var src FileSource
+	if strings.EqualFold(profile.Protocol, "sftp") {
+		sftpSrc := NewSFTPFileSource(profile)
+		defer sftpSrc.Close()
+		src = sftpSrc
+	} else {
+		ftpSrc := NewFTPFileSource(profile)
+		defer ftpSrc.Close()
+		src = ftpSrc
+	}
+
+	root := profile.RootPath
+	if root == "" {
+		root = "/"
+	}
+	_, err := src.List(ctx, root)
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (m *Manager) GetSource(kind string) (FileSource, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	switch kind {
-	case SourceLocal:
+	k := strings.ToLower(kind)
+	switch k {
+	case string(SourceLocal):
 		return m.localSource, nil
-	case SourceGDrive:
+	case string(SourceGDrive):
 		return m.gdriveSource, nil
 	default:
-		return nil, fmt.Errorf("desteklenmeyen dosya kaynağı: %s", kind)
+		if src, ok := m.remoteSources[kind]; ok {
+			return src, nil
+		}
+		if src, ok := m.remoteSources[k]; ok {
+			return src, nil
+		}
+		return nil, fmt.Errorf("tanımsız veya yapılandırılmamış dosya kaynağı: %s", kind)
 	}
 }
 
@@ -53,182 +117,65 @@ func (m *Manager) GetDrives() []FileEntry {
 	return GetDrives()
 }
 
-func (m *Manager) ListEntries(ctx context.Context, kind FileSourceKind, targetPath string) ([]FileEntry, error) {
-	if kind == SourceLocal && IsArchivePath(targetPath) {
+func (m *Manager) ListEntries(ctx context.Context, sourceKind string, targetPath string) ([]FileEntry, error) {
+	if sourceKind == string(SourceLocal) && IsArchivePath(targetPath) {
 		archiveFile, innerPath := SplitArchivePath(targetPath)
 		return ListArchiveEntries(archiveFile, innerPath)
 	}
 
-	src, err := m.GetSource(kind)
+	src, err := m.GetSource(sourceKind)
 	if err != nil {
 		return nil, err
 	}
 	return src.List(ctx, targetPath)
 }
 
+func (m *Manager) StartTransfer(
+	ctx context.Context,
+	op OperationType,
+	srcKind string,
+	items []string,
+	targetKind string,
+	targetDir string,
+	conflict ConflictAction,
+	workerCount int,
+	maxSpeedMBps int,
+) error {
+	src, err := m.GetSource(srcKind)
+	if err != nil {
+		return err
+	}
+	tgt, err := m.GetSource(targetKind)
+	if err != nil {
+		return err
+	}
+
+	m.transferEngine.StartTransfer(ctx, op, src, items, tgt, targetDir, conflict, workerCount, maxSpeedMBps)
+	return nil
+}
+
+func (m *Manager) Pause() {
+	m.transferEngine.Pause()
+}
+
+func (m *Manager) Resume() {
+	m.transferEngine.Resume()
+}
+
+func (m *Manager) Stop() {
+	m.transferEngine.Stop()
+}
+
 func (m *Manager) Cancel() {
-	m.opsService.Cancel()
+	m.transferEngine.Stop()
 }
 
-func (m *Manager) Copy(
-	ctx context.Context,
-	srcKind FileSourceKind,
-	itemPaths []string,
-	targetKind FileSourceKind,
-	targetDir string,
-	conflict ConflictAction,
-	onProgress func(p TransferProgress),
-) error {
-	src, err := m.GetSource(srcKind)
-	if err != nil {
-		return err
-	}
-	tgt, err := m.GetSource(targetKind)
-	if err != nil {
-		return err
-	}
-
-	ctx, cancel := context.WithCancel(ctx)
-	m.opsService.SetCancel(cancel)
-	defer m.opsService.SetCancel(nil)
-
-	// Pre-count files for accurate progress
-	var entries []FileEntry
-	totalFiles := 0
-
-	for _, itemPath := range itemPaths {
-		baseName := filepath.Base(itemPath)
-		if srcKind == SourceGDrive {
-			baseName = path.Base(normalizeVirtualPath(itemPath))
-		}
-		parentPath := filepath.Dir(itemPath)
-		if srcKind == SourceGDrive {
-			parentPath = path.Dir(normalizeVirtualPath(itemPath))
-		}
-
-		list, err := src.List(ctx, parentPath)
-		if err != nil {
-			return err
-		}
-
-		var matched *FileEntry
-		for _, e := range list {
-			if strings.EqualFold(e.Name, baseName) {
-				matched = &e
-				break
-			}
-		}
-
-		if matched != nil {
-			entries = append(entries, *matched)
-			totalFiles += CountFiles(ctx, src, *matched)
-		}
-	}
-
-	if totalFiles == 0 {
-		totalFiles = len(entries)
-	}
-	if totalFiles == 0 {
-		totalFiles = 1
-	}
-
-	currentIdx := 0
-	for _, entry := range entries {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-
-		err := m.opsService.CopyEntry(ctx, src, entry, tgt, targetDir, conflict, onProgress, &currentIdx, totalFiles)
-		if err != nil {
-			return err
-		}
-	}
-
-	return nil
+func (m *Manager) GetTransferStatus() TransferStatusSummary {
+	return m.transferEngine.GetStatus()
 }
 
-func (m *Manager) Move(
-	ctx context.Context,
-	srcKind FileSourceKind,
-	itemPaths []string,
-	targetKind FileSourceKind,
-	targetDir string,
-	conflict ConflictAction,
-	onProgress func(p TransferProgress),
-) error {
-	src, err := m.GetSource(srcKind)
-	if err != nil {
-		return err
-	}
-	tgt, err := m.GetSource(targetKind)
-	if err != nil {
-		return err
-	}
-
-	ctx, cancel := context.WithCancel(ctx)
-	m.opsService.SetCancel(cancel)
-	defer m.opsService.SetCancel(nil)
-
-	var entries []FileEntry
-	totalFiles := 0
-
-	for _, itemPath := range itemPaths {
-		baseName := filepath.Base(itemPath)
-		if srcKind == SourceGDrive {
-			baseName = path.Base(normalizeVirtualPath(itemPath))
-		}
-		parentPath := filepath.Dir(itemPath)
-		if srcKind == SourceGDrive {
-			parentPath = path.Dir(normalizeVirtualPath(itemPath))
-		}
-
-		list, err := src.List(ctx, parentPath)
-		if err != nil {
-			return err
-		}
-
-		var matched *FileEntry
-		for _, e := range list {
-			if strings.EqualFold(e.Name, baseName) {
-				matched = &e
-				break
-			}
-		}
-
-		if matched != nil {
-			entries = append(entries, *matched)
-			totalFiles += CountFiles(ctx, src, *matched)
-		}
-	}
-
-	if totalFiles == 0 {
-		totalFiles = len(entries)
-	}
-	if totalFiles == 0 {
-		totalFiles = 1
-	}
-
-	currentIdx := 0
-	for _, entry := range entries {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-
-		err := m.opsService.MoveEntry(ctx, src, entry, tgt, targetDir, conflict, onProgress, &currentIdx, totalFiles)
-		if err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-func (m *Manager) Delete(ctx context.Context, kind FileSourceKind, itemPaths []string) error {
-	src, err := m.GetSource(kind)
+func (m *Manager) Delete(ctx context.Context, sourceKind string, itemPaths []string) error {
+	src, err := m.GetSource(sourceKind)
 	if err != nil {
 		return err
 	}
@@ -247,22 +194,22 @@ func (m *Manager) Delete(ctx context.Context, kind FileSourceKind, itemPaths []s
 	return nil
 }
 
-func (m *Manager) CreateFolder(ctx context.Context, kind FileSourceKind, parentPath string, name string) error {
-	src, err := m.GetSource(kind)
+func (m *Manager) CreateFolder(ctx context.Context, sourceKind string, parentPath string, name string) error {
+	src, err := m.GetSource(sourceKind)
 	if err != nil {
 		return err
 	}
 
 	full := filepath.Join(parentPath, name)
-	if kind == SourceGDrive {
+	if sourceKind != string(SourceLocal) {
 		full = path.Join(normalizeVirtualPath(parentPath), name)
 	}
 
 	return src.CreateDirectory(ctx, full)
 }
 
-func (m *Manager) GetContent(ctx context.Context, kind FileSourceKind, itemPath string) (string, error) {
-	if kind == SourceLocal && IsArchivePath(itemPath) && strings.Contains(itemPath, ArchiveSeparator) {
+func (m *Manager) GetContent(ctx context.Context, sourceKind string, itemPath string) (string, error) {
+	if sourceKind == string(SourceLocal) && IsArchivePath(itemPath) && strings.Contains(itemPath, ArchiveSeparator) {
 		archiveFile, innerPath := SplitArchivePath(itemPath)
 		var buf bytes.Buffer
 		err := ExtractArchiveFile(archiveFile, innerPath, &buf)
@@ -272,15 +219,15 @@ func (m *Manager) GetContent(ctx context.Context, kind FileSourceKind, itemPath 
 		return buf.String(), nil
 	}
 
-	src, err := m.GetSource(kind)
+	src, err := m.GetSource(sourceKind)
 	if err != nil {
 		return "", err
 	}
 	return src.GetContent(ctx, itemPath)
 }
 
-func (m *Manager) GetPreview(ctx context.Context, kind FileSourceKind, itemPath string) (*FilePreview, error) {
-	if kind == SourceLocal {
+func (m *Manager) GetPreview(ctx context.Context, sourceKind string, itemPath string) (*FilePreview, error) {
+	if sourceKind == string(SourceLocal) {
 		if IsArchivePath(itemPath) && strings.Contains(itemPath, ArchiveSeparator) {
 			archiveFile, innerPath := SplitArchivePath(itemPath)
 			var buf bytes.Buffer
@@ -315,23 +262,57 @@ func (m *Manager) GetPreview(ctx context.Context, kind FileSourceKind, itemPath 
 		return GenerateLocalFilePreview(ctx, itemPath)
 	}
 
-	if kind == SourceGDrive {
+	if sourceKind == string(SourceGDrive) {
 		return m.gdriveSource.GeneratePreview(ctx, itemPath)
 	}
 
-	return nil, fmt.Errorf("desteklenmeyen kaynak: %s", kind)
+	// Remote FTP/SFTP file preview
+	src, err := m.GetSource(sourceKind)
+	if err != nil {
+		return nil, err
+	}
+
+	var buf bytes.Buffer
+	err = src.Download(ctx, itemPath, &buf, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	name := path.Base(itemPath)
+	ext := strings.ToLower(path.Ext(name))
+	size := int64(buf.Len())
+
+	if mimeType, isImg := imageExtensions[ext]; isImg {
+		return &FilePreview{
+			Type:     "image",
+			Name:     name,
+			Size:     size,
+			MimeType: mimeType,
+			Content:  base64.StdEncoding.EncodeToString(buf.Bytes()),
+			Info:     fmt.Sprintf("%s (%s)", mimeType, FormatSizeDisplay(size, false)),
+		}, nil
+	}
+
+	return &FilePreview{
+		Type:     "text",
+		Name:     name,
+		Size:     size,
+		MimeType: "text/plain",
+		Content:  buf.String(),
+		Info:     fmt.Sprintf("Uzak Dosya (%s)", FormatSizeDisplay(size, false)),
+	}, nil
 }
 
-func (m *Manager) SaveContent(ctx context.Context, kind FileSourceKind, itemPath string, content string) error {
-	src, err := m.GetSource(kind)
+func (m *Manager) SaveContent(ctx context.Context, sourceKind string, itemPath string, content string) error {
+	src, err := m.GetSource(sourceKind)
 	if err != nil {
 		return err
 	}
 	return src.SaveContent(ctx, itemPath, content)
 }
 
-func (m *Manager) OpenFile(ctx context.Context, kind FileSourceKind, itemPath string) error {
-	src, err := m.GetSource(kind)
+func (m *Manager) OpenFile(ctx context.Context, sourceKind string, itemPath string) error {
+	src, err := m.GetSource(sourceKind)
 	if err != nil {
 		return err
 	}

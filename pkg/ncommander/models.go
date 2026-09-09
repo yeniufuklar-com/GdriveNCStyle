@@ -75,6 +75,35 @@ func ComputeTypeLabel(name string, isDir bool) string {
 	return strings.ToUpper(ext) + " Dosyası"
 }
 
+// OperationType represents copy or move
+type OperationType string
+
+const (
+	OpCopy OperationType = "copy"
+	OpMove OperationType = "move"
+)
+
+// TransferTask represents a single file transfer job within a batch
+type TransferTask struct {
+	SourceFs     FileSource
+	SourcePath   string
+	SourceName   string
+	TargetFs     FileSource
+	TargetDir    string
+	RelativePath string
+	Size         int64
+	ModTime      *time.Time
+	IsDir        bool
+	Op           OperationType
+}
+
+// TransferScanEvent represents pre-transfer scanning status
+type TransferScanEvent struct {
+	CurrentFolder string `json:"current_folder"`
+	FoundFiles    int64  `json:"found_files"`
+	FoundBytes    int64  `json:"found_bytes"`
+}
+
 // TransferProgress represents real-time batch and file progress
 type TransferProgress struct {
 	BytesTransferred int64   `json:"bytes_transferred"`
@@ -84,6 +113,35 @@ type TransferProgress struct {
 	CurrentIndex     int     `json:"current_index"`
 	TotalFiles       int     `json:"total_files"`
 	SpeedStr         string  `json:"speed_str"`
+	SpeedBps         float64 `json:"speed_bps"`
+	ActiveWorkers    int     `json:"active_workers"`
+	OpType           string  `json:"op_type"`
+	SrcKind          string  `json:"src_kind"`
+	TgtKind          string  `json:"tgt_kind"`
+}
+
+// TransferFinishEvent represents the final summary event of a transfer operation
+type TransferFinishEvent struct {
+	Processed      int64    `json:"processed"`
+	Total          int64    `json:"total"`
+	ProcessedBytes int64    `json:"processed_bytes"`
+	TotalBytes     int64    `json:"total_bytes"`
+	Stopped        bool     `json:"stopped"`
+	OpType         string   `json:"op_type"`
+	Errors         []string `json:"errors,omitempty"`
+}
+
+// TransferStatusSummary represents active state for polling/status inspection
+type TransferStatusSummary struct {
+	IsRunning      bool    `json:"is_running"`
+	IsPaused       bool    `json:"is_paused"`
+	Processed      int64   `json:"processed"`
+	Total          int64   `json:"total"`
+	ProcessedBytes int64   `json:"processed_bytes"`
+	TotalBytes     int64   `json:"total_bytes"`
+	SpeedStr       string  `json:"speed_str"`
+	CurrentFile    string  `json:"current_file"`
+	OpType         string  `json:"op_type"`
 }
 
 // CompareDiffItem represents an item differing in a panel comparison

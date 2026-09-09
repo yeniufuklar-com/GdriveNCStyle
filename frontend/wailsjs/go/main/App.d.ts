@@ -44,11 +44,11 @@ export function NCCancelOperation():Promise<void>;
 
 export function NCCompare(arg1:Array<ncommander.FileEntry>,arg2:Array<ncommander.FileEntry>):Promise<Record<string, Array<ncommander.FileEntry>>>;
 
+export function NCConnectRemote(arg1:config.RemoteServerProfile):Promise<string>;
+
 export function NCCopy(arg1:string,arg2:Array<string>,arg3:string,arg4:string,arg5:string):Promise<void>;
 
-export function NCCreateFolder(arg1:string,arg2:string,arg3:string):Promise<void>;
-
-export function NCDelete(arg1:string,arg2:Array<string>):Promise<void>;
+export function NCDeleteRemoteProfile(arg1:string):Promise<void>;
 
 export function NCGetContent(arg1:string,arg2:string):Promise<string>;
 
@@ -56,13 +56,31 @@ export function NCGetDrives():Promise<Array<ncommander.FileEntry>>;
 
 export function NCGetPreview(arg1:string,arg2:string):Promise<ncommander.FilePreview>;
 
+export function NCGetRemoteProfiles():Promise<Array<config.RemoteServerProfile>>;
+
+export function NCGetTransferStatus():Promise<ncommander.TransferStatusSummary>;
+
 export function NCListEntries(arg1:string,arg2:string):Promise<Array<ncommander.FileEntry>>;
 
 export function NCMove(arg1:string,arg2:Array<string>,arg3:string,arg4:string,arg5:string):Promise<void>;
 
 export function NCOpenFile(arg1:string,arg2:string):Promise<void>;
 
+export function NCPauseTransfer():Promise<void>;
+
+export function NCResumeTransfer():Promise<void>;
+
 export function NCSaveContent(arg1:string,arg2:string,arg3:string):Promise<void>;
+
+export function NCSaveRemoteProfile(arg1:config.RemoteServerProfile):Promise<void>;
+
+export function NCStartCopy(arg1:string,arg2:Array<string>,arg3:string,arg4:string,arg5:string,arg6:number,arg7:number):Promise<void>;
+
+export function NCStartMove(arg1:string,arg2:Array<string>,arg3:string,arg4:string,arg5:string,arg6:number,arg7:number):Promise<void>;
+
+export function NCStopTransfer():Promise<void>;
+
+export function NCTestRemoteConnection(arg1:config.RemoteServerProfile):Promise<boolean>;
 
 export function PauseDownload():Promise<void>;
 

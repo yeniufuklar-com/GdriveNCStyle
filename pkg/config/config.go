@@ -19,6 +19,20 @@ type DownloadTargetItem struct {
 	MimeType string `json:"mime_type"`
 }
 
+type RemoteServerProfile struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Protocol string `json:"protocol"` // "ftp", "ftps", "sftp"
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+	KeyPath  string `json:"key_path,omitempty"`
+	RootPath string `json:"root_path"`
+	Passive  bool   `json:"passive"`
+	TLS      bool   `json:"tls"`
+}
+
 type AppConfig struct {
 	DriveFolderID              string                          `json:"drive_folder_id"`
 	LocalSyncPath              string                          `json:"local_sync_path"`
@@ -47,6 +61,7 @@ type AppConfig struct {
 	MaxSpeedMBps               int                             `json:"max_speed_mbps"`
 	MinimizeToTray             bool                            `json:"minimize_to_tray"`
 	EnableNotifications        bool                            `json:"enable_notifications"`
+	RemoteProfiles             []RemoteServerProfile           `json:"remote_profiles,omitempty"`
 }
 
 const ConfigFileName = "config.json"
@@ -115,6 +130,9 @@ func LoadConfigFromPath(configPath string) (*AppConfig, error) {
 	}
 	if cfg.DownloadSelectedTargets == nil {
 		cfg.DownloadSelectedTargets = make(map[string]DownloadTargetItem)
+	}
+	if cfg.RemoteProfiles == nil {
+		cfg.RemoteProfiles = make([]RemoteServerProfile, 0)
 	}
 	if cfg.UploadTargetDriveID == "" {
 		cfg.UploadTargetDriveID = "root"

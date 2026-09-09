@@ -27,7 +27,7 @@ import (
 //go:embed lang/*.json
 var langFS embed.FS
 
-const AppVersion = "1.5.1"
+const AppVersion = "1.5.3"
 
 func (a *App) GetAppVersion() string {
 	return AppVersion
@@ -98,8 +98,12 @@ func NewApp() *App {
 
 	app := &App{
 		fileLogger: logger.NewFileLogger(enabled),
-		ncManager:  ncommander.NewManager(nil),
 	}
+	app.ncManager = ncommander.NewManager(nil, app.LogToUI, func(event string, data interface{}) {
+		if app.ctx != nil {
+			runtime.EventsEmit(app.ctx, event, data)
+		}
+	})
 	app.minimizeToTray.Store(minToTray)
 	app.enableNotifications.Store(enableNotif)
 	return app
@@ -109,6 +113,18 @@ func NewApp() *App {
 // so we can call the runtime methods
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	if a.ncManager != nil {
+		a.ncManager.SetCallbacks(a.LogToUI, func(event string, data interface{}) {
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, event, data)
+			}
+		})
+		if cfg, err := config.LoadConfig(); err == nil && cfg.RemoteProfiles != nil {
+			for _, p := range cfg.RemoteProfiles {
+				a.ncManager.RegisterRemoteProfile(p)
+			}
+		}
+	}
 
 	// Initialize and start Windows System Tray Manager
 	a.trayManager = tray.NewTrayManager(
@@ -1028,175 +1044,136 @@ func (a *App) NCGetDrives() []ncommander.FileEntry {
 
 // NCListEntries lists files and folders for the given source kind and path
 func (a *App) NCListEntries(sourceKind string, targetPath string) ([]ncommander.FileEntry, error) {
-	kind := ncommander.FileSourceKind(sourceKind)
-	if kind == ncommander.SourceGDrive {
+	if strings.EqualFold(sourceKind, string(ncommander.SourceGDrive)) {
 		if !a.EnsureAuthenticated() {
 			return nil, fmt.Errorf("Google Drive bağlantısı kurulamadı")
 		}
 	}
-	return a.ncManager.ListEntries(a.ctx, kind, targetPath)
+	return a.ncManager.ListEntries(a.ctx, sourceKind, targetPath)
 }
 
-// NCCopy copies selected items from source to target with streaming progress
-func (a *App) NCCopy(srcKind string, items []string, targetKind string, targetDir string, conflictAction string) error {
-	sKind := ncommander.FileSourceKind(srcKind)
-	tKind := ncommander.FileSourceKind(targetKind)
-	if sKind == ncommander.SourceGDrive || tKind == ncommander.SourceGDrive {
+// NCStartCopy starts multi-worker concurrent copy between sources
+func (a *App) NCStartCopy(srcKind string, items []string, targetKind string, targetDir string, conflictAction string, workerCount int, maxSpeedMBps int) error {
+	if strings.EqualFold(srcKind, string(ncommander.SourceGDrive)) || strings.EqualFold(targetKind, string(ncommander.SourceGDrive)) {
 		if !a.EnsureAuthenticated() {
 			return fmt.Errorf("Google Drive bağlantısı kurulamadı")
 		}
 	}
 
-	a.LogToUI("INFO", fmt.Sprintf("NCommander: Kopyalama başlatıldı (%s -> %s, %d öğe)", srcKind, targetKind, len(items)))
-
-	err := a.ncManager.Copy(
+	return a.ncManager.StartTransfer(
 		a.ctx,
-		sKind,
+		ncommander.OpCopy,
+		srcKind,
 		items,
-		tKind,
+		targetKind,
 		targetDir,
 		ncommander.ConflictAction(conflictAction),
-		func(p ncommander.TransferProgress) {
-			if a.ctx != nil {
-				runtime.EventsEmit(a.ctx, "nc:progress", p)
-			}
-		},
+		workerCount,
+		maxSpeedMBps,
 	)
-
-	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("NCommander kopyalama hatası: %v", err))
-		return err
-	}
-
-	a.LogToUI("INFO", "NCommander: Kopyalama başarıyla tamamlandı")
-	if a.ctx != nil {
-		runtime.EventsEmit(a.ctx, "nc:completed", map[string]string{
-			"action": "copy",
-		})
-	}
-	return nil
 }
 
-// NCMove moves selected items from source to target
-func (a *App) NCMove(srcKind string, items []string, targetKind string, targetDir string, conflictAction string) error {
-	sKind := ncommander.FileSourceKind(srcKind)
-	tKind := ncommander.FileSourceKind(targetKind)
-	if sKind == ncommander.SourceGDrive || tKind == ncommander.SourceGDrive {
+// NCStartMove starts multi-worker concurrent move between sources
+func (a *App) NCStartMove(srcKind string, items []string, targetKind string, targetDir string, conflictAction string, workerCount int, maxSpeedMBps int) error {
+	if strings.EqualFold(srcKind, string(ncommander.SourceGDrive)) || strings.EqualFold(targetKind, string(ncommander.SourceGDrive)) {
 		if !a.EnsureAuthenticated() {
 			return fmt.Errorf("Google Drive bağlantısı kurulamadı")
 		}
 	}
 
-	a.LogToUI("INFO", fmt.Sprintf("NCommander: Taşıma başlatıldı (%s -> %s, %d öğe)", srcKind, targetKind, len(items)))
-
-	err := a.ncManager.Move(
+	return a.ncManager.StartTransfer(
 		a.ctx,
-		sKind,
+		ncommander.OpMove,
+		srcKind,
 		items,
-		tKind,
+		targetKind,
 		targetDir,
 		ncommander.ConflictAction(conflictAction),
-		func(p ncommander.TransferProgress) {
-			if a.ctx != nil {
-				runtime.EventsEmit(a.ctx, "nc:progress", p)
-			}
-		},
+		workerCount,
+		maxSpeedMBps,
 	)
-
-	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("NCommander taşıma hatası: %v", err))
-		return err
-	}
-
-	a.LogToUI("INFO", "NCommander: Taşıma başarıyla tamamlandı")
-	if a.ctx != nil {
-		runtime.EventsEmit(a.ctx, "nc:completed", map[string]string{
-			"action": "move",
-		})
-	}
-	return nil
 }
 
-// NCDelete deletes selected items
-func (a *App) NCDelete(sourceKind string, items []string) error {
-	kind := ncommander.FileSourceKind(sourceKind)
-	if kind == ncommander.SourceGDrive {
-		if !a.EnsureAuthenticated() {
-			return fmt.Errorf("Google Drive bağlantısı kurulamadı")
-		}
-	}
-
-	a.LogToUI("INFO", fmt.Sprintf("NCommander: Silme işlemi (%s, %d öğe)", sourceKind, len(items)))
-	err := a.ncManager.Delete(a.ctx, kind, items)
-	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("NCommander silme hatası: %v", err))
-		return err
-	}
-	return nil
-}
-
-// NCCreateFolder creates a new folder in given source
-func (a *App) NCCreateFolder(sourceKind string, parentPath string, name string) error {
-	kind := ncommander.FileSourceKind(sourceKind)
-	if kind == ncommander.SourceGDrive {
-		if !a.EnsureAuthenticated() {
-			return fmt.Errorf("Google Drive bağlantısı kurulamadı")
-		}
-	}
-	a.LogToUI("INFO", fmt.Sprintf("NCommander: Klasör oluşturuluyor '%s' (%s, %s)", name, sourceKind, parentPath))
-	return a.ncManager.CreateFolder(a.ctx, kind, parentPath, name)
-}
-
-// NCCancelOperation cancels currently running NCommander copy or move
-func (a *App) NCCancelOperation() {
-	a.LogToUI("WARNING", "NCommander: İşlem kullanıcı tarafından iptal edildi")
+// NCPauseTransfer pauses running NCommander transfer
+func (a *App) NCPauseTransfer() {
 	if a.ncManager != nil {
-		a.ncManager.Cancel()
+		a.ncManager.Pause()
 	}
+}
+
+// NCResumeTransfer resumes paused NCommander transfer
+func (a *App) NCResumeTransfer() {
+	if a.ncManager != nil {
+		a.ncManager.Resume()
+	}
+}
+
+// NCStopTransfer stops active NCommander transfer
+func (a *App) NCStopTransfer() {
+	if a.ncManager != nil {
+		a.ncManager.Stop()
+	}
+}
+
+// NCGetTransferStatus returns summary of NCommander transfer
+func (a *App) NCGetTransferStatus() ncommander.TransferStatusSummary {
+	if a.ncManager != nil {
+		return a.ncManager.GetTransferStatus()
+	}
+	return ncommander.TransferStatusSummary{}
+}
+
+// Backward-compatible wrappers for older call signatures
+func (a *App) NCCopy(srcKind string, items []string, targetKind string, targetDir string, conflictAction string) error {
+	return a.NCStartCopy(srcKind, items, targetKind, targetDir, conflictAction, 4, 0)
+}
+
+func (a *App) NCMove(srcKind string, items []string, targetKind string, targetDir string, conflictAction string) error {
+	return a.NCStartMove(srcKind, items, targetKind, targetDir, conflictAction, 4, 0)
+}
+
+func (a *App) NCCancelOperation() {
+	a.NCStopTransfer()
 }
 
 // NCOpenFile opens file using default operating system application or web URL
 func (a *App) NCOpenFile(sourceKind string, itemPath string) error {
-	kind := ncommander.FileSourceKind(sourceKind)
-	if kind == ncommander.SourceGDrive {
+	if strings.EqualFold(sourceKind, string(ncommander.SourceGDrive)) {
 		if !a.EnsureAuthenticated() {
 			return fmt.Errorf("Google Drive bağlantısı kurulamadı")
 		}
 	}
-	return a.ncManager.OpenFile(a.ctx, kind, itemPath)
+	return a.ncManager.OpenFile(a.ctx, sourceKind, itemPath)
 }
 
 // NCGetContent retrieves text content for F3 View modal
 func (a *App) NCGetContent(sourceKind string, itemPath string) (string, error) {
-	kind := ncommander.FileSourceKind(sourceKind)
-	if kind == ncommander.SourceGDrive {
+	if strings.EqualFold(sourceKind, string(ncommander.SourceGDrive)) {
 		if !a.EnsureAuthenticated() {
 			return "", fmt.Errorf("Google Drive bağlantısı kurulamadı")
 		}
 	}
-	return a.ncManager.GetContent(a.ctx, kind, itemPath)
+	return a.ncManager.GetContent(a.ctx, sourceKind, itemPath)
 }
 
 // NCGetPreview retrieves rich preview data (image, docx text, text, hex) for F3 View modal
 func (a *App) NCGetPreview(sourceKind string, itemPath string) (*ncommander.FilePreview, error) {
-	kind := ncommander.FileSourceKind(sourceKind)
-	if kind == ncommander.SourceGDrive {
+	if strings.EqualFold(sourceKind, string(ncommander.SourceGDrive)) {
 		if !a.EnsureAuthenticated() {
 			return nil, fmt.Errorf("Google Drive bağlantısı kurulamadı")
 		}
 	}
-	return a.ncManager.GetPreview(a.ctx, kind, itemPath)
+	return a.ncManager.GetPreview(a.ctx, sourceKind, itemPath)
 }
 
 // NCSaveContent saves edited text content for F4 Edit modal
 func (a *App) NCSaveContent(sourceKind string, itemPath string, content string) error {
-	kind := ncommander.FileSourceKind(sourceKind)
-	if kind == ncommander.SourceGDrive {
+	if strings.EqualFold(sourceKind, string(ncommander.SourceGDrive)) {
 		if !a.EnsureAuthenticated() {
 			return fmt.Errorf("Google Drive bağlantısı kurulamadı")
 		}
 	}
-	return a.ncManager.SaveContent(a.ctx, kind, itemPath, content)
+	return a.ncManager.SaveContent(a.ctx, sourceKind, itemPath, content)
 }
 
 // NCCompare compares left and right panel entries
@@ -1206,6 +1183,103 @@ func (a *App) NCCompare(leftItems []ncommander.FileEntry, rightItems []ncommande
 		"left_differing":  leftDiff,
 		"right_differing": rightDiff,
 	}
+}
+
+// NCTestRemoteConnection tests connectivity to remote FTP/SFTP server
+func (a *App) NCTestRemoteConnection(profile config.RemoteServerProfile) (bool, error) {
+	if a.ncManager == nil {
+		return false, fmt.Errorf("NCommander başlatılamadı")
+	}
+	a.LogToUI("INFO", fmt.Sprintf("NCommander: Uzak sunucu bağlantısı test ediliyor (%s: %s@%s:%d)...", strings.ToUpper(profile.Protocol), profile.Username, profile.Host, profile.Port))
+	ok, err := a.ncManager.TestConnection(a.ctx, profile)
+	if err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("NCommander uzak sunucu bağlantı hatası: %v", err))
+		return false, err
+	}
+	a.LogToUI("INFO", "NCommander: Uzak sunucu bağlantısı başarılı!")
+	return ok, nil
+}
+
+// NCSaveRemoteProfile saves or updates an FTP/SFTP connection profile
+func (a *App) NCSaveRemoteProfile(profile config.RemoteServerProfile) error {
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		return err
+	}
+
+	if profile.ID == "" {
+		profile.ID = fmt.Sprintf("remote_%d", time.Now().UnixNano())
+	}
+
+	found := false
+	for i, p := range cfg.RemoteProfiles {
+		if p.ID == profile.ID {
+			cfg.RemoteProfiles[i] = profile
+			found = true
+			break
+		}
+	}
+	if !found {
+		cfg.RemoteProfiles = append(cfg.RemoteProfiles, profile)
+	}
+
+	if a.ncManager != nil {
+		a.ncManager.RegisterRemoteProfile(profile)
+	}
+
+	a.LogToUI("INFO", fmt.Sprintf("NCommander: Uzak sunucu profili kaydedildi: '%s' (%s)", profile.Name, profile.Host))
+	return config.SaveConfig(cfg)
+}
+
+// NCGetRemoteProfiles returns all saved remote connection profiles
+func (a *App) NCGetRemoteProfiles() []config.RemoteServerProfile {
+	cfg, err := config.LoadConfig()
+	if err != nil || cfg.RemoteProfiles == nil {
+		return []config.RemoteServerProfile{}
+	}
+	return cfg.RemoteProfiles
+}
+
+// NCDeleteRemoteProfile deletes a saved remote profile
+func (a *App) NCDeleteRemoteProfile(profileID string) error {
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		return err
+	}
+
+	updated := make([]config.RemoteServerProfile, 0)
+	for _, p := range cfg.RemoteProfiles {
+		if p.ID != profileID {
+			updated = append(updated, p)
+		}
+	}
+	cfg.RemoteProfiles = updated
+
+	if a.ncManager != nil {
+		a.ncManager.RemoveRemoteProfile(profileID)
+	}
+
+	a.LogToUI("INFO", fmt.Sprintf("NCommander: Uzak sunucu profili silindi (%s)", profileID))
+	return config.SaveConfig(cfg)
+}
+
+// NCConnectRemote registers and activates a remote source
+func (a *App) NCConnectRemote(profile config.RemoteServerProfile) (string, error) {
+	if a.ncManager == nil {
+		return "", fmt.Errorf("NCommander başlatılamadı")
+	}
+
+	if profile.ID == "" {
+		profile.ID = fmt.Sprintf("remote_%d", time.Now().UnixNano())
+	}
+
+	a.ncManager.RegisterRemoteProfile(profile)
+	root := profile.RootPath
+	if root == "" {
+		root = "/"
+	}
+	a.LogToUI("INFO", fmt.Sprintf("NCommander: Uzak sunucuya bağlanıldı: '%s' (%s:%d)", profile.Name, profile.Host, profile.Port))
+	return root, nil
 }
 
 
