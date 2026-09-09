@@ -445,6 +445,26 @@ func (s *GDriveFileSource) Stat(ctx context.Context, virtualPath string) (*FileE
 	}, nil
 }
 
+func (s *GDriveFileSource) Rename(ctx context.Context, virtualPath string, newName string) error {
+	if s.srv == nil {
+		return fmt.Errorf("Google Drive servisi bağlı değil")
+	}
+	fileID, _, err := s.resolveFileID(ctx, virtualPath)
+	if err != nil {
+		return err
+	}
+	updateFile := &drive.File{
+		Name: newName,
+	}
+	_, err = s.srv.Files.Update(fileID, updateFile).Context(ctx).Do()
+	if err == nil {
+		s.cacheMu.Lock()
+		delete(s.folderIDCache, normalizeVirtualPath(virtualPath))
+		s.cacheMu.Unlock()
+	}
+	return err
+}
+
 func (s *GDriveFileSource) GetContent(ctx context.Context, virtualPath string) (string, error) {
 	var buf strings.Builder
 	err := s.Download(ctx, virtualPath, &buf, nil)

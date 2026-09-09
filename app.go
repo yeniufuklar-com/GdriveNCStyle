@@ -56,26 +56,22 @@ type App struct {
 	isAppMinimized      atomic.Bool
 	minimizeToTray      atomic.Bool
 	enableNotifications atomic.Bool
+	logLevel            atomic.Value
 }
 
-// Regex patterns to strip Google Drive internal IDs from UI display while keeping them in file logs
+// Regex patterns to safely strip Google Drive internal IDs from log messages
 var (
-	reParenID    = regexp.MustCompile(`\s*\((?:Folder |Parent |Hedef Drive |Hedef |İndirme )?ID:\s*[^)]+\)`)
-	reHedefID    = regexp.MustCompile(`(?i)\b(?:Hedef|Hedef ID|İndirme ID):\s*['"]?[a-zA-Z0-9_\-]{20,50}['"]?\s*,?`)
-	reRawDriveID = regexp.MustCompile(`\b[a-zA-Z0-9_\-]{25,50}\b`)
+	reParenID     = regexp.MustCompile(`(?i)\s*\((?:Folder |Parent |Hedef Drive |Hedef |İndirme |Klasör )?ID:\s*[^)]+\)`)
+	reCommaID     = regexp.MustCompile(`(?i),\s*(?:Folder |Parent |Hedef Drive |Hedef |İndirme |Klasör )?ID:\s*['"]?[a-zA-Z0-9_\-]{20,60}['"]?`)
+	reHedefID     = regexp.MustCompile(`(?i)(?:Hedef|Hedef ID|İndirme ID|Folder ID|Parent ID|Klasör ID):\s*['"]?[a-zA-Z0-9_\-]{20,60}['"]?\s*,?`)
 	reCleanSpaces = regexp.MustCompile(`\s{2,}`)
 	reEmptyParens = regexp.MustCompile(`\(\s*\)`)
 )
 
-func sanitizeMessageForUI(msg string) string {
+func sanitizeMessage(msg string) string {
 	clean := reParenID.ReplaceAllString(msg, "")
+	clean = reCommaID.ReplaceAllString(clean, "")
 	clean = reHedefID.ReplaceAllString(clean, "")
-	clean = reRawDriveID.ReplaceAllStringFunc(clean, func(match string) string {
-		if len(match) >= 25 {
-			return ""
-		}
-		return match
-	})
 	clean = reEmptyParens.ReplaceAllString(clean, "")
 	clean = reCleanSpaces.ReplaceAllString(clean, " ")
 	clean = strings.ReplaceAll(clean, " ,", ",")
@@ -99,6 +95,19 @@ func NewApp() *App {
 	app := &App{
 		fileLogger: logger.NewFileLogger(enabled),
 	}
+	logLvl := "normal"
+	if cfg != nil && cfg.LogLevel != "" {
+		logLvl = cfg.LogLevel
+	}
+	app.logLevel.Store(logLvl)
+	if app.fileLogger != nil {
+		if strings.EqualFold(logLvl, "debug") {
+			app.fileLogger.SetMinLevel("DEBUG")
+		} else {
+			app.fileLogger.SetMinLevel("INFO")
+		}
+	}
+
 	app.ncManager = ncommander.NewManager(nil, app.LogToUI, func(event string, data interface{}) {
 		if app.ctx != nil {
 			runtime.EventsEmit(app.ctx, event, data)
@@ -224,18 +233,24 @@ func (a *App) GetPathMetadata(targetPath string) (*LocalItem, error) {
 }
 
 func (a *App) LogToUI(level string, message string) {
-	// Send cleaned live event to UI (Drive IDs stripped from on-screen display)
+	currentLevel, _ := a.logLevel.Load().(string)
+	if strings.EqualFold(level, "DEBUG") && !strings.EqualFold(currentLevel, "debug") {
+		return
+	}
+
+	cleanMsg := sanitizeMessage(message)
+
+	// Send cleaned live event to UI
 	if a.ctx != nil {
-		uiMessage := sanitizeMessageForUI(message)
 		runtime.EventsEmit(a.ctx, "log:message", map[string]string{
 			"level":   level,
-			"message": uiMessage,
+			"message": cleanMsg,
 		})
 	}
 
-	// Write full raw message with all details and Drive IDs to background log file
+	// Write identical message to background log file
 	if a.fileLogger != nil {
-		a.fileLogger.Log(level, message)
+		a.fileLogger.Log(level, cleanMsg)
 	}
 }
 
@@ -414,8 +429,18 @@ func (a *App) SaveConfig(cfg config.AppConfig) error {
 	a.minimizeToTray.Store(cfg.MinimizeToTray)
 	a.enableNotifications.Store(cfg.EnableNotifications)
 
+	if cfg.LogLevel == "" {
+		cfg.LogLevel = "normal"
+	}
+	a.logLevel.Store(cfg.LogLevel)
+
 	if a.fileLogger != nil {
 		a.fileLogger.SetEnabled(cfg.EnableFileLogging)
+		if strings.EqualFold(cfg.LogLevel, "debug") {
+			a.fileLogger.SetMinLevel("DEBUG")
+		} else {
+			a.fileLogger.SetMinLevel("INFO")
+		}
 	}
 
 	a.LogToUI("INFO", fmt.Sprintf("Yapılandırma kaydedildi (Dil: '%s', İndirme Klasörü ID: '%s', Yükleme Drive: '%s', Yüklenecek Klasörler: %d adet, Sekme: '%s')", cfg.SelectedLanguage, cfg.DriveFolderID, cfg.UploadTargetDriveName, len(cfg.UploadLocalPaths), cfg.ActiveTab))
@@ -1174,6 +1199,23 @@ func (a *App) NCCreateFolder(sourceKind string, parentPath string, name string) 
 	}
 	a.LogToUI("INFO", fmt.Sprintf("NCommander: Klasör oluşturuldu: '%s'", name))
 	return nil
+}
+
+// NCRename renames a file or folder in the specified source and path
+func (a *App) NCRename(sourceKind string, oldPath string, newName string) error {
+	if a.ncManager == nil {
+		return fmt.Errorf("NCommander başlatılamadı")
+	}
+	if strings.EqualFold(sourceKind, string(ncommander.SourceGDrive)) {
+		if !a.EnsureAuthenticated() {
+			return fmt.Errorf("Google Drive bağlantısı kurulamadı")
+		}
+	}
+	trimmed := strings.TrimSpace(newName)
+	if trimmed == "" {
+		return fmt.Errorf("yeni isim boş olamaz")
+	}
+	return a.ncManager.Rename(a.ctx, sourceKind, oldPath, trimmed)
 }
 
 // NCOpenFile opens file using default operating system application or web URL

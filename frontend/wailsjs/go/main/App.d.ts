@@ -72,6 +72,8 @@ export function NCOpenFile(arg1:string,arg2:string):Promise<void>;
 
 export function NCPauseTransfer():Promise<void>;
 
+export function NCRename(arg1:string,arg2:string,arg3:string):Promise<void>;
+
 export function NCResumeTransfer():Promise<void>;
 
 export function NCSaveContent(arg1:string,arg2:string,arg3:string):Promise<void>;

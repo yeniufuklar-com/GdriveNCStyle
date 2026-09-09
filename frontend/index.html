@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8"/>
     <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
-    <title>Google Drive Senkronize Aracı v1.5.8</title>
+    <title>Google Drive Senkronize Aracı v1.5.9</title>
     <link rel="stylesheet" href="./src/style.css"/>
 </head>
 <body>
@@ -11,7 +11,7 @@
         <!-- Top Header -->
         <header class="app-header">
             <div class="header-title">
-                <h1 data-i18n="app_title">Google Drive Senkronize Aracı v1.5.8</h1>
+                <h1 data-i18n="app_title">Google Drive Senkronize Aracı v1.5.9</h1>
                 <div class="header-right-tools">
                     <select id="lang-selector" class="lang-selector">
                         <option value="tr">🇹🇷 Türkçe</option>
@@ -551,7 +551,7 @@
                 <!-- Bottom Function Keys Bar (F1 - F10) -->
                 <div class="nc-fkey-bar">
                     <button id="btn-nc-f1" class="nc-fkey-btn"><span class="fkey-num">F1</span> <span class="fkey-label" data-i18n="nc_f1">Yardım</span></button>
-                    <button id="btn-nc-f2" class="nc-fkey-btn"><span class="fkey-num">F2</span> <span class="fkey-label" data-i18n="nc_f2">Menü</span></button>
+                    <button id="btn-nc-f2" class="nc-fkey-btn"><span class="fkey-num">F2</span> <span class="fkey-label" data-i18n="nc_f2">İsim Değiştir</span></button>
                     <button id="btn-nc-f3" class="nc-fkey-btn"><span class="fkey-num">F3</span> <span class="fkey-label" data-i18n="nc_f3">Görüntüle</span></button>
                     <button id="btn-nc-f4" class="nc-fkey-btn"><span class="fkey-num">F4</span> <span class="fkey-label" data-i18n="nc_f4">Düzenle</span></button>
                     <button id="btn-nc-f5" class="nc-fkey-btn"><span class="fkey-num">F5</span> <span class="fkey-label" data-i18n="nc_f5">Kopyala</span></button>
@@ -666,7 +666,7 @@
                 <div class="shared-controls-row">
                     <!-- Action Buttons on Left -->
                     <div class="shared-action-buttons">
-                        <button id="btn-open-settings" class="btn btn-outline" data-i18n="btn_settings">⚙️ Ayarla</button>
+                        <button id="btn-open-settings" class="btn btn-outline" data-i18n="btn_settings">⚙️ Ayarlar</button>
                         <button id="btn-save-settings" class="btn btn-secondary" data-i18n="btn_save_settings">Ayarları Kaydet</button>
                     </div>
 
@@ -719,6 +719,7 @@
                     <div class="log-header-right">
                         <span id="sync-status" class="sync-status-badge" data-i18n="status_idle">Durum: Beklemede</span>
                         <div class="log-size-btn-group">
+                            <button id="btn-copy-logs" class="btn-log-size" title="Tüm Logları Panoya Kopyala" style="width: auto; padding: 0 6px; font-size: 11px;">📋 <span data-i18n="btn_copy_logs">Kopyala</span></button>
                             <button id="btn-log-compact" class="btn-log-size" title="Kompakt Görünüm (5 Satır)">▼</button>
                             <button id="btn-log-expand" class="btn-log-size" title="Geniş Görünüm (15 Satır)">▲</button>
                             <button id="btn-log-maximize" class="btn-log-size" title="Maksimum Boyut">⤢</button>
@@ -753,6 +754,14 @@
                         <input type="checkbox" id="enable-logging-checkbox" checked style="width: 17px; height: 17px; cursor: pointer; accent-color: #2563eb;" />
                         <span data-i18n="label_enable_file_logging" style="font-size: 13px; font-weight: 500; color: var(--text-color);">Dosya Log Kaydı Tut (Çalışma dizinindeki logs/ klasörüne)</span>
                     </label>
+                </div>
+
+                <div style="border-top: 1px solid var(--border-color); padding-top: 14px; display: flex; flex-direction: column; gap: 6px;">
+                    <label for="log-level-select" style="font-size: 13px; font-weight: 600; color: var(--text-color);" data-i18n="settings_log_level_title">Log Kayıt Derinliği (Seviyesi):</label>
+                    <select id="log-level-select" class="form-control" style="font-size: 13px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-card); color: var(--text-color);">
+                        <option value="normal" data-i18n="settings_log_level_normal">Normal (Önemli dosya/klasör olayları, uyarılar ve hatalar)</option>
+                        <option value="debug" data-i18n="settings_log_level_debug">Ayrıntılı / Debug (Tüm detaylar, API çağrıları, tanılama)</option>
+                    </select>
                 </div>
 
                 <div style="border-top: 1px solid var(--border-color); padding-top: 14px; display: flex; justify-content: space-between; align-items: center;">
@@ -834,6 +843,9 @@
         </div>
         <div class="context-menu-item" id="nc-ctx-edit">
             <span data-i18n="nc_ctx_edit">✏️ Düzenle</span> <kbd>F4</kbd>
+        </div>
+        <div class="context-menu-item" id="nc-ctx-rename">
+            <span data-i18n="nc_ctx_rename">🏷️ İsim Değiştir</span> <kbd>F2</kbd>
         </div>
         <div class="context-menu-item" id="nc-ctx-copy">
             <span data-i18n="nc_ctx_copy">📋 Kopyala</span> <kbd>F5</kbd>
@@ -1014,6 +1026,24 @@
                     <button id="btn-nc-edit-cancel" class="btn btn-secondary" data-i18n="nc_edit_cancel">Vazgeç (ESC)</button>
                     <button id="btn-nc-edit-save" class="btn btn-success" data-i18n="nc_edit_save">💾 Kaydet</button>
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- F2 / Shift+F6 Rename Modal -->
+    <div id="nc-rename-modal" class="modal-overlay" style="display: none; z-index: 10010;">
+        <div class="modal-card" style="max-width: 460px;">
+            <div class="modal-header">
+                <h3 data-i18n="nc_rename_title">🏷️ Yeniden Adlandır / İsim Değiştir (F2)</h3>
+                <button id="btn-close-nc-rename" class="btn btn-sm btn-outline">✕</button>
+            </div>
+            <div class="modal-body" style="padding: 16px;">
+                <label for="nc-rename-input" style="font-size: 13px; font-weight: 600; margin-bottom: 6px; display: block;" data-i18n="nc_rename_label">Yeni İsim:</label>
+                <input type="text" id="nc-rename-input" class="form-control" style="width: 100%; padding: 8px 10px; font-size: 13px; border: 1px solid var(--border-color); border-radius: 6px;" data-i18n-placeholder="nc_rename_placeholder" placeholder="Yeni İsim" />
+            </div>
+            <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 8px;">
+                <button id="btn-nc-rename-cancel" class="btn btn-secondary" data-i18n="nc_rename_cancel">İptal</button>
+                <button id="btn-nc-rename-ok" class="btn btn-primary" data-i18n="nc_rename_btn">Değiştir</button>
             </div>
         </div>
     </div>

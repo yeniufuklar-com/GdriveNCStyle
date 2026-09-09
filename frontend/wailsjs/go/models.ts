@@ -94,6 +94,7 @@ export namespace config {
 	    max_speed_mbps: number;
 	    minimize_to_tray: boolean;
 	    enable_notifications: boolean;
+	    log_level: string;
 	    remote_profiles?: RemoteServerProfile[];
 	
 	    static createFrom(source: any = {}) {
@@ -129,6 +130,7 @@ export namespace config {
 	        this.max_speed_mbps = source["max_speed_mbps"];
 	        this.minimize_to_tray = source["minimize_to_tray"];
 	        this.enable_notifications = source["enable_notifications"];
+	        this.log_level = source["log_level"];
 	        this.remote_profiles = this.convertValues(source["remote_profiles"], RemoteServerProfile);
 	    }
 	

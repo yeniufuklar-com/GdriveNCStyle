@@ -108,3 +108,43 @@ func TestTransferEngine_LocalToLocalMove(t *testing.T) {
 		t.Errorf("Source file should have been deleted after move: %v", err)
 	}
 }
+
+func TestLocalFileSource_Rename(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "nc_rename_test_*")
+	if err != nil {
+		t.Fatalf("Failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	oldFile := filepath.Join(tempDir, "original.txt")
+	_ = os.WriteFile(oldFile, []byte("Rename content"), 0644)
+
+	localFs := NewLocalFileSource()
+	ctx := context.Background()
+
+	// 1. Rename via LocalFileSource
+	err = localFs.Rename(ctx, oldFile, "renamed.txt")
+	if err != nil {
+		t.Fatalf("Rename failed: %v", err)
+	}
+
+	newFile := filepath.Join(tempDir, "renamed.txt")
+	if _, err := os.Stat(newFile); err != nil {
+		t.Errorf("Renamed file does not exist: %v", err)
+	}
+	if _, err := os.Stat(oldFile); !os.IsNotExist(err) {
+		t.Errorf("Old file should not exist after rename: %v", err)
+	}
+
+	// 2. Rename via Manager
+	mgr := NewManager(nil, nil, nil)
+	err = mgr.Rename(ctx, string(SourceLocal), newFile, "manager_renamed.txt")
+	if err != nil {
+		t.Fatalf("Manager Rename failed: %v", err)
+	}
+
+	finalFile := filepath.Join(tempDir, "manager_renamed.txt")
+	if _, err := os.Stat(finalFile); err != nil {
+		t.Errorf("Final renamed file does not exist: %v", err)
+	}
+}

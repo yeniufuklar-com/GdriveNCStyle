@@ -1594,6 +1594,48 @@ export async function performDelete() {
     }
 }
 
+export function openRenameModal() {
+    const panel = ncState.panels[ncState.activePanelId];
+    const current = panel.filteredEntries[panel.selectedIndex];
+    if (!current || current.name === '..') {
+        showAppAlert(t('nc_select_item_to_rename', 'İsim değiştirmek için geçerli bir dosya veya klasör seçin.'), 'Bilgi');
+        return;
+    }
+
+    const modal = document.getElementById('nc-rename-modal');
+    const input = document.getElementById('nc-rename-input');
+    if (modal && input) {
+        input.value = current.name;
+        modal.style.display = 'flex';
+        input.focus();
+        input.select();
+    }
+}
+
+async function submitRename() {
+    const input = document.getElementById('nc-rename-input');
+    const modal = document.getElementById('nc-rename-modal');
+    const newName = (input?.value || '').trim();
+    if (!newName) return;
+
+    const panel = ncState.panels[ncState.activePanelId];
+    const current = panel.filteredEntries[panel.selectedIndex];
+    if (!current || current.name === '..') return;
+
+    if (newName === current.name) {
+        if (modal) modal.style.display = 'none';
+        return;
+    }
+
+    try {
+        await callApp('NCRename', panel.source, current.full_path, newName);
+        if (modal) modal.style.display = 'none';
+        loadPanel(ncState.activePanelId, panel.currentPath);
+    } catch (err) {
+        showAppAlert(`İsim değiştirilemedi: ${err.message || String(err)}`, 'Hata');
+    }
+}
+
 export function openMkDirModal() {
     const modal = document.getElementById('nc-mkdir-modal');
     const input = document.getElementById('nc-mkdir-input');
@@ -1785,11 +1827,7 @@ export function executeNCFunction(fKey) {
             break;
         }
         case 'F2': {
-            const panel = ncState.panels[ncState.activePanelId];
-            const cur = panel.filteredEntries[panel.selectedIndex];
-            const pEl = document.getElementById(`nc-panel-${ncState.activePanelId}`);
-            const rect = pEl ? pEl.getBoundingClientRect() : { left: 100, top: 120 };
-            showContextMenu(rect.left + 60, rect.top + 100);
+            openRenameModal();
             break;
         }
         case 'F3':
@@ -2168,6 +2206,20 @@ function setupDOMListeners() {
         document.getElementById('nc-edit-modal').style.display = 'none';
     });
     document.getElementById('btn-nc-edit-save')?.addEventListener('click', saveEditedFile);
+    document.getElementById('btn-close-nc-rename')?.addEventListener('click', () => {
+        document.getElementById('nc-rename-modal').style.display = 'none';
+    });
+    document.getElementById('btn-nc-rename-cancel')?.addEventListener('click', () => {
+        document.getElementById('nc-rename-modal').style.display = 'none';
+    });
+    document.getElementById('btn-nc-rename-ok')?.addEventListener('click', submitRename);
+    const renameModal = document.getElementById('nc-rename-modal');
+    if (renameModal) {
+        renameModal.addEventListener('click', (e) => {
+            if (e.target === renameModal) renameModal.style.display = 'none';
+        });
+    }
+
     document.getElementById('btn-close-nc-mkdir')?.addEventListener('click', () => {
         document.getElementById('nc-mkdir-modal').style.display = 'none';
     });
@@ -2190,6 +2242,10 @@ function setupDOMListeners() {
     document.getElementById('nc-ctx-edit')?.addEventListener('click', () => {
         hideContextMenu();
         openEditModal();
+    });
+    document.getElementById('nc-ctx-rename')?.addEventListener('click', () => {
+        hideContextMenu();
+        openRenameModal();
     });
     document.getElementById('nc-ctx-copy')?.addEventListener('click', () => {
         hideContextMenu();
@@ -2519,7 +2575,7 @@ function handleGlobalKeydown(e) {
     if (e.key === 'Escape') {
         hideContextMenu();
         hideHeaderContextMenu();
-        const modals = ['nc-help-modal', 'nc-view-modal', 'nc-edit-modal', 'nc-mkdir-modal', 'nc-theme-modal', 'nc-remote-modal'];
+        const modals = ['nc-help-modal', 'nc-view-modal', 'nc-edit-modal', 'nc-rename-modal', 'nc-mkdir-modal', 'nc-theme-modal', 'nc-remote-modal'];
         modals.forEach(mId => {
             const m = document.getElementById(mId);
             if (m && m.style.display !== 'none') {
@@ -2538,6 +2594,14 @@ function handleGlobalKeydown(e) {
         fMatch = e.key.toUpperCase();
     } else if (e.code && /^F([1-9]|10)$/i.test(e.code)) {
         fMatch = e.code.toUpperCase();
+    }
+
+    // Shift + F6 (Standard Norton Commander rename shortcut)
+    if (e.shiftKey && (fMatch === 'F6' || e.key === 'F6' || e.code === 'F6')) {
+        e.preventDefault();
+        e.stopPropagation();
+        openRenameModal();
+        return;
     }
 
     // Ctrl + F3..F6 Sorting shortcuts
@@ -2564,6 +2628,9 @@ function handleGlobalKeydown(e) {
     const isEditing = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
 
     if (isEditing) {
+        if (e.key === 'Enter' && activeEl.id === 'nc-rename-input') {
+            submitRename();
+        }
         if (e.key === 'Enter' && activeEl.id === 'nc-mkdir-input') {
             submitMkDir();
         }

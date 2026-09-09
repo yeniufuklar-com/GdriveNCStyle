@@ -1095,11 +1095,16 @@ body[dir="rtl"] .status-text {
     overflow-y: auto;
     line-height: 1.35;
     min-height: 0;
+    user-select: text;
+    -webkit-user-select: text;
+    cursor: text;
 }
 
 .log-line {
     margin-bottom: 1px;
     word-break: break-all;
+    user-select: text;
+    -webkit-user-select: text;
 }
 
 .log-line.log-info { color: #93c5fd; }

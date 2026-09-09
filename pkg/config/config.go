@@ -61,6 +61,7 @@ type AppConfig struct {
 	MaxSpeedMBps               int                             `json:"max_speed_mbps"`
 	MinimizeToTray             bool                            `json:"minimize_to_tray"`
 	EnableNotifications        bool                            `json:"enable_notifications"`
+	LogLevel                   string                          `json:"log_level"` // "normal" or "debug"
 	RemoteProfiles             []RemoteServerProfile           `json:"remote_profiles,omitempty"`
 }
 
@@ -94,6 +95,7 @@ func LoadConfigFromPath(configPath string) (*AppConfig, error) {
 		MaxSpeedMBps:               0,
 		MinimizeToTray:             true,
 		EnableNotifications:        true,
+		LogLevel:                   "normal",
 		GmailTargetDriveFolderID:   "",
 		GmailTargetDriveFolderName: "Gelen Maillerim",
 		GmailGroupingType:          "subject_grouped",

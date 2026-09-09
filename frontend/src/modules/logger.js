@@ -132,4 +132,34 @@ export function setupLogPanelResize() {
             setLogHeight(DEFAULT_COMPACT);
         }
     });
+
+    // 4. Copy logs to clipboard
+    const btnCopy = document.getElementById('btn-copy-logs');
+    btnCopy?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const logConsole = document.getElementById('log-console');
+        if (!logConsole) return;
+
+        const selection = window.getSelection();
+        let textToCopy = '';
+        if (selection && selection.toString() && logConsole.contains(selection.anchorNode)) {
+            textToCopy = selection.toString();
+        } else {
+            textToCopy = Array.from(logConsole.querySelectorAll('.log-line'))
+                .map(line => line.textContent)
+                .join('\n');
+        }
+
+        if (textToCopy) {
+            navigator.clipboard.writeText(textToCopy).then(() => {
+                const origHtml = btnCopy.innerHTML;
+                btnCopy.innerHTML = '✅ Kopyalandı';
+                setTimeout(() => {
+                    btnCopy.innerHTML = origHtml;
+                }, 1800);
+            }).catch(err => {
+                console.error('Copy failed:', err);
+            });
+        }
+    });
 }

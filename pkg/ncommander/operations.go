@@ -301,7 +301,9 @@ func (e *TransferEngine) StartTransfer(
 			})
 
 			for _, folderPath := range sourceFolders {
-				_ = srcFs.Delete(transferCtx, folderPath)
+				if delErr := srcFs.Delete(transferCtx, folderPath); delErr == nil {
+					e.log("INFO", fmt.Sprintf("NCommander: Kaynak klasör silindi -> '%s'", folderPath))
+				}
 			}
 		}
 

@@ -366,6 +366,17 @@ func (s *SFTPFileSource) Stat(ctx context.Context, itemPath string) (*FileEntry,
 	}, nil
 }
 
+func (s *SFTPFileSource) Rename(ctx context.Context, oldPath string, newName string) error {
+	c, err := s.connect()
+	if err != nil {
+		return err
+	}
+	cleanOld := s.normalizeSFTPPath(oldPath)
+	parent := path.Dir(cleanOld)
+	newPath := path.Join(parent, newName)
+	return c.Rename(cleanOld, newPath)
+}
+
 func (s *SFTPFileSource) GetContent(ctx context.Context, itemPath string) (string, error) {
 	var buf bytes.Buffer
 	err := s.Download(ctx, itemPath, &buf, nil)

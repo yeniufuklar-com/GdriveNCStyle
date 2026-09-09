@@ -20,6 +20,7 @@ type Manager struct {
 	gdriveSource   *GDriveFileSource
 	remoteSources  map[string]FileSource
 	transferEngine *TransferEngine
+	logger         func(string, string)
 	mu             sync.RWMutex
 }
 
@@ -29,6 +30,7 @@ func NewManager(driveSrv *drive.Service, logger func(string, string), eventEmitt
 		gdriveSource:   NewGDriveFileSource(driveSrv),
 		remoteSources:  make(map[string]FileSource),
 		transferEngine: NewTransferEngine(logger, eventEmitter),
+		logger:         logger,
 	}
 }
 
@@ -41,6 +43,7 @@ func (m *Manager) SetDriveService(srv *drive.Service) {
 func (m *Manager) SetCallbacks(logger func(string, string), eventEmitter func(string, interface{})) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.logger = logger
 	m.transferEngine.Logger = logger
 	m.transferEngine.EventEmitter = eventEmitter
 }
@@ -187,8 +190,19 @@ func (m *Manager) Delete(ctx context.Context, sourceKind string, itemPaths []str
 		default:
 		}
 
+		if m.logger != nil {
+			m.logger("INFO", fmt.Sprintf("NCommander: Siliniyor -> '%s' (%s)", p, sourceKind))
+		}
+
 		if err := src.Delete(ctx, p); err != nil {
+			if m.logger != nil {
+				m.logger("ERROR", fmt.Sprintf("NCommander: Silinemedi ('%s'): %v", p, err))
+			}
 			return err
+		}
+
+		if m.logger != nil {
+			m.logger("INFO", fmt.Sprintf("NCommander: Başarıyla silindi -> '%s'", p))
 		}
 	}
 	return nil
@@ -205,7 +219,51 @@ func (m *Manager) CreateFolder(ctx context.Context, sourceKind string, parentPat
 		full = path.Join(normalizeVirtualPath(parentPath), name)
 	}
 
-	return src.CreateDirectory(ctx, full)
+	if m.logger != nil {
+		m.logger("INFO", fmt.Sprintf("NCommander: Klasör oluşturuluyor -> '%s' (%s)", full, sourceKind))
+	}
+
+	err = src.CreateDirectory(ctx, full)
+	if err != nil {
+		if m.logger != nil {
+			m.logger("ERROR", fmt.Sprintf("NCommander: Klasör oluşturulamadı ('%s'): %v", full, err))
+		}
+		return err
+	}
+
+	if m.logger != nil {
+		m.logger("INFO", fmt.Sprintf("NCommander: Klasör başarıyla oluşturuldu -> '%s'", full))
+	}
+	return nil
+}
+
+func (m *Manager) Rename(ctx context.Context, sourceKind string, oldPath string, newName string) error {
+	src, err := m.GetSource(sourceKind)
+	if err != nil {
+		return err
+	}
+
+	trimmedName := strings.TrimSpace(newName)
+	if trimmedName == "" {
+		return fmt.Errorf("yeni isim boş olamaz")
+	}
+
+	if m.logger != nil {
+		m.logger("INFO", fmt.Sprintf("NCommander: İsim değiştiriliyor -> '%s' ➔ '%s' (%s)", oldPath, trimmedName, sourceKind))
+	}
+
+	err = src.Rename(ctx, oldPath, trimmedName)
+	if err != nil {
+		if m.logger != nil {
+			m.logger("ERROR", fmt.Sprintf("NCommander: İsim değiştirilemedi ('%s'): %v", oldPath, err))
+		}
+		return err
+	}
+
+	if m.logger != nil {
+		m.logger("INFO", fmt.Sprintf("NCommander: İsim başarıyla değiştirildi -> '%s' ➔ '%s'", oldPath, trimmedName))
+	}
+	return nil
 }
 
 func (m *Manager) GetContent(ctx context.Context, sourceKind string, itemPath string) (string, error) {

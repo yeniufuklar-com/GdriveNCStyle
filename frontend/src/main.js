@@ -386,6 +386,7 @@ async function loadInitialData() {
         const downloadConflictModeSelect = document.getElementById('download-conflict-mode-select');
         const uploadConflictModeSelect = document.getElementById('upload-conflict-mode-select');
         const enableLoggingCheckbox = document.getElementById('enable-logging-checkbox');
+        const logLevelSelect = document.getElementById('log-level-select');
         const minimizeToTrayCheckbox = document.getElementById('minimize-to-tray-checkbox');
         const enableNotificationsCheckbox = document.getElementById('enable-notifications-checkbox');
         const concurrentWorkersSlider = document.getElementById('concurrent-workers-slider');
@@ -423,6 +424,11 @@ async function loadInitialData() {
             }
             if (typeof cfg.enable_file_logging !== 'undefined' && enableLoggingCheckbox) {
                 enableLoggingCheckbox.checked = cfg.enable_file_logging;
+            }
+            if (cfg.log_level && logLevelSelect) {
+                logLevelSelect.value = cfg.log_level;
+            } else if (logLevelSelect) {
+                logLevelSelect.value = 'normal';
             }
             if (typeof cfg.minimize_to_tray !== 'undefined' && minimizeToTrayCheckbox) {
                 minimizeToTrayCheckbox.checked = cfg.minimize_to_tray;

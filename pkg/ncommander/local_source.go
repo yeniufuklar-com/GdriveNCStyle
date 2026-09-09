@@ -248,6 +248,12 @@ func (s *LocalFileSource) Stat(ctx context.Context, path string) (*FileEntry, er
 	return entry, nil
 }
 
+func (s *LocalFileSource) Rename(ctx context.Context, oldPath string, newName string) error {
+	cleanOld := filepath.Clean(oldPath)
+	newPath := filepath.Join(filepath.Dir(cleanOld), newName)
+	return os.Rename(cleanOld, newPath)
+}
+
 func (s *LocalFileSource) GetContent(ctx context.Context, path string) (string, error) {
 	info, err := os.Stat(path)
 	if err != nil {

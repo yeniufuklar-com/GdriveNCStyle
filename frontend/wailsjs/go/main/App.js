@@ -134,6 +134,10 @@ export function NCPauseTransfer() {
   return window['go']['main']['App']['NCPauseTransfer']();
 }
 
+export function NCRename(arg1, arg2, arg3) {
+  return window['go']['main']['App']['NCRename'](arg1, arg2, arg3);
+}
+
 export function NCResumeTransfer() {
   return window['go']['main']['App']['NCResumeTransfer']();
 }

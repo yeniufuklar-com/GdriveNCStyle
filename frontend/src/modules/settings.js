@@ -30,6 +30,7 @@ export function autoSaveConfig(immediate = false) {
 async function executeSaveConfig() {
     const localPathInput = document.getElementById('local-path-input');
     const enableLoggingCheckbox = document.getElementById('enable-logging-checkbox');
+    const logLevelSelect = document.getElementById('log-level-select');
     const minimizeToTrayCheckbox = document.getElementById('minimize-to-tray-checkbox');
     const enableNotificationsCheckbox = document.getElementById('enable-notifications-checkbox');
     const uploadTargetDriveIDInput = document.getElementById('upload-target-drive-id');
@@ -61,6 +62,7 @@ async function executeSaveConfig() {
         local_sync_path: localSyncPath,
         download_selected_targets: state.downloadSelectedTargets || {},
         enable_file_logging: enableLogging,
+        log_level: logLevelSelect ? logLevelSelect.value : 'normal',
         minimize_to_tray: minimizeToTray,
         enable_notifications: enableNotifications,
         upload_target_drive_id: uploadTargetDriveID,
@@ -221,6 +223,10 @@ export function setupSettingsUI() {
     }
     if (enableLoggingCheckbox) {
         enableLoggingCheckbox.addEventListener('change', autoSaveConfig);
+    }
+    const logLevelSelect = document.getElementById('log-level-select');
+    if (logLevelSelect) {
+        logLevelSelect.addEventListener('change', autoSaveConfig);
     }
     if (downloadConflictModeSelect) {
         downloadConflictModeSelect.addEventListener('change', autoSaveConfig);

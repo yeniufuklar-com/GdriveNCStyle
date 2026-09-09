@@ -21,3 +21,4 @@ config.json
 .idea/
 *.log
 *.md5
+.antigravity/
