@@ -329,6 +329,37 @@ func (s *FTPFileSource) Exists(ctx context.Context, itemPath string) (bool, erro
 	return false, nil
 }
 
+func (s *FTPFileSource) Stat(ctx context.Context, itemPath string) (*FileEntry, error) {
+	c, err := s.connect()
+	if err != nil {
+		return nil, err
+	}
+
+	cleanPath := s.normalizeFTPPath(itemPath)
+	parent := path.Dir(cleanPath)
+	base := path.Base(cleanPath)
+
+	entries, err := c.List(parent)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, e := range entries {
+		if strings.EqualFold(e.Name, base) {
+			t := e.Time
+			return &FileEntry{
+				Name:        e.Name,
+				FullPath:    itemPath,
+				Size:        int64(e.Size),
+				IsDir:       e.Type == ftp.EntryTypeFolder,
+				ModifiedUtc: &t,
+				Extension:   strings.TrimPrefix(path.Ext(e.Name), "."),
+			}, nil
+		}
+	}
+	return nil, fmt.Errorf("FTP öğesi bulunamadı: %s", itemPath)
+}
+
 func (s *FTPFileSource) GetContent(ctx context.Context, itemPath string) (string, error) {
 	var buf bytes.Buffer
 	err := s.Download(ctx, itemPath, &buf, nil)

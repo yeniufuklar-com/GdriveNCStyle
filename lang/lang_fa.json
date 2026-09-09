@@ -1,5 +1,5 @@
 {
-  "app_title": "ابزار همگام‌سازی گوگل درایو v1.5.6",
+  "app_title": "ابزار همگام‌سازی گوگل درایو v1.5.7",
   "tab_download": "GDrive به محلی",
   "tab_upload": "محلی به GDrive",
   "tab_compare": "🔍 مقایسه و تحلیل تفاوت‌ها",
@@ -264,5 +264,12 @@
   "nc_remote_confirm_delete": "آیا مطمئن هستید که می‌خواهید این نمایه سرور را حذف کنید؟",
   "nc_remote_deleted_msg": "نمایه با موفقیت حذف شد.",
   "nc_remote_connecting": "در حال اتصال...",
-  "nc_btn_remote_title": "اتصال به سرور از راه دور (FTP / SFTP)"
+  "nc_btn_remote_title": "اتصال به سرور از راه دور (FTP / SFTP)",
+  "nc_conflict_policy_label": "سیاست تعارض:",
+  "nc_conflict_hint": "هنگام وجود فایلی با نام یکسان در مقصد در حین کپی (F5) و انتقال (F6) اعمال می‌شود.",
+  "opt_conflict_smart_skip": "🧠 پرش هوشمند (اگر اندازه و تاریخ یکسان باشد)",
+  "opt_conflict_newer_only": "📅 فقط در صورت جدیدتر بودن منبع بازنویسی شود",
+  "opt_conflict_always_overwrite": "🔄 همیشه بازنویسی شود",
+  "opt_conflict_keep_both": "📑 نگه‌داشتن هر دو - تغییر نام به (1).ext",
+  "opt_conflict_md5_verify": "🔒 بررسی هش MD5 (امن‌ترین)"
 }

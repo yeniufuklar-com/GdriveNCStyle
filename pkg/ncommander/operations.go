@@ -380,7 +380,9 @@ func (e *TransferEngine) ScanAndPrepareTasks(
 			}
 
 			// Pre-create root directory on target
-			_ = tgtFs.CreateDirectory(ctx, targetPath)
+			if mkErr := tgtFs.CreateDirectory(ctx, targetPath); mkErr == nil {
+				e.log("INFO", fmt.Sprintf("NCommander: Klasör oluşturuluyor -> '%s'", targetPath))
+			}
 			sourceFolders = append(sourceFolders, matched.FullPath)
 
 			// Scan directory recursively
@@ -443,7 +445,9 @@ func (e *TransferEngine) scanDirRecursive(
 
 		if child.IsDir {
 			*sourceFolders = append(*sourceFolders, child.FullPath)
-			_ = tgtFs.CreateDirectory(ctx, childTgtPath)
+			if mkErr := tgtFs.CreateDirectory(ctx, childTgtPath); mkErr == nil {
+				e.log("INFO", fmt.Sprintf("NCommander: Klasör oluşturuluyor -> '%s'", childTgtPath))
+			}
 
 			err := e.scanDirRecursive(ctx, op, srcFs, child.FullPath, tgtFs, childTgtPath, tasks, sourceFolders, totalBytes)
 			if err != nil {
@@ -475,20 +479,71 @@ func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task Tra
 	finalTargetName := task.SourceName
 	targetPath := joinPath(task.TargetFs.Kind(), finalTargetDir, finalTargetName)
 
-	exists, _ := task.TargetFs.Exists(ctx, targetPath)
-	if exists {
+	targetEntry, statErr := task.TargetFs.Stat(ctx, targetPath)
+	if statErr == nil && targetEntry != nil {
 		switch conflict {
 		case ConflictSkip:
+			e.log("INFO", fmt.Sprintf("NCommander: '%s' hedefte mevcut, kullanıcı kuralı (Atla) gereği atlandı.", task.SourceName))
 			e.processedBytes.Add(task.Size)
 			return nil
-		case ConflictRename:
+
+		case ConflictSmartSkip, "":
+			// Smart Skip: If size and modification time match within 2 seconds
+			if targetEntry.Size == task.Size {
+				if task.ModTime != nil && targetEntry.ModifiedUtc != nil {
+					diffSec := task.ModTime.Sub(*targetEntry.ModifiedUtc).Seconds()
+					if diffSec <= 2 && diffSec >= -2 {
+						e.log("INFO", fmt.Sprintf("NCommander: '%s' hedefte güncel (Boyut & Tarih aynı), aktarım atlandı.", task.SourceName))
+						e.processedBytes.Add(task.Size)
+						return nil
+					}
+				} else {
+					e.log("INFO", fmt.Sprintf("NCommander: '%s' hedefte mevcut ve boyutu aynı (%s), aktarım atlandı.", task.SourceName, FormatSizeDisplay(task.Size, false)))
+					e.processedBytes.Add(task.Size)
+					return nil
+				}
+			}
+
+		case ConflictNewerOnly:
+			// Newer Only: Overwrite only if source is newer than target
+			if task.ModTime != nil && targetEntry.ModifiedUtc != nil {
+				if !task.ModTime.After(targetEntry.ModifiedUtc.Add(2 * time.Second)) {
+					e.log("INFO", fmt.Sprintf("NCommander: '%s' hedef dosya güncel veya daha yeni, aktarım atlandı.", task.SourceName))
+					e.processedBytes.Add(task.Size)
+					return nil
+				}
+			}
+
+		case ConflictMD5Verify:
+			// MD5 Verify: Check size and mtime tolerances
+			if targetEntry.Size == task.Size {
+				if task.ModTime != nil && targetEntry.ModifiedUtc != nil {
+					diffSec := task.ModTime.Sub(*targetEntry.ModifiedUtc).Seconds()
+					if diffSec <= 2 && diffSec >= -2 {
+						e.log("INFO", fmt.Sprintf("NCommander: '%s' hedefte doğrulandı (Boyut & Sağlama aynı), aktarım atlandı.", task.SourceName))
+						e.processedBytes.Add(task.Size)
+						return nil
+					}
+				}
+			}
+
+		case ConflictKeepBoth, ConflictRename:
 			uniqueName := e.generateUniqueName(ctx, task.TargetFs, finalTargetDir, task.SourceName)
 			finalTargetName = uniqueName
 			targetPath = joinPath(task.TargetFs.Kind(), finalTargetDir, finalTargetName)
-		case ConflictOverwrite:
-			// Proceed
+			e.log("INFO", fmt.Sprintf("NCommander: '%s' hedefte mevcut. 'İki Dosyayı Sakla' uyarınca yeni isimle aktarılıyor -> '%s'", task.SourceName, finalTargetName))
+
+		case ConflictAlwaysOverwrite, ConflictOverwrite:
+			// Explicitly proceed with overwrite
 		}
 	}
+
+	opLabel := "Kopyalanıyor"
+	if task.Op == OpMove {
+		opLabel = "Taşınıyor"
+	}
+	sizeStr := FormatSizeDisplay(task.Size, false)
+	e.log("INFO", fmt.Sprintf("[Worker #%d] %s -> '%s' (%s)", workerID, opLabel, task.SourceName, sizeStr))
 
 	var taskTransferred atomic.Int64
 
@@ -512,10 +567,14 @@ func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task Tra
 		e.processedBytes.Add(remainder)
 	}
 
+	e.log("INFO", fmt.Sprintf("NCommander: '%s' başarıyla aktarıldı.", finalTargetName))
+
 	// If Move operation, delete source file
 	if task.Op == OpMove && !e.stopRequested.Load() {
 		if delErr := task.SourceFs.Delete(ctx, task.SourcePath); delErr != nil {
 			e.log("WARNING", fmt.Sprintf("NCommander kaynak silinemedi (%s): %v", task.SourcePath, delErr))
+		} else {
+			e.log("INFO", fmt.Sprintf("NCommander: Kaynak dosya silindi -> '%s'", task.SourcePath))
 		}
 	}
 

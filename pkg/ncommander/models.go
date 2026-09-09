@@ -21,9 +21,14 @@ const (
 type ConflictAction string
 
 const (
-	ConflictOverwrite ConflictAction = "overwrite"
-	ConflictSkip      ConflictAction = "skip"
-	ConflictRename    ConflictAction = "rename"
+	ConflictOverwrite       ConflictAction = "overwrite"
+	ConflictAlwaysOverwrite ConflictAction = "always_overwrite"
+	ConflictSkip            ConflictAction = "skip"
+	ConflictSmartSkip       ConflictAction = "smart_skip"
+	ConflictNewerOnly       ConflictAction = "newer_only"
+	ConflictKeepBoth        ConflictAction = "keep_both"
+	ConflictRename          ConflictAction = "rename"
+	ConflictMD5Verify       ConflictAction = "md5_verify"
 )
 
 // FileEntry represents a file or directory in a panel

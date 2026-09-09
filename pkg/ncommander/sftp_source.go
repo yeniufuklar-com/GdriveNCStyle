@@ -345,6 +345,27 @@ func (s *SFTPFileSource) Exists(ctx context.Context, itemPath string) (bool, err
 	return true, nil
 }
 
+func (s *SFTPFileSource) Stat(ctx context.Context, itemPath string) (*FileEntry, error) {
+	c, err := s.connect()
+	if err != nil {
+		return nil, err
+	}
+	cleanPath := s.normalizeSFTPPath(itemPath)
+	info, err := c.Stat(cleanPath)
+	if err != nil {
+		return nil, err
+	}
+	t := info.ModTime()
+	return &FileEntry{
+		Name:        info.Name(),
+		FullPath:    itemPath,
+		Size:        info.Size(),
+		IsDir:       info.IsDir(),
+		ModifiedUtc: &t,
+		Extension:   strings.TrimPrefix(path.Ext(info.Name()), "."),
+	}, nil
+}
+
 func (s *SFTPFileSource) GetContent(ctx context.Context, itemPath string) (string, error) {
 	var buf bytes.Buffer
 	err := s.Download(ctx, itemPath, &buf, nil)

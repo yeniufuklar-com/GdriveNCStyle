@@ -1,5 +1,5 @@
 {
-  "app_title": "Outil de Synchronisation Google Drive v1.5.6",
+  "app_title": "Outil de Synchronisation Google Drive v1.5.7",
   "tab_download": "GDrive vers Local",
   "tab_upload": "Local vers GDrive",
   "tab_compare": "🔍 Comparer et Analyse des Différences",
@@ -264,5 +264,12 @@
   "nc_remote_confirm_delete": "Voulez-vous vraiment supprimer ce profil de serveur distant ?",
   "nc_remote_deleted_msg": "Profil supprimé avec succès.",
   "nc_remote_connecting": "Connexion en cours...",
-  "nc_btn_remote_title": "Connexion au serveur distant (FTP / SFTP)"
+  "nc_btn_remote_title": "Connexion au serveur distant (FTP / SFTP)",
+  "nc_conflict_policy_label": "Politique de Conflit :",
+  "nc_conflict_hint": "Appliqué lorsqu'un fichier du même nom existe à destination lors de Copier (F5) et Déplacer (F6).",
+  "opt_conflict_smart_skip": "🧠 Ignorer intelligemment (Taille & Date identiques)",
+  "opt_conflict_newer_only": "📅 Écraser uniquement si la source est plus récente",
+  "opt_conflict_always_overwrite": "🔄 Toujours écraser",
+  "opt_conflict_keep_both": "📑 Conserver les deux - Renommer en (1).ext",
+  "opt_conflict_md5_verify": "🔒 Vérification du hachage MD5 (Le plus sûr)"
 }

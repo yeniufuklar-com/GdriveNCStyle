@@ -15,6 +15,7 @@ type FileSource interface {
 	Delete(ctx context.Context, path string) error
 	CreateDirectory(ctx context.Context, path string) error
 	Exists(ctx context.Context, path string) (bool, error)
+	Stat(ctx context.Context, path string) (*FileEntry, error)
 	GetContent(ctx context.Context, path string) (string, error)
 	SaveContent(ctx context.Context, path string, content string) error
 	OpenDefault(ctx context.Context, path string) error

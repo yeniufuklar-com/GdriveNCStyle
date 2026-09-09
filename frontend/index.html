@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8"/>
     <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
-    <title>Google Drive Senkronize Aracı v1.5.6</title>
+    <title>Google Drive Senkronize Aracı v1.5.7</title>
     <link rel="stylesheet" href="./src/style.css"/>
 </head>
 <body>
@@ -11,7 +11,7 @@
         <!-- Top Header -->
         <header class="app-header">
             <div class="header-title">
-                <h1 data-i18n="app_title">Google Drive Senkronize Aracı v1.5.6</h1>
+                <h1 data-i18n="app_title">Google Drive Senkronize Aracı v1.5.7</h1>
                 <div class="header-right-tools">
                     <select id="lang-selector" class="lang-selector">
                         <option value="tr">🇹🇷 Türkçe</option>
@@ -560,6 +560,26 @@
                     <button id="btn-nc-f8" class="nc-fkey-btn"><span class="fkey-num">F8</span> <span class="fkey-label" data-i18n="nc_f8">Sil</span></button>
                     <button id="btn-nc-f9" class="nc-fkey-btn"><span class="fkey-num">F9</span> <span class="fkey-label" data-i18n="nc_f9">Karşılaştır</span></button>
                     <button id="btn-nc-f10" class="nc-fkey-btn"><span class="fkey-num">F10</span> <span class="fkey-label" data-i18n="nc_f10">Tema</span></button>
+                </div>
+
+                <!-- NCommander Conflict Policy Bar (Ayarla barının hemen üzerinde) -->
+                <div id="nc-conflict-bar" class="nc-conflict-bar">
+                    <div class="nc-conflict-bar-left">
+                        <label for="nc-conflict-mode-select" class="nc-conflict-label">
+                            <span class="nc-conflict-icon">⚠️</span>
+                            <span data-i18n="nc_conflict_policy_label">Çakışan Dosya Politikası:</span>
+                        </label>
+                        <select id="nc-conflict-mode-select" class="nc-conflict-select">
+                            <option value="smart_skip" data-i18n="opt_conflict_smart_skip">🧠 Akıllı Atla (Boyut & Tarih Aynıysa Atla)</option>
+                            <option value="newer_only" data-i18n="opt_conflict_newer_only">📅 Yalnızca Kaynak Daha Yeni İse Üzerine Yaz</option>
+                            <option value="always_overwrite" data-i18n="opt_conflict_always_overwrite">🔄 Her Zaman Üzerine Yaz</option>
+                            <option value="keep_both" data-i18n="opt_conflict_keep_both">📑 İki Dosyayı da Sakla - (1).ext Yap</option>
+                            <option value="md5_verify" data-i18n="opt_conflict_md5_verify">🔒 MD5 Hash Doğrulaması Yap (En Güvenli)</option>
+                        </select>
+                    </div>
+                    <div class="nc-conflict-bar-right">
+                        <span class="nc-conflict-hint" data-i18n="nc_conflict_hint">Kopyalama (F5) ve Taşımada (F6) hedefte aynı isimli dosya olduğunda uygulanır.</span>
+                    </div>
                 </div>
             </div>
 

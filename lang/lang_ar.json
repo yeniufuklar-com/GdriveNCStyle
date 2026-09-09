@@ -1,5 +1,5 @@
 {
-  "app_title": "أداة مزامنة Google Drive v1.5.6",
+  "app_title": "أداة مزامنة Google Drive v1.5.7",
   "tab_download": "من GDrive إلى المحلي",
   "tab_upload": "من المحلي إلى GDrive",
   "tab_compare": "🔍 المقارنة وتحليل الفروق",
@@ -264,5 +264,12 @@
   "nc_remote_confirm_delete": "هل أنت متأكد من رغبتك في حذف ملف تعريف الخادم هذا؟",
   "nc_remote_deleted_msg": "تم حذف الملف التعريفي بنجاح.",
   "nc_remote_connecting": "جارٍ الاتصال...",
-  "nc_btn_remote_title": "الاتصال بالخادم البعيد (FTP / SFTP)"
+  "nc_btn_remote_title": "الاتصال بالخادم البعيد (FTP / SFTP)",
+  "nc_conflict_policy_label": "سياسة التعارض:",
+  "nc_conflict_hint": "يتم تطبيقه عند وجود ملف بنفس الاسم في الوجهة أثناء النسخ (F5) والنقل (F6).",
+  "opt_conflict_smart_skip": "🧠 تخطي ذكي (إذا تطابق الحجم والتاريخ)",
+  "opt_conflict_newer_only": "📅 الاستبدال فقط إذا كان المصدر أحدث",
+  "opt_conflict_always_overwrite": "🔄 الكتابة فوق دائمًا",
+  "opt_conflict_keep_both": "📑 الاحتفاظ بكليهما - إعادة التسمية إلى (1).ext",
+  "opt_conflict_md5_verify": "🔒 التحقق من تجزئة MD5 (الأكثر أمانًا)"
 }

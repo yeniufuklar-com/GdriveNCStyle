@@ -2373,6 +2373,67 @@ kbd {
     color: #ffffff;
 }
 
+/* NCommander Conflict Policy Bar (Immediately above Ayarla Bar) */
+#tab-panel-ncommander .nc-conflict-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 6px 10px;
+    background: var(--nc-window-bg);
+    border: 1px solid var(--nc-inactive-border);
+    border-radius: 6px;
+    color: var(--nc-window-fg);
+    font-size: 0.8rem;
+    user-select: none;
+    flex-shrink: 0;
+}
+
+#tab-panel-ncommander .nc-conflict-bar-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+#tab-panel-ncommander .nc-conflict-label {
+    font-weight: 700;
+    white-space: nowrap;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--nc-window-fg);
+}
+
+#tab-panel-ncommander .nc-conflict-select {
+    padding: 4px 10px;
+    border-radius: 5px;
+    border: 1px solid var(--nc-inactive-border);
+    background: var(--nc-panel-bg);
+    color: var(--nc-panel-fg);
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    outline: none;
+    transition: border-color 0.15s ease;
+}
+
+#tab-panel-ncommander .nc-conflict-select:focus {
+    border-color: var(--nc-active-border);
+}
+
+#tab-panel-ncommander .nc-conflict-bar-right {
+    display: flex;
+    align-items: center;
+}
+
+#tab-panel-ncommander .nc-conflict-hint {
+    font-size: 0.725rem;
+    color: var(--nc-inactive-border);
+    font-style: italic;
+    opacity: 0.9;
+}
+
 /* Theme Modal Elements */
 .nc-color-row {
     display: flex;

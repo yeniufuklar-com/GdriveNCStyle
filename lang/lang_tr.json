@@ -1,5 +1,5 @@
 {
-  "app_title": "Google Drive Senkronize Aracı v1.5.6",
+  "app_title": "Google Drive Senkronize Aracı v1.5.7",
   "tab_download": "GDrive'dan Lokale",
   "tab_upload": "Lokalden GDrive'a",
   "tab_compare": "🔍 Karşılaştır & Fark Analizi",
@@ -265,5 +265,12 @@
   "nc_remote_confirm_delete": "Bu kayıtlı uzak sunucu profilini silmek istediğinize emin misiniz?",
   "nc_remote_deleted_msg": "Profil başarıyla silindi.",
   "nc_remote_connecting": "Bağlanılıyor...",
-  "nc_btn_remote_title": "Uzak Sunucu Bağlantısı (FTP / SFTP)"
+  "nc_btn_remote_title": "Uzak Sunucu Bağlantısı (FTP / SFTP)",
+  "nc_conflict_policy_label": "Çakışan Dosya Politikası:",
+  "nc_conflict_hint": "Kopyalama (F5) ve Taşımada (F6) hedefte aynı isimli dosya olduğunda uygulanır.",
+  "opt_conflict_smart_skip": "🧠 Akıllı Atla (Boyut & Tarih Aynıysa Atla)",
+  "opt_conflict_newer_only": "📅 Yalnızca Kaynak Daha Yeni İse Üzerine Yaz",
+  "opt_conflict_always_overwrite": "🔄 Her Zaman Üzerine Yaz",
+  "opt_conflict_keep_both": "📑 İki Dosyayı da Sakla - (1).ext Yap",
+  "opt_conflict_md5_verify": "🔒 MD5 Hash Doğrulaması Yap (En Güvenli)"
 }

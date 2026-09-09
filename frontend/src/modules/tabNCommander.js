@@ -1506,6 +1506,14 @@ function getMaxSpeedMBps() {
     return 0;
 }
 
+export function getConflictMode() {
+    const sel = document.getElementById('nc-conflict-mode-select');
+    if (sel && sel.value) {
+        return sel.value;
+    }
+    return localStorage.getItem('nc_conflict_mode') || state.config?.download_conflict_mode || 'smart_skip';
+}
+
 /**
  * Operations: F5 Copy, F6 Move, F7 MkDir, F8 Delete
  */
@@ -1526,10 +1534,11 @@ export async function performCopy() {
 
     const workers = getWorkerCount();
     const maxSpeed = getMaxSpeedMBps();
+    const conflict = getConflictMode();
 
     showOperationProgress('copy', srcPanel.source, tgtPanel.source, workers, items.length);
     try {
-        await callApp('NCStartCopy', srcPanel.source, items, tgtPanel.source, tgtPanel.currentPath, 'overwrite', workers, maxSpeed);
+        await callApp('NCStartCopy', srcPanel.source, items, tgtPanel.source, tgtPanel.currentPath, conflict, workers, maxSpeed);
     } catch (err) {
         hideOperationProgress();
         showAppAlert(`Kopyalama başlatılamadı: ${err.message || String(err)}`, 'Hata');
@@ -1553,10 +1562,11 @@ export async function performMove() {
 
     const workers = getWorkerCount();
     const maxSpeed = getMaxSpeedMBps();
+    const conflict = getConflictMode();
 
     showOperationProgress('move', srcPanel.source, tgtPanel.source, workers, items.length);
     try {
-        await callApp('NCStartMove', srcPanel.source, items, tgtPanel.source, tgtPanel.currentPath, 'overwrite', workers, maxSpeed);
+        await callApp('NCStartMove', srcPanel.source, items, tgtPanel.source, tgtPanel.currentPath, conflict, workers, maxSpeed);
     } catch (err) {
         hideOperationProgress();
         showAppAlert(`Taşıma başlatılamadı: ${err.message || String(err)}`, 'Hata');
@@ -2042,6 +2052,16 @@ function setupDOMListeners() {
     document.getElementById('btn-nc-close-op')?.addEventListener('click', () => {
         hideOperationProgress();
     });
+
+    // Conflict mode selector initialization and persistence
+    const conflictSel = document.getElementById('nc-conflict-mode-select');
+    if (conflictSel) {
+        const savedMode = localStorage.getItem('nc_conflict_mode') || state.config?.download_conflict_mode || 'smart_skip';
+        conflictSel.value = savedMode;
+        conflictSel.addEventListener('change', () => {
+            localStorage.setItem('nc_conflict_mode', conflictSel.value);
+        });
+    }
 
     // F-key buttons (F1 - F10)
     for (let i = 1; i <= 10; i++) {

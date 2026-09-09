@@ -204,7 +204,7 @@ func (s *GDriveFileSource) resolveFileID(ctx context.Context, remotePath string)
 	}
 
 	q := fmt.Sprintf("'%s' in parents and trashed = false", parentID)
-	res, err := s.srv.Files.List().Context(ctx).Q(q).Fields("files(id, name, mimeType, size)").PageSize(1000).Do()
+	res, err := s.srv.Files.List().Context(ctx).Q(q).Fields("files(id, name, mimeType, size, modifiedTime, md5Checksum)").PageSize(1000).Do()
 	if err != nil {
 		return "", nil, err
 	}
@@ -417,6 +417,32 @@ func (s *GDriveFileSource) Exists(ctx context.Context, virtualPath string) (bool
 		return true, nil
 	}
 	return false, nil
+}
+
+func (s *GDriveFileSource) Stat(ctx context.Context, virtualPath string) (*FileEntry, error) {
+	if s.srv == nil {
+		return nil, fmt.Errorf("Google Drive servisi bağlı değil")
+	}
+	fileID, f, err := s.resolveFileID(ctx, virtualPath)
+	if err != nil {
+		return nil, err
+	}
+	var modTime *time.Time
+	if f.ModifiedTime != "" {
+		if t, parseErr := time.Parse(time.RFC3339, f.ModifiedTime); parseErr == nil {
+			modTime = &t
+		}
+	}
+	disp := getVirtualDisplayName(f.Name, f.MimeType)
+	return &FileEntry{
+		DriveID:     fileID,
+		Name:        disp,
+		FullPath:    virtualPath,
+		Size:        f.Size,
+		IsDir:       f.MimeType == FolderMimeType,
+		ModifiedUtc: modTime,
+		Extension:   strings.TrimPrefix(path.Ext(disp), "."),
+	}, nil
 }
 
 func (s *GDriveFileSource) GetContent(ctx context.Context, virtualPath string) (string, error) {

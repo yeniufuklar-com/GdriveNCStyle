@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -228,6 +229,23 @@ func (s *LocalFileSource) Exists(ctx context.Context, path string) (bool, error)
 		return false, nil
 	}
 	return false, err
+}
+
+func (s *LocalFileSource) Stat(ctx context.Context, path string) (*FileEntry, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	t := info.ModTime()
+	entry := &FileEntry{
+		Name:        info.Name(),
+		FullPath:    path,
+		Size:        info.Size(),
+		IsDir:       info.IsDir(),
+		ModifiedUtc: &t,
+		Extension:   strings.TrimPrefix(filepath.Ext(info.Name()), "."),
+	}
+	return entry, nil
 }
 
 func (s *LocalFileSource) GetContent(ctx context.Context, path string) (string, error) {
