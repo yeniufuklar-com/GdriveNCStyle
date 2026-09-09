@@ -1889,9 +1889,15 @@ export function onTransferFinished(finishData) {
     const btnStop = document.getElementById('btn-nc-stop-op');
     const btnClose = document.getElementById('btn-nc-close-op');
 
-    if (btnPause) btnPause.style.display = 'none';
+    if (btnPause) {
+        btnPause.style.display = 'inline-flex';
+        btnPause.disabled = true;
+    }
     if (btnResume) btnResume.style.display = 'none';
-    if (btnStop) btnStop.style.display = 'none';
+    if (btnStop) {
+        btnStop.style.display = 'inline-flex';
+        btnStop.disabled = true;
+    }
     if (btnClose) btnClose.style.display = 'inline-flex';
 
     const stopped = !!finishData?.stopped;
@@ -2023,6 +2029,8 @@ function setupDOMListeners() {
 
     document.getElementById('btn-nc-stop-op')?.addEventListener('click', async () => {
         try {
+            const btnStop = document.getElementById('btn-nc-stop-op');
+            if (btnStop) btnStop.disabled = true;
             await callApp('NCStopTransfer');
             const fEl = document.getElementById('nc-op-current-filename');
             if (fEl) fEl.textContent = '🛑 ' + t('msg_sync_stopped', 'Durduruluyor...');

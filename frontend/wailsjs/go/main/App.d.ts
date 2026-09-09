@@ -48,6 +48,10 @@ export function NCConnectRemote(arg1:config.RemoteServerProfile):Promise<string>
 
 export function NCCopy(arg1:string,arg2:Array<string>,arg3:string,arg4:string,arg5:string):Promise<void>;
 
+export function NCCreateFolder(arg1:string,arg2:string,arg3:string):Promise<void>;
+
+export function NCDelete(arg1:string,arg2:Array<string>):Promise<void>;
+
 export function NCDeleteRemoteProfile(arg1:string):Promise<void>;
 
 export function NCGetContent(arg1:string,arg2:string):Promise<string>;

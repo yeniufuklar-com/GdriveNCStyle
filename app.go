@@ -1136,6 +1136,46 @@ func (a *App) NCCancelOperation() {
 	a.NCStopTransfer()
 }
 
+// NCDelete deletes items from the specified source (local, gdrive, ftp, sftp)
+func (a *App) NCDelete(sourceKind string, items []string) error {
+	if a.ncManager == nil {
+		return fmt.Errorf("NCommander başlatılamadı")
+	}
+	if strings.EqualFold(sourceKind, string(ncommander.SourceGDrive)) {
+		if !a.EnsureAuthenticated() {
+			return fmt.Errorf("Google Drive bağlantısı kurulamadı")
+		}
+	}
+	a.LogToUI("INFO", fmt.Sprintf("NCommander: Siliniyor (%s, %d öğe)...", sourceKind, len(items)))
+	err := a.ncManager.Delete(a.ctx, sourceKind, items)
+	if err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("NCommander silme hatası: %v", err))
+		return err
+	}
+	a.LogToUI("INFO", fmt.Sprintf("NCommander: Silme işlemi tamamlandı (%d öğe)", len(items)))
+	return nil
+}
+
+// NCCreateFolder creates a new folder in the specified source and path
+func (a *App) NCCreateFolder(sourceKind string, parentPath string, name string) error {
+	if a.ncManager == nil {
+		return fmt.Errorf("NCommander başlatılamadı")
+	}
+	if strings.EqualFold(sourceKind, string(ncommander.SourceGDrive)) {
+		if !a.EnsureAuthenticated() {
+			return fmt.Errorf("Google Drive bağlantısı kurulamadı")
+		}
+	}
+	a.LogToUI("INFO", fmt.Sprintf("NCommander: Klasör oluşturuluyor: '%s' (%s, %s)...", name, sourceKind, parentPath))
+	err := a.ncManager.CreateFolder(a.ctx, sourceKind, parentPath, name)
+	if err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("NCommander klasör oluşturma hatası: %v", err))
+		return err
+	}
+	a.LogToUI("INFO", fmt.Sprintf("NCommander: Klasör oluşturuldu: '%s'", name))
+	return nil
+}
+
 // NCOpenFile opens file using default operating system application or web URL
 func (a *App) NCOpenFile(sourceKind string, itemPath string) error {
 	if strings.EqualFold(sourceKind, string(ncommander.SourceGDrive)) {

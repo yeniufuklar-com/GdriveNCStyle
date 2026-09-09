@@ -86,6 +86,14 @@ export function NCCopy(arg1, arg2, arg3, arg4, arg5) {
   return window['go']['main']['App']['NCCopy'](arg1, arg2, arg3, arg4, arg5);
 }
 
+export function NCCreateFolder(arg1, arg2, arg3) {
+  return window['go']['main']['App']['NCCreateFolder'](arg1, arg2, arg3);
+}
+
+export function NCDelete(arg1, arg2) {
+  return window['go']['main']['App']['NCDelete'](arg1, arg2);
+}
+
 export function NCDeleteRemoteProfile(arg1) {
   return window['go']['main']['App']['NCDeleteRemoteProfile'](arg1);
 }
