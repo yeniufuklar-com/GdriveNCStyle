@@ -4,7 +4,7 @@ import { state, APP_VERSION } from './state.js';
 
 export const fallbackTranslations = {
     tr: {
-        app_title: "Google Drive Senkronize Aracı",
+        app_title: "GDrive Araçları",
         tab_download: "GDrive'dan Lokale",
         tab_upload: "Lokalden GDrive'a",
         tab_compare: "🔍 Karşılaştır & Fark Analizi",
@@ -311,7 +311,8 @@ export function applyTranslations() {
             const val = (state.translations && state.translations[key]) || langFallback[key] || trFallback[key];
             if (val) {
                 if (key === 'app_title') {
-                    el.textContent = `${val} v${APP_VERSION}`;
+                    const cleanVal = String(val).replace(/\s+v\d+(\.\d+)*$/i, '').trim();
+                    el.textContent = `${cleanVal} v${APP_VERSION}`;
                 } else {
                     el.textContent = val;
                 }
@@ -337,7 +338,9 @@ export function applyTranslations() {
         }
     });
 
-    const newTitle = `${t('app_title', 'Google Drive Senkronize Aracı')} v${APP_VERSION}`;
+    const rawTitle = t('app_title', 'GDrive Araçları');
+    const cleanTitle = String(rawTitle).replace(/\s+v\d+(\.\d+)*$/i, '').trim();
+    const newTitle = `${cleanTitle} v${APP_VERSION}`;
     document.title = newTitle;
     try {
         WindowSetTitle(newTitle);

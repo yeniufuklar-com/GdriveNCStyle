@@ -54,17 +54,17 @@ jobs:
         shell: pwsh
         run: |
           $version = "${{ github.ref_name }}"
-          $zipName = "GDriveMirror-$version-windows-amd64.zip"
-          Compress-Archive -Path "build\bin\GDriveMirror.exe" -DestinationPath $zipName
+          $zipName = "GDriveTools-$version-windows-amd64.zip"
+          Compress-Archive -Path "build\bin\GDriveTools.exe", "build\bin\lang" -DestinationPath $zipName
           Write-Host "Created release archive: $zipName"
 
       - name: Create GitHub Release & Upload Assets
         uses: softprops/action-gh-release@v2
         with:
-          name: "GDriveMirror ${{ github.ref_name }}"
+          name: "GDriveTools ${{ github.ref_name }}"
           draft: false
           prerelease: false
           generate_release_notes: true
           files: |
-            build/bin/GDriveMirror.exe
-            GDriveMirror-*-windows-amd64.zip
+            build/bin/GDriveTools.exe
+            GDriveTools-*-windows-amd64.zip

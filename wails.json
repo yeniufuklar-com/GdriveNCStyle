@@ -1,7 +1,7 @@
 {
   "$schema": "https://wails.io/schemas/config.v2.json",
-  "name": "GDriveMirror",
-  "outputfilename": "GDriveMirror",
+  "name": "GDriveTools",
+  "outputfilename": "GDriveTools",
   "frontend:install": "",
   "frontend:build": "npm run build",
   "frontend:dev:watcher": "npm run dev",
@@ -12,10 +12,10 @@
   },
   "info": {
     "companyName": "Antigravity",
-    "productName": "Google Drive Senkronize Aracı v1.5.9",
-    "productVersion": "1.5.9",
+    "productName": "GDrive Araçları v1.5.10",
+    "productVersion": "1.5.10",
     "copyright": "Copyright 2026",
-    "comments": "Google Drive Senkronize Aracı v1.5.9"
+    "comments": "GDrive Araçları v1.5.10"
   }
 }
 

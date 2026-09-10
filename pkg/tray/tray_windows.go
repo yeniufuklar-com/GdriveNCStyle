@@ -306,7 +306,7 @@ func (tm *TrayManager) messageLoop() {
 		HIcon:            hIcon,
 	}
 
-	tipUTF16, _ := syscall.UTF16FromString("Google Drive Senkronize Aracı")
+	tipUTF16, _ := syscall.UTF16FromString("GDrive Araçları")
 	copy(tm.nid.SzTip[:], tipUTF16)
 
 	procShell_NotifyIconW.Call(NIM_ADD, uintptr(unsafe.Pointer(&tm.nid)))
@@ -373,7 +373,7 @@ func showContextMenu(hwnd uintptr) {
 	}
 	defer procDestroyMenu.Call(hMenu)
 
-	titleStr, _ := syscall.UTF16PtrFromString("Google Drive Senkronize Aracı (Aç)")
+	titleStr, _ := syscall.UTF16PtrFromString("GDrive Araçları (Aç)")
 	procAppendMenuW.Call(hMenu, MF_STRING, uintptr(IDM_RESTORE), uintptr(unsafe.Pointer(titleStr)))
 
 	procAppendMenuW.Call(hMenu, MF_SEPARATOR, 0, 0)

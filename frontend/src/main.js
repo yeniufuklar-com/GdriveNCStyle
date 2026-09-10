@@ -380,7 +380,7 @@ export function checkAndHideProgressCard() {
  */
 async function loadInitialData() {
     try {
-        document.title = `Google Drive Senkronize Aracı v${APP_VERSION}`;
+        document.title = `GDrive Araçları v${APP_VERSION}`;
 
         const localPathInput = document.getElementById('local-path-input');
         const downloadConflictModeSelect = document.getElementById('download-conflict-mode-select');

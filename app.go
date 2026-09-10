@@ -504,20 +504,20 @@ func (a *App) EnsureAuthenticated() bool {
 	a.syncEngine = gdrive.NewSyncEngine(a.srv, a.LogToUI, func(event string, data interface{}) {
 		runtime.EventsEmit(a.ctx, event, data)
 		if event == "sync:finished" {
-			a.ShowNotification("Google Drive Senkronize Aracı", "Google Drive -> Yerel İndirme işlemi başarıyla tamamlandı.")
+			a.ShowNotification("GDrive Araçları", "Google Drive -> Yerel İndirme işlemi başarıyla tamamlandı.")
 		}
 	})
 	a.uploadEngine = gdrive.NewUploadEngine(a.srv, a.LogToUI, func(event string, data interface{}) {
 		runtime.EventsEmit(a.ctx, event, data)
 		if event == "upload:finished" {
-			a.ShowNotification("Google Drive Senkronize Aracı", "Yerel -> Google Drive Yükleme işlemi başarıyla tamamlandı.")
+			a.ShowNotification("GDrive Araçları", "Yerel -> Google Drive Yükleme işlemi başarıyla tamamlandı.")
 		}
 	})
 	a.compareEngine = gdrive.NewCompareEngine(a.srv, a.LogToUI)
 	a.gmailEngine = gmail.NewGmailAttachmentEngine(a.gmailSrv, a.srv, a.LogToUI, func(event string, data interface{}) {
 		runtime.EventsEmit(a.ctx, event, data)
 		if event == "gmail:finished" {
-			a.ShowNotification("Google Drive Senkronize Aracı", "Gmail eklerini kaydetme işlemi başarıyla tamamlandı.")
+			a.ShowNotification("GDrive Araçları", "Gmail eklerini kaydetme işlemi başarıyla tamamlandı.")
 		}
 	})
 	return true

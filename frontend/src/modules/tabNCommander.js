@@ -660,9 +660,14 @@ export function updateSourceSelects() {
         if (!sel) return;
         const curVal = sel.value || ncState.panels[panelId].source || 'local';
 
+        const rawLocal = t('nc_source_local', '💻 Yerel Disk / Bu Bilgisayar');
+        const localLabel = rawLocal.replace(/^(?:💻\s*)+/, '💻 ').trim();
+        const rawGDrive = t('nc_source_gdrive', '☁️ Google Drive');
+        const gdriveLabel = rawGDrive.replace(/^(?:☁️\s*)+/, '☁️ ').trim();
+
         let html = `
-            <option value="local">💻 ${t('nc_source_local', 'Yerel Disk / Bu Bilgisayar')}</option>
-            <option value="gdrive">☁️ ${t('nc_source_gdrive', 'Google Drive')}</option>
+            <option value="local">${escapeHtml(localLabel)}</option>
+            <option value="gdrive">${escapeHtml(gdriveLabel)}</option>
         `;
 
         if (ncState.remoteProfiles && ncState.remoteProfiles.length > 0) {

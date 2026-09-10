@@ -7,7 +7,17 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
-## [1.5.4] - 2026-09-09
+## [1.5.10] - 2026-09-10
+
+### Changed
+- **Yeniden Markalama (Rebranding):** Uygulama ismi "Google Drive Senkronize Aracı"ndan "GDrive Araçları" olarak değiştirildi.
+- **Çalıştırılabilir Dosya Adı:** Derlenen ikili dosya adı `GDriveTools.exe` olarak güncellendi.
+- **Sürüm Numaralandırması:** SemVer standardında v1.5.9 ardılı olarak `v1.5.10` sürümüne geçildi.
+
+### Fixed
+- **Çift Versiyon Numarası Düzeltmesi:** Başlık ve pencere çubuğunda mükerrer gösterilen sürüm takısı dinamik temizleme ile tekil hale getirildi.
+- **NCommander Çift İkon Düzeltmesi:** Kaynak seçimi açılır menüsündeki mükerrer ikonlar tekil hale getirildi.
+
 
 ### Fixed
 - **NCommander Sekme Aktivasyonu Düzeltmesi:** NCommander sekmesine tıklandığında panellerin açılmaması sorunu giderildi; sekme buton olayı doğrudan başlatıcıya bağlandı ve `onNCommanderTabActivated` kancasıyla dinamik panel yüklemesi güvenceye alındı.
