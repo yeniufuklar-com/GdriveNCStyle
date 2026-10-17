@@ -3,9 +3,105 @@
 Bu projedeki tüm önemli değişiklikler bu dosyada belgelenecektir.
 Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve [SemVer](https://semver.org/lang/tr/) sürümleme modeline dayanır.
 
----
-
 ## [Unreleased]
+n## [2.0.20] - 2026-10-17
+
+### Changed
+- Release v2.0.20.
+
+n## [2.0.19] - 2026-10-17
+
+### Changed
+- Release v2.0.19.
+
+n## [2.0.18] - 2026-10-17
+
+### Changed
+- Release v2.0.18.
+
+n## [2.0.17] - 2026-10-17
+
+### Changed
+- Release v2.0.17.
+
+
+### Added
+- **NCommander Panel Favorileri (Directory Hotlist / Bookmarks):**
+  - Sol ve sağ paneller için ayrı ayrı favori klasör havuzu ve `localStorage` tabanlı kalıcılık.
+  - **Frecency Tabanlı Akıllı Sıralama:** Yeni eklenen favoriler listenin en altına eklenirken, tıklandıkça kullanım frekansına göre listenin en üstüne doğru dinamik tırmanır.
+  - **Sağ Tık Bağlam Menüsü Entegrasyonu:** `⭐ Favorilere Ekle` seçeneği ve hemen altında açılan `⭐ Favoriler ▶` dinamik alt menüsü.
+  - **Klavye Kısayolları:** Sol panel için `Ctrl+D`, Sağ panel için `Ctrl+Shift+D` ve `Shift+D`.
+  - **Kısayol Optimizasyonu:** Çakışmayı önlemek için "Tüm Seçimleri Kaldır" kısayolu endüstri standardı `Ctrl+Shift+A` olarak güncellendi.
+  - **Klavye Dostu Quick-Pick Popup:** Favorilerde gerçek zamanlı arama, ok tuşlarıyla gezinme ve Enter ile anında ilgili panele gitme.
+  - **Çoklu Kaynak Desteği:** Yerel disk, Google Drive hesabı, FTP ve SFTP bağlantı yollarını ve protokollerini otomatik algılama ve panele geçiş yapma desteği.
+  - **Favorileri Düzenle Modalı:** Takma ad (alias) verme, kullanım sayaçlarını inceleme ve tek tek kaldırma yönetimi.
+  - 9 dilde 390 i18n anahtarı eşitlendi ve regresyon testleri doğrulandı.
+
+## [2.0.05] - 2026-09-15
+
+### Added
+- NCommander Özellikler (Alt+Enter / Sağ Tık) penceresine zengin dosya ayrıştırma yetenekleri eklendi:
+  - **Multimedya:** `.mp3`, `.wav`, `.mp4`, `.mkv` dosyalarında Süre, Video Çözünürlüğü, Bit Hızı, Örnekleme Frekansı ve ID3 Müzik Etiketleri (Başlık, Sanatçı, Albüm, Yıl, Tür).
+  - **Sıkıştırılmış Paketler:** `.zip`, `.rar`, `.7z`, `.tar`, `.tar.gz` arşivlerinde toplam dosya/klasör sayısı, açılmış boyut, sıkıştırma oranı ve ilk 10 dosyanın listesi.
+  - **Dokümanlar:** PDF sayfa sayısı; Word (`.docx`) sayfa/kelime sayısı; Excel (`.xlsx`) çalışma sayfası sayısı ve isimleri; PowerPoint (`.pptx`) slayt sayısı.
+  - **Sağlama Toplamı:** Ayrıntılar sekmesine SHA-256 sağlama toplamı hesaplama ve panoya kopyalama desteği.
+
+## [2.0.04] - 2026-09-14
+
+### Fixed
+- Google Drive klasörlerinde gezinirken (özellikle tek kelimelik veya kök klasörlerde) ortaya çıkan `Drive listeleme hatası: googleapi: Error 404: File not found: ., notFound` hatası giderildi.
+- Klasör yollarının Drive ID gibi algılanmasına neden olan hatalı sezgisel kontrol kaldırıldı, klasör ID önbelleklemesi (caching) eklendi ve `.` / `..` / boş yol korumaları güçlendirildi.
+
+## [2.0.003] - 2026-09-14
+
+### Fixed
+- NCommander modülünde `formatFileSize` fonksiyonunun eksik import edilmesi nedeniyle Google Drive ve uzak FTP/SFTP sağ tık özellikler penceresinde oluşan `formatfilesize is not defined` JavaScript hatası giderildi.
+
+## [2.0.002] - 2026-09-14
+
+### Fixed
+- NCommander paneli boş alanlarına sağ tık menüsü açma desteği (.nc-table-container ve tbody) sağlandı.
+- Google Drive öğelerinde ve ağaç yapısında Alt+Enter özellikler menüsü doğrudan Drive ID çözümlemesi ile hatasız ve hızlı hale getirildi.
+- Klasör disk boyutu (size on disk) POSIX blok ve Windows kümeleme hesabı ile optimize edildi.
+- Mükerrer dosya birleştirmede Windows ortamı çakışma önleyici `...(2)`, `...(3)` adlandırma kuralı uygulandı.
+
+## [2.0.1] - 2026-09-13
+
+### Changed
+- Release v2.0.1.
+
+n## [2.0.0] - 2026-09-13
+
+### Changed
+- Release v2.0.0.
+
+
+## [1.6.3] - 2026-09-13
+
+### Added
+- Çoklu Google Drive hesapları arası doğrudan bulut içi kopyalama (F5) ve taşıma (F6).
+- Sessiz bulut içi paylaşım (`SendNotificationEmail(false)`) ile e-posta kirliliğinin önlenmesi.
+- Standart `token_acc_<id>.json` token saklama ve çapraz platform taşınabilir yol çözümleme.
+
+### Fixed
+- Favori karşılaştırmalar modalının açılmama ve onay diyaloglarının arkada kalma sorunu giderildi.
+- Linux başlangıcında Windows UNC token yolundan kaynaklanan tarayıcı açılma sorunu giderildi.
+
+## [1.6.2] - 2026-09-13
+
+### Changed
+- Release v1.6.2.
+
+n## [1.6.1] - 2026-09-12
+
+### Changed
+- Release v1.6.1.
+
+n## [1.6.0] - 2026-09-12
+
+### Changed
+- Release v1.6.0.
+
 
 ## [1.5.10] - 2026-09-10
 

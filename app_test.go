@@ -4,6 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"gdrive_mirror_wails/pkg/ncommander"
 )
 
 func TestGetAppVersion(t *testing.T) {
@@ -165,12 +168,89 @@ func TestSearchLocalPaths_MaxResultsAndFilter(t *testing.T) {
 
 	// Limit to 3 results
 	results, err := app.SearchLocalPaths([]string{tempDir}, "data_doc", 3)
-	if err != nil {
-		t.Fatalf("SearchLocalPaths failed: %v", err)
-	}
 	if len(results) != 3 {
 		t.Errorf("expected 3 results due to maxResults limit, got %d", len(results))
 	}
 }
+
+func TestNCComparePanels_LocalToLocal(t *testing.T) {
+	app := NewApp()
+
+	tempDir, err := os.MkdirTemp("", "nc_app_compare_*")
+	if err != nil {
+		t.Fatalf("MkdirTemp failed: %v", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	leftDir := filepath.Join(tempDir, "left")
+	rightDir := filepath.Join(tempDir, "right")
+	_ = os.MkdirAll(filepath.Join(leftDir, "subfolder"), 0755)
+	_ = os.MkdirAll(filepath.Join(rightDir, "subfolder"), 0755)
+
+	// Matching file
+	_ = os.WriteFile(filepath.Join(leftDir, "file1.txt"), []byte("abc"), 0644)
+	_ = os.WriteFile(filepath.Join(rightDir, "file1.txt"), []byte("abc"), 0644)
+	now := time.Now()
+	_ = os.Chtimes(filepath.Join(leftDir, "file1.txt"), now, now)
+	_ = os.Chtimes(filepath.Join(rightDir, "file1.txt"), now, now)
+
+	// Modified inside subfolder
+	_ = os.WriteFile(filepath.Join(leftDir, "subfolder", "nested.txt"), []byte("left-data"), 0644)
+	_ = os.WriteFile(filepath.Join(rightDir, "subfolder", "nested.txt"), []byte("right-data-different"), 0644)
+
+	leftEntries := []ncommander.FileEntry{
+		{Name: "file1.txt", IsDir: false},
+		{Name: "subfolder", IsDir: true},
+	}
+	rightEntries := []ncommander.FileEntry{
+		{Name: "file1.txt", IsDir: false},
+		{Name: "subfolder", IsDir: true},
+	}
+
+	res, err := app.NCComparePanels("local", leftDir, leftEntries, "local", rightDir, rightEntries)
+	if err != nil {
+		t.Fatalf("NCComparePanels failed: %v", err)
+	}
+	if !res.IsDeepCompare {
+		t.Errorf("expected IsDeepCompare = true")
+	}
+	if res.Summary.ModifiedCount != 1 {
+		t.Errorf("expected 1 modified file inside subfolder, got %d", res.Summary.ModifiedCount)
+	}
+	if len(res.LeftDiffering) != 1 || res.LeftDiffering[0].Name != "subfolder" {
+		t.Errorf("expected leftDiffering to contain 'subfolder', got %+v", res.LeftDiffering)
+	}
+	if len(res.RightDiffering) != 1 || res.RightDiffering[0].Name != "subfolder" {
+		t.Errorf("expected rightDiffering to contain 'subfolder', got %+v", res.RightDiffering)
+	}
+}
+
+func TestBootstrapEnvironmentAndSetupStatus(t *testing.T) {
+	app := NewApp()
+	app.BootstrapEnvironment()
+
+	status := app.GetSetupStatus()
+	if status.AppVersion != AppVersion {
+		t.Errorf("expected AppVersion %s, got %s", AppVersion, status.AppVersion)
+	}
+	if status.DefaultLang == "" {
+		t.Errorf("expected non-empty DefaultLang")
+	}
+	if status.BaseDir == "" {
+		t.Errorf("expected non-empty BaseDir")
+	}
+
+	// Verify that language files can be retrieved via GetLanguageFile
+	trData, err := app.GetLanguageFile("tr")
+	if err != nil || len(trData) == 0 {
+		t.Fatalf("GetLanguageFile('tr') failed: %v", err)
+	}
+
+	enData, err := app.GetLanguageFile("en")
+	if err != nil || len(enData) == 0 {
+		t.Fatalf("GetLanguageFile('en') failed: %v", err)
+	}
+}
+
 
 

@@ -14,11 +14,25 @@
 # OAuth Credentials & User Settings
 credentials.json
 token.json
+tokens/
+accounts.json
 config.json
+remote_profiles.json
+favorites.json
+.master_key
+
+# Temporary files & editors
+*.tmp
+*.bak
+.gsf-save-*
 
 # IDE & OS
 .vscode/
 .idea/
 *.log
+logs/
 *.md5
 .antigravity/
+/build/tools/
+/tools/
+

@@ -1,4 +1,6 @@
 import { LogFromUI } from '../../wailsjs/go/main/App.js';
+import { state } from './state.js';
+import { autoSaveConfig } from './settings.js';
 
 export function stripDriveIDsFromMessage(msg) {
     if (!msg) return '';
@@ -54,17 +56,23 @@ export function setupLogPanelResize() {
     const MIN_HEIGHT = 65;
     const MAX_HEIGHT = 500;
 
-    // Restore saved height from localStorage if valid
-    const savedHeight = parseInt(localStorage.getItem('gdrive_log_height'), 10);
+    const configHeight = state.config?.log_height;
+    const savedHeight = (typeof configHeight === 'number' && configHeight >= MIN_HEIGHT && configHeight <= MAX_HEIGHT)
+        ? configHeight
+        : parseInt(localStorage.getItem('gdrive_log_height'), 10);
     if (!isNaN(savedHeight) && savedHeight >= MIN_HEIGHT && savedHeight <= MAX_HEIGHT) {
         logCard.style.height = `${savedHeight}px`;
+        state.logHeight = savedHeight;
     }
 
     const setLogHeight = (height, save = true) => {
         const clamped = Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, height));
         logCard.style.height = `${clamped}px`;
+        state.logHeight = clamped;
         if (save) {
+            if (state.config) state.config.log_height = clamped;
             localStorage.setItem('gdrive_log_height', clamped);
+            autoSaveConfig();
         }
     };
 
@@ -89,7 +97,13 @@ export function setupLogPanelResize() {
             document.body.style.userSelect = '';
             window.removeEventListener('mousemove', onMouseMove);
             window.removeEventListener('mouseup', onMouseUp);
-            localStorage.setItem('gdrive_log_height', parseInt(logCard.style.height, 10));
+            const finalHeight = parseInt(logCard.style.height, 10);
+            if (!isNaN(finalHeight)) {
+                state.logHeight = finalHeight;
+                if (state.config) state.config.log_height = finalHeight;
+                localStorage.setItem('gdrive_log_height', finalHeight);
+                autoSaveConfig();
+            }
         };
 
         resizer.addEventListener('mousedown', (e) => {

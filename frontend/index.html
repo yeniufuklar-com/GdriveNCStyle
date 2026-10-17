@@ -3,16 +3,17 @@
 <head>
     <meta charset="UTF-8"/>
     <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
-    <title>GDrive Araçları v1.5.10</title>
-    <link rel="stylesheet" href="./src/style.css"/>
+    <title>GDrive Araçları v2.0.20</title>
+    <link rel="stylesheet" href="./src/style.css">
 </head>
 <body>
     <div class="app-container">
         <!-- Top Header -->
         <header class="app-header">
             <div class="header-title">
-                <h1 data-i18n="app_title">GDrive Araçları v1.5.10</h1>
+                <h1 data-i18n="app_title">GDrive Araçları v2.0.20</h1>
                 <div class="header-right-tools">
+                    <button id="btn-open-setup-guide" type="button" class="btn btn-sm btn-outline" style="font-size: 12px; padding: 4px 9px; display: flex; align-items: center; gap: 4px; border-color: rgba(255,255,255,0.35); color: #fff; background: rgba(255,255,255,0.1);" data-i18n="btn_setup_guide" title="İlk Kurulum & Başlangıç Rehberi">❓ Kurulum Rehberi</button>
                     <select id="lang-selector" class="lang-selector">
                         <option value="tr">🇹🇷 Türkçe</option>
                         <option value="en">🇬🇧 English</option>
@@ -207,27 +208,37 @@
 
             <!-- TAB 3: Karşılaştırma & Fark Analizi (Lokal ↔ Drive Compare) -->
             <div id="tab-panel-compare" class="tab-panel">
-                <div class="controls-card">
+                <div class="controls-card" style="position: relative;">
                     <div class="compare-toolbar-row">
-                        <div class="form-group flex-1">
+                        <div class="form-group flex-1" style="position: relative;">
                             <label data-i18n="label_compare_local_path">Yerel Klasör:</label>
                             <div class="input-with-button">
-                                <input type="text" id="compare-local-path-input" placeholder="Bilgisayarınızdaki yerel klasör..." readonly />
+                                <input type="text" id="compare-local-path-input" placeholder="Bilgisayarınızdaki yerel klasör..." data-i18n-title="tooltip_compare_input_history" title="Geçmiş 10 karşılaştırmayı açmak için çift tıklayın" readonly style="cursor: pointer;" />
                                 <button id="btn-browse-compare-local" class="btn btn-secondary" data-i18n="btn_browse">Gözat...</button>
                             </div>
                         </div>
-                        <div class="form-group flex-1">
+                        <div class="form-group flex-1" style="position: relative;">
                             <label data-i18n="label_compare_drive_folder">Google Drive Klasörü:</label>
                             <div class="input-with-button">
-                                <input type="text" id="compare-drive-path-input" value="Google Drive Kök (root)" readonly />
+                                <input type="text" id="compare-drive-path-input" value="Google Drive Kök (root)" data-i18n-title="tooltip_compare_input_history" title="Geçmiş 10 karşılaştırmayı açmak için çift tıklayın" readonly style="cursor: pointer;" />
                                 <input type="hidden" id="compare-drive-folder-id" value="root" />
-                                <button id="btn-browse-compare-drive" class="btn btn-secondary" data-i18n="btn_browse_target_drive">Drive'dan Değiştir / Seç...</button>
-                                <button id="btn-clear-compare" class="btn btn-secondary" data-i18n="btn_clear_compare" title="Karşılaştırma ekranını ve sonuçlarını temizle">🧹 Ekranı Temizle</button>
+                                <button id="btn-browse-compare-drive" class="btn btn-secondary" data-i18n="btn_browse">Gözat...</button>
                             </div>
                         </div>
-                        <div class="compare-toolbar-actions">
-                            <button id="btn-run-compare" class="btn btn-primary btn-run-compare" data-i18n="btn_run_compare">🔍 Karşılaştır & Fark Bul</button>
+                    </div>
+                    <!-- Compare History Floating Dropdown -->
+                    <div id="compare-history-dropdown" class="compare-history-dropdown" style="display: none;">
+                        <div class="compare-history-header">
+                            <span data-i18n="compare_history_title">🕒 Son 10 Karşılaştırma Geçmişi</span>
+                            <button type="button" class="btn-history-close" id="btn-close-compare-history" title="Kapat">✕</button>
                         </div>
+                        <div id="compare-history-list" class="compare-history-list"></div>
+                    </div>
+                    <div class="compare-toolbar-actions-row">
+                        <button id="btn-compare-favorites" class="btn btn-secondary" data-i18n="btn_compare_favorites" title="Kaydedilen favori klasör çiftlerini listele">⭐ Favori Karşılaştırmalar</button>
+                        <button id="btn-compare-add-favorite" class="btn btn-secondary" data-i18n="btn_compare_add_favorite" title="Mevcut klasör çiftini favorilere ekle">➕ Favorilere Ekle</button>
+                        <button id="btn-clear-compare" class="btn btn-secondary" data-i18n="btn_clear_compare" title="Karşılaştırma ekranını ve sonuçlarını temizle">🧹 Ekranı Temizle</button>
+                        <button id="btn-run-compare" class="btn btn-primary btn-run-compare" data-i18n="btn_run_compare">🔍 Karşılaştır & Fark Bul</button>
                     </div>
                 </div>
 
@@ -277,6 +288,7 @@
                     <button id="btn-compare-upload-selected" class="btn btn-success btn-sm">⬆️ Seçilenleri Drive'a Yükle</button>
                     <button id="btn-compare-download-selected" class="btn btn-primary btn-sm">⬇️ Seçilenleri Lokale İndir</button>
                     <button id="btn-compare-auto-sync" class="btn btn-warning btn-sm">🔄 Akıllı İki Yönlü Eşitle (Yeni Olan Ezer)</button>
+                    <button id="btn-compare-dedup-drive" class="btn btn-secondary btn-sm" title="Hedef Drive klasöründeki aynı isimli mükerrer klasörleri birleştirip fazlalıkları temizler">🧹 Mükerrer Klasörleri Birleştir & Temizle</button>
                 </div>
 
                 <!-- Dual Split View Tree Panes -->
@@ -422,6 +434,13 @@
                     </div>
                 </div>
 
+                <!-- Mobile Single-Panel Segmented Switcher (Visible on small screens) -->
+                <div class="nc-mobile-switcher" id="nc-mobile-switcher">
+                    <button type="button" class="nc-mobile-tab-btn active" id="btn-nc-mobile-left" data-panel="left">◀ <span id="nc-mobile-left-label">💻 Sol Panel</span></button>
+                    <button type="button" class="nc-mobile-tab-btn" id="btn-nc-mobile-right" data-panel="right"><span id="nc-mobile-right-label">☁️ Sağ Panel</span> ▶</button>
+                </div>
+
+
                 <!-- Dual Panels Grid Container -->
                 <div class="nc-dual-container">
                     <!-- LEFT PANEL -->
@@ -444,6 +463,10 @@
                             <div class="nc-header-row-3">
                                 <input type="text" id="nc-left-filter-input" class="nc-filter-input" data-i18n-placeholder="nc_placeholder_filter" placeholder="🔍 Filtrele (örn: *.txt; *.jpg)..." />
                                 <button id="nc-left-btn-clear-filter" class="btn-search-clear" style="display:none;">✕</button>
+                                <label class="nc-filter-checkbox-label" for="nc-left-filter-folders" data-i18n-title="nc_filter_folders_tooltip" title="İşaretlendiğinde klasörler de filtreye dahil edilir">
+                                    <input type="checkbox" id="nc-left-filter-folders" class="nc-filter-checkbox" />
+                                    <span data-i18n="nc_filter_folders_label">📁 Klasör</span>
+                                </label>
                             </div>
                         </div>
                         <div class="nc-table-container">
@@ -492,6 +515,10 @@
                             <div class="nc-header-row-3">
                                 <input type="text" id="nc-right-filter-input" class="nc-filter-input" data-i18n-placeholder="nc_placeholder_filter" placeholder="🔍 Filtrele (örn: *.txt; *.jpg)..." />
                                 <button id="nc-right-btn-clear-filter" class="btn-search-clear" style="display:none;">✕</button>
+                                <label class="nc-filter-checkbox-label" for="nc-right-filter-folders" data-i18n-title="nc_filter_folders_tooltip" title="İşaretlendiğinde klasörler de filtreye dahil edilir">
+                                    <input type="checkbox" id="nc-right-filter-folders" class="nc-filter-checkbox" />
+                                    <span data-i18n="nc_filter_folders_label">📁 Klasör</span>
+                                </label>
                             </div>
                         </div>
                         <div class="nc-table-container">
@@ -565,7 +592,7 @@
                 <!-- NCommander Conflict Policy Bar (Ayarla barının hemen üzerinde) -->
                 <div id="nc-conflict-bar" class="nc-conflict-bar">
                     <div class="nc-conflict-bar-left">
-                        <label for="nc-conflict-mode-select" class="nc-conflict-label">
+                        <label for="nc-conflict-mode-select" class="nc-conflict-label" data-i18n-title="nc_conflict_hint" title="Kopyalama (F5) ve Taşımada (F6) hedefte aynı isimli dosya olduğunda uygulanır.">
                             <span class="nc-conflict-icon">⚠️</span>
                             <span data-i18n="nc_conflict_policy_label">Çakışan Dosya Politikası:</span>
                         </label>
@@ -576,9 +603,6 @@
                             <option value="keep_both" data-i18n="opt_conflict_keep_both">📑 İki Dosyayı da Sakla - (1).ext Yap</option>
                             <option value="md5_verify" data-i18n="opt_conflict_md5_verify">🔒 MD5 Hash Doğrulaması Yap (En Güvenli)</option>
                         </select>
-                    </div>
-                    <div class="nc-conflict-bar-right">
-                        <span class="nc-conflict-hint" data-i18n="nc_conflict_hint">Kopyalama (F5) ve Taşımada (F6) hedefte aynı isimli dosya olduğunda uygulanır.</span>
                     </div>
                 </div>
             </div>
@@ -655,6 +679,31 @@
                             </div>
                             <div class="progress-file-info">
                                 <span>İşlenen Mail:</span> <strong id="gmail-progress-current-mail">-</strong>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Drive Deduplication Section -->
+                <div id="dedup-progress-section" class="progress-section" style="display: none;">
+                    <div class="progress-section-row">
+                        <div class="progress-ctrl-col">
+                            <button id="btn-pause-dedup" class="btn btn-warning btn-compact" disabled data-i18n="btn_pause">Duraklat</button>
+                            <button id="btn-stop-dedup" class="btn btn-danger btn-compact" disabled data-i18n="btn_stop">Durdur</button>
+                        </div>
+                        <div class="progress-body-col">
+                            <div class="progress-header">
+                                <span class="progress-title" style="color: #0284c7; font-weight: 700;">🧹 Drive Mükerrer Klasör Birleştirme</span>
+                                <div class="progress-header-right">
+                                    <span id="dedup-progress-percent" class="progress-percent">0% (0 / 0 Klasör)</span>
+                                    <button id="btn-close-dedup-progress" class="btn-close-progress" style="display: none;" title="Kapat">✕</button>
+                                </div>
+                            </div>
+                            <div class="progress-bar-container">
+                                <div id="dedup-progress-bar-fill" class="progress-bar-fill" style="width: 0%; background: linear-gradient(90deg, #0284c7, #38bdf8);"></div>
+                            </div>
+                            <div class="progress-file-info">
+                                <span>İşlenen Klasör:</span> <strong id="dedup-progress-current-folder">-</strong>
                             </div>
                         </div>
                     </div>
@@ -750,10 +799,13 @@
                         <input type="checkbox" id="enable-notifications-checkbox" checked style="width: 17px; height: 17px; cursor: pointer; accent-color: #2563eb;" />
                         <span data-i18n="label_enable_notifications" style="font-size: 13px; font-weight: 500; color: var(--text-color);">Masaüstü Bildirimleri Göster (İşlem bitiminde bildirim balonu)</span>
                     </label>
-                    <label class="checkbox-label" style="display: flex; align-items: center; gap: 10px; cursor: pointer; user-select: none;">
-                        <input type="checkbox" id="enable-logging-checkbox" checked style="width: 17px; height: 17px; cursor: pointer; accent-color: #2563eb;" />
-                        <span data-i18n="label_enable_file_logging" style="font-size: 13px; font-weight: 500; color: var(--text-color);">Dosya Log Kaydı Tut (Çalışma dizinindeki logs/ klasörüne)</span>
-                    </label>
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+                        <label class="checkbox-label" style="display: flex; align-items: center; gap: 10px; cursor: pointer; user-select: none;">
+                            <input type="checkbox" id="enable-logging-checkbox" checked style="width: 17px; height: 17px; cursor: pointer; accent-color: #2563eb;" />
+                            <span data-i18n="label_enable_file_logging" style="font-size: 13px; font-weight: 500; color: var(--text-color);">Dosya Log Kaydı Tut (Çalışma dizinindeki logs/ klasörüne)</span>
+                        </label>
+                        <button id="btn-open-logs-folder" type="button" class="btn btn-outline btn-sm" style="display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; font-size: 11.5px; white-space: nowrap;">📂 Log Klasörünü Aç</button>
+                    </div>
                 </div>
 
                 <div style="border-top: 1px solid var(--border-color); padding-top: 14px; display: flex; flex-direction: column; gap: 6px;">
@@ -764,6 +816,19 @@
                     </select>
                 </div>
 
+                <div style="border-top: 1px solid var(--border-color); padding-top: 14px; display: flex; flex-direction: column; gap: 8px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center;">
+                        <div>
+                            <div style="font-size: 13px; font-weight: 600; color: var(--text-color);">☁️ Google Drive Hesapları</div>
+                            <div style="font-size: 11.5px; color: var(--text-muted);">Bağlı hesaplar, kotalar ve hesaplar arası transfer</div>
+                        </div>
+                        <button id="btn-add-gdrive-account" type="button" class="btn btn-secondary btn-sm" style="display: flex; align-items: center; gap: 4px;">➕ Yeni Hesap Ekle</button>
+                    </div>
+                    <div id="gdrive-accounts-list" style="display: flex; flex-direction: column; gap: 6px; max-height: 190px; overflow-y: auto; border: 1px solid var(--border-color); border-radius: 6px; padding: 6px; background: rgba(0,0,0,0.02);">
+                        <div style="font-size: 12px; color: var(--text-muted); text-align: center; padding: 10px;">Hesaplar yükleniyor...</div>
+                    </div>
+                </div>
+
                 <div style="border-top: 1px solid var(--border-color); padding-top: 14px; display: flex; justify-content: space-between; align-items: center;">
                     <div>
                         <div style="font-size: 13px; font-weight: 600; color: var(--text-color); margin-bottom: 2px;" data-i18n="settings_log_section_title">İşlem Günlüğü Logları</div>
@@ -771,12 +836,98 @@
                     </div>
                     <button id="btn-clear-log" class="btn btn-outline btn-sm" style="display: flex; align-items: center; gap: 6px;" data-i18n="btn_clear_log">🗑️ Logları Temizle</button>
                 </div>
+
+                <div style="border-top: 1px solid var(--border-color); padding-top: 14px; display: flex; justify-content: space-between; align-items: center;">
+                    <div>
+                        <div style="font-size: 13px; font-weight: 600; color: var(--text-color); margin-bottom: 2px;" data-i18n="settings_guide_section_title">İlk Kurulum & Yardım Rehberi</div>
+                        <div style="font-size: 11.5px; color: var(--text-muted);" data-i18n="settings_guide_section_desc">Google OAuth ve hesap tanımlama adımlarını gösterir</div>
+                    </div>
+                    <button id="btn-settings-open-guide" type="button" class="btn btn-secondary btn-sm" style="display: flex; align-items: center; gap: 6px;" data-i18n="btn_setup_guide">❓ Rehberi Aç</button>
+                </div>
             </div>
             <div class="modal-footer" style="padding: 10px 16px; background: #f8fafc; border-top: 1px solid var(--border-color); display: flex; justify-content: flex-end; gap: 8px;">
                 <button id="btn-save-and-close-settings" class="btn btn-primary" data-i18n="btn_save_and_close">Tamam / Kaydet</button>
             </div>
         </div>
     </div>
+
+    <!-- FIRST-TIME SETUP & CREDENTIALS GUIDE MODAL -->
+    <div id="modal-credentials-guide" class="modal-overlay" style="display: none; z-index: 10020;">
+        <div class="modal-card" style="max-width: 680px; width: 94vw; max-height: 90vh; height: auto; border-radius: 12px; box-shadow: 0 20px 50px rgba(0,0,0,0.35); display: flex; flex-direction: column;">
+            <div class="modal-header" style="padding: 14px 18px; background: #1e293b; color: #fff; border-top-left-radius: 12px; border-top-right-radius: 12px; display: flex; justify-content: space-between; align-items: center; flex-shrink: 0;">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                    <span style="font-size: 20px;">🚀</span>
+                    <div>
+                        <h3 data-i18n="guide_title" style="font-size: 15px; font-weight: 700; margin: 0; color: #fff;">GDrive Araçları - İlk Kurulum & Başlangıç Rehberi</h3>
+                        <p data-i18n="guide_subtitle" style="font-size: 11.5px; color: #94a3b8; margin: 2px 0 0 0;">Google Drive & Gmail API kimlik doğrulamasını 3 basit adımda tamamlayın</p>
+                    </div>
+                </div>
+                <button id="guide-btn-close-x" type="button" class="btn btn-sm btn-outline" style="border-color: rgba(255,255,255,0.25); color: #fff;">✕</button>
+            </div>
+            
+            <div class="modal-body" style="padding: 16px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; background: var(--bg-card); flex: 1; min-height: 0;">
+                <!-- Step 1 -->
+                <div class="guide-step-card" style="border: 1px solid var(--border-color); border-radius: 8px; padding: 14px; background: rgba(59, 130, 246, 0.03); border-left: 4px solid #2563eb;">
+                    <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 8px;">
+                        <h4 style="margin: 0; font-size: 13.5px; font-weight: 700; color: var(--text-color); display: flex; align-items: center; gap: 6px;">
+                            <span style="background: #2563eb; color: #fff; border-radius: 50%; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; flex-shrink: 0;">1</span>
+                            <span data-i18n="guide_step1_title">Google Cloud Console'da Proje ve OAuth İstemcisi Oluşturun</span>
+                        </h4>
+                        <button id="guide-btn-open-console" type="button" class="btn btn-secondary btn-sm" style="font-size: 12px; white-space: nowrap;" data-i18n="guide_step1_btn">🌐 Console'u Aç</button>
+                    </div>
+                    <p data-i18n="guide_step1_desc" style="font-size: 12px; color: var(--text-muted); margin: 0; line-height: 1.5;">
+                        Google Cloud Console'a gidin. Yeni bir proje oluşturun, <strong>"Google Drive API"</strong> ve <strong>"Gmail API"</strong> servislerini etkinleştirin. <em>Credentials &gt; Create Credentials &gt; OAuth client ID</em> (Desktop App / Masaüstü Uygulaması) seçerek JSON dosyasını indirin.
+                    </p>
+                </div>
+
+                <!-- Step 2 -->
+                <div class="guide-step-card" style="border: 1px solid var(--border-color); border-radius: 8px; padding: 14px; background: rgba(16, 185, 129, 0.03); border-left: 4px solid #10b981;">
+                    <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 8px;">
+                        <h4 style="margin: 0; font-size: 13.5px; font-weight: 700; color: var(--text-color); display: flex; align-items: center; gap: 6px;">
+                            <span style="background: #10b981; color: #fff; border-radius: 50%; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; flex-shrink: 0;">2</span>
+                            <span data-i18n="guide_step2_title">credentials.json Dosyasını Uygulamaya Tanımlayın</span>
+                        </h4>
+                        <div style="display: flex; gap: 6px; flex-shrink: 0;">
+                            <button id="guide-btn-select-credentials" type="button" class="btn btn-primary btn-sm" style="font-size: 12px; white-space: nowrap;" data-i18n="guide_step2_btn">📁 Dosya Seç & İçe Aktar</button>
+                            <button id="guide-btn-open-folder" type="button" class="btn btn-outline btn-sm" style="font-size: 12px;" title="Uygulama klasörünü aç" data-i18n="guide_step2_btn_folder">📂 Klasörü Aç</button>
+                        </div>
+                    </div>
+                    <p data-i18n="guide_step2_desc" style="font-size: 12px; color: var(--text-muted); margin: 0 0 8px 0; line-height: 1.5;">
+                        İndirdiğiniz JSON dosyasını yukarıdaki <strong>"Dosya Seç & İçe Aktar"</strong> butonuyla seçebilirsiniz veya dosya adını <code>credentials.json</code> yaparak programın çalıştığı klasöre kopyalayabilirsiniz.
+                    </p>
+                    <div id="guide-credentials-status-box" style="font-size: 12px; padding: 6px 10px; border-radius: 6px; background: rgba(0,0,0,0.04); display: flex; align-items: center; gap: 8px;">
+                        <span id="guide-credentials-status-icon">⚠️</span>
+                        <span id="guide-credentials-status-text" data-i18n="guide_credentials_missing">credentials.json henüz bulunamadı.</span>
+                    </div>
+                </div>
+
+                <!-- Step 3 -->
+                <div class="guide-step-card" style="border: 1px solid var(--border-color); border-radius: 8px; padding: 14px; background: rgba(245, 158, 11, 0.03); border-left: 4px solid #f59e0b;">
+                    <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 8px;">
+                        <h4 style="margin: 0; font-size: 13.5px; font-weight: 700; color: var(--text-color); display: flex; align-items: center; gap: 6px;">
+                            <span style="background: #f59e0b; color: #fff; border-radius: 50%; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; flex-shrink: 0;">3</span>
+                            <span data-i18n="guide_step3_title">Google Hesabınızı Ekleyin & Giriş Yapın</span>
+                        </h4>
+                        <button id="guide-btn-add-account" type="button" class="btn btn-warning btn-sm" style="font-size: 12px; font-weight: 600; white-space: nowrap;" data-i18n="guide_step3_btn">☁️ Hesap Bağla</button>
+                    </div>
+                    <p data-i18n="guide_step3_desc" style="font-size: 12px; color: var(--text-muted); margin: 0; line-height: 1.5;">
+                        OAuth credentials dosyası yüklendikten sonra <strong>"Hesap Bağla"</strong> butonuna tıklayarak tarayıcınızda Google hesabınızla oturum açın ve gerekli izinleri onaylayın.
+                    </p>
+                </div>
+
+                <!-- Tip / Standalone info -->
+                <div style="font-size: 11.5px; color: var(--text-muted); background: rgba(0,0,0,0.03); border-radius: 6px; padding: 8px 12px; line-height: 1.4;">
+                    💡 <strong data-i18n="guide_note_title">Not:</strong> <span data-i18n="guide_note_desc">Google hesabı bağlamadan da NCommander sekmesini kullanarak yerel diskleriniz veya FTP/SFTP sunucularınız arasında hızlı dosya yöneticisi özelliklerini kullanabilirsiniz.</span>
+                </div>
+            </div>
+
+            <div class="modal-footer" style="padding: 12px 18px; background: #f8fafc; border-top: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; flex-shrink: 0;">
+                <button id="guide-btn-skip" type="button" class="btn btn-outline" data-i18n="guide_btn_skip">Daha Sonra / Çevrimdışı Kullan</button>
+                <button id="guide-btn-done" type="button" class="btn btn-primary" data-i18n="guide_btn_done">Anladım / Kapat</button>
+            </div>
+        </div>
+    </div>
+
 
     <!-- FOLDER & FILE INSPECTOR MODAL POPUP -->
     <div id="folder-inspector-modal" class="modal-overlay" style="display: none;">
@@ -830,6 +981,10 @@
         <div class="context-menu-item" id="ctx-drive-rename-folder">
             <span data-i18n="ctx_drive_rename_folder">✏️ Klasör İsmini Değiştir...</span>
         </div>
+        <div class="context-menu-separator"></div>
+        <div class="context-menu-item" id="ctx-drive-properties">
+            <span data-i18n="ctx_drive_properties">⚙️ Özellikler...</span> <kbd>Alt+Enter</kbd>
+        </div>
     </div>
 
     <!-- NCOMMANDER RIGHT CLICK CONTEXT MENU -->
@@ -863,15 +1018,29 @@
         <div class="context-menu-item" id="nc-ctx-compare">
             <span data-i18n="nc_ctx_compare">🔍 Dizinleri Karşılaştır</span> <kbd>F9</kbd>
         </div>
+        <div class="context-menu-item" id="nc-ctx-merge-folders">
+            <span data-i18n="nc_ctx_merge_folders">🗂️ Klasörleri Birleştir</span>
+        </div>
+        <div class="context-menu-item" id="nc-ctx-dedup-files">
+            <span data-i18n="nc_ctx_dedup_files">📑 Mükerrer Dosyaları Birleştir</span>
+        </div>
         <div class="context-menu-item" id="nc-ctx-refresh">
             <span data-i18n="nc_ctx_refresh">🔄 Yenile</span>
+        </div>
+        <div class="context-menu-separator"></div>
+        <div class="context-menu-item" id="nc-ctx-add-favorite">
+            <span data-i18n="nc_ctx_add_favorite">⭐ Favorilere Ekle</span> <kbd>Ctrl+Shift+D</kbd>
+        </div>
+        <div class="context-menu-item nc-has-submenu" id="nc-ctx-favorites-menu">
+            <span data-i18n="nc_ctx_favorites">⭐ Favoriler</span> <kbd style="margin-left: auto; margin-right: 6px;">Ctrl+D</kbd> <span class="nc-submenu-arrow">▶</span>
+            <div class="context-submenu" id="nc-ctx-favorites-submenu" style="display: none;"></div>
         </div>
         <div class="context-menu-separator"></div>
         <div class="context-menu-item" id="nc-ctx-select-all">
             <span data-i18n="nc_ctx_select_all">✅ Tümünü Seç</span> <kbd>Ctrl+A</kbd>
         </div>
         <div class="context-menu-item" id="nc-ctx-clear-selection">
-            <span data-i18n="nc_ctx_clear_selection">❌ Seçimleri Kaldır</span> <kbd>Ctrl+D</kbd>
+            <span data-i18n="nc_ctx_clear_selection">❌ Seçimleri Kaldır</span> <kbd>Ctrl+Shift+A</kbd>
         </div>
         <div class="context-menu-item" id="nc-ctx-invert-selection">
             <span data-i18n="nc_ctx_invert_selection">🔄 Seçimleri Tersine Çevir</span> <kbd>*</kbd>
@@ -882,6 +1051,10 @@
         </div>
         <div class="context-menu-item" id="nc-ctx-help">
             <span data-i18n="nc_ctx_help">📖 Yardım</span> <kbd>F1</kbd>
+        </div>
+        <div class="context-menu-separator"></div>
+        <div class="context-menu-item" id="nc-ctx-properties">
+            <span data-i18n="nc_ctx_properties">⚙️ Özellikler</span> <kbd>Alt+Enter</kbd>
         </div>
     </div>
 
@@ -937,7 +1110,7 @@
     </div>
 
     <!-- Custom Application Dialog (Alert, Confirm & Prompt) -->
-    <div id="app-dialog-modal" class="modal-overlay" style="display: none; z-index: 10000;">
+    <div id="app-dialog-modal" class="modal-overlay" style="display: none; z-index: 30000;">
         <div class="dialog-modal-card">
             <div class="modal-header" id="app-dialog-header" style="background: transparent; border-bottom: none; padding: 8px 14px 0 14px; display: none;">
                 <span id="app-dialog-title" style="font-size: 14px; font-weight: 700; color: #0f172a;"></span>
@@ -974,7 +1147,9 @@
                     <tr><td style="padding: 6px; font-weight: bold;"><kbd>Shift + Tık / ↑↓</kbd></td><td data-i18n="nc_help_shift">Aralık seçimi (Range selection)</td></tr>
                     <tr><td style="padding: 6px; font-weight: bold;"><kbd>Ctrl + Tık</kbd></td><td data-i18n="nc_help_ctrl_click">Öğeyi çoklu seçime ekle veya çıkar</td></tr>
                     <tr><td style="padding: 6px; font-weight: bold;"><kbd>Ctrl + A</kbd></td><td data-i18n="nc_help_ctrl_a">Listedeki tüm dosyaları seç</td></tr>
-                    <tr><td style="padding: 6px; font-weight: bold;"><kbd>Ctrl + D</kbd></td><td data-i18n="nc_help_ctrl_d">Tüm seçimleri kaldır</td></tr>
+                    <tr><td style="padding: 6px; font-weight: bold;"><kbd>Ctrl + Shift + A</kbd></td><td data-i18n="nc_help_ctrl_shift_a">Tüm seçimleri kaldır</td></tr>
+                    <tr><td style="padding: 6px; font-weight: bold;"><kbd>Ctrl + D</kbd></td><td data-i18n="nc_help_ctrl_d">Sol panel favoriler listesini aç</td></tr>
+                    <tr><td style="padding: 6px; font-weight: bold;"><kbd>Ctrl + Shift + D</kbd></td><td data-i18n="nc_help_ctrl_shift_d">Sağ panel favoriler listesini aç</td></tr>
                     <tr><td style="padding: 6px; font-weight: bold;"><kbd>Sağ Tık</kbd></td><td data-i18n="nc_help_rclick">Sağ tuş bağlam menüsünü aç</td></tr>
                     <tr><td style="padding: 6px; font-weight: bold;"><kbd>F3</kbd></td><td data-i18n="nc_help_f3">Seçili dosyayı dahili görüntüleyicide aç</td></tr>
                     <tr><td style="padding: 6px; font-weight: bold;"><kbd>F4</kbd></td><td data-i18n="nc_help_f4">Seçili metin dosyasını dahili düzenleyicide aç / kaydet</td></tr>
@@ -1197,6 +1372,339 @@
                     <button id="btn-nc-remote-cancel" class="btn btn-secondary" data-i18n="nc_remote_btn_cancel">Kapat</button>
                     <button id="btn-nc-remote-connect" class="btn btn-primary" data-i18n="nc_remote_btn_connect">🚀 Bağlan</button>
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Compare Favorites Modal -->
+    <div id="compare-favorites-modal" class="modal-overlay" style="display: none; z-index: 10010;">
+        <div class="modal-card" style="max-width: 680px; width: 94vw; max-height: 85vh; display: flex; flex-direction: column;">
+            <div class="modal-header">
+                <h3 data-i18n="modal_title_compare_favorites">⭐ Favori Karşılaştırma Çiftleri</h3>
+                <button id="btn-close-compare-favorites" class="btn btn-sm btn-outline">✕</button>
+            </div>
+            <div class="modal-body" style="padding: 16px; overflow-y: auto; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px;">
+                <div class="compare-favorites-hint-box" style="font-size: 12px; color: var(--text-muted); background: var(--bg-body, #f8fafc); border: 1px solid var(--border-color, #e2e8f0); border-radius: 6px; padding: 8px 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+                    <span data-i18n="compare_favorites_hint">💡 Karşılaştırma yapmak için bir çifte tıklayın. Silmek için sağ tıklayın veya sil butonunu kullanın.</span>
+                    <button id="btn-clear-all-compare-favorites" class="btn btn-sm btn-outline" style="font-size: 11px; padding: 2px 8px; color: #dc2626; border-color: #fca5a5;" data-i18n="btn_clear_all_favorites">Tümünü Temizle</button>
+                </div>
+                <div id="compare-favorites-list" class="compare-favorites-list" style="display: flex; flex-direction: column; gap: 8px;">
+                    <!-- Dynamically populated -->
+                </div>
+                <div id="compare-favorites-empty" style="display: none; text-align: center; padding: 32px 16px; color: var(--text-muted); font-size: 13px;" data-i18n="compare_favorites_empty">
+                    Henüz kaydedilmiş favori karşılaştırma çifti bulunmuyor.
+                </div>
+            </div>
+            <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 8px;">
+                <button id="btn-compare-favorites-close-footer" class="btn btn-secondary" data-i18n="btn_close">Kapat</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- NCommander Properties Modal -->
+    <div id="nc-properties-modal" class="modal-overlay" style="display: none; z-index: 10010;">
+        <div class="modal-card" style="max-width: 520px; width: 94vw; max-height: 88vh; display: flex; flex-direction: column;">
+            <div class="modal-header" style="flex-shrink: 0;">
+                <h3 id="nc-prop-modal-title" style="display: flex; align-items: center; gap: 8px; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                    <span id="nc-prop-icon">📄</span>
+                    <span id="nc-prop-title-text" data-i18n="nc_prop_title">Özellikler</span>
+                </h3>
+                <button id="btn-nc-properties-close" class="btn btn-sm btn-outline">✕</button>
+            </div>
+            
+            <!-- Tabs Navigation -->
+            <div class="nc-prop-tab-nav" style="display: flex; border-bottom: 1px solid var(--border-color); background: var(--bg-card-header, #f1f5f9); padding: 6px 12px 0 12px; gap: 4px; flex-shrink: 0;">
+                <button class="nc-prop-tab-btn active" data-tab="general" data-i18n="nc_prop_tab_general" style="padding: 6px 14px; border: 1px solid var(--border-color); border-bottom: none; border-radius: 6px 6px 0 0; background: var(--bg-card, #ffffff); font-size: 12.5px; font-weight: 600; cursor: pointer; color: var(--text-color);">Genel</button>
+                <button class="nc-prop-tab-btn" data-tab="details" data-i18n="nc_prop_tab_details" style="padding: 6px 14px; border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0; background: transparent; font-size: 12.5px; font-weight: 500; cursor: pointer; color: var(--text-muted, #64748b);">Ayrıntılar</button>
+                <button id="nc-prop-tab-cloud-btn" class="nc-prop-tab-btn" data-tab="cloud" data-i18n="nc_prop_tab_cloud" style="padding: 6px 14px; border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0; background: transparent; font-size: 12.5px; font-weight: 500; cursor: pointer; color: var(--text-muted, #64748b); display: none;">Bulut Bilgileri</button>
+            </div>
+
+            <div class="modal-body" style="padding: 16px; overflow-y: auto; flex: 1; min-height: 0; font-size: 13px;">
+                <!-- Tab 1: General -->
+                <div id="nc-prop-tab-general" class="nc-prop-tab-content">
+                    <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--border-color);">
+                        <div id="nc-prop-big-icon" style="font-size: 32px; width: 44px; text-align: center;">📄</div>
+                        <div style="flex: 1; min-width: 0;">
+                            <div id="nc-prop-name" style="font-weight: 700; font-size: 14px; word-break: break-all; color: var(--text-color);">filename</div>
+                            <div id="nc-prop-item-type-desc" style="font-size: 12px; color: var(--text-muted);">PNG Resmi</div>
+                        </div>
+                    </div>
+
+                    <table class="nc-prop-table" style="width: 100%; border-collapse: collapse;">
+                        <tr id="nc-prop-row-type">
+                            <td style="width: 32%; padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_type">Dosya Türü:</td>
+                            <td id="nc-prop-type-val" style="padding: 4px 0; font-weight: 500;">PNG Resmi (.png)</td>
+                        </tr>
+                        <tr id="nc-prop-row-location">
+                            <td style="padding: 4px 0; color: var(--text-muted); vertical-align: top;" data-i18n="nc_prop_location">Konum:</td>
+                            <td style="padding: 4px 0;">
+                                <div style="display: flex; align-items: center; gap: 6px;">
+                                    <span id="nc-prop-location-val" style="word-break: break-all; font-family: monospace; font-size: 12px;">/path/to/folder</span>
+                                    <button id="btn-nc-prop-copy-location" class="btn btn-sm btn-outline" style="padding: 2px 6px; font-size: 11px; flex-shrink: 0;" title="Kopyala">📋</button>
+                                </div>
+                            </td>
+                        </tr>
+                        <tr id="nc-prop-row-size">
+                            <td style="padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_size">Boyut:</td>
+                            <td id="nc-prop-size-val" style="padding: 4px 0; font-weight: 500;">12.5 MB (13,107,200 bayt)</td>
+                        </tr>
+                        <tr id="nc-prop-row-size-on-disk">
+                            <td style="padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_size_on_disk">Diskteki Boyut:</td>
+                            <td id="nc-prop-size-on-disk-val" style="padding: 4px 0;">12.6 MB (13,111,296 bayt)</td>
+                        </tr>
+                        <tr id="nc-prop-row-contains" style="display: none;">
+                            <td style="padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_contains">İçerik:</td>
+                            <td id="nc-prop-contains-val" style="padding: 4px 0;">
+                                <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                                    <span id="nc-prop-contains-text">-</span>
+                                    <button id="btn-nc-prop-calc-folder-stats" class="btn btn-sm btn-outline" style="padding: 2px 8px; font-size: 11px; display: none;" data-i18n="nc_prop_btn_calc_folder">Hesapla</button>
+                                    <span id="nc-prop-contains-spinner" class="spinner-small" style="display: none; margin-left: 2px;">⏳</span>
+                                </div>
+                            </td>
+                        </tr>
+                    </table>
+
+                    <div style="margin: 12px 0; border-top: 1px solid var(--border-color);"></div>
+
+                    <table class="nc-prop-table" style="width: 100%; border-collapse: collapse;">
+                        <tr id="nc-prop-row-created">
+                            <td style="width: 32%; padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_created">Oluşturulma:</td>
+                            <td id="nc-prop-created-val" style="padding: 4px 0;">-</td>
+                        </tr>
+                        <tr id="nc-prop-row-modified">
+                            <td style="padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_modified">Değiştirilme:</td>
+                            <td id="nc-prop-modified-val" style="padding: 4px 0;">-</td>
+                        </tr>
+                        <tr id="nc-prop-row-accessed">
+                            <td style="padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_accessed">Son Erişim:</td>
+                            <td id="nc-prop-accessed-val" style="padding: 4px 0;">-</td>
+                        </tr>
+                    </table>
+
+                    <div id="nc-prop-local-attrs-divider" style="margin: 12px 0; border-top: 1px solid var(--border-color);"></div>
+
+                    <table id="nc-prop-table-attrs" class="nc-prop-table" style="width: 100%; border-collapse: collapse;">
+                        <tr id="nc-prop-row-attributes">
+                            <td style="width: 32%; padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_attributes">Nitelikler:</td>
+                            <td id="nc-prop-attributes-val" style="padding: 4px 0;">-</td>
+                        </tr>
+                        <tr id="nc-prop-row-permissions">
+                            <td style="padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_permissions">İzinler / Mod:</td>
+                            <td id="nc-prop-permissions-val" style="padding: 4px 0; font-family: monospace;">-</td>
+                        </tr>
+                        <tr id="nc-prop-row-owner">
+                            <td style="padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_owner_group">Sahip / Grup:</td>
+                            <td id="nc-prop-owner-val" style="padding: 4px 0;">-</td>
+                        </tr>
+                    </table>
+                </div>
+
+                <!-- Tab 2: Details -->
+                <div id="nc-prop-tab-details" class="nc-prop-tab-content" style="display: none;">
+                    <table class="nc-prop-table" style="width: 100%; border-collapse: collapse;">
+                        <!-- Image Dimensions -->
+                        <tr id="nc-prop-row-dimensions" style="display: none;">
+                            <td style="width: 32%; padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_dimensions">Piksel Boyutları:</td>
+                            <td id="nc-prop-dimensions-val" style="padding: 4px 0; font-weight: 500;">-</td>
+                        </tr>
+
+                        <!-- Multimedia Details -->
+                        <tr id="nc-prop-row-duration" style="display: none;">
+                            <td style="width: 32%; padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_duration">Süre:</td>
+                            <td id="nc-prop-duration-val" style="padding: 4px 0; font-weight: 600; color: var(--accent-color, #2563eb);">-</td>
+                        </tr>
+                        <tr id="nc-prop-row-resolution" style="display: none;">
+                            <td style="width: 32%; padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_resolution">Video Çözünürlüğü:</td>
+                            <td id="nc-prop-resolution-val" style="padding: 4px 0; font-weight: 500;">-</td>
+                        </tr>
+                        <tr id="nc-prop-row-audio-bitrate" style="display: none;">
+                            <td style="width: 32%; padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_audio_bitrate">Ses Bit Hızı / Frekans:</td>
+                            <td id="nc-prop-audio-bitrate-val" style="padding: 4px 0;">-</td>
+                        </tr>
+                        <tr id="nc-prop-row-audio-channels" style="display: none;">
+                            <td style="width: 32%; padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_audio_channels">Ses Kanalları:</td>
+                            <td id="nc-prop-audio-channels-val" style="padding: 4px 0;">-</td>
+                        </tr>
+                        <tr id="nc-prop-row-audio-title" style="display: none;">
+                            <td style="width: 32%; padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_audio_title">Parça Başlığı:</td>
+                            <td id="nc-prop-audio-title-val" style="padding: 4px 0; font-weight: 500;">-</td>
+                        </tr>
+                        <tr id="nc-prop-row-audio-artist" style="display: none;">
+                            <td style="width: 32%; padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_audio_artist">Sanatçı:</td>
+                            <td id="nc-prop-audio-artist-val" style="padding: 4px 0;">-</td>
+                        </tr>
+                        <tr id="nc-prop-row-audio-album" style="display: none;">
+                            <td style="width: 32%; padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_audio_album">Albüm:</td>
+                            <td id="nc-prop-audio-album-val" style="padding: 4px 0;">-</td>
+                        </tr>
+                        <tr id="nc-prop-row-audio-year-genre" style="display: none;">
+                            <td style="width: 32%; padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_audio_year_genre">Yıl / Tür:</td>
+                            <td id="nc-prop-audio-year-genre-val" style="padding: 4px 0;">-</td>
+                        </tr>
+
+                        <!-- Document Details -->
+                        <tr id="nc-prop-row-doc-summary" style="display: none;">
+                            <td style="width: 32%; padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_doc_summary">Doküman İçeriği:</td>
+                            <td id="nc-prop-doc-summary-val" style="padding: 4px 0; font-weight: 600; color: var(--accent-color, #2563eb);">-</td>
+                        </tr>
+                        <tr id="nc-prop-row-doc-author" style="display: none;">
+                            <td style="width: 32%; padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_doc_author">Yazar / Başlık:</td>
+                            <td id="nc-prop-doc-author-val" style="padding: 4px 0;">-</td>
+                        </tr>
+
+                        <!-- Archive Summary -->
+                        <tr id="nc-prop-row-archive-summary" style="display: none;">
+                            <td style="width: 32%; padding: 4px 0; color: var(--text-muted); vertical-align: top;" data-i18n="nc_prop_archive_summary">Arşiv Özeti:</td>
+                            <td id="nc-prop-archive-summary-val" style="padding: 4px 0; font-weight: 500;">-</td>
+                        </tr>
+                    </table>
+
+                    <!-- Archive File List Preview Box -->
+                    <div id="nc-prop-archive-box" style="display: none; margin-top: 8px; border: 1px solid var(--border-color); border-radius: 6px; padding: 8px; background: var(--bg-hover, #f8fafc);">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-size: 11.5px; font-weight: 600; color: var(--text-muted);">
+                            <span data-i18n="nc_prop_archive_files_heading">Arşiv İçi Dosyalar:</span>
+                            <span id="nc-prop-archive-ratio-badge" class="badge" style="font-size: 11px; padding: 2px 6px; background: #e0f2fe; color: #0369a1; border-radius: 4px;">%0 Sıkıştırma</span>
+                        </div>
+                        <div id="nc-prop-archive-files-list" style="max-height: 200px; overflow-y: auto; font-family: monospace; font-size: 11.5px; display: flex; flex-direction: column; gap: 3px; padding-right: 2px;">
+                            <!-- Dynamic file items -->
+                        </div>
+                    </div>
+
+                    <table class="nc-prop-table" style="width: 100%; border-collapse: collapse; margin-top: 8px;">
+                        <!-- Symlink -->
+                        <tr id="nc-prop-row-symlink" style="display: none;">
+                            <td style="width: 32%; padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_symlink_target">Bağlantı Hedefi:</td>
+                            <td id="nc-prop-symlink-val" style="padding: 4px 0; word-break: break-all; font-family: monospace;">-</td>
+                        </tr>
+
+                        <!-- SHA-256 Checksum -->
+                        <tr id="nc-prop-row-sha256">
+                            <td style="width: 32%; padding: 4px 0; color: var(--text-muted); vertical-align: top;" data-i18n="nc_prop_sha256">SHA-256 Sağlama:</td>
+                            <td style="padding: 4px 0;">
+                                <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                                    <span id="nc-prop-sha256-val" style="word-break: break-all; font-family: monospace; font-size: 11px; color: var(--text-color);">-</span>
+                                    <button id="btn-nc-prop-calc-sha256" class="btn btn-sm btn-outline" style="padding: 2px 8px; font-size: 11px;" data-i18n="nc_prop_btn_calculate_hash">Hesapla</button>
+                                    <button id="btn-nc-prop-copy-sha256" class="btn btn-sm btn-outline" style="padding: 2px 6px; font-size: 11px; display: none;" title="Kopyala">📋</button>
+                                </div>
+                            </td>
+                        </tr>
+                    </table>
+                </div>
+
+                <!-- Tab 3: Cloud Info -->
+                <div id="nc-prop-tab-cloud" class="nc-prop-tab-content" style="display: none;">
+                    <table class="nc-prop-table" style="width: 100%; border-collapse: collapse;">
+                        <tr id="nc-prop-row-drive-id">
+                            <td style="width: 32%; padding: 4px 0; color: var(--text-muted); vertical-align: top;" data-i18n="nc_prop_drive_id">Google Drive ID:</td>
+                            <td style="padding: 4px 0;">
+                                <div style="display: flex; align-items: center; gap: 6px;">
+                                    <span id="nc-prop-drive-id-val" style="word-break: break-all; font-family: monospace; font-size: 11.5px;">-</span>
+                                    <button id="btn-nc-prop-copy-drive-id" class="btn btn-sm btn-outline" style="padding: 2px 6px; font-size: 11px; flex-shrink: 0;" title="Kopyala">📋</button>
+                                </div>
+                            </td>
+                        </tr>
+                        <tr id="nc-prop-row-mime">
+                            <td style="padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_mime_type">MIME Türü:</td>
+                            <td id="nc-prop-mime-val" style="padding: 4px 0; font-family: monospace; font-size: 12px;">-</td>
+                        </tr>
+                        <tr id="nc-prop-row-drive-owner">
+                            <td style="padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_drive_owner">Drive Sahibi:</td>
+                            <td id="nc-prop-drive-owner-val" style="padding: 4px 0;">-</td>
+                        </tr>
+                        <tr id="nc-prop-row-drive-version">
+                            <td style="padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_drive_version">Sürüm:</td>
+                            <td id="nc-prop-drive-version-val" style="padding: 4px 0;">-</td>
+                        </tr>
+                        <tr id="nc-prop-row-in-trash">
+                            <td style="padding: 4px 0; color: var(--text-muted);" data-i18n="nc_prop_in_trash">Çöp Kutusunda:</td>
+                            <td id="nc-prop-in-trash-val" style="padding: 4px 0;">-</td>
+                        </tr>
+                    </table>
+
+                    <div id="nc-prop-web-link-section" style="margin-top: 14px; text-align: center; display: none;">
+                        <button id="btn-nc-prop-open-web" class="btn btn-primary btn-sm" style="padding: 6px 16px;" data-i18n="nc_prop_btn_open_web">🌐 Tarayıcıda Aç</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 8px; flex-shrink: 0; padding: 10px 16px;">
+                <button id="btn-nc-properties-close-footer" class="btn btn-secondary" data-i18n="btn_close">Kapat</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- NCommander Favorites Quick-Pick Popup / Modal -->
+    <div id="nc-favorites-quickpick" class="modal-overlay" style="display: none; z-index: 10012;">
+        <div class="modal-card nc-quickpick-card" style="max-width: 580px; width: 92vw; max-height: 80vh; display: flex; flex-direction: column;">
+            <div class="modal-header nc-quickpick-header" style="flex-shrink: 0; padding: 10px 14px;">
+                <h3 id="nc-fav-qp-title" style="display: flex; align-items: center; gap: 8px; font-size: 14px;">
+                    <span>⭐</span>
+                    <span id="nc-fav-qp-panel-title">Sol Panel Favorileri</span>
+                    <kbd id="nc-fav-qp-shortcut" style="font-size: 11px; margin-left: 6px;">Ctrl+D</kbd>
+                </h3>
+                <div style="display: flex; align-items: center; gap: 6px;">
+                    <button id="btn-nc-fav-qp-manage" class="btn btn-sm btn-outline" title="Favorileri Düzenle">⚙️ Düzenle</button>
+                    <button id="btn-close-nc-fav-qp" class="btn btn-sm btn-outline">✕</button>
+                </div>
+            </div>
+            <div style="padding: 8px 12px; border-bottom: 1px solid var(--border-color); background: var(--bg-card-header, #f1f5f9); flex-shrink: 0;">
+                <input type="text" id="nc-fav-qp-search" class="form-control" placeholder="Favori ara... (Enter: Git, Esc: Kapat)" style="width: 100%; font-size: 13px; padding: 6px 10px;" autocomplete="off" />
+            </div>
+            <div id="nc-fav-qp-list" class="nc-fav-list-container" style="padding: 6px; overflow-y: auto; flex: 1; min-height: 120px; max-height: 400px;">
+                <!-- Dinamik favori öğeleri -->
+            </div>
+            <div class="modal-footer" style="padding: 8px 14px; display: flex; justify-content: space-between; align-items: center; font-size: 11.5px; color: var(--text-muted); flex-shrink: 0;">
+                <span id="nc-fav-qp-hint">↑↓ Seç | Enter: Aç | Ctrl+Shift+D: Ekle | Esc: Kapat</span>
+                <button id="btn-nc-fav-qp-add-current" class="btn btn-sm btn-primary">+ Bu Dizini Ekle</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- NCommander Favorites Management Modal -->
+    <div id="nc-favorites-manage-modal" class="modal-overlay" style="display: none; z-index: 10015;">
+        <div class="modal-card" style="max-width: 680px; width: 94vw; max-height: 85vh; display: flex; flex-direction: column;">
+            <div class="modal-header" style="flex-shrink: 0;">
+                <h3 style="display: flex; align-items: center; gap: 8px; font-size: 15px;" data-i18n="nc_fav_manage_title">
+                    <span>⭐</span>
+                    <span>NCommander Favorileri Düzenle</span>
+                </h3>
+                <button id="btn-close-nc-fav-manage" class="btn btn-sm btn-outline">✕</button>
+            </div>
+            <div class="modal-body" style="padding: 12px 16px; overflow-y: auto; flex: 1; min-height: 200px;">
+                <div id="nc-fav-manage-list" style="display: flex; flex-direction: column; gap: 8px;">
+                    <!-- Liste -->
+                </div>
+                <div id="nc-fav-manage-empty" style="display: none; text-align: center; padding: 40px 10px; color: var(--text-muted); font-size: 13px;">
+                    (Henüz kayıtlı favori bulunmuyor)
+                </div>
+            </div>
+            <div class="modal-footer" style="display: flex; justify-content: flex-end; align-items: center; padding: 10px 16px; flex-shrink: 0; gap: 8px;">
+                <button id="btn-close-nc-fav-manage-footer" class="btn btn-secondary" data-i18n="btn_close">Kapat</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- NCommander Add Favorite Prompt Modal -->
+    <div id="nc-fav-add-modal" class="modal-overlay" style="display: none; z-index: 10016;">
+        <div class="modal-card" style="max-width: 480px; width: 92vw;">
+            <div class="modal-header">
+                <h3 style="display: flex; align-items: center; gap: 8px; font-size: 14px;">
+                    <span>⭐</span>
+                    <span data-i18n="nc_ctx_add_favorite">Favorilere Ekle</span>
+                </h3>
+                <button id="btn-close-nc-fav-add" class="btn btn-sm btn-outline">✕</button>
+            </div>
+            <div class="modal-body" style="padding: 14px 16px;">
+                <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 10px; word-break: break-all; background: var(--bg-body, #f8fafc); padding: 8px; border-radius: 6px; border: 1px solid var(--border-color);">
+                    <div id="nc-fav-add-source-badge" style="font-weight: 700; font-size: 11px; margin-bottom: 2px;">LOKAL</div>
+                    <div id="nc-fav-add-path-preview" style="font-family: monospace; font-size: 12px; color: var(--text-color);">/path</div>
+                </div>
+                <label for="nc-fav-add-title-input" style="font-size: 12.5px; font-weight: 600; margin-bottom: 6px; display: block;" data-i18n="nc_fav_name_prompt">Favori takma adı (isteğe bağlı):</label>
+                <input type="text" id="nc-fav-add-title-input" class="form-control" style="width: 100%; padding: 7px 10px; font-size: 13px;" placeholder="Örn: Projelerim" />
+            </div>
+            <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 8px;">
+                <button id="btn-nc-fav-add-cancel" class="btn btn-secondary" data-i18n="btn_cancel">İptal</button>
+                <button id="btn-nc-fav-add-confirm" class="btn btn-primary">⭐ Ekle</button>
             </div>
         </div>
     </div>

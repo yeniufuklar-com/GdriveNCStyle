@@ -11,6 +11,57 @@ export function normalizeTr(text) {
 }
 
 /**
+ * Checks if a filename matches a wildcard pattern (*, ?) or contains the substring.
+ * Preserves Turkish case-insensitivity.
+ * If term has no dot, tests against both full name and basename (without extension).
+ * 
+ * @param {string} name - File or folder name
+ * @param {string} term - Search term or wildcard pattern
+ * @returns {boolean}
+ */
+export function matchWildcard(name, term) {
+    if (!name || !term) return false;
+
+    const normName = normalizeTr(name);
+    const normTerm = normalizeTr(term);
+
+    const hasWildcard = normTerm.includes('*') || normTerm.includes('?');
+
+    if (!hasWildcard) {
+        // Plain substring search: "contains" anywhere
+        return normName.includes(normTerm);
+    }
+
+    // Wildcard pattern matching
+    try {
+        let reStr = normTerm.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+        reStr = reStr.replace(/\*/g, '.*').replace(/\?/g, '.');
+        const regex = new RegExp('^' + reStr + '$');
+
+        // Test full name
+        if (regex.test(normName)) {
+            return true;
+        }
+
+        // If pattern has no dot, also test against basename (without file extension)
+        if (!normTerm.includes('.')) {
+            const lastDot = normName.lastIndexOf('.');
+            if (lastDot > 0) {
+                const baseName = normName.slice(0, lastDot);
+                if (regex.test(baseName)) {
+                    return true;
+                }
+            }
+        }
+    } catch (_) {
+        // Fallback to simple substring
+        return normName.includes(normTerm.replace(/[*?]/g, ''));
+    }
+
+    return false;
+}
+
+/**
  * Filters a hierarchical tree container (.tree-node elements)
  * - If a child node matches the query, its ancestor nodes are kept visible and expanded.
  * - Non-matching branches are hidden.

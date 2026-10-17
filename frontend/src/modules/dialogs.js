@@ -15,10 +15,16 @@ export function showAppConfirm(message, title = '') {
 
         if (msgEl) msgEl.textContent = message;
         if (btnCancel) btnCancel.style.display = 'inline-block';
-        if (modal) modal.style.display = 'flex';
+        if (modal) {
+            modal.style.zIndex = '30000';
+            modal.style.display = 'flex';
+        }
 
         function cleanup() {
-            if (modal) modal.style.display = 'none';
+            if (modal) {
+                modal.style.display = 'none';
+                modal.removeEventListener('click', onBackdropClick);
+            }
             if (btnConfirm) btnConfirm.removeEventListener('click', onConfirm);
             if (btnCancel) btnCancel.removeEventListener('click', onCancel);
             if (btnClose) btnClose.removeEventListener('click', onCancel);
@@ -40,9 +46,14 @@ export function showAppConfirm(message, title = '') {
             if (e.key === 'Enter') onConfirm();
         }
 
+        function onBackdropClick(e) {
+            if (e.target === modal) onCancel();
+        }
+
         if (btnConfirm) btnConfirm.addEventListener('click', onConfirm);
         if (btnCancel) btnCancel.addEventListener('click', onCancel);
         if (btnClose) btnClose.addEventListener('click', onCancel);
+        if (modal) modal.addEventListener('click', onBackdropClick);
         document.addEventListener('keydown', onKeyDown);
 
         if (btnConfirm) setTimeout(() => btnConfirm.focus(), 50);
@@ -64,10 +75,16 @@ export function showAppAlert(message, title = '') {
 
         if (msgEl) msgEl.textContent = message;
         if (btnCancel) btnCancel.style.display = 'none';
-        if (modal) modal.style.display = 'flex';
+        if (modal) {
+            modal.style.zIndex = '30000';
+            modal.style.display = 'flex';
+        }
 
         function cleanup() {
-            if (modal) modal.style.display = 'none';
+            if (modal) {
+                modal.style.display = 'none';
+                modal.removeEventListener('click', onBackdropClick);
+            }
             if (btnConfirm) btnConfirm.removeEventListener('click', onConfirm);
             if (btnClose) btnClose.removeEventListener('click', onCancel);
             document.removeEventListener('keydown', onKeyDown);
@@ -87,8 +104,13 @@ export function showAppAlert(message, title = '') {
             if (e.key === 'Escape' || e.key === 'Enter') onConfirm();
         }
 
+        function onBackdropClick(e) {
+            if (e.target === modal) onConfirm();
+        }
+
         if (btnConfirm) btnConfirm.addEventListener('click', onConfirm);
         if (btnClose) btnClose.addEventListener('click', onCancel);
+        if (modal) modal.addEventListener('click', onBackdropClick);
         document.addEventListener('keydown', onKeyDown);
 
         if (btnConfirm) setTimeout(() => btnConfirm.focus(), 50);
@@ -116,10 +138,16 @@ export function showAppPrompt(message, defaultValue = '', title = '') {
             inputEl.value = defaultValue;
         }
         if (btnCancel) btnCancel.style.display = 'inline-block';
-        if (modal) modal.style.display = 'flex';
+        if (modal) {
+            modal.style.zIndex = '30000';
+            modal.style.display = 'flex';
+        }
 
         function cleanup() {
-            if (modal) modal.style.display = 'none';
+            if (modal) {
+                modal.style.display = 'none';
+                modal.removeEventListener('click', onBackdropClick);
+            }
             if (inputContainer) inputContainer.style.display = 'none';
             if (btnConfirm) btnConfirm.removeEventListener('click', onConfirm);
             if (btnCancel) btnCancel.removeEventListener('click', onCancel);
@@ -143,9 +171,14 @@ export function showAppPrompt(message, defaultValue = '', title = '') {
             if (e.key === 'Enter') onConfirm();
         }
 
+        function onBackdropClick(e) {
+            if (e.target === modal) onCancel();
+        }
+
         if (btnConfirm) btnConfirm.addEventListener('click', onConfirm);
         if (btnCancel) btnCancel.addEventListener('click', onCancel);
         if (btnClose) btnClose.addEventListener('click', onCancel);
+        if (modal) modal.addEventListener('click', onBackdropClick);
         document.addEventListener('keydown', onKeyDown);
 
         if (inputEl) {

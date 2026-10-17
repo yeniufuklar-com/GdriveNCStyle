@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -e
+
+# ==============================================================================
+# GDrive Araçları - Linux Derleme Scripti
+# ==============================================================================
+
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$PROJECT_ROOT"
+
+echo "=== GDrive Araçları Linux Derlemesi Başlatılıyor ==="
+
+# 0. Mevcut JSON ve yapılandırma dosyalarını koruma altına al
+BACKUP_DIR=$(mktemp -d 2>/dev/null || mktemp -d -t 'gdrive_bak')
+for f in config.json token.json credentials.json remote_profiles.json; do
+    if [ -f "build/bin/$f" ]; then
+        cp "build/bin/$f" "$BACKUP_DIR/$f"
+    elif [ -f "$f" ]; then
+        cp "$f" "$BACKUP_DIR/$f"
+    fi
+done
+
+# Frontend derlemesi
+echo "1. Frontend derleniyor..."
+cd frontend
+npm run build
+cd ..
+
+# Wails binary derlemesi (clean bayrağı olmadan, mevcut dosyaları ezmeden)
+echo "2. Linux binary derleniyor..."
+
+if command -v wails >/dev/null 2>&1; then
+    wails build -platform linux/amd64 -tags webkit2_41
+elif [ -f "$HOME/go/bin/wails" ]; then
+    "$HOME/go/bin/wails" build -platform linux/amd64 -tags webkit2_41
+else
+    echo "Wails CLI doğrudan bulunamadı, standart Go derleyicisi deneniyor..."
+    go build -tags desktop,production,webkit2_41 -o build/bin/GDriveTools .
+fi
+
+# Dil dosyalarını ve korunan JSON yapılandırmalarını geri yükle
+echo "3. Yapılandırma ve dil dosyaları güvenceye alınıyor..."
+mkdir -p build/bin/lang
+cp -r lang/* build/bin/lang/ 2>/dev/null || true
+
+for f in config.json token.json credentials.json remote_profiles.json; do
+    if [ -f "$BACKUP_DIR/$f" ]; then
+        cp "$BACKUP_DIR/$f" "build/bin/$f"
+    elif [ -f "$f" ]; then
+        cp "$f" "build/bin/$f"
+    fi
+done
+rm -rf "$BACKUP_DIR"
+
+echo "=== Linux Derlemesi Tamamlandı: build/bin/GDriveTools ==="

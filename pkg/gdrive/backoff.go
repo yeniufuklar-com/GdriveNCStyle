@@ -1,6 +1,7 @@
 package gdrive
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -9,11 +10,13 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 // BackoffTransport wraps an http.RoundTripper and adds exponential backoff with full jitter
-// on HTTP 429 (Too Many Requests), HTTP 5xx errors, and transient network errors.
+// on HTTP 429 (Too Many Requests), HTTP 5xx errors, HTTP 403 rate limits, and transient network errors.
+// It also provides request pacing to smooth burst calls against Google Drive API limits.
 type BackoffTransport struct {
 	Base            http.RoundTripper
 	MaxRetries      int
@@ -21,6 +24,9 @@ type BackoffTransport struct {
 	MaxInterval     time.Duration
 	Multiplier      float64
 	JitterFraction  float64
+	MinInterval     time.Duration
+	lastRequestMu   sync.Mutex
+	lastRequestTime time.Time
 	Logger          func(level string, msg string)
 }
 
@@ -36,6 +42,7 @@ func NewBackoffTransport(base http.RoundTripper, logger func(string, string)) *B
 		MaxInterval:     32 * time.Second,
 		Multiplier:      2.0,
 		JitterFraction:  0.2,
+		MinInterval:     25 * time.Millisecond,
 		Logger:          logger,
 	}
 }
@@ -44,6 +51,35 @@ func (t *BackoffTransport) log(level string, msg string) {
 	if t.Logger != nil {
 		t.Logger(level, msg)
 	}
+}
+
+// pace enforces a small interval between consecutive outgoing requests to prevent burst spikes.
+func (t *BackoffTransport) pace(ctx context.Context) error {
+	if t.MinInterval <= 0 {
+		return nil
+	}
+	t.lastRequestMu.Lock()
+	now := time.Now()
+	elapsed := now.Sub(t.lastRequestTime)
+	var sleepDuration time.Duration
+	if elapsed < t.MinInterval {
+		sleepDuration = t.MinInterval - elapsed
+		t.lastRequestTime = now.Add(sleepDuration)
+	} else {
+		t.lastRequestTime = now
+	}
+	t.lastRequestMu.Unlock()
+
+	if sleepDuration > 0 {
+		timer := time.NewTimer(sleepDuration)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 // isRetryableStatus returns true for HTTP statuses that represent transient / recoverable errors.
@@ -64,11 +100,26 @@ func isRetryableStatus(code int) bool {
 	}
 }
 
-// RoundTrip executes a single HTTP transaction, retrying upon transient errors or 429/5xx status codes.
+// RoundTrip executes a single HTTP transaction, retrying upon transient errors, 429/5xx status codes, or 403 rate limits.
 func (t *BackoffTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	maxAttempts := t.MaxRetries + 1
 	if maxAttempts < 1 {
 		maxAttempts = 1
+	}
+
+	// Buffer small JSON request bodies (e.g. JSON metadata for folder creation/updates/queries)
+	// so they can be safely re-sent on subsequent retry attempts if GetBody is not natively provided.
+	// Streaming media uploads (multipart/octet-stream/resumable chunks) manage their own chunking/retries.
+	contentType := req.Header.Get("Content-Type")
+	isJSONReq := strings.Contains(contentType, "application/json") || contentType == ""
+	if isJSONReq && req.Body != nil && req.GetBody == nil && req.ContentLength >= 0 && req.ContentLength < 2*1024*1024 {
+		bodyBytes, readErr := io.ReadAll(req.Body)
+		if readErr == nil {
+			req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+			req.GetBody = func() (io.ReadCloser, error) {
+				return io.NopCloser(bytes.NewReader(bodyBytes)), nil
+			}
+		}
 	}
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
@@ -85,6 +136,11 @@ func (t *BackoffTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 				return nil, err
 			}
 			req.Body = body
+		}
+
+		// Smooth burst rate
+		if pErr := t.pace(req.Context()); pErr != nil {
+			return nil, pErr
 		}
 
 		resp, err := t.Base.RoundTrip(req)
@@ -116,6 +172,21 @@ func (t *BackoffTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 					if seconds, parseErr := strconv.Atoi(strings.TrimSpace(ra)); parseErr == nil && seconds > 0 {
 						retryAfterDuration = time.Duration(seconds) * time.Second
 					}
+				}
+			} else if resp.StatusCode == http.StatusForbidden {
+				// Google Drive API returns HTTP 403 for rate limits: userRateLimitExceeded, rateLimitExceeded, quotaExceeded
+				bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
+				_ = resp.Body.Close()
+				bodyStr := string(bodyBytes)
+				resp.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+
+				if readErr == nil && (strings.Contains(bodyStr, "userRateLimitExceeded") ||
+					strings.Contains(bodyStr, "rateLimitExceeded") ||
+					strings.Contains(bodyStr, "quotaExceeded") ||
+					strings.Contains(bodyStr, "dailyLimitExceeded") ||
+					strings.Contains(bodyStr, "resourceExhausted")) {
+					shouldRetry = true
+					reason = "HTTP 403 (Google İstek Hız Sınırı: userRateLimitExceeded)"
 				}
 			}
 		}

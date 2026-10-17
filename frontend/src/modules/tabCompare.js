@@ -8,7 +8,9 @@ import {
     GetSubfolders,
     StartSync,
     SyncCompareUpload,
-    SyncCompareDownload
+    SyncCompareDownload,
+    ScanDuplicateFolders,
+    StartDeduplicateDriveFolders
 } from '../../wailsjs/go/main/App';
 import {
     state,
@@ -43,6 +45,12 @@ export function setupCompareTabLogic(switchTabCallback) {
     const btnCloseCompareDriveTree = document.getElementById('btn-close-compare-drive-tree');
     const btnClearCompare = document.getElementById('btn-clear-compare');
     const btnRunCompare = document.getElementById('btn-run-compare');
+    const btnCompareFavorites = document.getElementById('btn-compare-favorites');
+    const btnCompareAddFavorite = document.getElementById('btn-compare-add-favorite');
+    const btnCloseCompareHistory = document.getElementById('btn-close-compare-history');
+    const btnCloseCompareFavorites = document.getElementById('btn-close-compare-favorites');
+    const btnCompareFavoritesCloseFooter = document.getElementById('btn-compare-favorites-close-footer');
+    const btnClearAllCompareFavorites = document.getElementById('btn-clear-all-compare-favorites');
     const btnCompareUploadSelected = document.getElementById('btn-compare-upload-selected');
     const btnCompareDownloadSelected = document.getElementById('btn-compare-download-selected');
     const btnCompareAutoSync = document.getElementById('btn-compare-auto-sync');
@@ -89,6 +97,78 @@ export function setupCompareTabLogic(switchTabCallback) {
         });
     }
 
+    // Double-click on local or drive path inputs toggles last 10 history dropdown
+    if (compareLocalPathInput) {
+        compareLocalPathInput.addEventListener('dblclick', () => {
+            toggleCompareHistoryDropdown();
+        });
+    }
+    if (compareDrivePathInput) {
+        compareDrivePathInput.addEventListener('dblclick', () => {
+            toggleCompareHistoryDropdown();
+        });
+    }
+
+    if (btnCloseCompareHistory) {
+        btnCloseCompareHistory.addEventListener('click', () => {
+            toggleCompareHistoryDropdown(false);
+        });
+    }
+
+    // Close history dropdown on outside click
+    document.addEventListener('click', (e) => {
+        const dropdown = document.getElementById('compare-history-dropdown');
+        if (!dropdown || dropdown.style.display === 'none') return;
+        if (!dropdown.contains(e.target) && e.target !== compareLocalPathInput && e.target !== compareDrivePathInput) {
+            dropdown.style.display = 'none';
+        }
+    });
+
+    // Favorites buttons
+    if (btnCompareAddFavorite) {
+        btnCompareAddFavorite.addEventListener('click', async () => {
+            await addCurrentToFavorites();
+        });
+    }
+
+    if (btnCompareFavorites) {
+        btnCompareFavorites.addEventListener('click', () => {
+            openCompareFavoritesModal();
+        });
+    }
+
+    if (btnCloseCompareFavorites) {
+        btnCloseCompareFavorites.addEventListener('click', () => {
+            closeCompareFavoritesModal();
+        });
+    }
+
+    if (btnCompareFavoritesCloseFooter) {
+        btnCompareFavoritesCloseFooter.addEventListener('click', () => {
+            closeCompareFavoritesModal();
+        });
+    }
+
+    const modalCompareFav = document.getElementById('compare-favorites-modal');
+    if (modalCompareFav) {
+        modalCompareFav.addEventListener('click', (e) => {
+            if (e.target === modalCompareFav) {
+                closeCompareFavoritesModal();
+            }
+        });
+    }
+
+    if (btnClearAllCompareFavorites) {
+        btnClearAllCompareFavorites.addEventListener('click', async () => {
+            const ok = await showAppConfirm(t('compare_fav_confirm_clear_all', 'Tüm favori karşılaştırmalar silinsin mi?'));
+            if (ok) {
+                saveCompareFavorites([]);
+                renderCompareFavoritesList();
+                logAction('INFO', 'Tüm favori karşılaştırma çiftleri temizlendi.');
+            }
+        });
+    }
+
     if (btnClearCompare) {
         btnClearCompare.addEventListener('click', () => {
             const hadData = compareRawData !== null;
@@ -107,18 +187,21 @@ export function setupCompareTabLogic(switchTabCallback) {
 
             const localPath = localInput ? localInput.value.trim() : '';
             const driveID = (driveIdInput && driveIdInput.value.trim()) || 'root';
+            const driveName = drivePathInput ? drivePathInput.value.trim() : '';
 
             if (!localPath) {
-                await showAppAlert('Lütfen karşılaştırılacak bir yerel klasör seçin.');
+                await showAppAlert(t('compare_select_local_first', 'Lütfen karşılaştırılacak bir yerel klasör seçin.'));
                 return;
             }
+
+            // Save pair to history (last 10)
+            saveCompareHistory(localPath, driveName, driveID);
 
             // Ekranda daha önceden kalan analiz sonuçları varsa temizle ve sıfırdan başla
             clearCompareScreen();
 
             btnRunCompare.disabled = true;
             btnRunCompare.textContent = '⏳ Karşılaştırılıyor...';
-            const driveName = drivePathInput ? drivePathInput.value : '';
             logAction('INFO', `Karşılaştırma başlatılıyor: '${localPath}' ↔ Drive ('${driveName}')`);
 
             try {
@@ -282,6 +365,50 @@ export function setupCompareTabLogic(switchTabCallback) {
             }
         });
     }
+
+    const btnCompareDedupDrive = document.getElementById('btn-compare-dedup-drive');
+    if (btnCompareDedupDrive) {
+        btnCompareDedupDrive.addEventListener('click', async () => {
+            const driveIdInput = document.getElementById('compare-drive-folder-id');
+            const targetDriveID = (driveIdInput && driveIdInput.value.trim()) || 'root';
+
+            logAction('INFO', `Hedef Drive klasöründe ('${targetDriveID}') mükerrer klasörler taranıyor...`);
+            btnCompareDedupDrive.disabled = true;
+            btnCompareDedupDrive.textContent = '⏳ Taranıyor...';
+
+            try {
+                const preview = await ScanDuplicateFolders(targetDriveID);
+                if (!preview || preview.duplicate_groups === 0) {
+                    await showAppAlert('Hedef Google Drive klasöründe aynı isimli hiçbir mükerrer klasör bulunamadı. Klasörleriniz zaten temiz!', 'Bilgi');
+                    return;
+                }
+
+                let detailMsg = '🔍 Tespit Edilen Mükerrer Klasörler:\n';
+                for (const g of (preview.details || []).slice(0, 8)) {
+                    detailMsg += `• ${g.folder_name} (${g.total_duplicates} adet kopya)\n`;
+                }
+                if ((preview.details || []).length > 8) {
+                    detailMsg += `... ve ${preview.details.length - 8} klasör grubu daha.\n`;
+                }
+
+                const confirmText = `Hedef Drive klasöründe toplam ${preview.duplicate_groups} adet mükerrer klasör grubu tespit edildi (${preview.merged_folders} adet fazla klasör).\n\n${detailMsg}\nBu klasörlerin içindeki tüm dosyalar en eski ana klasöre taşınıp boş kalan mükerrer kopyalar Drive çöp kutusuna taşınsın mı?\n\n(İşlemi üstteki işlem çubuğundan canlı olarak takip edebilir, duraklatabilir veya durdurabilirsiniz)`;
+                const ok = await showAppConfirm(confirmText, 'Mükerrer Klasörleri Birleştir');
+                if (!ok) return;
+
+                logAction('INFO', `Drive mükerrer klasör birleştirmesi arka planda başlatılıyor...`);
+                const res = await StartDeduplicateDriveFolders(targetDriveID);
+                if (res !== 'OK') {
+                    await showAppAlert(`Başlatılamadı: ${res}`, 'Hata');
+                }
+            } catch (err) {
+                logAction('ERROR', `Mükerrer klasör birleştirme hatası: ${err.message || String(err)}`);
+                await showAppAlert(`Hata oluştu: ${err.message || String(err)}`, 'Hata');
+            } finally {
+                btnCompareDedupDrive.disabled = false;
+                btnCompareDedupDrive.textContent = '🧹 Mükerrer Klasörleri Birleştir & Temizle';
+            }
+        });
+    }
 }
 
 export function clearCompareScreen() {
@@ -315,6 +442,7 @@ export function clearCompareScreen() {
 
 export function renderCompareResults(result) {
     if (!result || !result.summary) return;
+    compareRawData = result;
 
     const compareSummaryBar = document.getElementById('compare-summary-bar');
     const compareFilterBar = document.getElementById('compare-filter-bar');
@@ -381,6 +509,9 @@ export function renderCompareTrees(items) {
         return;
     }
 
+    const localFragment = document.createDocumentFragment();
+    const driveFragment = document.createDocumentFragment();
+
     filtered.forEach(item => {
         const rowClass = `row-status-${item.status}`;
         const icon = item.is_dir ? '📁' : '📄';
@@ -398,7 +529,7 @@ export function renderCompareTrees(items) {
                 <span class="compare-row-meta"><span>${sizeStr}</span></span>
             `;
         }
-        compareLocalContainer.appendChild(localRow);
+        localFragment.appendChild(localRow);
 
         const driveRow = document.createElement('div');
         driveRow.className = `compare-row ${rowClass}`;
@@ -412,8 +543,11 @@ export function renderCompareTrees(items) {
                 <span class="compare-row-meta"><span>${sizeStr}</span></span>
             `;
         }
-        compareDriveContainer.appendChild(driveRow);
+        driveFragment.appendChild(driveRow);
     });
+
+    compareLocalContainer.appendChild(localFragment);
+    compareDriveContainer.appendChild(driveFragment);
 }
 
 export async function loadCompareDriveFolderTree(rootID) {
@@ -522,4 +656,243 @@ export async function expandCompareTargetFolderNode(nodeElement, parentID) {
         togglerText(nodeElement, '▶');
         logAction('ERROR', `Alt klasörler alınamadı (${parentID}): ${err}`);
     }
+}
+
+const STORAGE_KEY_HISTORY = 'compare_history_pairs';
+const STORAGE_KEY_FAVORITES = 'compare_favorite_pairs';
+
+export function getCompareHistory() {
+    try {
+        const data = localStorage.getItem(STORAGE_KEY_HISTORY);
+        return data ? JSON.parse(data) : [];
+    } catch (e) {
+        return [];
+    }
+}
+
+export function saveCompareHistory(localPath, drivePath, driveID) {
+    if (!localPath) return;
+    try {
+        let history = getCompareHistory();
+        history = history.filter(item => !(item.localPath === localPath && item.drivePath === drivePath));
+        history.unshift({
+            localPath,
+            drivePath: drivePath || 'Google Drive Kök (root)',
+            driveID: driveID || 'root',
+            timestamp: Date.now()
+        });
+        if (history.length > 10) {
+            history = history.slice(0, 10);
+        }
+        localStorage.setItem(STORAGE_KEY_HISTORY, JSON.stringify(history));
+    } catch (e) {
+        console.error('Failed to save compare history:', e);
+    }
+}
+
+export function getCompareFavorites() {
+    try {
+        const data = localStorage.getItem(STORAGE_KEY_FAVORITES);
+        return data ? JSON.parse(data) : [];
+    } catch (e) {
+        return [];
+    }
+}
+
+export function saveCompareFavorites(favs) {
+    try {
+        localStorage.setItem(STORAGE_KEY_FAVORITES, JSON.stringify(favs));
+        if (typeof window !== 'undefined' && typeof window.ncSyncFavoritesToFile === 'function') {
+            window.ncSyncFavoritesToFile();
+        }
+    } catch (e) {
+        console.error('Failed to save compare favorites:', e);
+    }
+}
+
+export function toggleCompareHistoryDropdown(forceShow = null) {
+    const dropdown = document.getElementById('compare-history-dropdown');
+    if (!dropdown) return;
+    const isCurrentlyOpen = dropdown.style.display !== 'none' && dropdown.style.display !== '';
+    const shouldShow = forceShow !== null ? forceShow : !isCurrentlyOpen;
+    if (shouldShow) {
+        renderCompareHistoryDropdown();
+        dropdown.style.display = 'flex';
+    } else {
+        dropdown.style.display = 'none';
+    }
+}
+
+export function renderCompareHistoryDropdown() {
+    const list = document.getElementById('compare-history-list');
+    if (!list) return;
+    list.innerHTML = '';
+
+    const history = getCompareHistory();
+    if (history.length === 0) {
+        list.innerHTML = `<div style="padding: 12px; font-size: 12px; color: var(--text-muted); text-align: center;">${escapeHtml(t('compare_history_empty', 'Henüz karşılaştırma geçmişi kaydedilmedi.'))}</div>`;
+        return;
+    }
+
+    history.forEach(item => {
+        const row = document.createElement('div');
+        row.className = 'compare-history-item';
+        
+        const dateStr = item.timestamp ? new Date(item.timestamp).toLocaleDateString(undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+        
+        row.innerHTML = `
+            <div class="compare-history-paths">
+                <div class="compare-history-path-row">
+                    <span class="compare-path-badge compare-path-badge-local">Lokal</span>
+                    <span class="compare-history-text" title="${escapeHtml(item.localPath)}">${escapeHtml(item.localPath)}</span>
+                </div>
+                <div class="compare-history-path-row">
+                    <span class="compare-path-badge compare-path-badge-drive">Drive</span>
+                    <span class="compare-history-text" title="${escapeHtml(item.drivePath)}">${escapeHtml(item.drivePath)}</span>
+                </div>
+            </div>
+            ${dateStr ? `<span class="compare-history-time">${escapeHtml(dateStr)}</span>` : ''}
+        `;
+
+        row.addEventListener('click', () => {
+            const localInput = document.getElementById('compare-local-path-input');
+            const driveInput = document.getElementById('compare-drive-path-input');
+            const driveIdInput = document.getElementById('compare-drive-folder-id');
+
+            if (localInput) localInput.value = item.localPath;
+            if (driveInput) driveInput.value = item.drivePath;
+            if (driveIdInput) driveIdInput.value = item.driveID || 'root';
+
+            toggleCompareHistoryDropdown(false);
+            logAction('INFO', `Geçmişten klasör çifti yüklendi: ${item.localPath} ↔ ${item.drivePath}`);
+        });
+
+        list.appendChild(row);
+    });
+}
+
+export function openCompareFavoritesModal() {
+    const modal = document.getElementById('compare-favorites-modal');
+    if (!modal) return;
+    renderCompareFavoritesList();
+    modal.style.display = 'flex';
+}
+
+export function closeCompareFavoritesModal() {
+    const modal = document.getElementById('compare-favorites-modal');
+    if (modal) modal.style.display = 'none';
+}
+
+export function renderCompareFavoritesList() {
+    const list = document.getElementById('compare-favorites-list');
+    const emptyMsg = document.getElementById('compare-favorites-empty');
+    if (!list) return;
+    list.innerHTML = '';
+
+    const favs = getCompareFavorites();
+    if (favs.length === 0) {
+        if (emptyMsg) emptyMsg.style.display = 'block';
+        return;
+    }
+    if (emptyMsg) emptyMsg.style.display = 'none';
+
+    favs.forEach((fav) => {
+        const item = document.createElement('div');
+        item.className = 'compare-fav-item';
+
+        item.innerHTML = `
+            <div class="compare-history-paths" style="flex: 1;">
+                <div class="compare-history-path-row">
+                    <span class="compare-path-badge compare-path-badge-local">Lokal</span>
+                    <span class="compare-history-text" style="font-weight: 600;" title="${escapeHtml(fav.localPath)}">${escapeHtml(fav.localPath)}</span>
+                </div>
+                <div class="compare-history-path-row">
+                    <span class="compare-path-badge compare-path-badge-drive">Drive</span>
+                    <span class="compare-history-text" style="font-weight: 600;" title="${escapeHtml(fav.drivePath)}">${escapeHtml(fav.drivePath)}</span>
+                </div>
+            </div>
+            <button type="button" class="compare-fav-delete-btn" title="Favorilerden Sil">🗑️</button>
+        `;
+
+        // Left click to select and apply
+        item.addEventListener('click', (e) => {
+            if (e.target.closest('.compare-fav-delete-btn')) return;
+            const localInput = document.getElementById('compare-local-path-input');
+            const driveInput = document.getElementById('compare-drive-path-input');
+            const driveIdInput = document.getElementById('compare-drive-folder-id');
+
+            if (localInput) localInput.value = fav.localPath;
+            if (driveInput) driveInput.value = fav.drivePath;
+            if (driveIdInput) driveIdInput.value = fav.driveID || 'root';
+
+            closeCompareFavoritesModal();
+            logAction('INFO', `Favorilerden klasör çifti yüklendi: ${fav.localPath} ↔ ${fav.drivePath}`);
+        });
+
+        // Right click to delete from favorites
+        item.addEventListener('contextmenu', async (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const ok = await showAppConfirm(`${t('compare_fav_confirm_delete', 'Bu favori karşılaştırma çifti silinsin mi?')}\n\n📁 Lokal: ${fav.localPath}\n☁️ Drive: ${fav.drivePath}`);
+            if (ok) {
+                removeCompareFavorite(fav.id);
+            }
+        });
+
+        // Delete button click
+        const delBtn = item.querySelector('.compare-fav-delete-btn');
+        if (delBtn) {
+            delBtn.addEventListener('click', async (e) => {
+                e.stopPropagation();
+                const ok = await showAppConfirm(`${t('compare_fav_confirm_delete', 'Bu favori karşılaştırma çifti silinsin mi?')}\n\n📁 Lokal: ${fav.localPath}\n☁️ Drive: ${fav.drivePath}`);
+                if (ok) {
+                    removeCompareFavorite(fav.id);
+                }
+            });
+        }
+
+        list.appendChild(item);
+    });
+}
+
+export function removeCompareFavorite(favId) {
+    let favs = getCompareFavorites();
+    favs = favs.filter(f => f.id !== favId);
+    saveCompareFavorites(favs);
+    renderCompareFavoritesList();
+    logAction('INFO', 'Favori karşılaştırma çifti silindi.');
+}
+
+export async function addCurrentToFavorites() {
+    const localInput = document.getElementById('compare-local-path-input');
+    const driveInput = document.getElementById('compare-drive-path-input');
+    const driveIdInput = document.getElementById('compare-drive-folder-id');
+
+    const localPath = localInput ? localInput.value.trim() : '';
+    const drivePath = (driveInput && driveInput.value.trim()) || 'Google Drive Kök (root)';
+    const driveID = (driveIdInput && driveIdInput.value.trim()) || 'root';
+
+    if (!localPath) {
+        await showAppAlert(t('compare_select_local_first', 'Lütfen önce bir yerel klasör seçin.'));
+        return;
+    }
+
+    const favs = getCompareFavorites();
+    const exists = favs.some(f => f.localPath === localPath && f.drivePath === drivePath && f.driveID === driveID);
+    if (exists) {
+        await showAppAlert(t('compare_fav_already_exists', 'Bu klasör çifti zaten favorilerinizde ekli.'));
+        return;
+    }
+
+    favs.unshift({
+        id: 'fav_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
+        localPath,
+        drivePath,
+        driveID,
+        createdAt: Date.now()
+    });
+
+    saveCompareFavorites(favs);
+    logAction('INFO', `Klasör çifti favorilere eklendi: ${localPath} ↔ ${drivePath}`);
+    await showAppAlert(t('compare_fav_added_success', '⭐ Klasör çifti favorilere eklendi.'));
 }

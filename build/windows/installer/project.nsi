@@ -1,122 +1,202 @@
 Unicode true
 
 ####
-## Please note: Template replacements don't work in this file. They are provided with default defines like
-## mentioned underneath.
-## If the keyword is not defined, "wails_tools.nsh" will populate them with the values from ProjectInfo.
-## If they are defined here, "wails_tools.nsh" will not touch them. This allows to use this project.nsi manually
-## from outside of Wails for debugging and development of the installer.
-##
-## For development first make a wails nsis build to populate the "wails_tools.nsh":
-## > wails build --target windows/amd64 --nsis
-## Then you can call makensis on this file with specifying the path to your binary:
-## For a AMD64 only installer:
-## > makensis -DARG_WAILS_AMD64_BINARY=..\..\bin\app.exe
-## For a ARM64 only installer:
-## > makensis -DARG_WAILS_ARM64_BINARY=..\..\bin\app.exe
-## For a installer with both architectures:
-## > makensis -DARG_WAILS_AMD64_BINARY=..\..\bin\app-amd64.exe -DARG_WAILS_ARM64_BINARY=..\..\bin\app-arm64.exe
+## GDrive Araçları - Windows NSIS Setup Script
 ####
-## The following information is taken from the ProjectInfo file, but they can be overwritten here.
-####
-## !define INFO_PROJECTNAME    "MyProject" # Default "{{.Name}}"
-## !define INFO_COMPANYNAME    "MyCompany" # Default "{{.Info.CompanyName}}"
-## !define INFO_PRODUCTNAME    "MyProduct" # Default "{{.Info.ProductName}}"
-## !define INFO_PRODUCTVERSION "1.0.0"     # Default "{{.Info.ProductVersion}}"
-## !define INFO_COPYRIGHT      "Copyright" # Default "{{.Info.Copyright}}"
-###
-## !define PRODUCT_EXECUTABLE  "Application.exe"      # Default "${INFO_PROJECTNAME}.exe"
-## !define UNINST_KEY_NAME     "UninstKeyInRegistry"  # Default "${INFO_COMPANYNAME}${INFO_PRODUCTNAME}"
-####
-## !define REQUEST_EXECUTION_LEVEL "admin"            # Default "admin"  see also https://nsis.sourceforge.io/Docs/Chapter4.html
-####
-## Include the wails tools
-####
+
+!define INFO_PROJECTNAME    "GDriveTools"
+!define INFO_COMPANYNAME    "Yeni Ufuklar Bilgisayar Bilişim Teknolojileri"
+!define INFO_PRODUCTNAME    "GDrive Araçları"
+!define PRODUCT_EXECUTABLE  "GDriveTools.exe"
+!define UNINST_KEY_NAME     "YeniUfuklarGDriveTools"
+!define REQUEST_EXECUTION_LEVEL "admin"
+
+# Yol Güvenliği (Wine / Linux POSIX Mutlak Yol Uyumluluğu):
+# Eğer Wails tarafından geçilen ARG_WAILS_AMD64_BINARY yolu mevcut değilse (Wine Z: sürücüsü veya göreli yol uyuşmazlığı)
+# Doğrudan göreli yola (..\..\bin\${PRODUCT_EXECUTABLE}) geç:
+!ifdef ARG_WAILS_AMD64_BINARY
+    !if /FileExists "${ARG_WAILS_AMD64_BINARY}"
+        # Yol doğrudan bulundu
+    !else
+        !undef ARG_WAILS_AMD64_BINARY
+        !define ARG_WAILS_AMD64_BINARY "..\..\bin\${PRODUCT_EXECUTABLE}"
+    !endif
+!endif
+
 !include "wails_tools.nsh"
 
-# The version information for this two must consist of 4 parts
+# Sürüm bilgileri
 VIProductVersion "${INFO_PRODUCTVERSION}.0"
 VIFileVersion    "${INFO_PRODUCTVERSION}.0"
 
 VIAddVersionKey "CompanyName"     "${INFO_COMPANYNAME}"
-VIAddVersionKey "FileDescription" "${INFO_PRODUCTNAME} Installer"
+VIAddVersionKey "FileDescription" "${INFO_PRODUCTNAME} Kurulum Sihirbazı"
 VIAddVersionKey "ProductVersion"  "${INFO_PRODUCTVERSION}"
 VIAddVersionKey "FileVersion"     "${INFO_PRODUCTVERSION}"
 VIAddVersionKey "LegalCopyright"  "${INFO_COPYRIGHT}"
 VIAddVersionKey "ProductName"     "${INFO_PRODUCTNAME}"
 
-# Enable HiDPI support. https://nsis.sourceforge.io/Reference/ManifestDPIAware
 ManifestDPIAware true
 
-!include "MUI.nsh"
+!include "LogicLib.nsh"
+!include "MUI2.nsh"
 
 !define MUI_ICON "..\icon.ico"
 !define MUI_UNICON "..\icon.ico"
-# !define MUI_WELCOMEFINISHPAGE_BITMAP "resources\leftimage.bmp" #Include this to add a bitmap on the left side of the Welcome Page. Must be a size of 164x314
-!define MUI_FINISHPAGE_NOAUTOCLOSE # Wait on the INSTFILES page so the user can take a look into the details of the installation steps
-!define MUI_ABORTWARNING # This will warn the user if they exit from the installer.
+!define MUI_FINISHPAGE_NOAUTOCLOSE
+!define MUI_ABORTWARNING
+!define MUI_FINISHPAGE_RUN "$INSTDIR\${PRODUCT_EXECUTABLE}"
+!define MUI_FINISHPAGE_SHOWREADME ""
+!define MUI_FINISHPAGE_SHOWREADME_TEXT "$(DESC_CreateDesktopShortcut)"
+!define MUI_FINISHPAGE_SHOWREADME_FUNCTION "CreateDesktopShortcut"
 
-!insertmacro MUI_PAGE_WELCOME # Welcome to the installer page.
-# !insertmacro MUI_PAGE_LICENSE "resources\eula.txt" # Adds a EULA page to the installer
-!insertmacro MUI_PAGE_DIRECTORY # In which folder install page.
-!insertmacro MUI_PAGE_INSTFILES # Installing page.
-!insertmacro MUI_PAGE_FINISH # Finished installation page.
+# Kurulum Sayfaları
+!insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_DIRECTORY
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_PAGE_FINISH
 
-!insertmacro MUI_UNPAGE_INSTFILES # Uinstalling page
+# Kaldırma Sayfaları
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
 
-!insertmacro MUI_LANGUAGE "English" # Set the Language of the installer
+# Çoklu Dil Desteği - Varsayılan İngilizce (English)
+!insertmacro MUI_LANGUAGE "English"
+!insertmacro MUI_LANGUAGE "Turkish"
+!insertmacro MUI_LANGUAGE "German"
+!insertmacro MUI_LANGUAGE "Spanish"
+!insertmacro MUI_LANGUAGE "French"
+!insertmacro MUI_LANGUAGE "Russian"
+!insertmacro MUI_LANGUAGE "Arabic"
+!insertmacro MUI_LANGUAGE "Greek"
+!insertmacro MUI_LANGUAGE "Farsi"
 
-## The following two statements can be used to sign the installer and the uninstaller. The path to the binaries are provided in %1
-#!uninstfinalize 'signtool --file "%1"'
-#!finalize 'signtool --file "%1"'
+# Masaüstü Kısayolu Onay Kutusu Dil Çevirileri
+LangString DESC_CreateDesktopShortcut 1033 "Create Desktop Shortcut"
+LangString DESC_CreateDesktopShortcut 1055 "Masaüstüne kısayol oluştur"
+LangString DESC_CreateDesktopShortcut 1031 "Desktop-Verknüpfung erstellen"
+LangString DESC_CreateDesktopShortcut 1034 "Crear acceso directo en el escritorio"
+LangString DESC_CreateDesktopShortcut 1036 "Créer un raccourci sur le bureau"
+LangString DESC_CreateDesktopShortcut 1049 "Создать ярлык на рабочем столе"
+LangString DESC_CreateDesktopShortcut 1025 "إنشاء اختصار على سطح المكتب"
+LangString DESC_CreateDesktopShortcut 1032 "Δημιουργία συντόμευσης στην επιφάνεια εργασίας"
+LangString DESC_CreateDesktopShortcut 1065 "ایجاد میانبر در دسکتاپ"
 
 Name "${INFO_PRODUCTNAME}"
-OutFile "..\..\bin\${INFO_PROJECTNAME}-${ARCH}-installer.exe" # Name of the installer's file.
-!ifdef WAILS_INSTALL_SCOPE
-  !if "${WAILS_INSTALL_SCOPE}" == "user"
-    InstallDir "$LOCALAPPDATA\Programs\${INFO_PRODUCTNAME}"
-  !else
-    InstallDir "$PROGRAMFILES64\${INFO_COMPANYNAME}\${INFO_PRODUCTNAME}"
-  !endif
-!else
-  InstallDir "$PROGRAMFILES64\${INFO_COMPANYNAME}\${INFO_PRODUCTNAME}"
-!endif # Default installing folder ($PROGRAMFILES is Program Files folder).
-ShowInstDetails show # This will always show the installation details.
+OutFile "..\..\bin\${INFO_PROJECTNAME}-x64-setup.exe"
+
+# Kurulum Dizini: Versiyon numarasız temiz Program Files dizini
+InstallDir "$PROGRAMFILES64\GDriveTools"
+
+# Önceden bir kurulum varsa kayıt defterinden otomatik oku ve orayı güncelle
+InstallDirRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${UNINST_KEY_NAME}" "InstallLocation"
+
+ShowInstDetails show
 
 Function .onInit
-   !insertmacro wails.checkArchitecture
+    # Kurulum başında dil seçim penceresini göster (Varsayılan English seçili)
+    !insertmacro MUI_LANGDLL_DISPLAY
+
+    # Güncelleme Kontrolü: Önceden kuruluysa kullanıcı dizinini koru
+    ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${UNINST_KEY_NAME}" "InstallLocation"
+    ${If} $0 != ""
+        StrCpy $INSTDIR $0
+    ${EndIf}
 FunctionEnd
 
 Section
     !insertmacro wails.setShellContext
-
     !insertmacro wails.webview2runtime
 
     SetOutPath $INSTDIR
 
+    # Program binary dosyası (.exe)
     !insertmacro wails.files
 
+    # Dil dosyaları (lang/*.json)
+    SetOutPath "$INSTDIR\lang"
+    File /r "..\..\..\lang\*.*"
+
+    SetOutPath $INSTDIR
+
+    # Başlat Menüsü Kısayolu (Masaüstü kısayolu son ekrandaki onay tiki seçiliyse oluşturulur)
     CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
-    CreateShortCut "$DESKTOP\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
 
     !insertmacro wails.associateFiles
     !insertmacro wails.associateCustomProtocols
-
     !insertmacro wails.writeUninstaller
+
+    # Başlat Menüsü kaldırma kısayolu
+    CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME} Kaldır.lnk" "$INSTDIR\uninstall.exe"
+
+    # InstallLocation değerini kayıt defterine yaz (Gelecek güncellemeler otomatik bulsun)
+    SetRegView 64
+    WriteRegStr HKLM "${UNINST_KEY}" "InstallLocation" "$INSTDIR"
+
+    # Kullanıcıların ayar, hesap, token ve log dosyalarını kaydedebilmesi için klasöre yazma izni ver:
+    # (*S-1-5-32-545: Tüm dillerde standart 'Users' grubunun SID karşılığıdır)
+    ExecWait 'icacls "$INSTDIR" /grant *S-1-5-32-545:(OI)(CI)M /T'
 SectionEnd
 
 Section "uninstall"
     !insertmacro wails.setShellContext
 
-    RMDir /r "$AppData\${PRODUCT_EXECUTABLE}" # Remove the WebView2 DataPath
+    # Kullanıcıya ayarların korunup korunmayacağını sor:
+    # Evet: Ayarlar, hesaplar, favoriler ve tokenler korunur (sadece uygulama silinir)
+    # Hayır: Tam kazıma (tüm ayarlar, tokenler, hesaplar ve favoriler silinir)
+    MessageBox MB_YESNO|MB_ICONQUESTION \
+        "GDrive Araçları uygulamasını kaldırmak istediğinizden emin misiniz?$\n$\nMevcut kullanıcı ayarlarınız, hesaplarınız ve favorileriniz korunsun mu?$\n$\n• EVET: Ayarlar, hesaplar, favoriler ve tokenler korunur (Sadece uygulama kaldırılır).$\n• HAYIR: Tüm ayarlar, hesaplar, tokenler ve favori dizinler TAMAMEN silinir (Tam Kazıma)." \
+        IDYES keep_settings IDNO clean_all
 
-    RMDir /r $INSTDIR
+    clean_all:
+        # Tam Kazıma (Full Wipe):
+        # 1. Program dizinindeki ayar, token ve veri dosyalarını sil
+        Delete "$INSTDIR\config.json"
+        Delete "$INSTDIR\token.json"
+        Delete "$INSTDIR\credentials.json"
+        Delete "$INSTDIR\accounts.json"
+        Delete "$INSTDIR\remote_profiles.json"
+        Delete "$INSTDIR\favorites.json"
+        Delete "$INSTDIR\.master_key"
+        RMDir /r "$INSTDIR\tokens"
+        RMDir /r "$INSTDIR\logs"
+        RMDir /r "$INSTDIR\backup"
 
-    Delete "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk"
-    Delete "$DESKTOP\${INFO_PRODUCTNAME}.lnk"
+        # 2. WebView2 / LocalStorage / Favori dizinler / Önbellek sil
+        RMDir /r "$APPDATA\${PRODUCT_EXECUTABLE}"
+        RMDir /r "$LOCALAPPDATA\${PRODUCT_EXECUTABLE}"
+        RMDir /r "$APPDATA\GDriveTools"
+        RMDir /r "$LOCALAPPDATA\GDriveTools"
+        RMDir /r "$APPDATA\GDrive Araçları"
+        RMDir /r "$LOCALAPPDATA\GDrive Araçları"
 
-    !insertmacro wails.unassociateFiles
-    !insertmacro wails.unassociateCustomProtocols
+        Goto remove_core_files
 
-    !insertmacro wails.deleteUninstaller
+    keep_settings:
+        # Ayarlar korunuyor, ayar ve veri dosyalarına dokunulmaz.
+        Goto remove_core_files
+
+    remove_core_files:
+        # Temel program dosyalarını ve dilleri sil
+        Delete "$INSTDIR\${PRODUCT_EXECUTABLE}"
+        Delete "$INSTDIR\uninstall.exe"
+        Delete "$INSTDIR\Uninstall.exe"
+        RMDir /r "$INSTDIR\lang"
+
+        # Kısayolları sil
+        Delete "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk"
+        Delete "$SMPROGRAMS\GDrive Tools.lnk"
+        Delete "$DESKTOP\${INFO_PRODUCTNAME}.lnk"
+        Delete "$DESKTOP\GDrive Tools.lnk"
+
+        !insertmacro wails.unassociateFiles
+        !insertmacro wails.unassociateCustomProtocols
+        !insertmacro wails.deleteUninstaller
+
+        # Eğer 'Hayır' seçildiyse veya dizin tamamen boşaldıysa dizini de kaldır
+        RMDir "$INSTDIR"
 SectionEnd
+
+Function CreateDesktopShortcut
+    CreateShortCut "$DESKTOP\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
+FunctionEnd

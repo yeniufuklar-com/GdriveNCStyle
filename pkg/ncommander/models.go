@@ -2,9 +2,12 @@ package ncommander
 
 import (
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"gdrive_mirror_wails/pkg/gdrive"
 )
 
 // FileSourceKind represents the type of file source backend
@@ -44,6 +47,7 @@ type FileEntry struct {
 	Extension   string     `json:"extension"`
 	DriveID     string     `json:"drive_id,omitempty"`     // Only for Google Drive
 	MimeType    string     `json:"mime_type,omitempty"`    // Only for Google Drive
+	Md5Checksum string     `json:"md5_checksum,omitempty"` // MD5 digest for Google Drive / Hash-verified files
 }
 
 var sizeUnits = []string{"B", "KB", "MB", "GB", "TB"}
@@ -56,16 +60,16 @@ func FormatSizeDisplay(size int64, isDir bool) string {
 	if size < 0 {
 		return "0 B"
 	}
+	if size < 1024 {
+		return fmt.Sprintf("%d B", size)
+	}
 	fSize := float64(size)
 	unitIdx := 0
 	for fSize >= 1024 && unitIdx < len(sizeUnits)-1 {
 		fSize /= 1024
 		unitIdx++
 	}
-	if unitIdx == 0 {
-		return fmt.Sprintf("%.0f %s", fSize, sizeUnits[unitIdx])
-	}
-	return fmt.Sprintf("%.1f %s", fSize, sizeUnits[unitIdx])
+	return fmt.Sprintf("%.2f %s", fSize, sizeUnits[unitIdx])
 }
 
 // ComputeTypeLabel derives an Explorer/Commander-style label from the filename
@@ -73,11 +77,76 @@ func ComputeTypeLabel(name string, isDir bool) string {
 	if isDir {
 		return "Dosya Klasörü"
 	}
-	ext := strings.TrimPrefix(filepath.Ext(name), ".")
+	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(name), "."))
 	if ext == "" {
 		return "Dosya"
 	}
-	return strings.ToUpper(ext) + " Dosyası"
+	switch ext {
+	case "txt":
+		return "Metin Belgesi (.txt)"
+	case "zip":
+		return "ZIP Arşivi (.zip)"
+	case "rar":
+		return "RAR Arşivi (.rar)"
+	case "7z":
+		return "7-Zip Arşivi (.7z)"
+	case "tar", "gz", "bz2", "xz":
+		return "Sıkıştırılmış Arşiv (." + ext + ")"
+	case "pdf":
+		return "Adobe Acrobat Belgesi (.pdf)"
+	case "doc", "docx":
+		return "Microsoft Word Belgesi (." + ext + ")"
+	case "xls", "xlsx":
+		return "Microsoft Excel Çalışma Sayfası (." + ext + ")"
+	case "ppt", "pptx":
+		return "Microsoft PowerPoint Sunusu (." + ext + ")"
+	case "png":
+		return "PNG Resmi (.png)"
+	case "jpg", "jpeg":
+		return "JPEG Resmi (." + ext + ")"
+	case "gif":
+		return "GIF Resmi (.gif)"
+	case "webp":
+		return "WebP Resmi (.webp)"
+	case "svg":
+		return "SVG Vektör Grafiği (.svg)"
+	case "bmp":
+		return "Bitmap Resmi (.bmp)"
+	case "mp3":
+		return "MP3 Ses Dosyası (.mp3)"
+	case "wav", "flac", "ogg", "m4a":
+		return "Ses Dosyası (." + ext + ")"
+	case "mp4", "mkv", "avi", "mov", "wmv":
+		return "Video Dosyası (." + ext + ")"
+	case "exe":
+		return "Uygulama (.exe)"
+	case "dll":
+		return "Dinamik Bağlantı Kitaplığı (.dll)"
+	case "iso":
+		return "Disk Görüntüsü (.iso)"
+	case "json":
+		return "JSON Kaynak Dosyası (.json)"
+	case "xml":
+		return "XML Belgesi (.xml)"
+	case "html", "htm":
+		return "HTML Belgesi (." + ext + ")"
+	case "css":
+		return "CSS Stil Sayfası (.css)"
+	case "js":
+		return "JavaScript Dosyası (.js)"
+	case "ts":
+		return "TypeScript Dosyası (.ts)"
+	case "go":
+		return "Go Kaynak Dosyası (.go)"
+	case "py":
+		return "Python Kaynak Dosyası (.py)"
+	case "sh":
+		return "Kabuk Betiği (.sh)"
+	case "bat", "cmd":
+		return "Windows Komut Dosyası (." + ext + ")"
+	default:
+		return strings.ToUpper(ext) + " Dosyası (." + ext + ")"
+	}
 }
 
 // OperationType represents copy or move
@@ -155,3 +224,37 @@ type CompareDiffItem struct {
 	Side   string    `json:"side"`   // "left" or "right"
 	Reason string    `json:"reason"` // "missing", "size", "date"
 }
+
+// NCCompareResult represents the unified deep comparison result between two panels
+type NCCompareResult struct {
+	Summary        *gdrive.CompareSummary `json:"summary,omitempty"`
+	Items          []gdrive.CompareItem   `json:"items,omitempty"`
+	LeftDiffering  []FileEntry            `json:"left_differing"`
+	RightDiffering []FileEntry            `json:"right_differing"`
+	IsDeepCompare  bool                   `json:"is_deep_compare"`
+	DriveFolderID  string                 `json:"drive_folder_id,omitempty"`
+	DrivePath      string                 `json:"drive_path,omitempty"`
+	LocalPath      string                 `json:"local_path,omitempty"`
+	Message        string                 `json:"message,omitempty"`
+}
+
+type countingReader struct {
+	reader      io.Reader
+	transferred int64
+	total       int64
+	onProgress  func(transferred int64, total int64)
+}
+
+func (cr *countingReader) Read(p []byte) (int, error) {
+	n, err := cr.reader.Read(p)
+	if n > 0 {
+		cr.transferred += int64(n)
+		if cr.onProgress != nil {
+			cr.onProgress(cr.transferred, cr.total)
+		}
+	}
+	return n, err
+}
+
+
+

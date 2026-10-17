@@ -14,18 +14,20 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/jlaffaye/ftp"
 	"gdrive_mirror_wails/pkg/config"
 )
 
-// FTPFileSource implements FileSource for standard FTP and FTPS protocols
+// FTPFileSource implements FileSource for standard FTP and FTPS protocols with concurrent connection pooling
 type FTPFileSource struct {
-	profile config.RemoteServerProfile
-	mu      sync.Mutex
-	client  *ftp.ServerConn
+	profile  config.RemoteServerProfile
+	mu       sync.Mutex
+	pool     chan *ftp.ServerConn
+	maxConns int
+	curConns int
+	closed   bool
 }
 
 func NewFTPFileSource(profile config.RemoteServerProfile) *FTPFileSource {
@@ -35,8 +37,11 @@ func NewFTPFileSource(profile config.RemoteServerProfile) *FTPFileSource {
 	if profile.RootPath == "" {
 		profile.RootPath = "/"
 	}
+	maxConns := 10
 	return &FTPFileSource{
-		profile: profile,
+		profile:  profile,
+		pool:     make(chan *ftp.ServerConn, maxConns),
+		maxConns: maxConns,
 	}
 }
 
@@ -48,21 +53,10 @@ func (s *FTPFileSource) GetProfile() config.RemoteServerProfile {
 	return s.profile
 }
 
-func (s *FTPFileSource) connect() (*ftp.ServerConn, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.client != nil {
-		if err := s.client.NoOp(); err == nil {
-			return s.client, nil
-		}
-		_ = s.client.Quit()
-		s.client = nil
-	}
-
+func (s *FTPFileSource) dialNewConn() (*ftp.ServerConn, error) {
 	addr := fmt.Sprintf("%s:%d", s.profile.Host, s.profile.Port)
 	opts := []ftp.DialOption{
-		ftp.DialWithTimeout(10 * time.Second),
+		ftp.DialWithTimeout(15 * time.Second),
 		ftp.DialWithDisabledEPSV(!s.profile.Passive),
 	}
 
@@ -89,16 +83,106 @@ func (s *FTPFileSource) connect() (*ftp.ServerConn, error) {
 		return nil, fmt.Errorf("FTP kimlik doğrulama başarısız (%s): %w", user, err)
 	}
 
-	s.client = c
-	return s.client, nil
+	return c, nil
+}
+
+func (s *FTPFileSource) acquireConn(ctx context.Context) (*ftp.ServerConn, error) {
+	for {
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return nil, fmt.Errorf("FTP bağlantı havuzu kapatıldı")
+		}
+		s.mu.Unlock()
+
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case c := <-s.pool:
+			if err := c.NoOp(); err == nil {
+				return c, nil
+			}
+			_ = c.Quit()
+			s.mu.Lock()
+			s.curConns--
+			s.mu.Unlock()
+			continue
+		default:
+		}
+
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return nil, fmt.Errorf("FTP bağlantı havuzu kapatıldı")
+		}
+
+		if s.curConns < s.maxConns {
+			s.curConns++
+			s.mu.Unlock()
+
+			c, err := s.dialNewConn()
+			if err != nil {
+				s.mu.Lock()
+				s.curConns--
+				s.mu.Unlock()
+				return nil, err
+			}
+			return c, nil
+		}
+		s.mu.Unlock()
+
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case c := <-s.pool:
+			if err := c.NoOp(); err == nil {
+				return c, nil
+			}
+			_ = c.Quit()
+			s.mu.Lock()
+			s.curConns--
+			s.mu.Unlock()
+		}
+	}
+}
+
+func (s *FTPFileSource) releaseConn(c *ftp.ServerConn, opErr error) {
+	if c == nil {
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed || opErr != nil {
+		_ = c.Quit()
+		s.curConns--
+		return
+	}
+
+	select {
+	case s.pool <- c:
+	default:
+		_ = c.Quit()
+		s.curConns--
+	}
 }
 
 func (s *FTPFileSource) Close() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.client != nil {
-		_ = s.client.Quit()
-		s.client = nil
+	s.closed = true
+	s.mu.Unlock()
+
+	for {
+		select {
+		case c := <-s.pool:
+			_ = c.Quit()
+			s.mu.Lock()
+			s.curConns--
+			s.mu.Unlock()
+		default:
+			return
+		}
 	}
 }
 
@@ -111,23 +195,26 @@ func (s *FTPFileSource) normalizeFTPPath(p string) string {
 	return p
 }
 
-func (s *FTPFileSource) List(ctx context.Context, targetPath string) ([]FileEntry, error) {
-	c, err := s.connect()
-	if err != nil {
-		return nil, err
+func (s *FTPFileSource) List(ctx context.Context, targetPath string) (results []FileEntry, err error) {
+	c, acqErr := s.acquireConn(ctx)
+	if acqErr != nil {
+		return nil, acqErr
 	}
+	defer func() {
+		s.releaseConn(c, err)
+	}()
 
 	cleanPath := s.normalizeFTPPath(targetPath)
 	if cleanPath == "" {
 		cleanPath = "/"
 	}
 
-	entries, err := c.List(cleanPath)
-	if err != nil {
-		return nil, fmt.Errorf("FTP listeleme hatası (%s): %w", cleanPath, err)
+	entries, listErr := c.List(cleanPath)
+	if listErr != nil {
+		err = fmt.Errorf("FTP listeleme hatası (%s): %w", cleanPath, listErr)
+		return nil, err
 	}
 
-	var results []FileEntry
 	for _, entry := range entries {
 		if entry.Name == "." || entry.Name == ".." {
 			continue
@@ -162,16 +249,20 @@ func (s *FTPFileSource) List(ctx context.Context, targetPath string) ([]FileEntr
 	return results, nil
 }
 
-func (s *FTPFileSource) Download(ctx context.Context, remotePath string, target io.Writer, progress func(transferred int64, total int64)) error {
-	c, err := s.connect()
-	if err != nil {
-		return err
+func (s *FTPFileSource) Download(ctx context.Context, remotePath string, target io.Writer, progress func(transferred int64, total int64)) (err error) {
+	c, acqErr := s.acquireConn(ctx)
+	if acqErr != nil {
+		return acqErr
 	}
+	defer func() {
+		s.releaseConn(c, err)
+	}()
 
 	cleanPath := s.normalizeFTPPath(remotePath)
-	resp, err := c.Retr(cleanPath)
-	if err != nil {
-		return fmt.Errorf("FTP indirme hatası (%s): %w", cleanPath, err)
+	resp, retrErr := c.Retr(cleanPath)
+	if retrErr != nil {
+		err = fmt.Errorf("FTP indirme hatası (%s): %w", cleanPath, retrErr)
+		return err
 	}
 	defer resp.Close()
 
@@ -180,13 +271,15 @@ func (s *FTPFileSource) Download(ctx context.Context, remotePath string, target 
 
 	for {
 		if ctx != nil && ctx.Err() != nil {
-			return ctx.Err()
+			err = ctx.Err()
+			return err
 		}
 
 		n, rErr := resp.Read(buf)
 		if n > 0 {
 			if _, wErr := target.Write(buf[:n]); wErr != nil {
-				return wErr
+				err = wErr
+				return err
 			}
 			transferred += int64(n)
 			if progress != nil {
@@ -197,18 +290,22 @@ func (s *FTPFileSource) Download(ctx context.Context, remotePath string, target 
 			if rErr == io.EOF {
 				break
 			}
-			return rErr
+			err = rErr
+			return err
 		}
 	}
 
 	return nil
 }
 
-func (s *FTPFileSource) Upload(ctx context.Context, source io.Reader, remotePath string, totalBytes int64, modTime *time.Time, progress func(transferred int64, total int64)) error {
-	c, err := s.connect()
-	if err != nil {
-		return err
+func (s *FTPFileSource) Upload(ctx context.Context, source io.Reader, remotePath string, totalBytes int64, modTime *time.Time, progress func(transferred int64, total int64)) (err error) {
+	c, acqErr := s.acquireConn(ctx)
+	if acqErr != nil {
+		return acqErr
 	}
+	defer func() {
+		s.releaseConn(c, err)
+	}()
 
 	cleanPath := s.normalizeFTPPath(remotePath)
 	parentDir := path.Dir(cleanPath)
@@ -216,55 +313,29 @@ func (s *FTPFileSource) Upload(ctx context.Context, source io.Reader, remotePath
 		_ = s.createDirRecursive(c, parentDir)
 	}
 
-	pr, pw := io.Pipe()
-	var transferred atomic.Int64
-	errChan := make(chan error, 1)
+	cr := &countingReader{
+		reader:     source,
+		total:      totalBytes,
+		onProgress: progress,
+	}
 
-	go func() {
-		defer pw.Close()
-		buf := make([]byte, 64*1024)
-		for {
-			if ctx != nil && ctx.Err() != nil {
-				_ = pw.CloseWithError(ctx.Err())
-				return
-			}
-			n, rErr := source.Read(buf)
-			if n > 0 {
-				if _, wErr := pw.Write(buf[:n]); wErr != nil {
-					_ = pw.CloseWithError(wErr)
-					return
-				}
-				cur := transferred.Add(int64(n))
-				if progress != nil {
-					progress(cur, totalBytes)
-				}
-			}
-			if rErr != nil {
-				if rErr != io.EOF {
-					_ = pw.CloseWithError(rErr)
-				}
-				return
-			}
-		}
-	}()
-
-	go func() {
-		errChan <- c.Stor(cleanPath, pr)
-	}()
-
-	storErr := <-errChan
+	storErr := c.Stor(cleanPath, cr)
 	if storErr != nil {
-		return fmt.Errorf("FTP yükleme hatası (%s): %w", cleanPath, storErr)
+		err = fmt.Errorf("FTP yükleme hatası (%s): %w", cleanPath, storErr)
+		return err
 	}
 
 	return nil
 }
 
-func (s *FTPFileSource) Delete(ctx context.Context, itemPath string) error {
-	c, err := s.connect()
-	if err != nil {
-		return err
+func (s *FTPFileSource) Delete(ctx context.Context, itemPath string) (err error) {
+	c, acqErr := s.acquireConn(ctx)
+	if acqErr != nil {
+		return acqErr
 	}
+	defer func() {
+		s.releaseConn(c, err)
+	}()
 
 	cleanPath := s.normalizeFTPPath(itemPath)
 
@@ -280,7 +351,8 @@ func (s *FTPFileSource) Delete(ctx context.Context, itemPath string) error {
 		return nil
 	}
 
-	return c.RemoveDir(cleanPath)
+	err = c.RemoveDir(cleanPath)
+	return err
 }
 
 func (s *FTPFileSource) createDirRecursive(c *ftp.ServerConn, dirPath string) error {
@@ -298,26 +370,33 @@ func (s *FTPFileSource) createDirRecursive(c *ftp.ServerConn, dirPath string) er
 	return nil
 }
 
-func (s *FTPFileSource) CreateDirectory(ctx context.Context, dirPath string) error {
-	c, err := s.connect()
-	if err != nil {
-		return err
+func (s *FTPFileSource) CreateDirectory(ctx context.Context, dirPath string) (err error) {
+	c, acqErr := s.acquireConn(ctx)
+	if acqErr != nil {
+		return acqErr
 	}
+	defer func() {
+		s.releaseConn(c, err)
+	}()
+
 	return s.createDirRecursive(c, dirPath)
 }
 
-func (s *FTPFileSource) Exists(ctx context.Context, itemPath string) (bool, error) {
-	c, err := s.connect()
-	if err != nil {
-		return false, err
+func (s *FTPFileSource) Exists(ctx context.Context, itemPath string) (exists bool, err error) {
+	c, acqErr := s.acquireConn(ctx)
+	if acqErr != nil {
+		return false, acqErr
 	}
+	defer func() {
+		s.releaseConn(c, err)
+	}()
 
 	cleanPath := s.normalizeFTPPath(itemPath)
 	parent := path.Dir(cleanPath)
 	base := path.Base(cleanPath)
 
-	entries, err := c.List(parent)
-	if err != nil {
+	entries, listErr := c.List(parent)
+	if listErr != nil {
 		return false, nil
 	}
 
@@ -329,18 +408,22 @@ func (s *FTPFileSource) Exists(ctx context.Context, itemPath string) (bool, erro
 	return false, nil
 }
 
-func (s *FTPFileSource) Stat(ctx context.Context, itemPath string) (*FileEntry, error) {
-	c, err := s.connect()
-	if err != nil {
-		return nil, err
+func (s *FTPFileSource) Stat(ctx context.Context, itemPath string) (entry *FileEntry, err error) {
+	c, acqErr := s.acquireConn(ctx)
+	if acqErr != nil {
+		return nil, acqErr
 	}
+	defer func() {
+		s.releaseConn(c, err)
+	}()
 
 	cleanPath := s.normalizeFTPPath(itemPath)
 	parent := path.Dir(cleanPath)
 	base := path.Base(cleanPath)
 
-	entries, err := c.List(parent)
-	if err != nil {
+	entries, listErr := c.List(parent)
+	if listErr != nil {
+		err = listErr
 		return nil, err
 	}
 
@@ -357,14 +440,19 @@ func (s *FTPFileSource) Stat(ctx context.Context, itemPath string) (*FileEntry, 
 			}, nil
 		}
 	}
-	return nil, fmt.Errorf("FTP öğesi bulunamadı: %s", itemPath)
+	err = fmt.Errorf("FTP öğesi bulunamadı: %s", itemPath)
+	return nil, err
 }
 
-func (s *FTPFileSource) Rename(ctx context.Context, oldPath string, newName string) error {
-	c, err := s.connect()
-	if err != nil {
-		return err
+func (s *FTPFileSource) Rename(ctx context.Context, oldPath string, newName string) (err error) {
+	c, acqErr := s.acquireConn(ctx)
+	if acqErr != nil {
+		return acqErr
 	}
+	defer func() {
+		s.releaseConn(c, err)
+	}()
+
 	cleanOld := s.normalizeFTPPath(oldPath)
 	parent := path.Dir(cleanOld)
 	newPath := path.Join(parent, newName)
@@ -397,8 +485,13 @@ func (s *FTPFileSource) OpenDefault(ctx context.Context, itemPath string) error 
 		return err
 	}
 
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows":
 		return exec.Command("rundll32", "url.dll,FileProtocolHandler", tempFile).Start()
+	case "darwin":
+		return exec.Command("open", tempFile).Start()
+	default:
+		return exec.Command("xdg-open", tempFile).Start()
 	}
-	return exec.Command("open", tempFile).Start()
 }
+

@@ -6,11 +6,17 @@ import {main} from '../models';
 import {ncommander} from '../models';
 import {gmail} from '../models';
 
+export function AddNewGDriveAccount():Promise<gdrive.GDriveAccountProfile>;
+
+export function BootstrapEnvironment():Promise<void>;
+
 export function CompareFolders(arg1:string,arg2:string):Promise<gdrive.CompareResult>;
 
 export function CreateDriveFolder(arg1:string,arg2:string):Promise<gdrive.DriveItem>;
 
 export function EnsureAuthenticated():Promise<boolean>;
+
+export function EnsureDriveAuthenticated():Promise<boolean>;
 
 export function GetAllEngineStates():Promise<Record<string, any>>;
 
@@ -20,7 +26,11 @@ export function GetConfig():Promise<config.AppConfig>;
 
 export function GetDriveItems(arg1:string):Promise<Array<gdrive.DriveItem>>;
 
+export function GetFavorites():Promise<config.FavoritesData>;
+
 export function GetFolderDetails(arg1:string):Promise<gdrive.DriveItem>;
+
+export function GetGDriveAccounts():Promise<Array<gdrive.GDriveAccountProfile>>;
 
 export function GetGmailSaveState():Promise<Record<string, any>>;
 
@@ -30,9 +40,13 @@ export function GetLocalDirectoryContents(arg1:string):Promise<Array<main.LocalI
 
 export function GetPathMetadata(arg1:string):Promise<main.LocalItem>;
 
+export function GetSetupStatus():Promise<main.SetupStatus>;
+
 export function GetSubfolders(arg1:string):Promise<Array<gdrive.DriveItem>>;
 
 export function GetSyncState():Promise<Record<string, any>>;
+
+export function IsAnyOperationRunning():Promise<boolean>;
 
 export function LogFromUI(arg1:string,arg2:string):Promise<void>;
 
@@ -40,15 +54,23 @@ export function LogToUI(arg1:string,arg2:string):Promise<void>;
 
 export function MinimizeToTray():Promise<void>;
 
+export function NCCalculateFileHash(arg1:string,arg2:string,arg3:string):Promise<string>;
+
+export function NCCalculateFolderStats(arg1:string,arg2:string):Promise<Record<string, any>>;
+
 export function NCCancelOperation():Promise<void>;
 
 export function NCCompare(arg1:Array<ncommander.FileEntry>,arg2:Array<ncommander.FileEntry>):Promise<Record<string, Array<ncommander.FileEntry>>>;
+
+export function NCComparePanels(arg1:string,arg2:string,arg3:Array<ncommander.FileEntry>,arg4:string,arg5:string,arg6:Array<ncommander.FileEntry>):Promise<ncommander.NCCompareResult>;
 
 export function NCConnectRemote(arg1:config.RemoteServerProfile):Promise<string>;
 
 export function NCCopy(arg1:string,arg2:Array<string>,arg3:string,arg4:string,arg5:string):Promise<void>;
 
 export function NCCreateFolder(arg1:string,arg2:string,arg3:string):Promise<void>;
+
+export function NCDeduplicateFiles(arg1:string,arg2:string,arg3:Array<string>):Promise<ncommander.DeduplicateFilesResult>;
 
 export function NCDelete(arg1:string,arg2:Array<string>):Promise<void>;
 
@@ -58,6 +80,8 @@ export function NCGetContent(arg1:string,arg2:string):Promise<string>;
 
 export function NCGetDrives():Promise<Array<ncommander.FileEntry>>;
 
+export function NCGetItemProperties(arg1:string,arg2:Array<string>):Promise<ncommander.ItemProperties>;
+
 export function NCGetPreview(arg1:string,arg2:string):Promise<ncommander.FilePreview>;
 
 export function NCGetRemoteProfiles():Promise<Array<config.RemoteServerProfile>>;
@@ -65,6 +89,8 @@ export function NCGetRemoteProfiles():Promise<Array<config.RemoteServerProfile>>
 export function NCGetTransferStatus():Promise<ncommander.TransferStatusSummary>;
 
 export function NCListEntries(arg1:string,arg2:string):Promise<Array<ncommander.FileEntry>>;
+
+export function NCMergeDuplicateFolders(arg1:string,arg2:string,arg3:Array<string>):Promise<ncommander.MergeFoldersResult>;
 
 export function NCMove(arg1:string,arg2:Array<string>,arg3:string,arg4:string,arg5:string):Promise<void>;
 
@@ -88,6 +114,12 @@ export function NCStopTransfer():Promise<void>;
 
 export function NCTestRemoteConnection(arg1:config.RemoteServerProfile):Promise<boolean>;
 
+export function OpenGoogleCloudConsole():Promise<void>;
+
+export function OpenWorkingFolder(arg1:string):Promise<void>;
+
+export function PauseDedup():Promise<void>;
+
 export function PauseDownload():Promise<void>;
 
 export function PauseGmailAttachmentSave():Promise<void>;
@@ -96,9 +128,15 @@ export function PauseSync():Promise<void>;
 
 export function PauseUpload():Promise<void>;
 
+export function RefreshGDriveAccountQuota(arg1:string):Promise<gdrive.GDriveAccountProfile>;
+
+export function RemoveGDriveAccount(arg1:string):Promise<void>;
+
 export function RenameDriveFolder(arg1:string,arg2:string):Promise<void>;
 
 export function RestoreFromTray():Promise<void>;
+
+export function ResumeDedup():Promise<void>;
 
 export function ResumeDownload():Promise<void>;
 
@@ -110,19 +148,33 @@ export function ResumeUpload():Promise<void>;
 
 export function SaveConfig(arg1:config.AppConfig):Promise<void>;
 
+export function SaveFavorites(arg1:config.FavoritesData):Promise<void>;
+
+export function ScanDuplicateFolders(arg1:string):Promise<gdrive.DedupResult>;
+
 export function SearchDrive(arg1:string,arg2:boolean):Promise<Array<gdrive.DriveItem>>;
 
 export function SearchLocalPaths(arg1:Array<string>,arg2:string,arg3:number):Promise<Array<main.LocalItem>>;
 
+export function SelectAndImportCredentialsFile():Promise<boolean>;
+
 export function SelectFolderDialog():Promise<string>;
 
+export function SetDefaultGDriveAccount(arg1:string):Promise<void>;
+
 export function ShowNotification(arg1:string,arg2:string):Promise<void>;
+
+export function StartDeduplicateDriveFolders(arg1:string):Promise<string>;
 
 export function StartGmailAttachmentSave(arg1:gmail.GmailAttachmentConfig):Promise<void>;
 
 export function StartSync(arg1:Array<gdrive.FolderTarget>,arg2:string):Promise<string>;
 
 export function StartUpload(arg1:Array<string>,arg2:string,arg3:Record<string, Record<string, boolean>>):Promise<string>;
+
+export function StopAllOperations():Promise<void>;
+
+export function StopDedup():Promise<void>;
 
 export function StopDownload():Promise<void>;
 

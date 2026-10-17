@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+set -e
+
+# ==============================================================================
+# GDrive Araçları - Windows Çapraz Derleme Scripti (Linux Üzerinden)
+# ==============================================================================
+
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$PROJECT_ROOT"
+
+echo "=== GDrive Araçları Windows (.exe) Derlemesi Başlatılıyor ==="
+
+# 0. Mevcut JSON ve yapılandırma dosyalarını koruma altına al
+BACKUP_DIR=$(mktemp -d 2>/dev/null || mktemp -d -t 'gdrive_bak')
+for f in config.json token.json credentials.json remote_profiles.json favorites.json; do
+    if [ -f "build/bin/$f" ]; then
+        cp "build/bin/$f" "$BACKUP_DIR/$f"
+    elif [ -f "$f" ]; then
+        cp "$f" "$BACKUP_DIR/$f"
+    fi
+done
+
+# Frontend derlemesi
+echo "1. Frontend derleniyor..."
+cd frontend
+npm run build
+cd ..
+
+# Windows .exe binary derlemesi
+echo "2. Windows .exe derleniyor..."
+# Eğer mevcut .exe çalışıyor/kilitli ise tilda (~) ile geçici olarak yeniden adlandır
+if [ -f "build/bin/GDriveTools.exe" ]; then
+    mv -f "build/bin/GDriveTools.exe" "build/bin/GDriveTools.exe~" 2>/dev/null || true
+fi
+
+if ! command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+    echo "Uyarı: 'x86_64-w64-mingw32-gcc' bulunamadı. Gerekirse yükleyin: sudo apt install mingw-w64"
+fi
+
+NSIS_FLAG=""
+if command -v makensis >/dev/null 2>&1; then
+    echo "NSIS (makensis) bulundu, Windows Setup (.exe installer) derlenecek."
+    NSIS_FLAG="-nsis"
+else
+    echo "Bilgi: 'makensis' bulunamadı. Sadece taşınabilir GDriveTools.exe derlenecek."
+    echo "Setup Installer üretmek için: sudo apt install nsis"
+fi
+
+if command -v wails >/dev/null 2>&1; then
+    wails build -platform windows/amd64 -tags native_webview2loader ${NSIS_FLAG}
+elif [ -f "$HOME/go/bin/wails" ]; then
+    "$HOME/go/bin/wails" build -platform windows/amd64 -tags native_webview2loader ${NSIS_FLAG}
+else
+    echo "Wails CLI bulunamadı!" >&2
+    exit 1
+fi
+
+if [ -f "build/bin/GDriveTools-amd64-installer.exe" ]; then
+    mv -f "build/bin/GDriveTools-amd64-installer.exe" "build/bin/GDriveTools-x64-setup.exe"
+fi
+
+if [ ! -f "build/bin/GDriveTools-x64-setup.exe" ] && command -v makensis >/dev/null 2>&1; then
+    echo "NSIS Setup doğrudan derleniyor..."
+    (cd build/windows/installer && makensis -DARG_WAILS_AMD64_BINARY="../../bin/GDriveTools.exe" project.nsi)
+fi
+
+if command -v makensis >/dev/null 2>&1; then
+    echo "Bağımsız Uninstall.exe derleniyor..."
+    (cd build/windows/installer && makensis build_uninstaller.nsi)
+fi
+
+# Samba / Ağ paylaşımında Windows'un .exe'yi çalıştırabilmesi için çalıştırma yetkisi ver
+chmod +x build/bin/*.exe 2>/dev/null || true
+
+# Dil dosyalarını ve korunan JSON yapılandırmalarını geri yükle
+echo "3. Yapılandırma ve dil dosyaları güvenceye alınıyor..."
+mkdir -p build/bin/lang
+cp -r lang/* build/bin/lang/ 2>/dev/null || true
+
+for f in config.json token.json credentials.json remote_profiles.json favorites.json; do
+    if [ -f "$BACKUP_DIR/$f" ]; then
+        cp "$BACKUP_DIR/$f" "build/bin/$f"
+    elif [ -f "$f" ]; then
+        cp "$f" "build/bin/$f"
+    fi
+done
+rm -rf "$BACKUP_DIR"
+
+echo "=== Windows Derlemesi Tamamlandı: build/bin/GDriveTools.exe ==="
+

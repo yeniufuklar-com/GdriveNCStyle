@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=GDrive Araçları
+GenericName=Google Drive Mirror & File Manager
+Comment=Google Drive Senkronizasyon, Yükleme, İndirme ve İki Panelli Dosya Yöneticisi
+Exec=GDriveTools
+Icon=gdrive-tools
+Terminal=false
+Categories=Utility;Network;FileManager;
+Keywords=Google Drive;Mirror;Sync;Cloud;Backup;FTP;SFTP;
+StartupNotify=true
+StartupWMClass=GDriveTools

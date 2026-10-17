@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">GDrive Araçları</string>
+    <string name="title_activity_main">GDrive Araçları</string>
+    <string name="package_name">com.antigravity.gdriveraclar</string>
+    <string name="custom_url_scheme">com.antigravity.gdriveraclar</string>
+</resources>

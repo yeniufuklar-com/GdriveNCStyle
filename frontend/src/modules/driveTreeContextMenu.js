@@ -2,11 +2,13 @@ import { CreateDriveFolder, RenameDriveFolder } from '../../wailsjs/go/main/App.
 import { state, formatDisplayName } from './state.js';
 import { showAppAlert, showAppPrompt } from './dialogs.js';
 import { logAction } from './logger.js';
+import { openPropertiesModal } from './tabNCommander.js';
 
 let currentContextDriveFolderID = '';
 let currentContextDriveFolderName = '';
 let currentContextDriveNode = null;
 let currentContextRefreshFunc = null;
+let lastDriveContextMenuOpenTime = 0;
 
 export function openDriveContextMenu(e, folderID, folderName, nodeElement, refreshFunc) {
     e.preventDefault();
@@ -16,6 +18,9 @@ export function openDriveContextMenu(e, folderID, folderName, nodeElement, refre
     currentContextDriveFolderName = folderName;
     currentContextDriveNode = nodeElement;
     currentContextRefreshFunc = refreshFunc;
+    lastDriveContextMenuOpenTime = Date.now();
+    state.lastActiveDriveFolderID = folderID;
+    state.lastActiveDriveFolderName = folderName;
 
     const driveFolderContextMenu = document.getElementById('drive-folder-context-menu');
     const ctxDriveRenameFolder = document.getElementById('ctx-drive-rename-folder');
@@ -26,7 +31,7 @@ export function openDriveContextMenu(e, folderID, folderName, nodeElement, refre
 
     driveFolderContextMenu.style.display = 'block';
     const menuWidth = driveFolderContextMenu.offsetWidth || 180;
-    const menuHeight = driveFolderContextMenu.offsetHeight || 80;
+    const menuHeight = driveFolderContextMenu.offsetHeight || 120;
 
     if (x + menuWidth > window.innerWidth) {
         x = window.innerWidth - menuWidth - 10;
@@ -38,7 +43,7 @@ export function openDriveContextMenu(e, folderID, folderName, nodeElement, refre
     driveFolderContextMenu.style.left = `${x}px`;
     driveFolderContextMenu.style.top = `${y}px`;
 
-    if (folderID === 'root' || (folderID === state.configuredRootID && folderName.includes('Kök'))) {
+    if (folderID === 'root' || (folderID === state.configuredRootID && folderName && folderName.includes('Kök'))) {
         if (ctxDriveRenameFolder) ctxDriveRenameFolder.style.display = 'none';
     } else {
         if (ctxDriveRenameFolder) ctxDriveRenameFolder.style.display = 'block';
@@ -147,8 +152,20 @@ export function setupDriveContextMenuListeners(getTargetTreeNodeFullPath) {
         });
     }
 
+    const ctxDriveProperties = document.getElementById('ctx-drive-properties');
+
+    if (ctxDriveProperties) {
+        ctxDriveProperties.addEventListener('click', (e) => {
+            e.stopPropagation();
+            hideDriveContextMenu();
+            const targetID = currentContextDriveFolderID || 'root';
+            openPropertiesModal('gdrive', [targetID]);
+        });
+    }
+
     // Dismiss context menu on click/mousedown anywhere outside the menu
     window.addEventListener('mousedown', (e) => {
+        if (Date.now() - lastDriveContextMenuOpenTime < 150) return;
         if (driveFolderContextMenu && driveFolderContextMenu.style.display !== 'none') {
             if (!driveFolderContextMenu.contains(e.target)) {
                 hideDriveContextMenu();
@@ -163,6 +180,22 @@ export function setupDriveContextMenuListeners(getTargetTreeNodeFullPath) {
         }
     });
 
+    // Alt + Enter on Google Drive Tree (when active tab is not ncommander)
+    window.addEventListener('keydown', (e) => {
+        if (e.altKey && (e.key === 'Enter' || e.code === 'Enter' || e.keyCode === 13)) {
+            if (state.activeTab !== 'ncommander') {
+                const targetID = currentContextDriveFolderID || state.lastActiveDriveFolderID || 'root';
+                e.preventDefault();
+                e.stopPropagation();
+                hideDriveContextMenu();
+                openPropertiesModal('gdrive', [targetID]);
+            }
+        }
+    });
+
     // Dismiss context menu on scroll inside tree containers
-    window.addEventListener('scroll', () => hideDriveContextMenu(), true);
+    window.addEventListener('scroll', () => {
+        if (Date.now() - lastDriveContextMenuOpenTime < 150) return;
+        hideDriveContextMenu();
+    }, true);
 }

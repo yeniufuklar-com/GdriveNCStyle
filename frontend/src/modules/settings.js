@@ -85,8 +85,18 @@ async function executeSaveConfig() {
         gmail_ndays_before: gmailNDaysBefore ? parseInt(gmailNDaysBefore.value) || 30 : 30,
         gmail_email_filter: gmailSenderFilter ? gmailSenderFilter.value.trim() : '',
         gmail_process_label_name: (gmailProcessLabel && gmailProcessLabel.value.trim()) || "Drive'a Kaydedildi",
-        gmail_save_body_as_image: gmailSaveBodyAsImage ? gmailSaveBodyAsImage.checked : false
+        gmail_save_body_as_image: gmailSaveBodyAsImage ? gmailSaveBodyAsImage.checked : false,
+        nc_theme: state.config?.nc_theme || (typeof localStorage !== 'undefined' && localStorage.getItem('nc_current_theme') ? (() => { try { return JSON.parse(localStorage.getItem('nc_current_theme')); } catch(_) { return null; } })() : null),
+        nc_theme_slots: state.config?.nc_theme_slots || (typeof localStorage !== 'undefined' && localStorage.getItem('nc_theme_slots') ? (() => { try { return JSON.parse(localStorage.getItem('nc_theme_slots')); } catch(_) { return null; } })() : null),
+        nc_column_config: state.config?.nc_column_config || null,
+        nc_conflict_mode: state.config?.nc_conflict_mode || 'smart_skip',
+        drive_tree_sort_order: state.driveTreeSortOrder || 'name_desc',
+        log_height: state.logHeight || (typeof localStorage !== 'undefined' ? parseInt(localStorage.getItem('gdrive_log_height'), 10) || 180 : 180)
     };
+
+    if (state.config) {
+        Object.assign(state.config, cfgObj);
+    }
 
     try {
         await SaveConfig(cfgObj);
@@ -151,7 +161,27 @@ export function setupSettingsUI() {
     if (btnOpenSettings && settingsModal) {
         btnOpenSettings.addEventListener('click', () => {
             settingsModal.style.display = 'flex';
+            loadAndRenderGDriveAccounts();
         });
+    }
+
+    const btnAddAcc = document.getElementById('btn-add-gdrive-account');
+    if (btnAddAcc) {
+        btnAddAcc.onclick = async () => {
+            try {
+                showAppAlert('Tarayıcı açılıyor. Lütfen eklemek istediğiniz Google hesabına giriş yapıp izin verin...', 'Google Girişi');
+                if (window.go?.main?.App?.AddNewGDriveAccount) {
+                    const newAcc = await window.go.main.App.AddNewGDriveAccount();
+                    if (newAcc) {
+                        await loadAndRenderGDriveAccounts();
+                        if (window.ncReloadGDriveAccounts) window.ncReloadGDriveAccounts();
+                        showAppAlert(`Yeni hesap başarıyla eklendi: ${newAcc.email || newAcc.display_name}`, 'Başarılı');
+                    }
+                }
+            } catch (err) {
+                showAppAlert(`Hesap eklenemedi: ${err.message || String(err)}`, 'Hata');
+            }
+        };
     }
 
     if (btnCloseSettingsModal && settingsModal) {
@@ -228,10 +258,272 @@ export function setupSettingsUI() {
     if (logLevelSelect) {
         logLevelSelect.addEventListener('change', autoSaveConfig);
     }
+    const btnOpenLogsFolder = document.getElementById('btn-open-logs-folder');
+    if (btnOpenLogsFolder) {
+        btnOpenLogsFolder.addEventListener('click', async () => {
+            try {
+                if (window.go?.main?.App?.OpenWorkingFolder) {
+                    await window.go.main.App.OpenWorkingFolder('logs');
+                }
+            } catch (err) {
+                console.error('Failed to open logs folder:', err);
+            }
+        });
+    }
     if (downloadConflictModeSelect) {
         downloadConflictModeSelect.addEventListener('change', autoSaveConfig);
     }
     if (uploadConflictModeSelect) {
         uploadConflictModeSelect.addEventListener('change', autoSaveConfig);
+    }
+
+    // Setup Guide Modal Trigger Handlers
+    const btnOpenGuideHeader = document.getElementById('btn-open-setup-guide');
+    if (btnOpenGuideHeader) {
+        btnOpenGuideHeader.addEventListener('click', () => {
+            showSetupGuideModal();
+        });
+    }
+
+    const btnSettingsOpenGuide = document.getElementById('btn-settings-open-guide');
+    if (btnSettingsOpenGuide) {
+        btnSettingsOpenGuide.addEventListener('click', () => {
+            showSetupGuideModal();
+        });
+    }
+
+    const guideCloseX = document.getElementById('guide-btn-close-x');
+    if (guideCloseX) guideCloseX.addEventListener('click', hideSetupGuideModal);
+    const guideSkip = document.getElementById('guide-btn-skip');
+    if (guideSkip) guideSkip.addEventListener('click', hideSetupGuideModal);
+    const guideDone = document.getElementById('guide-btn-done');
+    if (guideDone) guideDone.addEventListener('click', hideSetupGuideModal);
+
+    const guideModal = document.getElementById('modal-credentials-guide');
+    if (guideModal) {
+        guideModal.addEventListener('click', (e) => {
+            if (e.target === guideModal) {
+                hideSetupGuideModal();
+            }
+        });
+    }
+
+    const guideConsole = document.getElementById('guide-btn-open-console');
+    if (guideConsole) {
+        guideConsole.addEventListener('click', async () => {
+            if (window.go?.main?.App?.OpenGoogleCloudConsole) {
+                await window.go.main.App.OpenGoogleCloudConsole();
+            }
+        });
+    }
+
+    const guideSelectCreds = document.getElementById('guide-btn-select-credentials');
+    if (guideSelectCreds) {
+        guideSelectCreds.addEventListener('click', async () => {
+            try {
+                if (!window.go?.main?.App?.SelectAndImportCredentialsFile) return;
+                const ok = await window.go.main.App.SelectAndImportCredentialsFile();
+                if (ok) {
+                    await updateGuideStatusUI();
+                    showAppAlert(t('guide_credentials_imported_msg') || 'credentials.json dosyası başarıyla içe aktarıldı ve doğrulandı!', 'Başarılı');
+                }
+            } catch (err) {
+                showAppAlert(`Dosya içe aktarılamadı: ${err.message || String(err)}`, 'Hata');
+            }
+        });
+    }
+
+    const guideOpenFolder = document.getElementById('guide-btn-open-folder');
+    if (guideOpenFolder) {
+        guideOpenFolder.addEventListener('click', async () => {
+            if (window.go?.main?.App?.OpenWorkingFolder) {
+                await window.go.main.App.OpenWorkingFolder('');
+            }
+        });
+    }
+
+    const guideAddAccount = document.getElementById('guide-btn-add-account');
+    if (guideAddAccount) {
+        guideAddAccount.addEventListener('click', async () => {
+            try {
+                const addFn = window.go?.main?.App?.AddNewAccount || window.go?.main?.App?.AddNewGDriveAccount;
+                if (!addFn) return;
+                showAppAlert('Tarayıcı açılıyor. Lütfen Google hesabınıza giriş yapıp izin verin...', 'Google Girişi');
+                const prof = await addFn();
+                if (prof) {
+                    showAppAlert(`Google Hesabı başarıyla bağlandı: ${prof.email || prof.display_name}`, 'Başarılı');
+                    await loadAndRenderGDriveAccounts();
+                    await updateGuideStatusUI();
+                    if (window.ncReloadGDriveAccounts) window.ncReloadGDriveAccounts();
+                }
+            } catch (err) {
+                showAppAlert(`Hesap ekleme başarısız: ${err.message || String(err)}`, 'Hata');
+            }
+        });
+    }
+}
+
+export async function updateGuideStatusUI() {
+    try {
+        if (!window.go?.main?.App?.GetSetupStatus) return;
+        const status = await window.go.main.App.GetSetupStatus();
+        const statusBox = document.getElementById('guide-credentials-status-box');
+        const statusIcon = document.getElementById('guide-credentials-status-icon');
+        const statusText = document.getElementById('guide-credentials-status-text');
+
+        if (status && status.has_credentials) {
+            if (statusBox) statusBox.style.background = 'rgba(16, 185, 129, 0.1)';
+            if (statusIcon) statusIcon.textContent = '✅';
+            if (statusText) {
+                statusText.textContent = t('guide_credentials_found') || 'credentials.json başarıyla doğrulandı ve hazır.';
+                statusText.style.color = '#059669';
+            }
+        } else {
+            if (statusBox) statusBox.style.background = 'rgba(239, 68, 68, 0.08)';
+            if (statusIcon) statusIcon.textContent = '⚠️';
+            if (statusText) {
+                statusText.textContent = t('guide_credentials_missing') || 'credentials.json henüz bulunamadı. Lütfen içe aktarın.';
+                statusText.style.color = '#dc2626';
+            }
+        }
+    } catch (_) {}
+}
+
+export async function showSetupGuideModal() {
+    const modal = document.getElementById('modal-credentials-guide');
+    if (!modal) return;
+    await updateGuideStatusUI();
+    modal.style.display = 'flex';
+}
+
+export function hideSetupGuideModal() {
+    const modal = document.getElementById('modal-credentials-guide');
+    if (modal) modal.style.display = 'none';
+}
+
+export async function checkAndShowInitialSetupGuide() {
+    try {
+        if (!window.go?.main?.App?.GetSetupStatus) return;
+        const status = await window.go.main.App.GetSetupStatus();
+        if (status && (!status.has_credentials || !status.has_accounts)) {
+            await showSetupGuideModal();
+        }
+    } catch (_) {}
+}
+
+
+function escapeHtml(str) {
+    if (!str) return '';
+    return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+export async function loadAndRenderGDriveAccounts() {
+    const listEl = document.getElementById('gdrive-accounts-list');
+    if (!listEl) return;
+
+    try {
+        if (!window.go?.main?.App?.GetGDriveAccounts) return;
+        const accounts = await window.go.main.App.GetGDriveAccounts() || [];
+
+        if (accounts.length === 0) {
+            listEl.innerHTML = '<div style="font-size: 12px; color: var(--text-muted); text-align: center; padding: 10px;">Bağlı hesap bulunmuyor. "➕ Yeni Hesap Ekle" butonuna basarak Google hesabınızı bağlayabilirsiniz.</div>';
+            return;
+        }
+
+        let html = '';
+        accounts.forEach(acc => {
+            const isDef = acc.is_default;
+            const email = acc.email || acc.display_name || 'Google Hesabı';
+            const name = acc.display_name && acc.display_name !== email ? ` (${acc.display_name})` : '';
+
+            let quotaStr = '';
+            let percent = 0;
+            if (acc.storage_total > 0) {
+                const usedGB = (acc.storage_used / (1024 * 1024 * 1024)).toFixed(1);
+                const totalGB = (acc.storage_total / (1024 * 1024 * 1024)).toFixed(1);
+                percent = Math.min(100, Math.round((acc.storage_used / acc.storage_total) * 100));
+                quotaStr = `${usedGB} GB / ${totalGB} GB (%${percent})`;
+            }
+
+            html += `
+                <div class="gdrive-account-card" style="display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 6px; gap: 8px;">
+                    <div style="flex: 1; min-width: 0;">
+                        <div style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--text-color);">
+                            <span>☁️</span>
+                            <span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(email)}${escapeHtml(name)}</span>
+                            ${isDef ? '<span style="font-size: 10px; background: #2563eb; color: #fff; padding: 1px 6px; border-radius: 10px; font-weight: 600;">ANA HESAP</span>' : ''}
+                        </div>
+                        ${acc.storage_total > 0 ? `
+                            <div style="margin-top: 3px; display: flex; align-items: center; gap: 8px;">
+                                <div style="flex: 1; height: 5px; background: #e2e8f0; border-radius: 3px; overflow: hidden;">
+                                    <div style="width: ${percent}%; height: 100%; background: ${percent > 90 ? '#ef4444' : percent > 75 ? '#f59e0b' : '#10b981'};"></div>
+                                </div>
+                                <span style="font-size: 10.5px; color: var(--text-muted);">${quotaStr}</span>
+                            </div>
+                        ` : ''}
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0;">
+                        ${!isDef ? `
+                            <button type="button" class="btn btn-outline btn-sm btn-set-default-acc" data-id="${escapeHtml(acc.id)}" style="font-size: 11px; padding: 2px 6px;" title="Ana Hesap Yap">Ana Yap</button>
+                        ` : ''}
+                        <button type="button" class="btn btn-outline btn-sm btn-refresh-acc-quota" data-id="${escapeHtml(acc.id)}" style="font-size: 11px; padding: 2px 6px;" title="Kotayı Yenile">🔄</button>
+                        ${accounts.length > 1 ? `
+                            <button type="button" class="btn btn-outline-danger btn-sm btn-remove-acc" data-id="${escapeHtml(acc.id)}" data-email="${escapeHtml(email)}" style="font-size: 11px; padding: 2px 6px;" title="Hesabı Kaldır">🗑️</button>
+                        ` : ''}
+                    </div>
+                </div>
+            `;
+        });
+
+        listEl.innerHTML = html;
+
+        listEl.querySelectorAll('.btn-set-default-acc').forEach(btn => {
+            btn.onclick = async (e) => {
+                e.stopPropagation();
+                const id = btn.dataset.id;
+                try {
+                    await window.go.main.App.SetDefaultGDriveAccount(id);
+                    await loadAndRenderGDriveAccounts();
+                    if (window.ncReloadGDriveAccounts) window.ncReloadGDriveAccounts();
+                } catch (err) {
+                    showAppAlert(`Ana hesap değiştirilemedi: ${err.message || String(err)}`, 'Hata');
+                }
+            };
+        });
+
+        listEl.querySelectorAll('.btn-refresh-acc-quota').forEach(btn => {
+            btn.onclick = async (e) => {
+                e.stopPropagation();
+                const id = btn.dataset.id;
+                btn.textContent = '⏳';
+                try {
+                    await window.go.main.App.RefreshGDriveAccountQuota(id);
+                    await loadAndRenderGDriveAccounts();
+                } catch (err) {
+                    showAppAlert(`Kota güncellenemedi: ${err.message || String(err)}`, 'Hata');
+                }
+            };
+        });
+
+        listEl.querySelectorAll('.btn-remove-acc').forEach(btn => {
+            btn.onclick = async (e) => {
+                e.stopPropagation();
+                const id = btn.dataset.id;
+                const email = btn.dataset.email;
+                const confirmed = confirm(`"${email}" hesabını uygulamadan kaldırmak istiyor musunuz?`);
+                if (confirmed) {
+                    try {
+                        await window.go.main.App.RemoveGDriveAccount(id);
+                        await loadAndRenderGDriveAccounts();
+                        if (window.ncReloadGDriveAccounts) window.ncReloadGDriveAccounts();
+                    } catch (err) {
+                        showAppAlert(`Hesap kaldırılamadı: ${err.message || String(err)}`, 'Hata');
+                    }
+                }
+            };
+        });
+
+    } catch (err) {
+        listEl.innerHTML = `<div style="font-size: 12px; color: #ef4444; padding: 10px;">Hesaplar yüklenirken hata: ${escapeHtml(err.message || String(err))}</div>`;
     }
 }

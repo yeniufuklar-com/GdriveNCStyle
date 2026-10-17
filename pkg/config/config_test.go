@@ -230,3 +230,61 @@ func TestConfig_BackwardCompatibility_NoDownloadTargets(t *testing.T) {
 	}
 }
 
+func TestConfig_NCommanderThemeAndUIFields(t *testing.T) {
+	tempDir := t.TempDir()
+	tempConfigFile := filepath.Join(tempDir, "theme_config.json")
+
+	cfg := &AppConfig{
+		DriveFolderID: "root",
+		NCTheme: map[string]string{
+			"panel_bg":    "#000080",
+			"panel_fg":    "#ffffff",
+			"selected_bg": "#ffff55",
+			"selected_fg": "#000000",
+		},
+		NCThemeSlots: []*NCThemeSlot{
+			{
+				Name: "Koyu Tema",
+				Colors: map[string]string{
+					"panel_bg": "#1e1e2e",
+					"panel_fg": "#cdd6f4",
+				},
+			},
+			nil,
+		},
+		NCConflictMode:     "overwrite",
+		DriveTreeSortOrder: "name_asc",
+		LogHeight:          240,
+	}
+
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal error: %v", err)
+	}
+
+	if err := os.WriteFile(tempConfigFile, data, 0644); err != nil {
+		t.Fatalf("write error: %v", err)
+	}
+
+	loaded, err := LoadConfigFromPath(tempConfigFile)
+	if err != nil {
+		t.Fatalf("load error: %v", err)
+	}
+
+	if loaded.NCTheme["panel_bg"] != "#000080" {
+		t.Errorf("expected #000080, got %s", loaded.NCTheme["panel_bg"])
+	}
+	if len(loaded.NCThemeSlots) != 2 || loaded.NCThemeSlots[0].Name != "Koyu Tema" || loaded.NCThemeSlots[0].Colors["panel_bg"] != "#1e1e2e" || loaded.NCThemeSlots[1] != nil {
+		t.Errorf("unexpected theme slots: %+v", loaded.NCThemeSlots)
+	}
+	if loaded.NCConflictMode != "overwrite" {
+		t.Errorf("expected overwrite, got %s", loaded.NCConflictMode)
+	}
+	if loaded.DriveTreeSortOrder != "name_asc" {
+		t.Errorf("expected name_asc, got %s", loaded.DriveTreeSortOrder)
+	}
+	if loaded.LogHeight != 240 {
+		t.Errorf("expected 240, got %d", loaded.LogHeight)
+	}
+}
+

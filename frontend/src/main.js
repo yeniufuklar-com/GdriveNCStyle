@@ -6,18 +6,22 @@ import {
     GetConfig,
     EnsureAuthenticated,
     GetFolderDetails,
-    GetPathMetadata
+    GetPathMetadata,
+    PauseDedup,
+    ResumeDedup,
+    StopDedup
 } from '../wailsjs/go/main/App';
 
 import {
     state,
     formatDisplayName,
+    setProgressFileText,
     formatBytesProgress,
     escapeHtml,
     APP_VERSION
 } from './modules/state.js';
 import { loadLanguage, setupLanguageSelector, t } from './modules/i18n.js';
-import { showAppAlert } from './modules/dialogs.js';
+import { showAppAlert, showAppConfirm } from './modules/dialogs.js';
 import { logAction, renderLogToConsole, setupLogPanelResize } from './modules/logger.js';
 import { setupDriveContextMenuListeners } from './modules/driveTreeContextMenu.js';
 import {
@@ -25,7 +29,8 @@ import {
     setupSortControls,
     autoSaveConfig,
     updateConcurrentWorkersDisplay,
-    updateMaxSpeedDisplay
+    updateMaxSpeedDisplay,
+    checkAndShowInitialSetupGuide
 } from './modules/settings.js';
 
 import {
@@ -53,7 +58,10 @@ import {
 import {
     setupNCommanderTab,
     onNCommanderTabActivated,
-    onNCommanderLanguageChanged
+    onNCommanderLanguageChanged,
+    initTheme,
+    initColumnConfig,
+    initFavoritesFromFile
 } from './modules/tabNCommander.js';
 
 /**
@@ -127,7 +135,7 @@ function setupWailsEvents() {
         if (downloadProgressSection) downloadProgressSection.style.display = 'block';
         if (downloadProgressBarFill) downloadProgressBarFill.style.width = '0%';
         if (downloadProgressPercent) downloadProgressPercent.textContent = `0% (0 / ${data.total || 0})`;
-        if (downloadProgressCurrentFile) downloadProgressCurrentFile.textContent = 'İndirme başlatılıyor...';
+        if (downloadProgressCurrentFile) setProgressFileText(downloadProgressCurrentFile, 'İndirme başlatılıyor...');
         if (btnCloseDownloadProgress) btnCloseDownloadProgress.style.display = 'none';
         if (syncStatus) syncStatus.textContent = 'Durum: İndiriliyor...';
         updateDownloadButtonStates(true, false);
@@ -140,8 +148,7 @@ function setupWailsEvents() {
 
         if (downloadProgressSection) downloadProgressSection.style.display = 'block';
         if (data && data.current_file && downloadProgressCurrentFile) {
-            downloadProgressCurrentFile.textContent = `🔍 Drive Taranıyor: ${formatDisplayName(data.current_file, 55)}`;
-            downloadProgressCurrentFile.title = data.current_file;
+            setProgressFileText(downloadProgressCurrentFile, data.current_file, '🔍 Drive Taranıyor:');
             if (syncStatus) syncStatus.textContent = 'Durum: Drive Taranıyor...';
         }
     });
@@ -165,8 +172,7 @@ function setupWailsEvents() {
             if (downloadProgressBarFill) downloadProgressBarFill.style.width = `${percent}%`;
             if (downloadProgressPercent) downloadProgressPercent.textContent = `${percent}% (${processed} / ${total} Dosya)${bytesFormatted}`;
             if (currentFile && downloadProgressCurrentFile) {
-                downloadProgressCurrentFile.textContent = formatDisplayName(currentFile, 55);
-                downloadProgressCurrentFile.title = currentFile;
+                setProgressFileText(downloadProgressCurrentFile, currentFile);
             }
         }
         if (syncStatus) syncStatus.textContent = 'Durum: İndiriliyor...';
@@ -205,7 +211,7 @@ function setupWailsEvents() {
         if (uploadProgressSection) uploadProgressSection.style.display = 'block';
         if (uploadProgressBarFill) uploadProgressBarFill.style.width = '0%';
         if (uploadProgressPercent) uploadProgressPercent.textContent = `0% (0 / ${data && data.total ? data.total : 0})`;
-        if (uploadProgressCurrentFile) uploadProgressCurrentFile.textContent = 'Yükleme başlatılıyor...';
+        if (uploadProgressCurrentFile) setProgressFileText(uploadProgressCurrentFile, 'Yükleme başlatılıyor...');
         if (btnCloseUploadProgress) btnCloseUploadProgress.style.display = 'none';
         if (syncStatus) syncStatus.textContent = 'Durum: Yükleniyor...';
         updateUploadButtonStates(true, false);
@@ -218,8 +224,7 @@ function setupWailsEvents() {
 
         if (uploadProgressSection) uploadProgressSection.style.display = 'block';
         if (data && data.current_file && uploadProgressCurrentFile) {
-            uploadProgressCurrentFile.textContent = `🔍 Taranıyor: ${formatDisplayName(data.current_file, 55)}`;
-            uploadProgressCurrentFile.title = data.current_file;
+            setProgressFileText(uploadProgressCurrentFile, data.current_file, '🔍 Taranıyor:');
             if (syncStatus) syncStatus.textContent = 'Durum: Yerel Klasör Taranıyor...';
         }
     });
@@ -243,8 +248,7 @@ function setupWailsEvents() {
             if (uploadProgressBarFill) uploadProgressBarFill.style.width = `${percent}%`;
             if (uploadProgressPercent) uploadProgressPercent.textContent = `${percent}% (${processed} / ${total} Dosya)${bytesFormatted}`;
             if (currentFile && uploadProgressCurrentFile) {
-                uploadProgressCurrentFile.textContent = formatDisplayName(currentFile, 55);
-                uploadProgressCurrentFile.title = currentFile;
+                setProgressFileText(uploadProgressCurrentFile, currentFile);
             }
         }
         if (syncStatus) syncStatus.textContent = 'Durum: Yükleniyor...';
@@ -284,7 +288,7 @@ function setupWailsEvents() {
         if (gmailProgressSection) gmailProgressSection.style.display = 'block';
         if (gmailProgressBarFill) gmailProgressBarFill.style.width = '0%';
         if (gmailProgressPercent) gmailProgressPercent.textContent = `0% (0 / ${total} E-Posta)`;
-        if (gmailProgressCurrentMail) gmailProgressCurrentMail.textContent = 'Gmail taranıyor...';
+        if (gmailProgressCurrentMail) setProgressFileText(gmailProgressCurrentMail, 'Gmail taranıyor...');
         if (btnCloseGmailProgress) btnCloseGmailProgress.style.display = 'none';
         if (syncStatus) syncStatus.textContent = 'Durum: Gmail E-postaları Taranıyor...';
         updateGmailButtonStates(true, false);
@@ -307,8 +311,7 @@ function setupWailsEvents() {
             if (gmailProgressBarFill) gmailProgressBarFill.style.width = `${percent}%`;
             if (gmailProgressPercent) gmailProgressPercent.textContent = `${percent}% (${processed} / ${total} E-Posta, ${saved} Ek Kaydedildi)`;
             if (subj && gmailProgressCurrentMail) {
-                gmailProgressCurrentMail.textContent = `✉️ ${formatDisplayName(subj, 50)}`;
-                gmailProgressCurrentMail.title = subj;
+                setProgressFileText(gmailProgressCurrentMail, subj, '✉️');
             }
             if (syncStatus) syncStatus.textContent = "Durum: Ekler Drive'a Kaydediliyor...";
         }
@@ -329,6 +332,86 @@ function setupWailsEvents() {
         if (gmailProgressPercent) gmailProgressPercent.textContent = `100% (${processed} E-Posta, ${saved} Ek Kaydedildi)`;
         if (btnCloseGmailProgress) btnCloseGmailProgress.style.display = 'inline-flex';
         showAppAlert(msg);
+    });
+
+    // --- DEDUP (MÜKERRER KLASÖR BİRLEŞTİRME) EVENTS ---
+    EventsOn('dedup:start', (data) => {
+        const syncProgressCard = document.getElementById('sync-progress-card');
+        const dedupProgressSection = document.getElementById('dedup-progress-section');
+        const dedupProgressBarFill = document.getElementById('dedup-progress-bar-fill');
+        const dedupProgressPercent = document.getElementById('dedup-progress-percent');
+        const dedupProgressCurrentFolder = document.getElementById('dedup-progress-current-folder');
+        const btnCloseDedupProgress = document.getElementById('btn-close-dedup-progress');
+        const btnPauseDedup = document.getElementById('btn-pause-dedup');
+        const btnStopDedup = document.getElementById('btn-stop-dedup');
+
+        const total = data && data.total_groups ? data.total_groups : 0;
+        if (syncProgressCard) syncProgressCard.style.display = 'block';
+        if (dedupProgressSection) dedupProgressSection.style.display = 'block';
+        if (dedupProgressBarFill) dedupProgressBarFill.style.width = '0%';
+        if (dedupProgressPercent) dedupProgressPercent.textContent = `0% (0 / ${total} Klasör Grubu)`;
+        if (dedupProgressCurrentFolder) dedupProgressCurrentFolder.textContent = 'Mükerrer klasörler taranıyor...';
+        if (btnCloseDedupProgress) btnCloseDedupProgress.style.display = 'none';
+        if (btnPauseDedup) {
+            btnPauseDedup.disabled = false;
+            btnPauseDedup.textContent = 'Duraklat';
+        }
+        if (btnStopDedup) btnStopDedup.disabled = false;
+    });
+
+    EventsOn('dedup:progress', (data) => {
+        if (data) {
+            const dedupProgressSection = document.getElementById('dedup-progress-section');
+            const dedupProgressBarFill = document.getElementById('dedup-progress-bar-fill');
+            const dedupProgressPercent = document.getElementById('dedup-progress-percent');
+            const dedupProgressCurrentFolder = document.getElementById('dedup-progress-current-folder');
+
+            if (dedupProgressSection) dedupProgressSection.style.display = 'block';
+            const processed = data.processed_groups || 0;
+            const total = data.total_groups || 1;
+            const moved = data.moved_items || 0;
+            const folder = data.current_folder || '';
+            const percent = Math.min(100, Math.max(0, data.percent || Math.round((processed / total) * 100)));
+
+            if (dedupProgressBarFill) dedupProgressBarFill.style.width = `${percent}%`;
+            if (dedupProgressPercent) dedupProgressPercent.textContent = `${percent}% (${processed} / ${total} Grup - ${moved} Dosya Taşındı)`;
+            if (folder && dedupProgressCurrentFolder) {
+                dedupProgressCurrentFolder.textContent = folder;
+            }
+        }
+    });
+
+    EventsOn('dedup:finished', (data) => {
+        const dedupProgressBarFill = document.getElementById('dedup-progress-bar-fill');
+        const dedupProgressPercent = document.getElementById('dedup-progress-percent');
+        const dedupProgressCurrentFolder = document.getElementById('dedup-progress-current-folder');
+        const btnCloseDedupProgress = document.getElementById('btn-close-dedup-progress');
+        const btnPauseDedup = document.getElementById('btn-pause-dedup');
+        const btnStopDedup = document.getElementById('btn-stop-dedup');
+
+        if (btnPauseDedup) {
+            btnPauseDedup.disabled = true;
+            btnPauseDedup.textContent = 'Duraklat';
+        }
+        if (btnStopDedup) btnStopDedup.disabled = true;
+
+        const groups = data.duplicate_groups || 0;
+        const moved = data.moved_items || 0;
+        const trashed = data.trashed_folders || 0;
+        const msg = data.stopped ? 'Drive mükerrer klasör birleştirme işlemi durduruldu.' : data.message || `Birleştirme tamamlandı! ${groups} grup işlendi, ${moved} dosya taşındı, ${trashed} kopya temizlendi.`;
+
+        if (dedupProgressBarFill) dedupProgressBarFill.style.width = '100%';
+        if (dedupProgressPercent) dedupProgressPercent.textContent = data.stopped ? 'Durduruldu' : `100% (${groups} Grup, ${moved} Dosya Taşındı)`;
+        if (dedupProgressCurrentFolder) dedupProgressCurrentFolder.textContent = data.stopped ? 'İşlem durduruldu' : 'İşlem Tamamlandı';
+        if (btnCloseDedupProgress) btnCloseDedupProgress.style.display = 'inline-flex';
+
+        showAppAlert(msg, data.stopped ? 'Uyarı' : 'İşlem Başarılı');
+
+        // Automatically refresh comparison tree if compare tab is active
+        const btnStartCompare = document.getElementById('btn-start-compare');
+        if (btnStartCompare) {
+            btnStartCompare.click();
+        }
     });
 
     // Close buttons for progress bars
@@ -358,6 +441,41 @@ function setupWailsEvents() {
             checkAndHideProgressCard();
         });
     }
+
+    const btnCloseDedupProgress = document.getElementById('btn-close-dedup-progress');
+    if (btnCloseDedupProgress) {
+        btnCloseDedupProgress.addEventListener('click', () => {
+            const dedupSection = document.getElementById('dedup-progress-section');
+            if (dedupSection) dedupSection.style.display = 'none';
+            checkAndHideProgressCard();
+        });
+    }
+
+    // Dedup Pause and Stop Controls
+    const btnPauseDedup = document.getElementById('btn-pause-dedup');
+    if (btnPauseDedup) {
+        btnPauseDedup.addEventListener('click', async () => {
+            if (btnPauseDedup.textContent === 'Duraklat') {
+                btnPauseDedup.textContent = 'Devam Et';
+                await PauseDedup();
+            } else {
+                btnPauseDedup.textContent = 'Duraklat';
+                await ResumeDedup();
+            }
+        });
+    }
+
+    const btnStopDedup = document.getElementById('btn-stop-dedup');
+    if (btnStopDedup) {
+        btnStopDedup.addEventListener('click', async () => {
+            const ok = await showAppConfirm('Mükerrer klasör birleştirme işlemini durdurmak istediğinize emin misiniz?');
+            if (ok) {
+                btnStopDedup.disabled = true;
+                if (btnPauseDedup) btnPauseDedup.disabled = true;
+                await StopDedup();
+            }
+        });
+    }
 }
 
 export function checkAndHideProgressCard() {
@@ -365,13 +483,15 @@ export function checkAndHideProgressCard() {
     const dlSection = document.getElementById('download-progress-section');
     const upSection = document.getElementById('upload-progress-section');
     const gmSection = document.getElementById('gmail-progress-section');
+    const dedupSection = document.getElementById('dedup-progress-section');
 
     const dlVisible = dlSection && dlSection.style.display !== 'none';
     const upVisible = upSection && upSection.style.display !== 'none';
     const gmVisible = gmSection && gmSection.style.display !== 'none';
+    const dedupVisible = dedupSection && dedupSection.style.display !== 'none';
 
     if (syncProgressCard) {
-        syncProgressCard.style.display = (dlVisible || upVisible || gmVisible) ? 'block' : 'none';
+        syncProgressCard.style.display = (dlVisible || upVisible || gmVisible || dedupVisible) ? 'block' : 'none';
     }
 }
 
@@ -407,6 +527,14 @@ async function loadInitialData() {
 
         const cfg = await GetConfig();
         if (cfg) {
+            state.config = cfg;
+            if (cfg.drive_tree_sort_order) {
+                state.driveTreeSortOrder = cfg.drive_tree_sort_order;
+            }
+            try { initTheme(); } catch (_) {}
+            try { initColumnConfig(); } catch (_) {}
+            try { await initFavoritesFromFile(); } catch (_) {}
+
             if (cfg.selected_language) {
                 state.currentLang = cfg.selected_language;
             }
@@ -547,6 +675,7 @@ async function loadInitialData() {
             if (treeContainer) {
                 treeContainer.innerHTML = `<div class="tree-loading">${t('status_folder_list_failed')}</div>`;
             }
+            await checkAndShowInitialSetupGuide();
         }
     } catch (err) {
         logAction('ERROR', `Açılış hatası: ${err}`);

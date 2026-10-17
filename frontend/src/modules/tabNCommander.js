@@ -3,8 +3,12 @@
 
 import { EventsOn } from '../../wailsjs/runtime/runtime';
 import { showAppAlert, showAppConfirm } from './dialogs.js';
-import { state, formatBytesProgress } from './state.js';
+import { state, formatBytesProgress, setProgressFileText, formatFileSize } from './state.js';
 import { t } from './i18n.js';
+import { autoSaveConfig } from './settings.js';
+import { renderCompareResults, saveCompareHistory } from './tabCompare.js';
+import { logAction } from './logger.js';
+import { matchWildcard } from './filterUtils.js';
 
 // Safe wrapper for Wails App methods
 const callApp = (method, ...args) => {
@@ -14,6 +18,14 @@ const callApp = (method, ...args) => {
     return Promise.reject(new Error(`Wails metodu bulunamadı: ${method}`));
 };
 
+function getSavedFilterFolders(panelId) {
+    try {
+        return localStorage.getItem(`nc_filter_folders_${panelId}`) === 'true';
+    } catch (_) {
+        return false;
+    }
+}
+
 export const ncState = {
     activePanelId: 'left',
     theme: 'retro',
@@ -21,6 +33,7 @@ export const ncState = {
     themeSlots: [null, null, null, null, null],
     remoteProfiles: [],
     isBusy: false,
+    isComparing: false,
     drives: [],
     panels: {
         left: {
@@ -35,6 +48,7 @@ export const ncState = {
             sortField: 'name',
             sortAsc: true,
             filterText: '',
+            filterFolders: getSavedFilterFolders('left'),
             isLoading: false
         },
         right: {
@@ -49,13 +63,16 @@ export const ncState = {
             sortField: 'name',
             sortAsc: true,
             filterText: '',
+            filterFolders: getSavedFilterFolders('right'),
             isLoading: false
         }
     },
     columnConfig: {
         widths: { name: 50, ext: 18, size: 14, date: 18 },
         visible: { name: true, ext: true, size: true, date: true }
-    }
+    },
+    remoteProfiles: [],
+    gdriveAccounts: []
 };
 
 export const DEFAULT_COLUMN_CONFIG = {
@@ -65,9 +82,12 @@ export const DEFAULT_COLUMN_CONFIG = {
 
 export function initColumnConfig() {
     try {
-        const saved = localStorage.getItem('nc_column_config');
-        if (saved) {
-            const parsed = JSON.parse(saved);
+        const savedConfig = state.config?.nc_column_config;
+        const savedRaw = localStorage.getItem('nc_column_config');
+        const parsed = (savedConfig && typeof savedConfig === 'object')
+            ? savedConfig
+            : (savedRaw ? JSON.parse(savedRaw) : null);
+        if (parsed) {
             ncState.columnConfig = {
                 widths: Object.assign({}, DEFAULT_COLUMN_CONFIG.widths, parsed.widths || {}),
                 visible: Object.assign({}, DEFAULT_COLUMN_CONFIG.visible, parsed.visible || {})
@@ -82,7 +102,11 @@ export function initColumnConfig() {
 
 export function saveColumnConfig() {
     try {
+        if (state.config) {
+            state.config.nc_column_config = JSON.parse(JSON.stringify(ncState.columnConfig));
+        }
         localStorage.setItem('nc_column_config', JSON.stringify(ncState.columnConfig));
+        autoSaveConfig();
     } catch (e) {
         console.warn('Kolon ayarları kaydedilemedi:', e);
     }
@@ -195,6 +219,7 @@ export function setupNCommanderTab(switchTabCallback) {
     try { applyColumnConfig(); } catch (err) { console.error('[NCommander] applyColumnConfig error:', err); }
     try { loadDrives(); } catch (err) { console.error('[NCommander] loadDrives error:', err); }
     try { loadRemoteProfiles(); } catch (err) { console.error('[NCommander] loadRemoteProfiles error:', err); }
+    try { loadGDriveAccounts(); } catch (err) { console.error('[NCommander] loadGDriveAccounts error:', err); }
     try { setupDOMListeners(); } catch (err) { console.error('[NCommander] setupDOMListeners error:', err); }
     try { setupHeaderClickSorting(); } catch (err) { console.error('[NCommander] setupHeaderClickSorting error:', err); }
     try { setupColumnResizers(); } catch (err) { console.error('[NCommander] setupColumnResizers error:', err); }
@@ -220,6 +245,7 @@ export function onNCommanderTabActivated() {
         applyColumnConfig();
         loadDrives();
         loadRemoteProfiles();
+        loadGDriveAccounts();
         setupHeaderClickSorting();
         setupColumnResizers();
         setupHeaderContextMenu();
@@ -248,6 +274,18 @@ export function isComputerRoot(panel) {
         'هذا الكمبيوتر', 'این رایانه', 'αυτός ο υπολογιστής'
     ];
     return myCompNames.includes(p);
+}
+
+/**
+ * Returns a unique key for selection tracking:
+ * Prefers drive_id for Google Drive items to prevent collisions when multiple items have identical names.
+ */
+export function getEntryKey(entry) {
+    if (!entry) return '';
+    if (entry.drive_id) {
+        return `gdrive:${entry.drive_id}`;
+    }
+    return entry.full_path || '';
 }
 
 /**
@@ -367,11 +405,15 @@ function normalizeHex(hex) {
 export function initTheme() {
     let saved = null;
     try {
-        const raw = localStorage.getItem('nc_current_theme');
-        if (raw) {
-            const parsed = JSON.parse(raw);
-            if (parsed && typeof parsed === 'object') {
-                saved = parsed;
+        if (state.config?.nc_theme && typeof state.config.nc_theme === 'object' && Object.keys(state.config.nc_theme).length > 0) {
+            saved = state.config.nc_theme;
+        } else {
+            const raw = localStorage.getItem('nc_current_theme');
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) {
+                    saved = parsed;
+                }
             }
         }
     } catch (_) {}
@@ -381,12 +423,21 @@ export function initTheme() {
         ncState.currentTheme[r.key] = normalizeHex(ncState.currentTheme[r.key] || DEFAULT_THEMES.classic[r.key]);
     });
 
+    if (state.config) {
+        state.config.nc_theme = { ...ncState.currentTheme };
+    }
+    localStorage.setItem('nc_current_theme', JSON.stringify(ncState.currentTheme));
+
     try {
-        const rawSlots = localStorage.getItem('nc_theme_slots');
-        if (rawSlots) {
-            const parsed = JSON.parse(rawSlots);
-            if (Array.isArray(parsed)) {
-                ncState.themeSlots = parsed.slice(0, 5);
+        if (Array.isArray(state.config?.nc_theme_slots) && state.config.nc_theme_slots.length > 0) {
+            ncState.themeSlots = state.config.nc_theme_slots.slice(0, 5);
+        } else {
+            const rawSlots = localStorage.getItem('nc_theme_slots');
+            if (rawSlots) {
+                const parsed = JSON.parse(rawSlots);
+                if (Array.isArray(parsed)) {
+                    ncState.themeSlots = parsed.slice(0, 5);
+                }
             }
         }
     } catch (_) {}
@@ -394,6 +445,10 @@ export function initTheme() {
     while (ncState.themeSlots.length < 5) {
         ncState.themeSlots.push(null);
     }
+    if (state.config) {
+        state.config.nc_theme_slots = [...ncState.themeSlots];
+    }
+    localStorage.setItem('nc_theme_slots', JSON.stringify(ncState.themeSlots));
 
     applyThemeColors(ncState.currentTheme, false);
 }
@@ -427,7 +482,12 @@ export function applyThemeColors(colors, persist = true) {
     });
 
     if (persist) {
+        if (!state.config) {
+            state.config = {};
+        }
+        state.config.nc_theme = { ...ncState.currentTheme };
         localStorage.setItem('nc_current_theme', JSON.stringify(ncState.currentTheme));
+        autoSaveConfig();
     }
 }
 
@@ -594,7 +654,12 @@ function renderThemeSlots() {
 }
 
 function saveSlotsToStorage() {
+    if (!state.config) {
+        state.config = {};
+    }
+    state.config.nc_theme_slots = [...ncState.themeSlots];
     localStorage.setItem('nc_theme_slots', JSON.stringify(ncState.themeSlots));
+    autoSaveConfig();
 }
 
 /**
@@ -654,6 +719,59 @@ export async function loadRemoteProfiles() {
     }
 }
 
+export async function loadGDriveAccounts() {
+    try {
+        if (window.go?.main?.App?.GetGDriveAccounts) {
+            const accs = await window.go.main.App.GetGDriveAccounts();
+            ncState.gdriveAccounts = Array.isArray(accs) ? accs : [];
+            updateSourceSelects();
+        }
+    } catch (err) {
+        console.warn('Google Drive hesapları alınamadı:', err);
+    }
+}
+window.ncReloadGDriveAccounts = loadGDriveAccounts;
+
+export function getSourceLabel(sourceKey) {
+    if (!sourceKey) return '';
+    if (sourceKey === 'local') return t('nc_source_local', 'Yerel Disk');
+    if (sourceKey === 'gdrive') return 'Google Drive';
+    if (sourceKey.startsWith('gdrive:')) {
+        const accId = sourceKey.replace('gdrive:', '');
+        if (ncState.gdriveAccounts) {
+            const found = ncState.gdriveAccounts.find(a => a.id === accId);
+            if (found) return found.email || found.display_name || 'Google Drive';
+        }
+        return `Google Drive (${accId})`;
+    }
+    if (ncState.remoteProfiles) {
+        const found = ncState.remoteProfiles.find(p => p.id === sourceKey);
+        if (found) return `[${(found.protocol || 'FTP').toUpperCase()}] ${found.name || found.host}`;
+    }
+    return sourceKey.toUpperCase();
+}
+
+export async function handleAddNewGDriveAccountFromNC(panelId) {
+    try {
+        logAction('INFO', 'NCommander: Yeni Google Drive hesabı ekleniyor...');
+        showAppAlert('Tarayıcı açılıyor. Lütfen eklemek istediğiniz Google hesabına giriş yapıp izin verin...', 'Google Girişi');
+        if (window.go?.main?.App?.AddNewGDriveAccount) {
+            const newAcc = await window.go.main.App.AddNewGDriveAccount();
+            if (newAcc) {
+                await loadGDriveAccounts();
+                ncState.panels[panelId].source = `gdrive:${newAcc.id}`;
+                const sel = document.getElementById(`nc-${panelId}-source-select`);
+                if (sel) sel.value = `gdrive:${newAcc.id}`;
+                loadPanel(panelId, '/');
+                showAppAlert(`Yeni hesap başarıyla eklendi: ${newAcc.email || newAcc.display_name}`, 'Başarılı');
+            }
+        }
+    } catch (err) {
+        showAppAlert(`Hesap eklenemedi: ${err.message || String(err)}`, 'Hata');
+        updateSourceSelects();
+    }
+}
+
 export function updateSourceSelects() {
     ['left', 'right'].forEach(panelId => {
         const sel = document.getElementById(`nc-${panelId}-source-select`);
@@ -667,8 +785,22 @@ export function updateSourceSelects() {
 
         let html = `
             <option value="local">${escapeHtml(localLabel)}</option>
-            <option value="gdrive">${escapeHtml(gdriveLabel)}</option>
         `;
+
+        if (ncState.gdriveAccounts && ncState.gdriveAccounts.length > 0) {
+            html += `<optgroup label="☁️ Google Drive (${ncState.gdriveAccounts.length} Hesap)">`;
+            ncState.gdriveAccounts.forEach(acc => {
+                const isDef = acc.is_default ? ' ★' : '';
+                const email = acc.email || acc.display_name || 'Google Drive';
+                const label = `☁️ ${email}${isDef}`;
+                html += `<option value="gdrive:${escapeHtml(acc.id)}">${escapeHtml(label)}</option>`;
+            });
+            html += `<option value="gdrive:add_new">➕ Yeni Google Hesabı Ekle...</option>`;
+            html += `</optgroup>`;
+        } else {
+            html += `<option value="gdrive">${escapeHtml(gdriveLabel)}</option>`;
+            html += `<option value="gdrive:add_new">➕ Yeni Google Hesabı Ekle...</option>`;
+        }
 
         if (ncState.remoteProfiles && ncState.remoteProfiles.length > 0) {
             html += `<optgroup label="${t('nc_remote_servers', 'Uzak Sunucular (FTP / SFTP)')}">`;
@@ -684,8 +816,16 @@ export function updateSourceSelects() {
 
         sel.innerHTML = html;
         const hasOption = Array.from(sel.options).some(opt => opt.value === curVal);
-        sel.value = hasOption ? curVal : 'local';
-        ncState.panels[panelId].source = sel.value;
+        if (hasOption) {
+            sel.value = curVal;
+        } else if (curVal === 'gdrive' && ncState.gdriveAccounts && ncState.gdriveAccounts.length > 0) {
+            const defAcc = ncState.gdriveAccounts.find(a => a.is_default) || ncState.gdriveAccounts[0];
+            sel.value = `gdrive:${defAcc.id}`;
+            ncState.panels[panelId].source = sel.value;
+        } else {
+            sel.value = 'local';
+            ncState.panels[panelId].source = 'local';
+        }
     });
 }
 
@@ -950,14 +1090,20 @@ export function setActivePanel(panelId) {
     const leftEl = document.getElementById('nc-panel-left');
     const rightEl = document.getElementById('nc-panel-right');
     const indicator = document.getElementById('nc-active-panel-indicator');
+    const btnMobileLeft = document.getElementById('btn-nc-mobile-left');
+    const btnMobileRight = document.getElementById('btn-nc-mobile-right');
 
     if (panelId === 'left') {
-        leftEl?.classList.add('nc-panel-active');
-        rightEl?.classList.remove('nc-panel-active');
+        leftEl?.classList.add('nc-panel-active', 'nc-mobile-active');
+        rightEl?.classList.remove('nc-panel-active', 'nc-mobile-active');
+        btnMobileLeft?.classList.add('active');
+        btnMobileRight?.classList.remove('active');
         if (indicator) indicator.textContent = t('nc_active_left', 'Aktif: Sol Panel');
     } else {
-        rightEl?.classList.add('nc-panel-active');
-        leftEl?.classList.remove('nc-panel-active');
+        rightEl?.classList.add('nc-panel-active', 'nc-mobile-active');
+        leftEl?.classList.remove('nc-panel-active', 'nc-mobile-active');
+        btnMobileRight?.classList.add('active');
+        btnMobileLeft?.classList.remove('active');
         if (indicator) indicator.textContent = t('nc_active_right', 'Aktif: Sağ Panel');
     }
     updateSortIndicators(panelId);
@@ -984,8 +1130,12 @@ export async function loadPanel(panelId, targetPath, keepSelection = false) {
         if (myCompNames.includes((targetPath || '').trim().toLowerCase())) {
             targetPath = '';
         }
+    } else {
+        if (!targetPath || targetPath === '.' || targetPath === '..') {
+            targetPath = '/';
+        }
     }
-    panel.currentPath = targetPath || '';
+    panel.currentPath = targetPath || (panel.source === 'local' ? '' : '/');
 
     const pathInput = document.getElementById(`nc-${panelId}-path-input`);
     if (pathInput) {
@@ -1021,16 +1171,54 @@ export async function loadPanel(panelId, targetPath, keepSelection = false) {
  */
 function applyFilter(panelId) {
     const panel = ncState.panels[panelId];
-    const q = (panel.filterText || '').trim().toLowerCase();
+    let q = (panel.filterText || '').trim();
 
     if (!q) {
         panel.filteredEntries = [...panel.entries];
     } else {
-        const terms = q.split(/[;,|/]/).map(t => t.trim().replace(/\*/g, '')).filter(Boolean);
+        // Smart keyboard prefixes:
+        // d:term or /term -> Directory only
+        // f:term -> File only
+        let mode = 'default';
+        const lowerQ = q.toLocaleLowerCase('tr');
+        if (lowerQ.startsWith('d:') || lowerQ.startsWith('/')) {
+            mode = 'dir_only';
+            q = lowerQ.startsWith('d:') ? q.slice(2).trim() : q.slice(1).trim();
+        } else if (lowerQ.startsWith('f:')) {
+            mode = 'file_only';
+            q = q.slice(2).trim();
+        }
+
+        const terms = q.split(/[;,|]/).map(t => t.trim()).filter(Boolean);
+
         panel.filteredEntries = panel.entries.filter(e => {
-            if (e.is_dir) return true; // Keep folders visible
-            const lower = e.name.toLowerCase();
-            return terms.some(t => lower.includes(t));
+            // Guarantee: '..' (parent directory link) is NEVER filtered out
+            if (e.name === '..' || e.full_path === '..') return true;
+
+            const isMatch = terms.length === 0 || terms.some(t => matchWildcard(e.name, t));
+
+            if (mode === 'dir_only') {
+                if (!e.is_dir) return false;
+                return isMatch;
+            }
+
+            if (mode === 'file_only') {
+                if (e.is_dir) return false;
+                return isMatch;
+            }
+
+            // Default mode: check checkbox state (filterFolders)
+            if (e.is_dir) {
+                // If checkbox is checked, filter folders too
+                if (panel.filterFolders) {
+                    return isMatch;
+                }
+                // If unchecked (normal status), keep folders always visible
+                return true;
+            }
+
+            // Regular files
+            return isMatch;
         });
     }
 
@@ -1079,12 +1267,20 @@ function renderTable(panelId) {
     tbody.innerHTML = '';
 
     // Container context menu (empty space click)
-    tbody.oncontextmenu = (e) => {
-        if (e.target.closest('.nc-row')) return;
+    const panelEl = document.getElementById(`nc-panel-${panelId}`);
+    const tableContainer = panelEl ? panelEl.querySelector('.nc-table-container') : null;
+    const handleEmptySpaceContextMenu = (e) => {
+        if (e.target.closest('.nc-row, thead, input, select, button, .nc-col-resizer')) return;
         e.preventDefault();
+        e.stopPropagation();
         setActivePanel(panelId);
         showContextMenu(e.clientX, e.clientY);
     };
+
+    tbody.oncontextmenu = handleEmptySpaceContextMenu;
+    if (tableContainer) {
+        tableContainer.oncontextmenu = handleEmptySpaceContextMenu;
+    }
 
     // Add ".." parent folder entry if not at root
     const showParent = canGoUp(panel);
@@ -1118,11 +1314,14 @@ function renderTable(panelId) {
         tr.className = 'nc-row';
         tr.dataset.index = idx;
         tr.dataset.path = entry.full_path;
+        if (entry.drive_id) {
+            tr.dataset.driveId = entry.drive_id;
+        }
 
         if (idx === panel.selectedIndex) {
             tr.classList.add('nc-row-cursor');
         }
-        if (panel.selectedItems.has(entry.full_path)) {
+        if (panel.selectedItems.has(getEntryKey(entry))) {
             tr.classList.add('nc-row-selected');
         }
 
@@ -1139,7 +1338,7 @@ function renderTable(panelId) {
         if (isDrive || entry.type_label === 'Yerel Disk' || entry.type_label === 'Local Disk') {
             typeLabel = t('nc_local_disk', 'Yerel Disk');
         } else if (entry.is_dir) {
-            typeLabel = t('nc_f7', 'Klasör');
+            typeLabel = t('nc_type_folder', 'Klasör');
         } else {
             typeLabel = entry.type_label || t('nc_op_file', 'Dosya').replace(':', '');
         }
@@ -1249,12 +1448,13 @@ function navigateUp(panelId) {
             loadPanel(panelId, parent || '');
         }
     } else {
-        const cur = panel.currentPath.replace(/\/+$/, '');
+        const cur = (panel.currentPath || '').replace(/\/+$/, '');
         const lastSlash = cur.lastIndexOf('/');
         if (lastSlash <= 0) {
             loadPanel(panelId, '/');
         } else {
-            loadPanel(panelId, cur.substring(0, lastSlash));
+            const parent = cur.substring(0, lastSlash);
+            loadPanel(panelId, parent || '/');
         }
     }
 }
@@ -1263,9 +1463,15 @@ function navigateUp(panelId) {
  * Open/Execute entry (double-click or Enter)
  */
 async function openEntry(panelId, entry) {
+    if (!entry) return;
+    if (entry.name === '..' || entry.name === '.') {
+        navigateUp(panelId);
+        return;
+    }
     const panel = ncState.panels[panelId];
     if (entry.is_dir) {
-        loadPanel(panelId, entry.full_path);
+        const dest = (!entry.full_path || entry.full_path === '.' || entry.full_path === '..') ? '/' : entry.full_path;
+        loadPanel(panelId, dest);
         return;
     }
 
@@ -1327,10 +1533,11 @@ function toggleItemSelection(panelId) {
     const currentEntry = panel.filteredEntries[panel.selectedIndex];
     if (!currentEntry) return;
 
-    if (panel.selectedItems.has(currentEntry.full_path)) {
-        panel.selectedItems.delete(currentEntry.full_path);
+    const key = getEntryKey(currentEntry);
+    if (panel.selectedItems.has(key)) {
+        panel.selectedItems.delete(key);
     } else {
-        panel.selectedItems.add(currentEntry.full_path);
+        panel.selectedItems.add(key);
     }
 
     // Move cursor down one row (classic NC behavior)
@@ -1358,17 +1565,18 @@ function handleRowClick(panelId, idx, e) {
         for (let i = start; i <= end; i++) {
             const ent = panel.filteredEntries[i];
             if (ent) {
-                panel.selectedItems.add(ent.full_path);
+                panel.selectedItems.add(getEntryKey(ent));
             }
         }
         panel.selectedIndex = idx;
         renderTable(panelId);
     } else if (e.ctrlKey || e.metaKey) {
         // Ctrl + Click: Toggle individual entry selection
-        if (panel.selectedItems.has(entry.full_path)) {
-            panel.selectedItems.delete(entry.full_path);
+        const key = getEntryKey(entry);
+        if (panel.selectedItems.has(key)) {
+            panel.selectedItems.delete(key);
         } else {
-            panel.selectedItems.add(entry.full_path);
+            panel.selectedItems.add(key);
         }
         panel.selectedIndex = idx;
         panel.lastAnchorIndex = idx;
@@ -1376,7 +1584,7 @@ function handleRowClick(panelId, idx, e) {
     } else {
         // Standard Click: Clear multiple selections and select only this item
         panel.selectedItems.clear();
-        panel.selectedItems.add(entry.full_path);
+        panel.selectedItems.add(getEntryKey(entry));
         panel.selectedIndex = idx;
         panel.lastAnchorIndex = idx;
         renderTable(panelId);
@@ -1392,10 +1600,11 @@ function handleRowContextMenu(panelId, idx, entry, e) {
     setActivePanel(panelId);
 
     const panel = ncState.panels[panelId];
+    const key = getEntryKey(entry);
     // If right clicked item is NOT already in selectedItems, select it exclusively
-    if (!panel.selectedItems.has(entry.full_path)) {
+    if (!panel.selectedItems.has(key)) {
         panel.selectedItems.clear();
-        panel.selectedItems.add(entry.full_path);
+        panel.selectedItems.add(key);
         panel.lastAnchorIndex = idx;
         panel.selectedIndex = idx;
         renderTable(panelId);
@@ -1414,7 +1623,7 @@ export function selectAll(panelId) {
     const panel = ncState.panels[panelId];
     panel.selectedItems.clear();
     panel.filteredEntries.forEach(entry => {
-        panel.selectedItems.add(entry.full_path);
+        panel.selectedItems.add(getEntryKey(entry));
     });
     renderTable(panelId);
 }
@@ -1428,14 +1637,17 @@ export function clearSelection(panelId) {
 export function invertSelection(panelId) {
     const panel = ncState.panels[panelId];
     panel.filteredEntries.forEach(entry => {
-        if (panel.selectedItems.has(entry.full_path)) {
-            panel.selectedItems.delete(entry.full_path);
+        const key = getEntryKey(entry);
+        if (panel.selectedItems.has(key)) {
+            panel.selectedItems.delete(key);
         } else {
-            panel.selectedItems.add(entry.full_path);
+            panel.selectedItems.add(key);
         }
     });
     renderTable(panelId);
 }
+
+let lastNCContextMenuOpenTime = 0;
 
 /**
  * Show and position context menu
@@ -1444,6 +1656,20 @@ export function showContextMenu(clientX, clientY) {
     const menu = document.getElementById('nc-context-menu');
     if (!menu) return;
 
+    // Render favorites submenu for the active panel
+    try {
+        renderFavoritesSubmenu(ncState.activePanelId);
+    } catch (err) {
+        console.error('[NCommander] renderFavoritesSubmenu error:', err);
+    }
+
+    const sub = document.getElementById('nc-ctx-favorites-submenu');
+    if (sub) {
+        sub.style.display = 'none';
+        sub.classList.remove('open-left');
+    }
+
+    lastNCContextMenuOpenTime = Date.now();
     menu.style.display = 'block';
     menu.style.visibility = 'hidden';
 
@@ -1454,15 +1680,15 @@ export function showContextMenu(clientX, clientY) {
     let left = clientX;
     let top = clientY;
 
-    if (left + rect.width > winW - 8) {
-        left = Math.max(8, winW - rect.width - 8);
+    if (left + rect.width > winW - 10) {
+        left = winW - rect.width - 10;
     }
-    if (top + rect.height > winH - 8) {
-        top = Math.max(8, winH - rect.height - 8);
+    if (top + rect.height > winH - 10) {
+        top = winH - rect.height - 10;
     }
 
-    menu.style.left = `${left}px`;
-    menu.style.top = `${top}px`;
+    menu.style.left = `${Math.max(10, left)}px`;
+    menu.style.top = `${Math.max(10, top)}px`;
     menu.style.visibility = 'visible';
 }
 
@@ -1474,6 +1700,10 @@ export function hideContextMenu() {
     if (menu) {
         menu.style.display = 'none';
     }
+    const sub = document.getElementById('nc-ctx-favorites-submenu');
+    if (sub) {
+        sub.style.display = 'none';
+    }
 }
 
 /**
@@ -1482,7 +1712,15 @@ export function hideContextMenu() {
 function getEffectiveSelection(panelId) {
     const panel = ncState.panels[panelId];
     if (panel.selectedItems.size > 0) {
-        return Array.from(panel.selectedItems);
+        const selectedPaths = [];
+        panel.filteredEntries.forEach(entry => {
+            if (panel.selectedItems.has(getEntryKey(entry))) {
+                selectedPaths.push(entry.full_path);
+            }
+        });
+        if (selectedPaths.length > 0) {
+            return selectedPaths;
+        }
     }
     const current = panel.filteredEntries[panel.selectedIndex];
     if (current) {
@@ -1533,7 +1771,16 @@ export async function performCopy() {
         return;
     }
 
-    const confirmMsg = t('nc_confirm_copy', 'Seçilen {count} öğeyi karşı panele kopyalamak istiyor musunuz?').replace('{count}', items.length) + `\n\n[${tgtPanel.source.toUpperCase()}] ${tgtPanel.currentPath}`;
+    const srcLabel = getSourceLabel(srcPanel.source);
+    const tgtLabel = getSourceLabel(tgtPanel.source);
+    let confirmMsg = '';
+
+    const isCrossGDrive = srcPanel.source.startsWith('gdrive') && tgtPanel.source.startsWith('gdrive') && srcPanel.source !== tgtPanel.source;
+    if (isCrossGDrive) {
+        confirmMsg = `🚀 [HESAPLAR ARASI KOPYALAMA]\n\nSeçilen ${items.length} öğe [${tgtLabel}] hesabına kopyalanacaktır.\n(Bulut içi aktarım denenir, 0 KB internet kotası harcar).\n\nHedef: ${tgtPanel.currentPath}\n\nOnaylıyor musunuz?`;
+    } else {
+        confirmMsg = t('nc_confirm_copy', 'Seçilen {count} öğeyi karşı panele kopyalamak istiyor musunuz?').replace('{count}', items.length) + `\n\n[${tgtLabel}] ${tgtPanel.currentPath}`;
+    }
     const confirmed = await showAppConfirm(confirmMsg, `${t('nc_f5', 'Kopyala')} (F5)`);
     if (!confirmed) return;
 
@@ -1561,7 +1808,16 @@ export async function performMove() {
         return;
     }
 
-    const confirmMsg = t('nc_confirm_move', 'Seçilen {count} öğeyi karşı panele taşımak istiyor musunuz?').replace('{count}', items.length) + `\n\n[${tgtPanel.source.toUpperCase()}] ${tgtPanel.currentPath}`;
+    const srcLabel = getSourceLabel(srcPanel.source);
+    const tgtLabel = getSourceLabel(tgtPanel.source);
+    let confirmMsg = '';
+
+    const isCrossGDrive = srcPanel.source.startsWith('gdrive') && tgtPanel.source.startsWith('gdrive') && srcPanel.source !== tgtPanel.source;
+    if (isCrossGDrive) {
+        confirmMsg = `⚠️ [HESAPLAR ARASI TAŞIMA - MOVE]\n\nSeçilen ${items.length} öğe [${tgtLabel}] hesabına TAŞINACAK ve [${srcLabel}] hesabından silinecektir (Depolama kotası hedef hesaba geçecektir).\n\nHedef: ${tgtPanel.currentPath}\n\nOnaylıyor musunuz?`;
+    } else {
+        confirmMsg = t('nc_confirm_move', 'Seçilen {count} öğeyi karşı panele taşımak istiyor musunuz?').replace('{count}', items.length) + `\n\n[${tgtLabel}] ${tgtPanel.currentPath}`;
+    }
     const confirmed = await showAppConfirm(confirmMsg, `${t('nc_f6', 'Taşı')} (F6)`);
     if (!confirmed) return;
 
@@ -1596,6 +1852,106 @@ export async function performDelete() {
         loadPanel(ncState.activePanelId, panel.currentPath);
     } catch (err) {
         showAppAlert(`Silme sırasında hata: ${err.message || String(err)}`, 'Hata');
+    }
+}
+
+/**
+ * Merge duplicate folders into the oldest folder in current path or selection
+ */
+export async function performMergeDuplicateFolders() {
+    const panel = ncState.panels[ncState.activePanelId];
+    if (!panel) return;
+
+    let selectedPaths = [];
+    if (panel.selectedItems.size > 1) {
+        panel.filteredEntries.forEach(entry => {
+            if (panel.selectedItems.has(getEntryKey(entry)) && entry.is_dir && entry.name !== '..') {
+                selectedPaths.push(entry.full_path);
+            }
+        });
+    }
+    if (selectedPaths.length < 2) {
+        selectedPaths = [];
+    }
+
+    const confirmMsg = t(
+        'nc_merge_folders_confirm',
+        'Aynı isimdeki mükerrer klasörler en eski klasörde birleştirilecek ve diğer boşalan klasörler silinecektir. Devam etmek istiyor musunuz?'
+    );
+
+    const confirmed = await showAppConfirm(confirmMsg, t('nc_ctx_merge_folders', '🗂️ Klasörleri Birleştir'));
+    if (!confirmed) return;
+
+    ncState.isBusy = true;
+    try {
+        logAction('INFO', `NCommander: Klasörleri birleştirme başlatıldı (${panel.source})...`);
+        const result = await callApp('NCMergeDuplicateFolders', panel.source, panel.currentPath, selectedPaths);
+        if (result) {
+            let msg = t('nc_merge_folders_done', 'Klasör birleştirme tamamlandı. Birleştirilen klasör: {merged}, Taşınan dosya: {moved}')
+                .replace('{merged}', result.merged_folders_count || 0)
+                .replace('{moved}', result.moved_files_count || 0);
+            if (result.errors && result.errors.length > 0) {
+                msg += `\n\nUyarılar/Hatalar (${result.errors.length}):\n` + result.errors.slice(0, 3).join('\n');
+            }
+            showAppAlert(msg, t('nc_ctx_merge_folders', '🗂️ Klasörleri Birleştir'));
+        }
+    } catch (err) {
+        logAction('ERROR', `NCommander Klasörleri birleştirme hatası: ${err?.message || err}`);
+        showAppAlert(`İşlem sırasında hata oluştu: ${err?.message || err}`, 'Hata');
+    } finally {
+        ncState.isBusy = false;
+        panel.selectedItems.clear();
+        await loadPanel(ncState.activePanelId, panel.currentPath, true);
+    }
+}
+
+/**
+ * Deduplicate duplicate files sharing name and size
+ */
+export async function performDeduplicateFiles() {
+    const panel = ncState.panels[ncState.activePanelId];
+    if (!panel) return;
+
+    let selectedPaths = [];
+    if (panel.selectedItems.size > 1) {
+        panel.filteredEntries.forEach(entry => {
+            if (panel.selectedItems.has(getEntryKey(entry)) && !entry.is_dir && entry.name !== '..') {
+                selectedPaths.push(entry.full_path);
+            }
+        });
+    }
+    if (selectedPaths.length < 2) {
+        selectedPaths = [];
+    }
+
+    const confirmMsg = t(
+        'nc_dedup_files_confirm',
+        'Aynı isim ve boyuttaki mükerrer dosyalar taranacak; tarihi yeni olan korunacak, tarihleri aynı ise MD5 kontrolü ile birebir aynı olanlar temizlenecektir. Devam etmek istiyor musunuz?'
+    );
+
+    const confirmed = await showAppConfirm(confirmMsg, t('nc_ctx_dedup_files', '📑 Mükerrer Dosyaları Birleştir'));
+    if (!confirmed) return;
+
+    ncState.isBusy = true;
+    try {
+        logAction('INFO', `NCommander: Mükerrer dosyaları birleştirme/temizleme başlatıldı (${panel.source})...`);
+        const result = await callApp('NCDeduplicateFiles', panel.source, panel.currentPath, selectedPaths);
+        if (result) {
+            let msg = t('nc_dedup_files_done', 'Mükerrer dosya temizleme tamamlandı. Silinen: {deleted}, Yeniden adlandırılan: {renamed}')
+                .replace('{deleted}', result.deleted_files_count || 0)
+                .replace('{renamed}', result.renamed_files_count || 0);
+            if (result.errors && result.errors.length > 0) {
+                msg += `\n\nUyarılar/Hatalar (${result.errors.length}):\n` + result.errors.slice(0, 3).join('\n');
+            }
+            showAppAlert(msg, t('nc_ctx_dedup_files', '📑 Mükerrer Dosyaları Birleştir'));
+        }
+    } catch (err) {
+        logAction('ERROR', `NCommander Mükerrer dosyaları temizleme hatası: ${err?.message || err}`);
+        showAppAlert(`İşlem sırasında hata oluştu: ${err?.message || err}`, 'Hata');
+    } finally {
+        ncState.isBusy = false;
+        panel.selectedItems.clear();
+        await loadPanel(ncState.activePanelId, panel.currentPath, true);
     }
 }
 
@@ -1637,8 +1993,19 @@ async function submitRename() {
         if (modal) modal.style.display = 'none';
         loadPanel(ncState.activePanelId, panel.currentPath);
     } catch (err) {
-        showAppAlert(`İsim değiştirilemedi: ${err.message || String(err)}`, 'Hata');
+        showAppAlert(`İsim değiştirilemedi: ${formatNCError(err)}`, 'Hata');
     }
+}
+
+function formatNCError(err) {
+    const raw = (err && err.message) ? err.message : String(err || '');
+    if (raw.includes('userRateLimitExceeded') || raw.includes('rateLimitExceeded') || (raw.includes('403') && (raw.includes('Rate limit') || raw.includes('rate limit')))) {
+        return 'Google Drive istek hız sınırı aşıldı (Geçici sunucu yoğunluğu). Lütfen birkaç saniye bekleyip tekrar deneyin.';
+    }
+    if (raw.includes('quotaExceeded') || raw.includes('dailyLimitExceeded')) {
+        return 'Google Drive depolama veya API kotası aşıldı.';
+    }
+    return raw;
 }
 
 export function openMkDirModal() {
@@ -1664,7 +2031,7 @@ async function submitMkDir() {
         if (modal) modal.style.display = 'none';
         loadPanel(ncState.activePanelId, panel.currentPath);
     } catch (err) {
-        showAppAlert(`Klasör oluşturulamadı: ${err.message || String(err)}`, 'Hata');
+        showAppAlert(`Klasör oluşturulamadı: ${formatNCError(err)}`, 'Hata');
     }
 }
 
@@ -1783,40 +2150,632 @@ async function saveEditedFile() {
 }
 
 /**
- * F9 Compare Directories
+ * Open Item Properties Modal (Alt+Enter / Context Menu)
+ */
+export async function openPropertiesModal(customSource, customPaths) {
+    let source = customSource;
+    let targetPaths = customPaths;
+
+    if (!source || !targetPaths || !Array.isArray(targetPaths) || targetPaths.length === 0) {
+        const panel = ncState.panels[ncState.activePanelId];
+        if (!panel) return;
+        source = panel.source;
+        targetPaths = [];
+        if (panel.selectedItems && panel.selectedItems.size > 0) {
+            panel.filteredEntries.forEach(entry => {
+                if (panel.selectedItems.has(getEntryKey(entry))) {
+                    targetPaths.push(entry.drive_id ? `id:${entry.drive_id}` : entry.full_path);
+                }
+            });
+        } else {
+            const cur = panel.filteredEntries[panel.selectedIndex];
+            if (cur && cur.name !== '..') {
+                targetPaths.push(cur.drive_id ? `id:${cur.drive_id}` : cur.full_path);
+            } else if (panel.currentPath) {
+                targetPaths.push(panel.currentPath);
+            }
+        }
+    }
+
+    if (!targetPaths || targetPaths.length === 0) return;
+
+    try {
+        const props = await callApp('NCGetItemProperties', source, targetPaths);
+        if (!props) return;
+
+        const modal = document.getElementById('nc-properties-modal');
+        if (!modal) return;
+
+        // Reset active tab to General
+        switchPropertiesTab('general');
+
+        const isDir = Boolean(props.is_dir || props.is_folder);
+        const isMulti = Boolean(props.is_multi_select || props.is_multi || targetPaths.length > 1);
+        const isCloud = Boolean(
+            (props.source_kind && props.source_kind.startsWith('gdrive')) ||
+            props.is_cloud ||
+            (source && source.startsWith('gdrive'))
+        );
+
+        // Sizes
+        const rawSize = Number(props.size || 0);
+        const sizeDisp = props.size_display || formatFileSize(rawSize);
+        const sizeBytesFmt = rawSize.toLocaleString('tr-TR');
+        const sizeFullText = `${sizeDisp} (${sizeBytesFmt} bayt)`;
+
+        const rawDiskSize = Number(props.size_on_disk || 0);
+        const diskDisp = props.size_on_disk_display || formatFileSize(rawDiskSize);
+        const diskBytesFmt = rawDiskSize.toLocaleString('tr-TR');
+        const diskFullText = `${diskDisp} (${diskBytesFmt} bayt)`;
+
+        const typeLabel = props.type_label || props.item_type || (isDir ? (isCloud ? 'Google Drive Klasörü' : 'Dosya Klasörü') : 'Dosya');
+        const locStr = props.location || props.full_path || '-';
+        const createdStr = props.created_time_str || props.created_at || props.modified_time_str || '-';
+        const modifiedStr = props.modified_time_str || props.modified_at || '-';
+        const accessedStr = props.accessed_time_str || props.accessed_at || props.modified_time_str || '-';
+        const permsStr = props.permissions || '-';
+        const attrsStr = props.attributes || '-';
+        const ownerStr = props.owner_group || '-';
+
+        // Set Header Title & Icon
+        const iconEl = document.getElementById('nc-prop-icon');
+        const titleTextEl = document.getElementById('nc-prop-title-text');
+        const bigIconEl = document.getElementById('nc-prop-big-icon');
+        const nameEl = document.getElementById('nc-prop-name');
+        const typeDescEl = document.getElementById('nc-prop-item-type-desc');
+
+        const itemIcon = isMulti ? '📑' : (isDir ? '📁' : getFileIcon(props.extension));
+        if (iconEl) iconEl.textContent = itemIcon;
+        if (bigIconEl) bigIconEl.textContent = itemIcon;
+
+        const displayName = isMulti ? (props.name || `${targetPaths.length} Öğe Seçildi`) : props.name;
+        const titleTemplate = t('nc_prop_title', 'Özellikler: {name}');
+        if (titleTextEl) titleTextEl.textContent = titleTemplate.replace('{name}', displayName);
+        if (nameEl) nameEl.textContent = displayName;
+        if (typeDescEl) typeDescEl.textContent = typeLabel;
+
+        // General Tab Elements
+        const typeVal = document.getElementById('nc-prop-type-val');
+        const locVal = document.getElementById('nc-prop-location-val');
+        const sizeVal = document.getElementById('nc-prop-size-val');
+        const sizeOnDiskRow = document.getElementById('nc-prop-row-size-on-disk');
+        const sizeOnDiskVal = document.getElementById('nc-prop-size-on-disk-val');
+        const containsRow = document.getElementById('nc-prop-row-contains');
+        const containsText = document.getElementById('nc-prop-contains-text');
+        const containsSpinner = document.getElementById('nc-prop-contains-spinner');
+
+        const createdRow = document.getElementById('nc-prop-row-created');
+        const createdVal = document.getElementById('nc-prop-created-val');
+        const modifiedRow = document.getElementById('nc-prop-row-modified');
+        const modifiedVal = document.getElementById('nc-prop-modified-val');
+        const accessedRow = document.getElementById('nc-prop-row-accessed');
+        const accessedVal = document.getElementById('nc-prop-accessed-val');
+
+        const attrsDivider = document.getElementById('nc-prop-local-attrs-divider');
+        const attrsTable = document.getElementById('nc-prop-table-attrs');
+        const attrsVal = document.getElementById('nc-prop-attributes-val');
+        const permsVal = document.getElementById('nc-prop-permissions-val');
+        const ownerVal = document.getElementById('nc-prop-owner-val');
+
+        if (typeVal) typeVal.textContent = typeLabel;
+        if (locVal) locVal.textContent = locStr;
+
+        const calcFolderBtn = document.getElementById('btn-nc-prop-calc-folder-stats');
+
+        if (isDir) {
+            if (isCloud) {
+                if (sizeVal) sizeVal.textContent = '-';
+                if (sizeOnDiskRow) sizeOnDiskRow.style.display = 'none';
+            } else {
+                if (sizeVal) sizeVal.textContent = t('nc_prop_counting', 'Hesaplanıyor...');
+                if (sizeOnDiskRow) {
+                    sizeOnDiskRow.style.display = '';
+                    if (sizeOnDiskVal) sizeOnDiskVal.textContent = t('nc_prop_counting', 'Hesaplanıyor...');
+                }
+            }
+        } else {
+            if (sizeVal) sizeVal.textContent = sizeFullText;
+            if (sizeOnDiskRow) {
+                if (rawDiskSize > 0 && !isCloud && !isMulti) {
+                    sizeOnDiskRow.style.display = '';
+                    if (sizeOnDiskVal) sizeOnDiskVal.textContent = diskFullText;
+                } else {
+                    sizeOnDiskRow.style.display = 'none';
+                }
+            }
+        }
+
+        // Folder & Multi Contains
+        if (containsRow) {
+            if (isMulti) {
+                containsRow.style.display = '';
+                if (containsSpinner) containsSpinner.style.display = 'none';
+                if (calcFolderBtn) calcFolderBtn.style.display = 'none';
+                const fileCnt = props.total_selected_files ?? props.file_count ?? 0;
+                const folderCnt = props.total_selected_folders ?? props.folder_count ?? 0;
+                const summaryTemplate = t('nc_prop_files_folders_summary', '{files} Dosya, {folders} Klasör');
+                if (containsText) containsText.textContent = summaryTemplate
+                    .replace('{files}', String(fileCnt))
+                    .replace('{folders}', String(folderCnt));
+            } else if (isDir) {
+                containsRow.style.display = '';
+                const calcPath = props.drive_id ? `id:${props.drive_id}` : (props.full_path || props.drive_id);
+
+                const executeCalcFolderStats = () => {
+                    if (containsSpinner) containsSpinner.style.display = 'inline-block';
+                    if (calcFolderBtn) calcFolderBtn.style.display = 'none';
+                    if (containsText) containsText.textContent = t('nc_prop_counting', 'Hesaplanıyor...');
+                    if (sizeVal) sizeVal.textContent = t('nc_prop_counting', 'Hesaplanıyor...');
+                    if (sizeOnDiskVal && !isCloud) sizeOnDiskVal.textContent = t('nc_prop_counting', 'Hesaplanıyor...');
+
+                    callApp('NCCalculateFolderStats', source, calcPath)
+                        .then(stats => {
+                            if (stats && modal.style.display !== 'none') {
+                                if (containsSpinner) containsSpinner.style.display = 'none';
+                                if (calcFolderBtn) calcFolderBtn.style.display = 'none';
+                                const sFiles = stats.file_count || 0;
+                                const sFolders = stats.folder_count || 0;
+                                const sBytes = Number(stats.total_bytes || 0);
+                                const sBytesFmt = stats.size_display || formatFileSize(sBytes);
+                                const sBytesWithDots = sBytes.toLocaleString('tr-TR');
+                                const summaryTemplate = t('nc_prop_files_folders_summary', '{files} Dosya, {folders} Klasör');
+                                const cntStr = summaryTemplate
+                                    .replace('{files}', String(sFiles))
+                                    .replace('{folders}', String(sFolders));
+                                if (containsText) containsText.textContent = `${cntStr}`;
+                                if (sizeVal) sizeVal.textContent = `${sBytesFmt} (${sBytesWithDots} bayt)`;
+                                if (sizeOnDiskVal && !isCloud) {
+                                    const sDisk = Number(stats.size_on_disk || 0);
+                                    const sDiskFmt = stats.size_on_disk_display || stats.size_on_disk_formatted || formatFileSize(sDisk);
+                                    const sDiskWithDots = sDisk.toLocaleString('tr-TR');
+                                    sizeOnDiskVal.textContent = `${sDiskFmt} (${sDiskWithDots} bayt)`;
+                                }
+                            }
+                        })
+                        .catch(() => {
+                            if (containsSpinner) containsSpinner.style.display = 'none';
+                            if (calcFolderBtn) calcFolderBtn.style.display = isCloud ? 'inline-block' : 'none';
+                            if (containsText) containsText.textContent = '-';
+                            if (sizeVal) sizeVal.textContent = '-';
+                        });
+                };
+
+                if (isCloud) {
+                    // For Cloud / Google Drive: Do NOT auto-scan recursively to preserve API rate limits. Offer on-demand button.
+                    if (containsSpinner) containsSpinner.style.display = 'none';
+                    if (calcFolderBtn) {
+                        calcFolderBtn.style.display = 'inline-block';
+                        calcFolderBtn.onclick = (e) => {
+                            e.preventDefault();
+                            executeCalcFolderStats();
+                        };
+                    }
+                    if (containsText) containsText.textContent = '-';
+                } else {
+                    // For local filesystem: fast & free, calculate immediately
+                    if (calcFolderBtn) calcFolderBtn.style.display = 'none';
+                    executeCalcFolderStats();
+                }
+            } else {
+                containsRow.style.display = 'none';
+                if (calcFolderBtn) calcFolderBtn.style.display = 'none';
+            }
+        }
+
+        // Dates
+        if (createdRow) createdRow.style.display = isMulti ? 'none' : '';
+        if (modifiedRow) modifiedRow.style.display = isMulti ? 'none' : '';
+        if (accessedRow) accessedRow.style.display = isMulti ? 'none' : '';
+        if (createdVal) createdVal.textContent = createdStr;
+        if (modifiedVal) modifiedVal.textContent = modifiedStr;
+        if (accessedVal) accessedVal.textContent = accessedStr;
+
+        // Attributes & Permissions (Local)
+        if (attrsDivider) attrsDivider.style.display = (isCloud || isMulti) ? 'none' : '';
+        if (attrsTable) attrsTable.style.display = (isCloud || isMulti) ? 'none' : '';
+        if (attrsVal) attrsVal.textContent = attrsStr;
+        if (permsVal) permsVal.textContent = permsStr;
+        if (ownerVal) ownerVal.textContent = ownerStr;
+
+        // Details Tab
+        const dimRow = document.getElementById('nc-prop-row-dimensions');
+        const dimVal = document.getElementById('nc-prop-dimensions-val');
+        const imageDims = props.image_dimensions || props.dimensions;
+        if (dimRow) {
+            if (imageDims && !isMulti) {
+                dimRow.style.display = '';
+                if (dimVal) dimVal.textContent = imageDims;
+            } else {
+                dimRow.style.display = 'none';
+            }
+        }
+
+        // Multimedia Details
+        const durRow = document.getElementById('nc-prop-row-duration');
+        const durVal = document.getElementById('nc-prop-duration-val');
+        const resRow = document.getElementById('nc-prop-row-resolution');
+        const resVal = document.getElementById('nc-prop-resolution-val');
+        const audBitRow = document.getElementById('nc-prop-row-audio-bitrate');
+        const audBitVal = document.getElementById('nc-prop-audio-bitrate-val');
+        const audChRow = document.getElementById('nc-prop-row-audio-channels');
+        const audChVal = document.getElementById('nc-prop-audio-channels-val');
+        const audTitleRow = document.getElementById('nc-prop-row-audio-title');
+        const audTitleVal = document.getElementById('nc-prop-audio-title-val');
+        const audArtRow = document.getElementById('nc-prop-row-audio-artist');
+        const audArtVal = document.getElementById('nc-prop-audio-artist-val');
+        const audAlbRow = document.getElementById('nc-prop-row-audio-album');
+        const audAlbVal = document.getElementById('nc-prop-audio-album-val');
+        const audYearGenreRow = document.getElementById('nc-prop-row-audio-year-genre');
+        const audYearGenreVal = document.getElementById('nc-prop-audio-year-genre-val');
+
+        if (durRow) {
+            durRow.style.display = (props.media_duration && !isMulti) ? '' : 'none';
+            if (durVal) durVal.textContent = props.media_duration || '-';
+        }
+        if (resRow) {
+            resRow.style.display = (props.media_resolution && !isMulti) ? '' : 'none';
+            if (resVal) resVal.textContent = props.media_resolution || '-';
+        }
+        if (audBitRow) {
+            const bitRateStr = [props.media_bitrate, props.media_sample_rate].filter(Boolean).join(' / ');
+            audBitRow.style.display = (bitRateStr && !isMulti) ? '' : 'none';
+            if (audBitVal) audBitVal.textContent = bitRateStr || '-';
+        }
+        if (audChRow) {
+            audChRow.style.display = (props.media_channels && !isMulti) ? '' : 'none';
+            if (audChVal) audChVal.textContent = props.media_channels || '-';
+        }
+        if (audTitleRow) {
+            audTitleRow.style.display = (props.audio_title && !isMulti) ? '' : 'none';
+            if (audTitleVal) audTitleVal.textContent = props.audio_title || '-';
+        }
+        if (audArtRow) {
+            audArtRow.style.display = (props.audio_artist && !isMulti) ? '' : 'none';
+            if (audArtVal) audArtVal.textContent = props.audio_artist || '-';
+        }
+        if (audAlbRow) {
+            audAlbRow.style.display = (props.audio_album && !isMulti) ? '' : 'none';
+            if (audAlbVal) audAlbVal.textContent = props.audio_album || '-';
+        }
+        if (audYearGenreRow) {
+            const yearGenreStr = [props.audio_year, props.audio_genre].filter(Boolean).join(' • ');
+            audYearGenreRow.style.display = (yearGenreStr && !isMulti) ? '' : 'none';
+            if (audYearGenreVal) audYearGenreVal.textContent = yearGenreStr || '-';
+        }
+
+        // Document Details
+        const docSumRow = document.getElementById('nc-prop-row-doc-summary');
+        const docSumVal = document.getElementById('nc-prop-doc-summary-val');
+        const docAutRow = document.getElementById('nc-prop-row-doc-author');
+        const docAutVal = document.getElementById('nc-prop-doc-author-val');
+
+        if (docSumRow) {
+            docSumRow.style.display = (props.doc_summary_text && !isMulti) ? '' : 'none';
+            if (docSumVal) docSumVal.textContent = props.doc_summary_text || '-';
+        }
+        if (docAutRow) {
+            const autTitleStr = [props.doc_author, props.doc_title ? `"${props.doc_title}"` : ''].filter(Boolean).join(' - ');
+            docAutRow.style.display = (autTitleStr && !isMulti) ? '' : 'none';
+            if (docAutVal) docAutVal.textContent = autTitleStr || '-';
+        }
+
+        // Archive Details & Preview List
+        const arcSumRow = document.getElementById('nc-prop-row-archive-summary');
+        const arcSumVal = document.getElementById('nc-prop-archive-summary-val');
+        const arcBox = document.getElementById('nc-prop-archive-box');
+        const arcList = document.getElementById('nc-prop-archive-files-list');
+        const arcRatioBadge = document.getElementById('nc-prop-archive-ratio-badge');
+        const arcMoreInd = document.getElementById('nc-prop-archive-more-indicator');
+
+        const hasArchiveData = (props.archive_file_count > 0 || props.archive_folder_count > 0) && !isMulti;
+        if (arcSumRow) {
+            arcSumRow.style.display = hasArchiveData ? '' : 'none';
+            if (arcSumVal) {
+                const fCnt = props.archive_file_count || 0;
+                const dCnt = props.archive_folder_count || 0;
+                const uSize = props.archive_uncompressed_size_display || formatFileSize(props.archive_uncompressed_size || 0);
+                arcSumVal.textContent = `${fCnt} Dosya, ${dCnt} Klasör (Açılmış: ${uSize})`;
+            }
+        }
+
+        if (arcBox) {
+            if (hasArchiveData && Array.isArray(props.archive_sample_files) && props.archive_sample_files.length > 0) {
+                arcBox.style.display = 'block';
+                if (arcRatioBadge) {
+                    arcRatioBadge.textContent = props.archive_ratio ? `${props.archive_ratio} Sıkıştırma` : 'Arşiv İçeriği';
+                }
+                if (arcList) {
+                    arcList.innerHTML = props.archive_sample_files.map(f => `
+                        <div style="display: flex; justify-content: space-between; align-items: center; padding: 2px 4px; border-bottom: 1px dotted var(--border-color);">
+                            <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 72%;" title="${escapeHtml(f.name)}">${f.is_dir ? '📁 ' : '📄 '}${escapeHtml(f.name)}</span>
+                            <span style="color: var(--text-muted); font-size: 11px; flex-shrink: 0; font-family: monospace;">${escapeHtml(f.size_display || (f.is_dir ? '<DIR>' : formatFileSize(f.size)))}</span>
+                        </div>
+                    `).join('');
+                }
+            } else {
+                arcBox.style.display = 'none';
+            }
+        }
+
+        const symRow = document.getElementById('nc-prop-row-symlink');
+        const symVal = document.getElementById('nc-prop-symlink-val');
+        if (symRow) {
+            if (props.is_symlink && props.symlink_target && !isMulti) {
+                symRow.style.display = '';
+                if (symVal) symVal.textContent = props.symlink_target;
+            } else {
+                symRow.style.display = 'none';
+            }
+        }
+
+        // SHA-256 Checksum Calculation & Copy
+        const sha256Row = document.getElementById('nc-prop-row-sha256');
+        const sha256Val = document.getElementById('nc-prop-sha256-val');
+        const calcSha256Btn = document.getElementById('btn-nc-prop-calc-sha256');
+        const copySha256Btn = document.getElementById('btn-nc-prop-copy-sha256');
+        const initialSha256 = props.sha256_checksum || '';
+
+        if (sha256Row) {
+            if (isDir || isMulti) {
+                sha256Row.style.display = 'none';
+            } else {
+                sha256Row.style.display = '';
+                if (initialSha256) {
+                    if (sha256Val) sha256Val.textContent = initialSha256;
+                    if (calcSha256Btn) calcSha256Btn.style.display = 'none';
+                    if (copySha256Btn) copySha256Btn.style.display = '';
+                } else {
+                    if (sha256Val) sha256Val.textContent = '-';
+                    if (calcSha256Btn) {
+                        calcSha256Btn.style.display = '';
+                        calcSha256Btn.disabled = false;
+                        calcSha256Btn.textContent = t('nc_prop_btn_calculate_hash', 'Hesapla');
+                        calcSha256Btn.onclick = async () => {
+                            calcSha256Btn.disabled = true;
+                            calcSha256Btn.textContent = '⏳ ...';
+                            try {
+                                const hash = await callApp('NCCalculateFileHash', source, props.full_path, 'sha256');
+                                if (sha256Val) sha256Val.textContent = hash || '-';
+                                calcSha256Btn.style.display = 'none';
+                                if (copySha256Btn) copySha256Btn.style.display = '';
+                            } catch (hErr) {
+                                calcSha256Btn.textContent = '⚠️ Hata';
+                            }
+                        };
+                    }
+                    if (copySha256Btn) copySha256Btn.style.display = 'none';
+                }
+            }
+        }
+
+        // Cloud Tab
+        const cloudTabBtn = document.getElementById('nc-prop-tab-cloud-btn');
+        const driveIdVal = document.getElementById('nc-prop-drive-id-val');
+        const mimeVal = document.getElementById('nc-prop-mime-val');
+        const ownerCloudVal = document.getElementById('nc-prop-drive-owner-val');
+        const versionVal = document.getElementById('nc-prop-drive-version-val');
+        const trashVal = document.getElementById('nc-prop-in-trash-val');
+        const webLinkSection = document.getElementById('nc-prop-web-link-section');
+        const btnOpenWeb = document.getElementById('btn-nc-prop-open-web');
+
+        if (isCloud && !isMulti) {
+            if (cloudTabBtn) cloudTabBtn.style.display = '';
+            if (driveIdVal) driveIdVal.textContent = props.drive_id || '-';
+            if (mimeVal) mimeVal.textContent = props.mime_type || '-';
+            const ownerEmail = props.owner_email || props.drive_owner || '-';
+            if (ownerCloudVal) ownerCloudVal.textContent = ownerEmail;
+            const ver = props.version || props.drive_version;
+            if (versionVal) versionVal.textContent = ver ? String(ver) : '-';
+            if (trashVal) trashVal.textContent = props.in_trash ? 'Evet' : 'Hayır';
+
+            if (webLinkSection && btnOpenWeb) {
+                if (props.web_view_link) {
+                    webLinkSection.style.display = '';
+                    btnOpenWeb.onclick = () => {
+                        window.open(props.web_view_link, '_blank');
+                    };
+                } else {
+                    webLinkSection.style.display = 'none';
+                }
+            }
+        } else {
+            if (cloudTabBtn) cloudTabBtn.style.display = 'none';
+        }
+
+        // Setup Copy Buttons
+        const setupCopyBtn = (btnId, getTextFn) => {
+            const btn = document.getElementById(btnId);
+            if (!btn) return;
+            btn.onclick = async () => {
+                const text = getTextFn();
+                if (!text || text === '-') return;
+                try {
+                    await navigator.clipboard.writeText(text);
+                    const orig = btn.textContent;
+                    btn.textContent = '✓';
+                    setTimeout(() => { btn.textContent = orig; }, 1200);
+                } catch (e) {
+                    console.error('Clipboard copy error:', e);
+                }
+            };
+        };
+
+        setupCopyBtn('btn-nc-prop-copy-location', () => locStr);
+        setupCopyBtn('btn-nc-prop-copy-sha256', () => sha256Val ? sha256Val.textContent : '');
+        setupCopyBtn('btn-nc-prop-copy-drive-id', () => props.drive_id || '');
+
+        modal.style.display = 'flex';
+    } catch (err) {
+        console.error('[NCommander] openPropertiesModal error:', err);
+        showAppAlert(t('nc_prop_load_error', 'Özellikler yüklenemedi: ') + (err.message || String(err)), 'Hata');
+    }
+}
+
+/**
+ * Switch tabs in Properties Modal
+ */
+function switchPropertiesTab(tabName) {
+    document.querySelectorAll('.nc-prop-tab-btn').forEach(b => {
+        if (b.dataset.tab === tabName) {
+            b.classList.add('active');
+        } else {
+            b.classList.remove('active');
+        }
+    });
+
+    ['general', 'details', 'cloud'].forEach(tName => {
+        const content = document.getElementById(`nc-prop-tab-${tName}`);
+        if (content) {
+            content.style.display = tName === tabName ? 'block' : 'none';
+        }
+    });
+}
+
+/**
+ * F9 Compare Directories (Deep Recursive Comparison matching Compare Tab)
  */
 export async function comparePanels() {
-    const leftEntries = ncState.panels.left.filteredEntries;
-    const rightEntries = ncState.panels.right.filteredEntries;
+    if (ncState.isComparing) {
+        logAction('WARNING', '[NCommander] Karşılaştırma işlemi zaten devam ediyor, lütfen bekleyin...');
+        return;
+    }
+
+    const leftPanel = ncState.panels.left;
+    const rightPanel = ncState.panels.right;
+    const leftEntries = leftPanel.filteredEntries || [];
+    const rightEntries = rightPanel.filteredEntries || [];
+
+    if (leftPanel.source === 'local' && (!leftPanel.currentPath || leftPanel.currentPath === '')) {
+        showAppAlert(t('msg_select_at_least_one_folder', 'Lütfen sol panelde geçerli bir yerel klasör açın.'), 'Bilgi');
+        return;
+    }
+    if (rightPanel.source === 'local' && (!rightPanel.currentPath || rightPanel.currentPath === '')) {
+        showAppAlert(t('msg_select_at_least_one_folder', 'Lütfen sağ panelde geçerli bir yerel klasör açın.'), 'Bilgi');
+        return;
+    }
 
     if (leftEntries.length === 0 && rightEntries.length === 0) {
         showAppAlert(t('msg_select_at_least_one_folder', 'Karşılaştırılacak dosya bulunamadı.'), 'Bilgi');
         return;
     }
 
+    ncState.isComparing = true;
+
+    const btnCompare = document.getElementById('btn-nc-compare');
+    const btnF9 = document.getElementById('btn-nc-f9');
+    const originalText = btnCompare ? btnCompare.textContent : '';
+    if (btnCompare) {
+        btnCompare.disabled = true;
+        btnCompare.textContent = '⏳ Karşılaştırılıyor...';
+    }
+    if (btnF9) {
+        btnF9.classList.add('nc-fkey-busy');
+    }
+
     try {
-        const res = await callApp('NCCompare', leftEntries, rightEntries);
+        let res;
+        try {
+            res = await callApp(
+                'NCComparePanels',
+                leftPanel.source,
+                leftPanel.currentPath,
+                leftEntries,
+                rightPanel.source,
+                rightPanel.currentPath,
+                rightEntries
+            );
+        } catch (callErr) {
+            console.warn('[NCommander] NCComparePanels fallback to NCCompare:', callErr);
+            const flatRes = await callApp('NCCompare', leftEntries, rightEntries);
+            res = {
+                left_differing: flatRes.left_differing || [],
+                right_differing: flatRes.right_differing || [],
+                is_deep_compare: false
+            };
+        }
+
         const leftDiff = res.left_differing || [];
         const rightDiff = res.right_differing || [];
 
         ncState.panels.left.selectedItems.clear();
-        leftDiff.forEach(e => ncState.panels.left.selectedItems.add(e.full_path));
+        leftDiff.forEach(e => ncState.panels.left.selectedItems.add(getEntryKey(e)));
 
         ncState.panels.right.selectedItems.clear();
-        rightDiff.forEach(e => ncState.panels.right.selectedItems.add(e.full_path));
+        rightDiff.forEach(e => ncState.panels.right.selectedItems.add(getEntryKey(e)));
 
         renderTable('left');
         renderTable('right');
 
-        const totalDiff = leftDiff.length + rightDiff.length;
-        if (totalDiff === 0) {
-            showAppAlert(t('nc_alert_compare_equal', 'Her iki panel de tamamen aynı içeriğe sahip!'), `${t('nc_f9', 'Karşılaştır')} (F9)`);
+        // If Local ↔ GDrive comparison, also sync with Tab 3 (Compare & Diff Analysis)
+        if ((leftPanel.source === 'local' && rightPanel.source === 'gdrive') ||
+            (leftPanel.source === 'gdrive' && rightPanel.source === 'local')) {
+            const localPath = res.local_path || (leftPanel.source === 'local' ? leftPanel.currentPath : rightPanel.currentPath);
+            const drivePath = res.drive_path || (leftPanel.source === 'gdrive' ? leftPanel.currentPath : rightPanel.currentPath);
+            const driveFolderID = res.drive_folder_id || 'root';
+
+            const compareLocalInput = document.getElementById('compare-local-path-input');
+            const compareDriveInput = document.getElementById('compare-drive-path-input');
+            const compareDriveFolderId = document.getElementById('compare-drive-folder-id');
+
+            if (compareLocalInput) compareLocalInput.value = localPath;
+            const displayDrivePath = (!drivePath || drivePath === '/' || drivePath === '') ? 'Google Drive Kök (root)' : drivePath;
+            if (compareDriveInput) compareDriveInput.value = displayDrivePath;
+            if (compareDriveFolderId) compareDriveFolderId.value = driveFolderID;
+
+            // Also record into compare history so it is immediately accessible in the dropdown
+            try {
+                saveCompareHistory(localPath, displayDrivePath, driveFolderID);
+            } catch (_) {}
+
+            if (res.summary && res.items) {
+                renderCompareResults({
+                    summary: res.summary,
+                    items: res.items
+                });
+            }
+        }
+
+        if (res.summary) {
+            const s = res.summary;
+            const totalDiff = (s.modified_count || 0) + (s.local_only_count || 0) + (s.drive_only_count || 0) + (s.conflict_count || 0);
+            if (totalDiff === 0) {
+                showAppAlert(
+                    `${t('nc_alert_compare_equal', 'Her iki panel de tamamen aynı içeriğe sahip!')}\n\n(Toplam ${s.total_items} öğe analiz edildi, 0 fark)`,
+                    `${t('nc_f9', 'Karşılaştır')} (F9)`
+                );
+            } else {
+                let msg = `📊 ${t('nc_f9', 'Karşılaştır')} (F9) & Fark Analizi:\n\n` +
+                    `• Toplam Analiz: ${s.total_items} öğe\n` +
+                    `• 🟢 Birebir Aynı: ${s.synced_count}\n` +
+                    `• 🟡 Değişen: ${s.modified_count}\n` +
+                    `• 🔵 Sadece Lokalde: ${s.local_only_count}\n` +
+                    `• 🟠 Sadece Drive'da: ${s.drive_only_count}\n`;
+                if (s.conflict_count > 0) {
+                    msg += `• 🔴 Çakışan: ${s.conflict_count}\n`;
+                }
+                msg += `\n➡️ ${leftDiff.length + rightDiff.length} farklı dosya ve klasör panellerde seçildi.`;
+                showAppAlert(msg, `${t('nc_f9', 'Karşılaştır')} (F9)`);
+            }
         } else {
-            const msg = t('nc_alert_compare_diff', 'Karşılaştırma tamamlandı: {diffCount} farklı dosya tespit edildi ve seçildi.').replace('{diffCount}', totalDiff);
-            showAppAlert(msg, `${t('nc_f9', 'Karşılaştır')} (F9)`);
+            const totalDiff = leftDiff.length + rightDiff.length;
+            if (totalDiff === 0) {
+                showAppAlert(t('nc_alert_compare_equal', 'Her iki panel de tamamen aynı içeriğe sahip!'), `${t('nc_f9', 'Karşılaştır')} (F9)`);
+            } else {
+                const msg = t('nc_alert_compare_diff', 'Karşılaştırma tamamlandı: {diffCount} farklı dosya tespit edildi ve seçildi.').replace('{diffCount}', totalDiff);
+                showAppAlert(msg, `${t('nc_f9', 'Karşılaştır')} (F9)`);
+            }
         }
     } catch (err) {
         showAppAlert(`Karşılaştırma hatası: ${err.message || String(err)}`, 'Hata');
+    } finally {
+        ncState.isComparing = false;
+        if (btnCompare) {
+            btnCompare.disabled = false;
+            btnCompare.textContent = originalText || '🔍 Karşılaştır (F9)';
+        }
+        if (btnF9) {
+            btnF9.classList.remove('nc-fkey-busy');
+        }
     }
 }
 
@@ -1890,7 +2849,7 @@ export function showOperationProgress(opType, srcKind, tgtKind, workers, totalFi
     const tgtName = getSourceLabel(tgtKind);
 
     if (tEl) tEl.textContent = `📁 NCommander: ${opLabel} (${srcName} ➔ ${tgtName}) [${workers} ${t('label_concurrent_workers', 'İş Parçacığı').replace(':', '')}]`;
-    if (fEl) fEl.textContent = t('nc_status_loading', 'Taranıyor ve hazırlanıyor...');
+    if (fEl) setProgressFileText(fEl, t('nc_status_loading', 'Taranıyor ve hazırlanıyor...'));
     if (pEl) pEl.textContent = `0% (0 / ${totalFiles || 0})`;
     if (bEl) bEl.style.width = '0%';
     if (sBadge) {
@@ -1923,8 +2882,7 @@ export function updateOperationProgress(p) {
     if (pEl) pEl.textContent = `${percent}% (${p.current_index || 0} / ${p.total_files || 0})${bytesFormatted}`;
     if (bEl) bEl.style.width = `${percent}%`;
     if (p.current_file && fEl) {
-        fEl.textContent = p.current_file;
-        fEl.title = p.current_file;
+        setProgressFileText(fEl, p.current_file);
     }
     if (sBadge && p.speed_str) {
         sBadge.style.display = 'inline-block';
@@ -1986,10 +2944,14 @@ function setupDOMListeners() {
     ['left', 'right'].forEach(panelId => {
         const sel = document.getElementById(`nc-${panelId}-source-select`);
         if (sel) {
-            sel.onchange = () => {
+            sel.onchange = async () => {
                 const val = sel.value;
+                if (val === 'gdrive:add_new') {
+                    await handleAddNewGDriveAccountFromNC(panelId);
+                    return;
+                }
                 ncState.panels[panelId].source = val;
-                const defPath = val === 'local' ? (ncState.drives[0]?.full_path || 'C:\\') : '/';
+                const defPath = val === 'local' ? (ncState.drives[0]?.full_path || (window.runtime?.Environment?.()?.platform === 'windows' ? 'C:\\' : '/')) : '/';
                 loadPanel(panelId, defPath);
             };
         }
@@ -2035,10 +2997,32 @@ function setupDOMListeners() {
             };
         }
 
-        // Panel focus click
+        const filterFoldersCb = document.getElementById(`nc-${panelId}-filter-folders`);
+        if (filterFoldersCb) {
+            filterFoldersCb.checked = !!ncState.panels[panelId].filterFolders;
+            filterFoldersCb.onchange = () => {
+                ncState.panels[panelId].filterFolders = filterFoldersCb.checked;
+                try {
+                    localStorage.setItem(`nc_filter_folders_${panelId}`, filterFoldersCb.checked ? 'true' : 'false');
+                } catch (_) { /* ignore */ }
+                applyFilter(panelId);
+            };
+        }
+
+        // Panel focus click & empty space context menu
         const panelEl = document.getElementById(`nc-panel-${panelId}`);
         if (panelEl) {
             panelEl.onclick = () => setActivePanel(panelId);
+            const tableContainer = panelEl.querySelector('.nc-table-container');
+            if (tableContainer) {
+                tableContainer.oncontextmenu = (e) => {
+                    if (e.target.closest('.nc-row, thead, input, select, button, .nc-col-resizer')) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setActivePanel(panelId);
+                    showContextMenu(e.clientX, e.clientY);
+                };
+            }
         }
     });
 
@@ -2052,6 +3036,10 @@ function setupDOMListeners() {
         };
     }
     document.getElementById('btn-nc-compare')?.addEventListener('click', comparePanels);
+
+    // Mobile dual-panel switcher
+    document.getElementById('btn-nc-mobile-left')?.addEventListener('click', () => setActivePanel('left'));
+    document.getElementById('btn-nc-mobile-right')?.addEventListener('click', () => setActivePanel('right'));
     
     // Operation card controls (Multi-Worker)
     document.getElementById('btn-nc-pause-op')?.addEventListener('click', async () => {
@@ -2062,7 +3050,7 @@ function setupDOMListeners() {
             if (btnPause) btnPause.style.display = 'none';
             if (btnResume) btnResume.style.display = 'inline-flex';
             const fEl = document.getElementById('nc-op-current-filename');
-            if (fEl) fEl.textContent = '⏸️ ' + t('msg_sync_paused', 'İşlem duraklatıldı...');
+            if (fEl) setProgressFileText(fEl, '⏸️ ' + t('msg_sync_paused', 'İşlem duraklatıldı...'));
         } catch (err) {
             console.error('Pause error:', err);
         }
@@ -2086,7 +3074,7 @@ function setupDOMListeners() {
             if (btnStop) btnStop.disabled = true;
             await callApp('NCStopTransfer');
             const fEl = document.getElementById('nc-op-current-filename');
-            if (fEl) fEl.textContent = '🛑 ' + t('msg_sync_stopped', 'Durduruluyor...');
+            if (fEl) setProgressFileText(fEl, '🛑 ' + t('msg_sync_stopped', 'Durduruluyor...'));
         } catch (err) {
             console.error('Stop error:', err);
         }
@@ -2099,10 +3087,14 @@ function setupDOMListeners() {
     // Conflict mode selector initialization and persistence
     const conflictSel = document.getElementById('nc-conflict-mode-select');
     if (conflictSel) {
-        const savedMode = localStorage.getItem('nc_conflict_mode') || state.config?.download_conflict_mode || 'smart_skip';
+        const savedMode = state.config?.nc_conflict_mode || localStorage.getItem('nc_conflict_mode') || state.config?.download_conflict_mode || 'smart_skip';
         conflictSel.value = savedMode;
         conflictSel.addEventListener('change', () => {
+            if (state.config) {
+                state.config.nc_conflict_mode = conflictSel.value;
+            }
             localStorage.setItem('nc_conflict_mode', conflictSel.value);
+            autoSaveConfig();
         });
     }
 
@@ -2233,12 +3225,35 @@ function setupDOMListeners() {
     });
     document.getElementById('btn-nc-mkdir-ok')?.addEventListener('click', submitMkDir);
 
+    // Properties Modal Listeners
+    document.getElementById('btn-nc-properties-close')?.addEventListener('click', () => {
+        document.getElementById('nc-properties-modal').style.display = 'none';
+    });
+    document.getElementById('btn-nc-properties-close-footer')?.addEventListener('click', () => {
+        document.getElementById('nc-properties-modal').style.display = 'none';
+    });
+    const propModal = document.getElementById('nc-properties-modal');
+    if (propModal) {
+        propModal.addEventListener('click', (e) => {
+            if (e.target === propModal) propModal.style.display = 'none';
+        });
+    }
+    document.querySelectorAll('.nc-prop-tab-btn').forEach(b => {
+        b.addEventListener('click', () => {
+            switchPropertiesTab(b.dataset.tab);
+        });
+    });
+
     // Context Menu item click handlers
     document.getElementById('nc-ctx-open')?.addEventListener('click', () => {
         hideContextMenu();
         const panel = ncState.panels[ncState.activePanelId];
         const cur = panel.filteredEntries[panel.selectedIndex];
         if (cur) openEntry(ncState.activePanelId, cur);
+    });
+    document.getElementById('nc-ctx-properties')?.addEventListener('click', () => {
+        hideContextMenu();
+        openPropertiesModal();
     });
     document.getElementById('nc-ctx-view')?.addEventListener('click', () => {
         hideContextMenu();
@@ -2272,10 +3287,50 @@ function setupDOMListeners() {
         hideContextMenu();
         comparePanels();
     });
+    document.getElementById('nc-ctx-merge-folders')?.addEventListener('click', () => {
+        hideContextMenu();
+        performMergeDuplicateFolders();
+    });
+    document.getElementById('nc-ctx-dedup-files')?.addEventListener('click', () => {
+        hideContextMenu();
+        performDeduplicateFiles();
+    });
     document.getElementById('nc-ctx-refresh')?.addEventListener('click', () => {
         hideContextMenu();
         loadPanel(ncState.activePanelId, ncState.panels[ncState.activePanelId].currentPath, true);
     });
+
+    // Favorites Context Menu Handlers
+    document.getElementById('nc-ctx-add-favorite')?.addEventListener('click', () => {
+        hideContextMenu();
+        promptAddFavorite(ncState.activePanelId);
+    });
+
+    const favCtxMenu = document.getElementById('nc-ctx-favorites-menu');
+    const favCtxSub = document.getElementById('nc-ctx-favorites-submenu');
+    if (favCtxMenu && favCtxSub) {
+        favCtxMenu.addEventListener('mouseenter', () => {
+            renderFavoritesSubmenu(ncState.activePanelId);
+            favCtxSub.style.display = 'block';
+            const r = favCtxSub.getBoundingClientRect();
+            if (r.right > window.innerWidth - 10) {
+                favCtxSub.classList.add('open-left');
+            } else {
+                favCtxSub.classList.remove('open-left');
+            }
+        });
+        favCtxMenu.addEventListener('mouseleave', (e) => {
+            if (!e.relatedTarget || !favCtxSub.contains(e.relatedTarget)) {
+                favCtxSub.style.display = 'none';
+            }
+        });
+        favCtxSub.addEventListener('mouseleave', (e) => {
+            if (!e.relatedTarget || !favCtxMenu.contains(e.relatedTarget)) {
+                favCtxSub.style.display = 'none';
+            }
+        });
+    }
+
     document.getElementById('nc-ctx-select-all')?.addEventListener('click', () => {
         hideContextMenu();
         selectAll(ncState.activePanelId);
@@ -2297,8 +3352,98 @@ function setupDOMListeners() {
         document.getElementById('nc-help-modal').style.display = 'flex';
     });
 
+    // Favorites Quick-Pick listeners
+    document.getElementById('btn-close-nc-fav-qp')?.addEventListener('click', closeFavoritesQuickPick);
+    document.getElementById('btn-nc-fav-qp-manage')?.addEventListener('click', () => {
+        closeFavoritesQuickPick();
+        openFavoritesManageModal(activeQpPanelId);
+    });
+    document.getElementById('btn-nc-fav-qp-add-current')?.addEventListener('click', () => {
+        closeFavoritesQuickPick();
+        promptAddFavorite(activeQpPanelId);
+    });
+
+    const favQpSearch = document.getElementById('nc-fav-qp-search');
+    if (favQpSearch) {
+        favQpSearch.addEventListener('input', () => {
+            qpSelectedIndex = 0;
+            renderQuickPickList();
+        });
+        favQpSearch.addEventListener('keydown', (e) => {
+            const rawFavs = getPanelFavorites(activeQpPanelId);
+            const query = (favQpSearch.value || '').trim().toLowerCase();
+            let favs = sortFavorites(rawFavs);
+            if (query) {
+                favs = favs.filter(f =>
+                    (f.title && f.title.toLowerCase().includes(query)) ||
+                    (f.path && f.path.toLowerCase().includes(query))
+                );
+            }
+
+            if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'd' || e.key === 'D')) {
+                e.preventDefault();
+                closeFavoritesQuickPick();
+                promptAddFavorite(activeQpPanelId);
+                return;
+            }
+
+            if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                if (favs.length > 0) {
+                    qpSelectedIndex = (qpSelectedIndex + 1) % favs.length;
+                    updateQuickPickActiveItem();
+                    scrollActiveQuickPickItemIntoView();
+                }
+            } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                if (favs.length > 0) {
+                    qpSelectedIndex = (qpSelectedIndex - 1 + favs.length) % favs.length;
+                    updateQuickPickActiveItem();
+                    scrollActiveQuickPickItemIntoView();
+                }
+            } else if (e.key === 'Enter') {
+                e.preventDefault();
+                if (favs.length > 0 && favs[qpSelectedIndex]) {
+                    openFavorite(activeQpPanelId, favs[qpSelectedIndex]);
+                }
+            } else if (e.key === 'Escape') {
+                e.preventDefault();
+                closeFavoritesQuickPick();
+            }
+        });
+    }
+
+    // Favorites Management modal listeners
+    document.getElementById('btn-close-nc-fav-manage')?.addEventListener('click', closeFavoritesManageModal);
+    document.getElementById('btn-close-nc-fav-manage-footer')?.addEventListener('click', closeFavoritesManageModal);
+
+    // Add Favorite Prompt Modal listeners
+    document.getElementById('btn-close-nc-fav-add')?.addEventListener('click', closeAddFavoriteModal);
+    document.getElementById('btn-nc-fav-add-cancel')?.addEventListener('click', closeAddFavoriteModal);
+    document.getElementById('btn-nc-fav-add-confirm')?.addEventListener('click', confirmAddFavorite);
+    document.getElementById('nc-fav-add-title-input')?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            confirmAddFavorite();
+        } else if (e.key === 'Escape') {
+            e.preventDefault();
+            closeAddFavoriteModal();
+        }
+    });
+
     // Close context menu on outside click, window blur, resize
     window.addEventListener('click', (e) => {
+        if (Date.now() - lastNCContextMenuOpenTime < 150) return;
+        if (e.button !== 0) return;
+        if (!e.target.closest('#nc-context-menu')) {
+            hideContextMenu();
+        }
+        if (!e.target.closest('#nc-header-context-menu')) {
+            hideHeaderContextMenu();
+        }
+    });
+    window.addEventListener('mousedown', (e) => {
+        if (Date.now() - lastNCContextMenuOpenTime < 150) return;
         if (!e.target.closest('#nc-context-menu')) {
             hideContextMenu();
         }
@@ -2561,10 +3706,11 @@ function promptSelectPattern(panelId, select) {
 
     panel.filteredEntries.forEach(entry => {
         if (regex.test(entry.name)) {
+            const key = getEntryKey(entry);
             if (select) {
-                panel.selectedItems.add(entry.full_path);
+                panel.selectedItems.add(key);
             } else {
-                panel.selectedItems.delete(entry.full_path);
+                panel.selectedItems.delete(key);
             }
         }
     });
@@ -2580,13 +3726,21 @@ function handleGlobalKeydown(e) {
     if (e.key === 'Escape') {
         hideContextMenu();
         hideHeaderContextMenu();
-        const modals = ['nc-help-modal', 'nc-view-modal', 'nc-edit-modal', 'nc-rename-modal', 'nc-mkdir-modal', 'nc-theme-modal', 'nc-remote-modal'];
+        const modals = ['nc-help-modal', 'nc-view-modal', 'nc-edit-modal', 'nc-rename-modal', 'nc-mkdir-modal', 'nc-theme-modal', 'nc-remote-modal', 'nc-properties-modal'];
         modals.forEach(mId => {
             const m = document.getElementById(mId);
             if (m && m.style.display !== 'none') {
                 m.style.display = 'none';
             }
         });
+        return;
+    }
+
+    // Alt + Enter (Item Properties Modal)
+    if (e.altKey && (e.key === 'Enter' || e.code === 'Enter' || e.keyCode === 13)) {
+        e.preventDefault();
+        e.stopPropagation();
+        openPropertiesModal();
         return;
     }
 
@@ -2628,22 +3782,57 @@ function handleGlobalKeydown(e) {
         return;
     }
 
-    // If an input/textarea inside a modal or panel is focused, let it handle standard typing
+    // Check if an interactive control (input, textarea, select, or editable element) is focused
     const activeEl = document.activeElement;
-    const isEditing = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
+    const isEditing = activeEl && (
+        activeEl.tagName === 'INPUT' || 
+        activeEl.tagName === 'TEXTAREA' || 
+        activeEl.tagName === 'SELECT' || 
+        activeEl.isContentEditable
+    );
+
+    // Check if any modal or dialog is currently open or focused
+    const activeModals = [
+        'nc-help-modal', 'nc-view-modal', 'nc-edit-modal', 
+        'nc-rename-modal', 'nc-mkdir-modal', 'nc-theme-modal', 
+        'nc-remote-modal', 'nc-conflict-modal', 'nc-properties-modal',
+        'nc-favorites-quickpick', 'nc-favorites-manage-modal', 'nc-fav-add-modal'
+    ];
+    const isInsideModal = Boolean(activeEl && activeEl.closest && activeEl.closest('.modal, .nc-modal, .modal-backdrop, .modal-dialog'));
+    const isAnyModalOpen = isInsideModal || activeModals.some(mId => {
+        const m = document.getElementById(mId);
+        return m && m.style.display && m.style.display !== 'none';
+    });
+
+    if (isAnyModalOpen) {
+        // When a modal is open, let native keyboard navigation (Tab, Shift+Tab, Arrows, typing) work seamlessly
+        if (isEditing) {
+            if (e.key === 'Enter' && activeEl.id === 'nc-rename-input') {
+                submitRename();
+            } else if (e.key === 'Enter' && activeEl.id === 'nc-mkdir-input') {
+                submitMkDir();
+            }
+        }
+        // Never allow modal keypresses to navigate or trigger actions in the background panel
+        return;
+    }
 
     if (isEditing) {
-        if (e.key === 'Enter' && activeEl.id === 'nc-rename-input') {
-            submitRename();
-        }
-        if (e.key === 'Enter' && activeEl.id === 'nc-mkdir-input') {
-            submitMkDir();
-        }
         return;
     }
 
     // Ctrl shortcuts
     if (e.ctrlKey || e.metaKey) {
+        if (e.shiftKey && (e.key === 'a' || e.key === 'A')) {
+            e.preventDefault();
+            clearSelection(panelId);
+            return;
+        }
+        if (e.shiftKey && (e.key === 'd' || e.key === 'D')) {
+            e.preventDefault();
+            promptAddFavorite(panelId);
+            return;
+        }
         if (e.key === 'a' || e.key === 'A') {
             e.preventDefault();
             selectAll(panelId);
@@ -2651,7 +3840,7 @@ function handleGlobalKeydown(e) {
         }
         if (e.key === 'd' || e.key === 'D') {
             e.preventDefault();
-            clearSelection(panelId);
+            openFavoritesQuickPick(panelId);
             return;
         }
     }
@@ -2678,7 +3867,7 @@ function handleGlobalKeydown(e) {
         const end = Math.max(anchor, newIdx);
         for (let i = start; i <= end; i++) {
             const ent = panel.filteredEntries[i];
-            if (ent) panel.selectedItems.add(ent.full_path);
+            if (ent) panel.selectedItems.add(getEntryKey(ent));
         }
 
         renderTable(panelId);
@@ -2769,7 +3958,9 @@ function setupWailsEventListeners() {
         if (fEl && data) {
             const found = data.found_files || 0;
             const bytesFmt = formatBytes(data.found_bytes || 0);
-            fEl.textContent = `🔍 ${t('progress_processing', 'Taranıyor')}: ${data.current_folder || ''} (${found} ${t('nc_op_file', 'dosya')}, ${bytesFmt})`;
+            const scanPrefix = `🔍 ${t('progress_processing', 'Taranıyor')}:`;
+            const scanSuffix = `(${found} ${t('nc_op_file', 'dosya')}, ${bytesFmt})`;
+            setProgressFileText(fEl, data.current_folder || '', scanPrefix, scanSuffix);
         }
     });
 
@@ -2818,3 +4009,572 @@ function formatBytes(bytes) {
     const i = Math.floor(Math.log(bytes) / Math.log(k));
     return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
 }
+
+/* =========================================================================
+   NCOMMANDER FAVORITES (BOOKMARKS / DIRECTORY HOTLIST) - SHARED SINGLE LIST
+   ========================================================================= */
+
+let activeQpPanelId = 'left';
+let qpSelectedIndex = 0;
+let currentAddFavPanelId = 'left';
+let currentAddFavTarget = null;
+
+/**
+ * Retrieve saved shared favorites. Migrates old left/right panel favorites if existing.
+ */
+export function getFavorites() {
+    try {
+        const raw = localStorage.getItem('nc_favorites');
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) return parsed;
+        }
+
+        // Migration from previous separate panel favorites
+        const leftRaw = localStorage.getItem('nc_favorites_left');
+        const rightRaw = localStorage.getItem('nc_favorites_right');
+        const combined = [];
+        const seen = new Set();
+
+        const addItems = (rawStr) => {
+            if (!rawStr) return;
+            try {
+                const list = JSON.parse(rawStr);
+                if (Array.isArray(list)) {
+                    list.forEach(item => {
+                        const key = `${item.source || 'local'}:${item.path}`;
+                        if (!seen.has(key)) {
+                            seen.add(key);
+                            combined.push(item);
+                        }
+                    });
+                }
+            } catch (_) {}
+        };
+
+        addItems(leftRaw);
+        addItems(rightRaw);
+
+        if (combined.length > 0) {
+            localStorage.setItem('nc_favorites', JSON.stringify(combined));
+            return combined;
+        }
+
+        return [];
+    } catch (e) {
+        console.error('[NCommander] getFavorites error:', e);
+        return [];
+    }
+}
+
+/**
+ * Save shared favorites list
+ */
+export function saveFavorites(favorites) {
+    try {
+        localStorage.setItem('nc_favorites', JSON.stringify(favorites || []));
+        syncFavoritesToFile();
+    } catch (e) {
+        console.error('[NCommander] saveFavorites error:', e);
+    }
+}
+
+/**
+ * Persist favorites to favorites.json in application working directory
+ */
+export async function syncFavoritesToFile() {
+    try {
+        if (!window.go?.main?.App?.SaveFavorites) return;
+        const ncFavs = getFavorites();
+        let compareFavs = [];
+        try {
+            const rawComp = localStorage.getItem('compare_favorite_pairs');
+            if (rawComp) compareFavs = JSON.parse(rawComp);
+        } catch (_) {}
+
+        await window.go.main.App.SaveFavorites({
+            nc_favorites: ncFavs || [],
+            compare_favorites: compareFavs || []
+        });
+    } catch (e) {
+        console.error('[Favorites] Failed to sync favorites to file:', e);
+    }
+}
+if (typeof window !== 'undefined') {
+    window.ncSyncFavoritesToFile = syncFavoritesToFile;
+}
+
+/**
+ * Load favorites from favorites.json in working directory on app startup
+ */
+export async function initFavoritesFromFile() {
+    try {
+        if (!window.go?.main?.App?.GetFavorites) return;
+        const diskData = await window.go.main.App.GetFavorites();
+        
+        const hasDiskNC = Array.isArray(diskData?.nc_favorites) && diskData.nc_favorites.length > 0;
+        const hasDiskCompare = Array.isArray(diskData?.compare_favorites) && diskData.compare_favorites.length > 0;
+
+        if (hasDiskNC) {
+            localStorage.setItem('nc_favorites', JSON.stringify(diskData.nc_favorites));
+        }
+        if (hasDiskCompare) {
+            localStorage.setItem('compare_favorite_pairs', JSON.stringify(diskData.compare_favorites));
+        }
+
+        // Automatic migration: If disk has nothing yet but localStorage has favorites, write them to disk
+        if (!hasDiskNC && !hasDiskCompare) {
+            syncFavoritesToFile();
+        }
+    } catch (e) {
+        console.error('[Favorites] Failed to load favorites from file:', e);
+    }
+}
+
+// Backward-compat aliases
+export const getPanelFavorites = () => getFavorites();
+export const savePanelFavorites = (_, favs) => saveFavorites(favs);
+
+/**
+ * Sort favorites according to user specification:
+ * "Favoriler en son giren en alta yerleşsin, ama zamanla en çok kullanılan yukarıya tırmansın."
+ * 1. Higher hitCount comes first (frequently used climbs to top)
+ * 2. When hitCount is 0 (never used yet): sort by addedAt ASCENDING so newest stays at bottom
+ * 3. When hitCount > 0 and equal: sort by lastUsedAt DESCENDING (most recently used higher)
+ */
+export function sortFavorites(favList) {
+    if (!Array.isArray(favList)) return [];
+    return [...favList].sort((a, b) => {
+        const hitA = Number(a.hitCount) || 0;
+        const hitB = Number(b.hitCount) || 0;
+        if (hitB !== hitA) {
+            return hitB - hitA;
+        }
+        if (hitA === 0) {
+            // Unused favorites: oldest on top, newest at bottom
+            return (Number(a.addedAt) || 0) - (Number(b.addedAt) || 0);
+        }
+        return (Number(b.lastUsedAt) || 0) - (Number(a.lastUsedAt) || 0);
+    });
+}
+
+function getDefaultFavoriteTitle(path, source) {
+    if (!path || path === '/' || path === '\\') {
+        if (source === 'gdrive' || source?.startsWith('gdrive:')) return 'Google Drive Kök';
+        if (source === 'local') return 'Kök Dizin';
+        return 'Uzak Sunucu Kök';
+    }
+    const clean = path.replace(/[\\/]+$/, '');
+    const parts = clean.split(/[\\/]/);
+    return parts[parts.length - 1] || path;
+}
+
+function getSourceBadgeLabel(source) {
+    if (!source || source === 'local') return '💻 LOKAL';
+    if (source === 'gdrive' || source.startsWith('gdrive:')) return '☁️ GDRIVE';
+    const profile = (ncState.remoteProfiles || []).find(p => p.id === source);
+    if (profile) {
+        const proto = (profile.protocol || 'ftp').toUpperCase();
+        return `${proto === 'SFTP' ? '🔐' : '🌐'} ${proto}`;
+    }
+    return '🌐 UZAK';
+}
+
+/**
+ * Prompt to add current folder or selected directory to shared favorites
+ */
+export function promptAddFavorite(panelId) {
+    const targetPanelId = panelId || ncState.activePanelId || 'left';
+    currentAddFavPanelId = targetPanelId;
+    const panel = ncState.panels[targetPanelId];
+    if (!panel) return;
+
+    // Always add active directory of the panel (not the hovered/selected item)
+    const targetPath = panel.currentPath || '/';
+    const defaultTitle = getDefaultFavoriteTitle(targetPath, panel.source);
+
+    currentAddFavTarget = {
+        path: targetPath,
+        source: panel.source || 'local',
+        title: defaultTitle
+    };
+
+    const modal = document.getElementById('nc-fav-add-modal');
+    const badgeEl = document.getElementById('nc-fav-add-source-badge');
+    const pathEl = document.getElementById('nc-fav-add-path-preview');
+    const titleInp = document.getElementById('nc-fav-add-title-input');
+
+    if (badgeEl) badgeEl.textContent = getSourceBadgeLabel(panel.source);
+    if (pathEl) pathEl.textContent = targetPath;
+    if (titleInp) {
+        titleInp.value = defaultTitle;
+    }
+
+    if (modal) {
+        modal.style.display = 'flex';
+        setTimeout(() => {
+            titleInp?.focus();
+            titleInp?.select();
+        }, 50);
+    }
+}
+
+/**
+ * Confirm and save favorite from prompt modal into shared favorites
+ */
+export function confirmAddFavorite() {
+    if (!currentAddFavTarget) return;
+    const titleInp = document.getElementById('nc-fav-add-title-input');
+    const customTitle = titleInp ? titleInp.value.trim() : '';
+    const finalTitle = customTitle || currentAddFavTarget.title || getDefaultFavoriteTitle(currentAddFavTarget.path, currentAddFavTarget.source);
+
+    const favs = getFavorites();
+    const existingIdx = favs.findIndex(f => f.path === currentAddFavTarget.path && f.source === currentAddFavTarget.source);
+
+    if (existingIdx >= 0) {
+        favs[existingIdx].title = finalTitle;
+    } else {
+        favs.push({
+            id: 'fav_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
+            title: finalTitle,
+            path: currentAddFavTarget.path,
+            source: currentAddFavTarget.source,
+            addedAt: Date.now(),
+            hitCount: 0,
+            lastUsedAt: null
+        });
+    }
+
+    saveFavorites(favs);
+    closeAddFavoriteModal();
+
+    // If QuickPick or Manage modal is open, refresh it
+    renderQuickPickList();
+    renderManageFavoritesList();
+}
+
+export function closeAddFavoriteModal() {
+    const modal = document.getElementById('nc-fav-add-modal');
+    if (modal) modal.style.display = 'none';
+    currentAddFavTarget = null;
+}
+
+/**
+ * Open a favorite in the active/target panel
+ */
+export function openFavorite(panelId, fav) {
+    const targetPanelId = panelId || ncState.activePanelId || 'left';
+    if (!fav || !targetPanelId) return;
+
+    // Increment hit counter and record usage timestamp
+    const favs = getFavorites();
+    const item = favs.find(f => f.id === fav.id);
+    if (item) {
+        item.hitCount = (Number(item.hitCount) || 0) + 1;
+        item.lastUsedAt = Date.now();
+        saveFavorites(favs);
+    }
+
+    // Switch source if different
+    if (fav.source && fav.source !== ncState.panels[targetPanelId].source) {
+        ncState.panels[targetPanelId].source = fav.source;
+        const sel = document.getElementById(`nc-${targetPanelId}-source-select`);
+        if (sel) sel.value = fav.source;
+    }
+
+    // Load directory in the target panel
+    loadPanel(targetPanelId, fav.path);
+
+    // Close any open menus/modals
+    hideContextMenu();
+    closeFavoritesQuickPick();
+    closeFavoritesManageModal();
+}
+
+/**
+ * Render context menu submenu for favorites (shared list, loads into right-clicked panel)
+ */
+export function renderFavoritesSubmenu(panelId) {
+    const targetPanelId = panelId || ncState.activePanelId || 'left';
+    const submenu = document.getElementById('nc-ctx-favorites-submenu');
+    if (!submenu) return;
+
+    const rawFavs = getFavorites();
+    const sorted = sortFavorites(rawFavs);
+
+    let html = '';
+    if (sorted.length === 0) {
+        html += `<div class="context-menu-item" style="opacity: 0.7; cursor: default;">
+            <span data-i18n="nc_fav_empty">${t('nc_fav_empty', '(Henüz favori eklenmedi)')}</span>
+        </div>`;
+    } else {
+        sorted.forEach(fav => {
+            const badge = getSourceBadgeLabel(fav.source);
+            html += `
+                <div class="context-menu-item nc-fav-ctx-item" data-favid="${escapeHtml(fav.id)}" title="${escapeHtml(fav.path)}">
+                    <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px;">
+                        ⭐ ${escapeHtml(fav.title)}
+                    </span>
+                    <span class="nc-fav-source-tag">${escapeHtml(badge)}</span>
+                </div>
+            `;
+        });
+    }
+
+    html += `
+        <div class="context-menu-separator"></div>
+        <div class="context-menu-item" id="nc-fav-ctx-manage">
+            <span data-i18n="nc_fav_manage">${t('nc_fav_manage', '⚙️ Favorileri Düzenle...')}</span>
+        </div>
+    `;
+
+    submenu.innerHTML = html;
+
+    // Attach click listeners to submenu items
+    submenu.querySelectorAll('.nc-fav-ctx-item').forEach(el => {
+        el.addEventListener('click', (e) => {
+            e.stopPropagation();
+            hideContextMenu();
+            const favId = el.getAttribute('data-favid');
+            const targetFav = rawFavs.find(f => f.id === favId);
+            if (targetFav) {
+                openFavorite(targetPanelId, targetFav);
+            }
+        });
+    });
+
+    submenu.querySelector('#nc-fav-ctx-manage')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        hideContextMenu();
+        openFavoritesManageModal();
+    });
+}
+
+/**
+ * Quick-Pick Dropdown / Modal (Unified Ctrl+D for both panels)
+ */
+export function openFavoritesQuickPick(panelId) {
+    const targetPanelId = panelId || ncState.activePanelId || 'left';
+    activeQpPanelId = targetPanelId;
+    setActivePanel(targetPanelId);
+
+    const modal = document.getElementById('nc-favorites-quickpick');
+    if (!modal) return;
+
+    const titleEl = document.getElementById('nc-fav-qp-panel-title');
+    const shortcutEl = document.getElementById('nc-fav-qp-shortcut');
+    const searchInp = document.getElementById('nc-fav-qp-search');
+
+    if (titleEl) {
+        const panelName = targetPanelId === 'left' ? t('nc_fav_tab_left', 'Sol Panel') : t('nc_fav_tab_right', 'Sağ Panel');
+        titleEl.textContent = `${t('nc_ctx_favorites', '⭐ Favoriler')} (${panelName})`;
+    }
+    if (shortcutEl) {
+        shortcutEl.textContent = 'Ctrl+D';
+    }
+    if (searchInp) {
+        searchInp.value = '';
+    }
+
+    qpSelectedIndex = 0;
+    renderQuickPickList();
+
+    modal.style.display = 'flex';
+    setTimeout(() => {
+        searchInp?.focus();
+    }, 50);
+}
+
+export function closeFavoritesQuickPick() {
+    const modal = document.getElementById('nc-favorites-quickpick');
+    if (modal) modal.style.display = 'none';
+}
+
+function renderQuickPickList() {
+    const listEl = document.getElementById('nc-fav-qp-list');
+    if (!listEl) return;
+
+    const searchInp = document.getElementById('nc-fav-qp-search');
+    const query = (searchInp?.value || '').trim().toLowerCase();
+
+    const rawFavs = getFavorites();
+    let favs = sortFavorites(rawFavs);
+
+    if (query) {
+        favs = favs.filter(f =>
+            (f.title && f.title.toLowerCase().includes(query)) ||
+            (f.path && f.path.toLowerCase().includes(query))
+        );
+    }
+
+    if (favs.length === 0) {
+        listEl.innerHTML = `
+            <div style="text-align: center; padding: 24px 10px; color: var(--text-muted); font-size: 13px;">
+                ${query ? 'Eşleşen favori bulunamadı.' : t('nc_fav_empty', '(Henüz favori eklenmedi)')}
+            </div>
+        `;
+        qpSelectedIndex = 0;
+        return;
+    }
+
+    if (qpSelectedIndex >= favs.length) qpSelectedIndex = favs.length - 1;
+    if (qpSelectedIndex < 0) qpSelectedIndex = 0;
+
+    let html = '';
+    favs.forEach((fav, idx) => {
+        const isAct = idx === qpSelectedIndex ? 'active' : '';
+        const badge = getSourceBadgeLabel(fav.source);
+        html += `
+            <div class="nc-fav-qp-item ${isAct}" data-index="${idx}" data-favid="${escapeHtml(fav.id)}">
+                <div class="nc-fav-qp-item-main">
+                    <div class="nc-fav-qp-item-title">
+                        <span>⭐</span>
+                        <span>${escapeHtml(fav.title)}</span>
+                    </div>
+                    <div class="nc-fav-qp-item-path">${escapeHtml(fav.path)}</div>
+                </div>
+                <div class="nc-fav-qp-meta">
+                    <span class="nc-fav-source-tag">${escapeHtml(badge)}</span>
+                </div>
+            </div>
+        `;
+    });
+
+    listEl.innerHTML = html;
+
+    listEl.querySelectorAll('.nc-fav-qp-item').forEach(el => {
+        el.addEventListener('click', () => {
+            const favId = el.getAttribute('data-favid');
+            const targetFav = rawFavs.find(f => f.id === favId);
+            if (targetFav) {
+                openFavorite(activeQpPanelId, targetFav);
+            }
+        });
+        el.addEventListener('mouseenter', () => {
+            const idx = parseInt(el.getAttribute('data-index'), 10);
+            if (!isNaN(idx)) {
+                qpSelectedIndex = idx;
+                updateQuickPickActiveItem();
+            }
+        });
+    });
+
+    scrollActiveQuickPickItemIntoView();
+}
+
+function updateQuickPickActiveItem() {
+    const listEl = document.getElementById('nc-fav-qp-list');
+    if (!listEl) return;
+    const items = listEl.querySelectorAll('.nc-fav-qp-item');
+    items.forEach((item, idx) => {
+        if (idx === qpSelectedIndex) {
+            item.classList.add('active');
+        } else {
+            item.classList.remove('active');
+        }
+    });
+}
+
+function scrollActiveQuickPickItemIntoView() {
+    const listEl = document.getElementById('nc-fav-qp-list');
+    if (!listEl) return;
+    const activeEl = listEl.querySelector('.nc-fav-qp-item.active');
+    if (activeEl) {
+        activeEl.scrollIntoView({ block: 'nearest' });
+    }
+}
+
+/**
+ * Manage Favorites Modal (Unified Single List)
+ */
+export function openFavoritesManageModal() {
+    const modal = document.getElementById('nc-favorites-manage-modal');
+    if (!modal) return;
+
+    renderManageFavoritesList();
+    modal.style.display = 'flex';
+}
+
+export function closeFavoritesManageModal() {
+    const modal = document.getElementById('nc-favorites-manage-modal');
+    if (modal) modal.style.display = 'none';
+}
+
+function renderManageFavoritesList() {
+    const listEl = document.getElementById('nc-fav-manage-list');
+    const emptyEl = document.getElementById('nc-fav-manage-empty');
+    if (!listEl || !emptyEl) return;
+
+    const rawFavs = getFavorites();
+    const sorted = sortFavorites(rawFavs);
+
+    if (sorted.length === 0) {
+        listEl.innerHTML = '';
+        emptyEl.style.display = 'block';
+        return;
+    }
+
+    emptyEl.style.display = 'none';
+    let html = '';
+
+    sorted.forEach((fav) => {
+        const badge = getSourceBadgeLabel(fav.source);
+        const hits = Number(fav.hitCount) || 0;
+        html += `
+            <div class="nc-fav-manage-row" data-favid="${escapeHtml(fav.id)}">
+                <div class="nc-fav-manage-row-info">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <input type="text" class="nc-fav-manage-row-alias-input" value="${escapeHtml(fav.title)}" title="İsmi değiştirmek için yazın" />
+                        <span class="nc-fav-source-tag">${escapeHtml(badge)}</span>
+                        <span style="font-size: 11.5px; color: var(--text-muted);">${hits} ${t('nc_fav_hits', 'kullanım')}</span>
+                    </div>
+                    <div class="nc-fav-manage-row-path" title="${escapeHtml(fav.path)}">${escapeHtml(fav.path)}</div>
+                </div>
+                <div style="display: flex; align-items: center; gap: 6px;">
+                    <button class="btn btn-sm btn-outline btn-nc-fav-open" title="Aktif panele git">📂</button>
+                    <button class="btn btn-sm btn-danger btn-nc-fav-delete" title="Favoriyi Sil">🗑️</button>
+                </div>
+            </div>
+        `;
+    });
+
+    listEl.innerHTML = html;
+
+    // Attach listeners
+    listEl.querySelectorAll('.nc-fav-manage-row').forEach(row => {
+        const favId = row.getAttribute('data-favid');
+        const input = row.querySelector('.nc-fav-manage-row-alias-input');
+        const btnOpen = row.querySelector('.btn-nc-fav-open');
+        const btnDelete = row.querySelector('.btn-nc-fav-delete');
+
+        input?.addEventListener('change', () => {
+            const newTitle = input.value.trim();
+            if (newTitle) {
+                const favs = getFavorites();
+                const item = favs.find(f => f.id === favId);
+                if (item) {
+                    item.title = newTitle;
+                    saveFavorites(favs);
+                }
+            }
+        });
+
+        btnOpen?.addEventListener('click', () => {
+            const favs = getFavorites();
+            const targetFav = favs.find(f => f.id === favId);
+            if (targetFav) {
+                openFavorite(ncState.activePanelId, targetFav);
+            }
+        });
+
+        btnDelete?.addEventListener('click', () => {
+            if (confirm(t('nc_fav_delete_confirm', 'Bu favoriyi kaldırmak istediğinize emin misiniz?'))) {
+                let favs = getFavorites();
+                favs = favs.filter(f => f.id !== favId);
+                saveFavorites(favs);
+                renderManageFavoritesList();
+            }
+        });
+    });
+}
+

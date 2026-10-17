@@ -7,14 +7,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
-	"syscall"
 	"time"
 )
 
 const ComputerRootPath = ""
 
-// LocalFileSource implements FileSource for the local Windows filesystem
+// LocalFileSource implements FileSource for the local filesystem (cross-platform)
 type LocalFileSource struct{}
 
 func NewLocalFileSource() *LocalFileSource {
@@ -25,37 +25,6 @@ func (s *LocalFileSource) Kind() FileSourceKind {
 	return SourceLocal
 }
 
-// GetDrives lists available Windows drive letters
-func GetDrives() []FileEntry {
-	var drives []FileEntry
-	kernel32 := syscall.NewLazyDLL("kernel32.dll")
-	procGetLogicalDrives := kernel32.NewProc("GetLogicalDrives")
-
-	ret, _, _ := procGetLogicalDrives.Call()
-	bitmask := uint32(ret)
-
-	for i := 0; i < 26; i++ {
-		if (bitmask & (1 << i)) != 0 {
-			driveLetter := string(rune('A'+i)) + ":\\"
-			// Check if accessible
-			label := driveLetter
-			if _, err := os.Stat(driveLetter); err == nil {
-				label = fmt.Sprintf("%s (Sürücü)", driveLetter)
-			}
-			drives = append(drives, FileEntry{
-				Name:        label,
-				FullPath:    driveLetter,
-				IsDir:       true,
-				Size:        0,
-				SizeDisplay: "",
-				TypeLabel:   "Yerel Disk",
-				ModTimeStr:  "",
-				Extension:   "",
-			})
-		}
-	}
-	return drives
-}
 
 func (s *LocalFileSource) List(ctx context.Context, path string) ([]FileEntry, error) {
 	if path == ComputerRootPath {
@@ -275,6 +244,13 @@ func (s *LocalFileSource) SaveContent(ctx context.Context, path string, content 
 }
 
 func (s *LocalFileSource) OpenDefault(ctx context.Context, path string) error {
-	cmd := exec.Command("cmd", "/c", "start", "", path)
-	return cmd.Start()
+	switch runtime.GOOS {
+	case "windows":
+		return exec.Command("cmd", "/c", "start", "", path).Start()
+	case "darwin":
+		return exec.Command("open", path).Start()
+	default:
+		return exec.Command("xdg-open", path).Start()
+	}
 }
+

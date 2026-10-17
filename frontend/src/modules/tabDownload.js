@@ -13,12 +13,13 @@ import {
 } from '../../wailsjs/go/main/App.js';
 
 
-import { state, formatDisplayName, formatFileSize, formatBytesProgress, getFileIconAndExt, sortDriveItems, escapeHtml } from './state.js';
+import { state, formatDisplayName, setProgressFileText, formatFileSize, formatBytesProgress, getFileIconAndExt, sortDriveItems, escapeHtml } from './state.js';
 import { t } from './i18n.js';
 import { showAppAlert, showAppConfirm } from './dialogs.js';
 import { logAction } from './logger.js';
 import { autoSaveConfig } from './settings.js';
 import { filterTreeNodes, debounce } from './filterUtils.js';
+import { openDriveContextMenu } from './driveTreeContextMenu.js';
 
 
 function togglerText(nodeElement, text) {
@@ -38,7 +39,7 @@ export function resetDownloadProgressBar() {
     if (downloadProgressSection) downloadProgressSection.style.display = 'block';
     if (downloadProgressBarFill) downloadProgressBarFill.style.width = '0%';
     if (downloadProgressPercent) downloadProgressPercent.textContent = '0% (0 / 0 Dosya)';
-    if (downloadProgressCurrentFile) downloadProgressCurrentFile.textContent = '-';
+    if (downloadProgressCurrentFile) setProgressFileText(downloadProgressCurrentFile, '-');
     if (btnCloseDownloadProgress) btnCloseDownloadProgress.style.display = 'none';
 }
 
@@ -55,7 +56,7 @@ export function updateDownloadProgressBar(processed, total, currentFile, process
     if (downloadProgressBarFill) downloadProgressBarFill.style.width = `${percent}%`;
     const bytesFormatted = formatBytesProgress(processedBytes, totalBytes);
     if (downloadProgressPercent) downloadProgressPercent.textContent = `${percent}% (${processed} / ${total} Dosya)${bytesFormatted}`;
-    if (currentFile && downloadProgressCurrentFile) downloadProgressCurrentFile.textContent = currentFile;
+    if (currentFile && downloadProgressCurrentFile) setProgressFileText(downloadProgressCurrentFile, currentFile);
 }
 
 export function updateDownloadButtonStates(isRunning, isPaused) {
@@ -292,6 +293,18 @@ export function createTreeNode(id, name, isExpanded = false, isFolder = true, si
     content.appendChild(toggler);
     content.appendChild(checkbox);
     content.appendChild(label);
+
+    content.addEventListener('click', () => {
+        state.lastActiveDriveFolderID = id;
+        state.lastActiveDriveFolderName = name;
+    });
+
+    content.addEventListener('contextmenu', (e) => {
+        state.lastActiveDriveFolderID = id;
+        state.lastActiveDriveFolderName = name;
+        openDriveContextMenu(e, id, name, node, expandFolderNode);
+    });
+
     node.appendChild(content);
 
     if (isFolder) {

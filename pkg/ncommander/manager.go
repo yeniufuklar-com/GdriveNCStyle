@@ -18,6 +18,7 @@ import (
 type Manager struct {
 	localSource    *LocalFileSource
 	gdriveSource   *GDriveFileSource
+	gdriveSources  map[string]*GDriveFileSource
 	remoteSources  map[string]FileSource
 	transferEngine *TransferEngine
 	logger         func(string, string)
@@ -28,6 +29,7 @@ func NewManager(driveSrv *drive.Service, logger func(string, string), eventEmitt
 	return &Manager{
 		localSource:    NewLocalFileSource(),
 		gdriveSource:   NewGDriveFileSource(driveSrv),
+		gdriveSources:  make(map[string]*GDriveFileSource),
 		remoteSources:  make(map[string]FileSource),
 		transferEngine: NewTransferEngine(logger, eventEmitter),
 		logger:         logger,
@@ -38,6 +40,20 @@ func (m *Manager) SetDriveService(srv *drive.Service) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.gdriveSource.SetService(srv)
+}
+
+func (m *Manager) RegisterGDriveAccount(accountID, email string, srv *drive.Service) *GDriveFileSource {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	src := NewGDriveFileSourceWithAccount(srv, accountID, email)
+	m.gdriveSources[accountID] = src
+	return src
+}
+
+func (m *Manager) UnregisterGDriveAccount(accountID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.gdriveSources, accountID)
 }
 
 func (m *Manager) SetCallbacks(logger func(string, string), eventEmitter func(string, interface{})) {
@@ -106,6 +122,21 @@ func (m *Manager) GetSource(kind string) (FileSource, error) {
 	case string(SourceGDrive):
 		return m.gdriveSource, nil
 	default:
+		if strings.HasPrefix(k, "gdrive:") {
+			accID := strings.TrimPrefix(kind, "gdrive:")
+			if accID == "" || accID == "default" {
+				return m.gdriveSource, nil
+			}
+			if src, ok := m.gdriveSources[accID]; ok {
+				return src, nil
+			}
+			for id, src := range m.gdriveSources {
+				if strings.EqualFold(id, accID) {
+					return src, nil
+				}
+			}
+			return nil, fmt.Errorf("Google Drive hesabı bulunamadı: %s", accID)
+		}
 		if src, ok := m.remoteSources[kind]; ok {
 			return src, nil
 		}
@@ -118,6 +149,13 @@ func (m *Manager) GetSource(kind string) (FileSource, error) {
 
 func (m *Manager) GetDrives() []FileEntry {
 	return GetDrives()
+}
+
+func (m *Manager) ResolveGDriveFolderID(ctx context.Context, virtualPath string) (string, error) {
+	if m.gdriveSource == nil {
+		return "", fmt.Errorf("Google Drive servisi bağlı değil")
+	}
+	return m.gdriveSource.ResolveFolderID(ctx, virtualPath)
 }
 
 func (m *Manager) ListEntries(ctx context.Context, sourceKind string, targetPath string) ([]FileEntry, error) {
@@ -157,6 +195,13 @@ func (m *Manager) StartTransfer(
 	return nil
 }
 
+func (m *Manager) IsRunning() bool {
+	if m.transferEngine != nil {
+		return m.transferEngine.IsRunning()
+	}
+	return false
+}
+
 func (m *Manager) Pause() {
 	m.transferEngine.Pause()
 }
@@ -191,21 +236,39 @@ func (m *Manager) Delete(ctx context.Context, sourceKind string, itemPaths []str
 		}
 
 		if m.logger != nil {
-			m.logger("INFO", fmt.Sprintf("NCommander: Siliniyor -> '%s' (%s)", p, sourceKind))
+			m.logger("INFO", fmt.Sprintf("NCommander: 🗑️ Silme başladı -> '%s' (%s)", p, sourceKind))
 		}
 
 		if err := src.Delete(ctx, p); err != nil {
 			if m.logger != nil {
-				m.logger("ERROR", fmt.Sprintf("NCommander: Silinemedi ('%s'): %v", p, err))
+				m.logger("ERROR", fmt.Sprintf("NCommander: ❌ Silinemedi ('%s'): %v", p, err))
 			}
 			return err
 		}
 
 		if m.logger != nil {
-			m.logger("INFO", fmt.Sprintf("NCommander: Başarıyla silindi -> '%s'", p))
+			m.logger("INFO", fmt.Sprintf("NCommander: ✅ Silme tamamlandı -> '%s'", p))
 		}
 	}
 	return nil
+}
+
+// MergeDuplicateFolders merges duplicate folders in a directory or selected items into the oldest folder
+func (m *Manager) MergeDuplicateFolders(ctx context.Context, sourceKind string, currentPath string, selectedPaths []string) (*MergeFoldersResult, error) {
+	src, err := m.GetSource(sourceKind)
+	if err != nil {
+		return nil, err
+	}
+	return m.transferEngine.MergeDuplicateFolders(ctx, src, currentPath, selectedPaths)
+}
+
+// DeduplicateFiles deduplicates files in a directory or selected items
+func (m *Manager) DeduplicateFiles(ctx context.Context, sourceKind string, currentPath string, selectedPaths []string) (*DeduplicateFilesResult, error) {
+	src, err := m.GetSource(sourceKind)
+	if err != nil {
+		return nil, err
+	}
+	return m.transferEngine.DeduplicateFilesInDirectory(ctx, src, currentPath, selectedPaths)
 }
 
 func (m *Manager) CreateFolder(ctx context.Context, sourceKind string, parentPath string, name string) error {

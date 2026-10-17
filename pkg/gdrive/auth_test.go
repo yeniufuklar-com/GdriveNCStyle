@@ -138,3 +138,25 @@ func TestGetCredentialsAndTokenFilePath(t *testing.T) {
 		t.Fatal("expected non-empty token path")
 	}
 }
+
+func TestResolveTokenPath(t *testing.T) {
+	// Empty string should fall back to GetTokenFilePath
+	if r := ResolveTokenPath(""); r == "" {
+		t.Errorf("expected non-empty resolved path for empty input")
+	}
+
+	// Windows UNC path normalization
+	uncPath := `\\192.168.1.20\GDrivebin\tokens\token_acc_test.json`
+	resolvedUNC := ResolveTokenPath(uncPath)
+	if !strings.HasSuffix(resolvedUNC, "token_acc_test.json") {
+		t.Errorf("expected resolved UNC path to end with token_acc_test.json, got %s", resolvedUNC)
+	}
+
+	// Windows drive path normalization
+	winDrive := `C:\Program Files\GDrive\tokens\token_acc_test2.json`
+	resolvedWin := ResolveTokenPath(winDrive)
+	if !strings.HasSuffix(resolvedWin, "token_acc_test2.json") {
+		t.Errorf("expected resolved Windows path to end with token_acc_test2.json, got %s", resolvedWin)
+	}
+}
+

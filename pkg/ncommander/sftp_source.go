@@ -403,8 +403,13 @@ func (s *SFTPFileSource) OpenDefault(ctx context.Context, itemPath string) error
 		return err
 	}
 
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows":
 		return exec.Command("rundll32", "url.dll,FileProtocolHandler", tempFile).Start()
+	case "darwin":
+		return exec.Command("open", tempFile).Start()
+	default:
+		return exec.Command("xdg-open", tempFile).Start()
 	}
-	return exec.Command("open", tempFile).Start()
 }
+

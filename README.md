@@ -14,12 +14,29 @@ Wails v2 ve Go tabanlı, Google Drive ve Gmail ile yerel disk arasında yüksek 
 
 ---
 
-## Geliştirme ve Test Komutları
+## Platform Desteği (Hibrit: Linux Mint & Windows)
+
+Uygulama **Linux Mint (Cinnamon/XFCE/MATE, Ubuntu tabanlı)** ve **Windows (10/11)** platformlarında tam uyumlu ve yerel entegrasyonla çalışacak şekilde tasarlanmıştır:
+- **Linux Mint:** `xdg-open` dosya ve bağlantı açıcıları, `notify-send` masaüstü bildirimleri, Linux kök ve `/media/$USER` harici disk bağlama noktaları, `.desktop` masaüstü başlatıcı entegrasyonu.
+- **Windows:** Win32 API Sistem Tepsisi (Tray), Windows mantıksal sürücüleri (`C:\`, `D:\`), yerel Windows dosya protokolleri ve bildirimleri.
+
+---
+
+## Geliştirme ve Kurulum
+
+### Linux Mint / Ubuntu Tek Komutla Otomatik Kurulum
+Tüm sistem kütüphanelerini (`libgtk-3-dev`, `libwebkit2gtk`, `build-essential`), Go ve Wails ortamını tek komutla kurmak için:
+```bash
+make setup-linux
+# veya
+bash ./scripts/setup_linux.sh
+```
 
 ### Gereksinimler
 - **Go:** 1.22+
-- **Node.js:** 20+
-- **Wails CLI:** `go install github.com/wailsapp/wails/v2/cmd/wails@v2.14.0`
+- **Node.js:** 18+ (Node.js & NPM)
+- **Wails CLI:** v2.14.0+ (`go install github.com/wailsapp/wails/v2/cmd/wails@latest`)
+- **Linux Bağımlılıkları:** `libgtk-3-dev`, `libwebkit2gtk-4.1-dev` (veya `4.0`), `libnotify-bin`
 
 ### Testleri Çalıştırma
 ```bash
@@ -29,21 +46,24 @@ go test -v -count=1 ./...
 # Frontend regresyon testleri
 cd frontend && npm run test:regression
 
-# Makefile ile tek komutla tüm testler
+# Sandbox simülasyon ve kaos testleri
+make test-simulation
+
+# Makefile ile tüm testler
 make test
 ```
 
 ### Derleme (Build)
 ```bash
-# Frontend üretim varlıklarını derleme
-cd frontend && npm run build
-
-# Masaüstü uygulamasını derleme (Wails)
+# Linux Mint / Ubuntu üzerinde derleme
+make build-linux
+# veya
 wails build
 
-# Makefile kullanarak derleme
-make build
+# Windows üzerinde derleme
+wails build -platform windows/amd64
 ```
+
 
 ---
 

@@ -17,7 +17,7 @@ import {
 
 
 import { OnFileDrop, EventsOn } from '../../wailsjs/runtime/runtime.js';
-import { state, formatDisplayName, formatFileSize, formatBytesProgress, isChildOf, sortDriveItems, getFileIconAndExt, escapeHtml } from './state.js';
+import { state, formatDisplayName, setProgressFileText, formatFileSize, formatBytesProgress, isChildOf, sortDriveItems, getFileIconAndExt, escapeHtml } from './state.js';
 import { t } from './i18n.js';
 import { showAppAlert, showAppConfirm } from './dialogs.js';
 import { logAction } from './logger.js';
@@ -43,7 +43,7 @@ export function resetUploadProgressBar() {
     if (uploadProgressSection) uploadProgressSection.style.display = 'block';
     if (uploadProgressBarFill) uploadProgressBarFill.style.width = '0%';
     if (uploadProgressPercent) uploadProgressPercent.textContent = '0% (0 / 0 Dosya)';
-    if (uploadProgressCurrentFile) uploadProgressCurrentFile.textContent = '-';
+    if (uploadProgressCurrentFile) setProgressFileText(uploadProgressCurrentFile, '-');
     if (btnCloseUploadProgress) btnCloseUploadProgress.style.display = 'none';
 }
 
@@ -60,7 +60,7 @@ export function updateUploadProgressBar(processed, total, currentFile, processed
     if (uploadProgressBarFill) uploadProgressBarFill.style.width = `${percent}%`;
     const bytesFormatted = formatBytesProgress(processedBytes, totalBytes);
     if (uploadProgressPercent) uploadProgressPercent.textContent = `${percent}% (${processed} / ${total} Dosya)${bytesFormatted}`;
-    if (currentFile && uploadProgressCurrentFile) uploadProgressCurrentFile.textContent = currentFile;
+    if (currentFile && uploadProgressCurrentFile) setProgressFileText(uploadProgressCurrentFile, currentFile);
 }
 
 export function updateUploadButtonStates(isRunning, isPaused) {
@@ -575,6 +575,8 @@ export function createTargetTreeNode(id, name, isExpanded = false) {
 
     content.addEventListener('click', (e) => {
         e.stopPropagation();
+        state.lastActiveDriveFolderID = id;
+        state.lastActiveDriveFolderName = name;
         const uploadTargetDriveIDInput = document.getElementById('upload-target-drive-id');
         const uploadTargetDriveInput = document.getElementById('upload-target-drive-input');
         const targetDriveFolderStatus = document.getElementById('target-drive-folder-status');

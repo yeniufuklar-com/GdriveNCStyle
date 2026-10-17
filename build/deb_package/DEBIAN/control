@@ -1,0 +1,9 @@
+Package: gdrive-tools
+Version: 2.0.17
+Section: utils
+Priority: optional
+Architecture: amd64
+Maintainer: Antigravity <developer@antigravity.ai>
+Depends: libc6, libgtk-3-0, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37
+Description: GDrive Tools & NCommander Dual-Panel File Manager
+ Google Drive Senkronizasyon, İndirme, Yükleme ve NCommander Çift Panelli Dosya Yöneticisi.

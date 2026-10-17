@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -29,22 +31,154 @@ func GetCredentialsFilePath() string {
 			return p
 		}
 	}
+	if _, err := os.Stat("credentials.json"); err == nil {
+		return "credentials.json"
+	}
+	binP := filepath.Join("build", "bin", "credentials.json")
+	if _, err := os.Stat(binP); err == nil {
+		return binP
+	}
+	if err == nil {
+		return filepath.Join(filepath.Dir(exe), "credentials.json")
+	}
 	return "credentials.json"
+}
+
+// CheckCredentialsExist returns true if a valid credentials.json file exists and is parseable.
+func CheckCredentialsExist() bool {
+	credFile := GetCredentialsFilePath()
+	data, err := os.ReadFile(credFile)
+	if err != nil || len(data) == 0 {
+		return false
+	}
+	_, err = google.ConfigFromJSON(data, drive.DriveScope)
+	return err == nil
+}
+
+// ValidateCredentialsData verifies that the provided byte slice is a valid Google OAuth Client configuration.
+func ValidateCredentialsData(data []byte) error {
+	if len(data) == 0 {
+		return fmt.Errorf("dosya içeriği boş")
+	}
+	_, err := google.ConfigFromJSON(data, drive.DriveScope)
+	if err != nil {
+		return fmt.Errorf("geçersiz Google OAuth credentials.json formatı: %w", err)
+	}
+	return nil
+}
+
+// ValidateAndSaveCredentials validates the provided data and saves it to the credentials.json path.
+func ValidateAndSaveCredentials(data []byte) (string, error) {
+	if err := ValidateCredentialsData(data); err != nil {
+		return "", err
+	}
+	targetPath := GetCredentialsFilePath()
+	if err := os.WriteFile(targetPath, data, 0600); err != nil {
+		return "", fmt.Errorf("credentials.json kaydedilemedi (%s): %w", targetPath, err)
+	}
+	return targetPath, nil
+}
+
+
+// ResolveTokenPath resolves a token file path across platforms and network shares.
+func ResolveTokenPath(tokenFile string) string {
+	tokenFile = strings.TrimSpace(tokenFile)
+	if tokenFile == "" {
+		return GetTokenFilePath()
+	}
+
+	// 1. If the path exists as-is, return it
+	if _, err := os.Stat(tokenFile); err == nil {
+		return tokenFile
+	}
+
+	// 2. Normalize path separators (convert Windows backslashes)
+	clean := strings.ReplaceAll(tokenFile, "\\", "/")
+	fileName := path.Base(clean)
+
+	// 3. Check in tokens dir relative to executable
+	exe, err := os.Executable()
+	baseDir := "."
+	if err == nil {
+		baseDir = filepath.Dir(exe)
+	}
+
+	candidate := filepath.Join(baseDir, "tokens", fileName)
+	if _, err := os.Stat(candidate); err == nil {
+		return candidate
+	}
+
+	// 4. Check relative to working directory
+	relCandidate := filepath.Join("tokens", fileName)
+	if _, err := os.Stat(relCandidate); err == nil {
+		return relCandidate
+	}
+
+	// 5. Check in build/bin/tokens (dev mode)
+	devCandidate := filepath.Join("build", "bin", "tokens", fileName)
+	if _, err := os.Stat(devCandidate); err == nil {
+		return devCandidate
+	}
+
+	// 6. Check in base directory directly
+	rootCandidate := filepath.Join(baseDir, fileName)
+	if _, err := os.Stat(rootCandidate); err == nil {
+		return rootCandidate
+	}
+
+	return candidate
 }
 
 func GetTokenFilePath() string {
 	exe, err := os.Executable()
+	baseDir := "."
 	if err == nil {
-		p := filepath.Join(filepath.Dir(exe), "token.json")
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
-		if _, err := os.Stat("token.json"); err == nil {
-			return "token.json"
-		}
-		return p
+		baseDir = filepath.Dir(exe)
 	}
-	return "token.json"
+
+	// 1. Try to read accounts.json and find the default profile
+	accFile := GetAccountsFilePath()
+	if data, err := os.ReadFile(accFile); err == nil {
+		var profs []GDriveAccountProfile
+		if err := json.Unmarshal(data, &profs); err == nil && len(profs) > 0 {
+			for _, p := range profs {
+				if p.IsDefault && p.TokenPath != "" {
+					resolved := ResolveTokenPath(p.TokenPath)
+					if _, err := os.Stat(resolved); err == nil {
+						return resolved
+					}
+				}
+			}
+			if profs[0].TokenPath != "" {
+				resolved := ResolveTokenPath(profs[0].TokenPath)
+				if _, err := os.Stat(resolved); err == nil {
+					return resolved
+				}
+			}
+		}
+	}
+
+	// 2. Scan tokens/ directory for any token_acc_*.json
+	tokensDir := GetTokensDirPath()
+	if entries, err := os.ReadDir(tokensDir); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasPrefix(e.Name(), "token_acc_") && strings.HasSuffix(e.Name(), ".json") {
+				return filepath.Join(tokensDir, e.Name())
+			}
+		}
+	}
+
+	// 3. Fallback: check tokens/token_default.json or token.json if still lingering
+	legacyDefault := filepath.Join(tokensDir, "token_default.json")
+	if _, err := os.Stat(legacyDefault); err == nil {
+		return legacyDefault
+	}
+	legacyRoot := filepath.Join(baseDir, "token.json")
+	if _, err := os.Stat(legacyRoot); err == nil {
+		return legacyRoot
+	}
+
+	return filepath.Join(tokensDir, fmt.Sprintf("token_acc_%d.json", time.Now().UnixMilli()))
 }
 
 func RemoveTokenFile() error {
@@ -58,9 +192,15 @@ var OAuthScopes = []string{
 
 // GetDriveService loads credentials and returns an authenticated Drive v3 service with Read & Write scopes.
 func GetDriveService(ctx context.Context, logger func(string, string)) (*drive.Service, error) {
+	return GetDriveServiceWithTokenFile(ctx, GetTokenFilePath(), logger)
+}
+
+// GetDriveServiceWithTokenFile loads credentials and returns an authenticated Drive v3 service using a specific token file.
+func GetDriveServiceWithTokenFile(ctx context.Context, tokenFile string, logger func(string, string)) (*drive.Service, error) {
+	tokenFile = ResolveTokenPath(tokenFile)
 	credFile := GetCredentialsFilePath()
 	if logger != nil {
-		logger("DEBUG", fmt.Sprintf("Kimlik doğrulama başlatıldı. İstemci dosyası okunuyor: %s", credFile))
+		logger("DEBUG", fmt.Sprintf("Kimlik doğrulama başlatıldı. İstemci dosyası okunuyor: %s (Token: %s)", credFile, tokenFile))
 	}
 
 	credBytes, err := os.ReadFile(credFile)
@@ -71,13 +211,12 @@ func GetDriveService(ctx context.Context, logger func(string, string)) (*drive.S
 		return nil, fmt.Errorf("credentials.json bulunamadı veya okunamadı (%s): %w", credFile, err)
 	}
 
-	// Full Google Drive & Gmail scopes
 	config, err := google.ConfigFromJSON(credBytes, OAuthScopes...)
 	if err != nil {
 		return nil, fmt.Errorf("OAuth config oluşturulamadı: %w", err)
 	}
 
-	client, err := getClient(ctx, config, logger)
+	client, err := getClientForTokenFile(ctx, config, tokenFile, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -88,14 +227,52 @@ func GetDriveService(ctx context.Context, logger func(string, string)) (*drive.S
 	}
 
 	if logger != nil {
-		logger("INFO", "Google Drive servisi (Okuma & Yazma İzinleriyle) başarıyla doğrulandı ve başlatıldı.")
+		logger("INFO", fmt.Sprintf("Google Drive servisi başarıyla doğrulandı ve başlatıldı (%s).", filepath.Base(tokenFile)))
 	}
 
 	return srv, nil
 }
 
+// AuthorizeNewAccount explicitly starts an OAuth flow to authenticate a new account and saves the token to destTokenFile.
+func AuthorizeNewAccount(ctx context.Context, destTokenFile string, logger func(string, string)) (*drive.Service, error) {
+	credFile := GetCredentialsFilePath()
+	credBytes, err := os.ReadFile(credFile)
+	if err != nil {
+		return nil, fmt.Errorf("credentials.json bulunamadı (%s): %w", credFile, err)
+	}
+
+	config, err := google.ConfigFromJSON(credBytes, OAuthScopes...)
+	if err != nil {
+		return nil, fmt.Errorf("OAuth config oluşturulamadı: %w", err)
+	}
+
+	if logger != nil {
+		logger("INFO", "Yeni Google Hesabı yetkilendirmesi için tarayıcı açılıyor...")
+	}
+
+	tok, err := getTokenFromWeb(config, logger)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := saveToken(destTokenFile, tok); err != nil {
+		return nil, fmt.Errorf("yeni token kaydedilemedi (%s): %w", destTokenFile, err)
+	}
+
+	client := config.Client(ctx, tok)
+	client.Transport = NewBackoffTransport(client.Transport, logger)
+
+	return drive.NewService(ctx, option.WithHTTPClient(client))
+}
+
 // GetGmailService loads credentials and returns an authenticated Gmail v1 service.
 func GetGmailService(ctx context.Context, logger func(string, string)) (*gmail.Service, error) {
+	return GetGmailServiceWithTokenFile(ctx, GetTokenFilePath(), logger)
+}
+
+// GetGmailServiceWithTokenFile loads credentials and returns an authenticated Gmail v1 service using a specific token file.
+func GetGmailServiceWithTokenFile(ctx context.Context, tokenFile string, logger func(string, string)) (*gmail.Service, error) {
+	tokenFile = ResolveTokenPath(tokenFile)
 	credFile := GetCredentialsFilePath()
 	credBytes, err := os.ReadFile(credFile)
 	if err != nil {
@@ -107,7 +284,7 @@ func GetGmailService(ctx context.Context, logger func(string, string)) (*gmail.S
 		return nil, fmt.Errorf("OAuth config oluşturulamadı: %w", err)
 	}
 
-	client, err := getClient(ctx, config, logger)
+	client, err := getClientForTokenFile(ctx, config, tokenFile, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -118,14 +295,18 @@ func GetGmailService(ctx context.Context, logger func(string, string)) (*gmail.S
 	}
 
 	if logger != nil {
-		logger("INFO", "Gmail servisi başarıyla doğrulandı ve başlatıldı.")
+		logger("INFO", fmt.Sprintf("Gmail servisi başarıyla doğrulandı ve başlatıldı (%s).", filepath.Base(tokenFile)))
 	}
 
 	return srv, nil
 }
 
 func getClient(ctx context.Context, config *oauth2.Config, logger func(string, string)) (*http.Client, error) {
-	tokenFile := GetTokenFilePath()
+	return getClientForTokenFile(ctx, config, GetTokenFilePath(), logger)
+}
+
+func getClientForTokenFile(ctx context.Context, config *oauth2.Config, tokenFile string, logger func(string, string)) (*http.Client, error) {
+	tokenFile = ResolveTokenPath(tokenFile)
 	tok, err := tokenFromFile(tokenFile)
 	if err == nil && tok != nil {
 		// Test token validity & refresh token source to catch insufficient scope / invalid grant early
@@ -133,15 +314,15 @@ func getClient(ctx context.Context, config *oauth2.Config, logger func(string, s
 		refreshedTok, refreshErr := ts.Token()
 		if refreshErr != nil {
 			if logger != nil {
-				logger("WARNING", fmt.Sprintf("Mevcut OAuth token yetkisi yetersiz veya süresi dolmuş (%v). Eski token silinip tarayıcı ile yenilenecek...", refreshErr))
+				logger("WARNING", fmt.Sprintf("Mevcut OAuth token yetkisi yetersiz veya süresi dolmuş (%v). Yenileniyor...", refreshErr))
 			}
-			_ = RemoveTokenFile()
+			_ = os.Remove(tokenFile)
 			tok = nil
 		} else {
 			if refreshedTok.AccessToken != tok.AccessToken {
 				_ = saveToken(tokenFile, refreshedTok)
 				if logger != nil {
-					logger("DEBUG", "Yenilenen OAuth erişim token'ı diske kaydedildi.")
+					logger("DEBUG", fmt.Sprintf("Yenilenen OAuth erişim token'ı kaydedildi: %s", tokenFile))
 				}
 			}
 			tok = refreshedTok

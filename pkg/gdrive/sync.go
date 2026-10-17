@@ -36,6 +36,9 @@ type SyncEngine struct {
 	ConflictMode   string
 	RateLimiter    *RateLimiter
 
+	activeCancel context.CancelFunc
+	activeFiles  sync.Map // map[int]string -> workerId: filePath
+
 	Logger       func(level string, msg string)
 	EventEmitter func(event string, data interface{})
 }
@@ -93,7 +96,26 @@ func (s *SyncEngine) Stop() {
 	if s.isRunning.Load() {
 		s.stopRequested.Store(true)
 		s.isPaused.Store(false)
-		s.log("INFO", "Durdurma isteği gönderildi. İş parçacıkları sonlandırılıyor...")
+
+		s.mu.Lock()
+		if s.activeCancel != nil {
+			s.activeCancel()
+		}
+		s.mu.Unlock()
+
+		var activeList []string
+		s.activeFiles.Range(func(k, v interface{}) bool {
+			if str, ok := v.(string); ok && str != "" {
+				activeList = append(activeList, fmt.Sprintf("[Worker #%v: %s]", k, filepath.Base(str)))
+			}
+			return true
+		})
+
+		if len(activeList) > 0 {
+			s.log("WARNING", fmt.Sprintf("Durdurma isteği: Kalan aktif iş parçacıkları sonlandırılıyor: %s", strings.Join(activeList, ", ")))
+		} else {
+			s.log("INFO", "Durdurma isteği gönderildi. İş parçacıkları sonlandırılıyor...")
+		}
 	}
 }
 
@@ -135,8 +157,19 @@ func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, loca
 		s.RateLimiter = NewRateLimiter(0)
 	}
 
+	cancelCtx, cancel := context.WithCancel(ctx)
+	s.mu.Lock()
+	s.activeCancel = cancel
+	s.mu.Unlock()
+
 	go func() {
 		defer func() {
+			s.mu.Lock()
+			if s.activeCancel != nil {
+				s.activeCancel = nil
+			}
+			s.mu.Unlock()
+			cancel()
 			s.isRunning.Store(false)
 			s.isPaused.Store(false)
 			s.emit("sync:finished", SyncFinishEvent{
@@ -172,10 +205,10 @@ func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, loca
 				defer wg.Done()
 				s.log("DEBUG", fmt.Sprintf("[Worker #%d] İndirme iş parçacığı başlatıldı.", workerID))
 				for task := range taskChan {
-					if s.checkPauseAndStop() {
+					if s.checkPauseAndStop() || cancelCtx.Err() != nil {
 						return
 					}
-					s.processTask(ctx, workerID, task)
+					s.processTask(cancelCtx, workerID, task)
 				}
 				s.log("DEBUG", fmt.Sprintf("[Worker #%d] İş parçacığı tamamlandı.", workerID))
 			}(i)
@@ -183,15 +216,22 @@ func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, loca
 
 		// Traverse targets
 		for i, target := range targets {
-			if s.checkPauseAndStop() {
+			if s.checkPauseAndStop() || cancelCtx.Err() != nil {
 				s.log("WARNING", "Durdurma isteği üzerine klasör taraması sonlandırıldı.")
 				break
 			}
 			targetLocalPath := filepath.Join(localBasePath, sanitizePath(target.RelativePath))
 
 			// Check if target is a file or folder
-			f, err := s.srv.Files.Get(target.ID).Fields("id, name, mimeType, modifiedTime, size").Do()
+			call := s.srv.Files.Get(target.ID).Fields("id, name, mimeType, modifiedTime, size")
+			if cancelCtx != nil {
+				call = call.Context(cancelCtx)
+			}
+			f, err := call.Do()
 			if err != nil {
+				if cancelCtx.Err() != nil || s.stopRequested.Load() {
+					break
+				}
 				s.log("ERROR", fmt.Sprintf("Hedef öğe bilgisi alınamadı (ID: %s): %v", target.ID, err))
 				continue
 			}
@@ -202,7 +242,7 @@ func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, loca
 					s.log("ERROR", fmt.Sprintf("Hedef klasör oluşturulamadı ('%s'): %v", targetLocalPath, err))
 					continue
 				}
-				s.traverseAndQueue(ctx, target.ID, targetLocalPath, taskChan)
+				s.traverseAndQueue(cancelCtx, target.ID, targetLocalPath, taskChan)
 			} else {
 				// Single file target
 				cleanName := sanitizeFileName(f.Name)
@@ -236,7 +276,7 @@ func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, loca
 
 		totalCount := s.totalTasks.Load()
 
-		if s.stopRequested.Load() {
+		if s.stopRequested.Load() || cancelCtx.Err() != nil {
 			s.log("INFO", fmt.Sprintf("Senkronizasyon kullanıcı tarafından durduruldu. Toplam %d / %d dosya işlendi.", s.processedCount.Load(), totalCount))
 		} else {
 			s.log("INFO", fmt.Sprintf("Senkronizasyon tüm detaylarıyla tamamlandı. Toplam %d / %d dosya işlendi.", s.processedCount.Load(), totalCount))
@@ -280,8 +320,19 @@ func (s *SyncEngine) StartDownloadExplicitTasks(ctx context.Context, tasks []Dow
 		s.RateLimiter = NewRateLimiter(0)
 	}
 
+	cancelCtx, cancel := context.WithCancel(ctx)
+	s.mu.Lock()
+	s.activeCancel = cancel
+	s.mu.Unlock()
+
 	go func() {
 		defer func() {
+			s.mu.Lock()
+			if s.activeCancel != nil {
+				s.activeCancel = nil
+			}
+			s.mu.Unlock()
+			cancel()
 			s.isRunning.Store(false)
 			s.isPaused.Store(false)
 			s.emit("sync:finished", SyncFinishEvent{
@@ -316,10 +367,10 @@ func (s *SyncEngine) StartDownloadExplicitTasks(ctx context.Context, tasks []Dow
 				defer wg.Done()
 				s.log("DEBUG", fmt.Sprintf("[Worker #%d] İndirme iş parçacığı başlatıldı.", workerID))
 				for task := range taskChan {
-					if s.checkPauseAndStop() {
+					if s.checkPauseAndStop() || cancelCtx.Err() != nil {
 						return
 					}
-					s.processTask(ctx, workerID, task)
+					s.processTask(cancelCtx, workerID, task)
 				}
 				s.log("DEBUG", fmt.Sprintf("[Worker #%d] İş parçacığı tamamlandı.", workerID))
 			}(i)
@@ -327,7 +378,7 @@ func (s *SyncEngine) StartDownloadExplicitTasks(ctx context.Context, tasks []Dow
 
 		// Ensure local parent directories exist and enqueue tasks
 		for _, task := range tasks {
-			if s.checkPauseAndStop() {
+			if s.checkPauseAndStop() || cancelCtx.Err() != nil {
 				s.log("WARNING", "Durdurma isteği üzerine indirme kuyruğa alımı sonlandırıldı.")
 				break
 			}
@@ -340,7 +391,7 @@ func (s *SyncEngine) StartDownloadExplicitTasks(ctx context.Context, tasks []Dow
 		wg.Wait()
 
 		totalCount := s.totalTasks.Load()
-		if s.stopRequested.Load() {
+		if s.stopRequested.Load() || cancelCtx.Err() != nil {
 			s.log("INFO", fmt.Sprintf("İndirme işlemi kullanıcı tarafından durduruldu. Toplam %d / %d dosya işlendi.", s.processedCount.Load(), totalCount))
 		} else {
 			s.log("INFO", fmt.Sprintf("Fark indirme işlemi başarıyla tamamlandı. Toplam %d / %d dosya işlendi.", s.processedCount.Load(), totalCount))
@@ -349,7 +400,7 @@ func (s *SyncEngine) StartDownloadExplicitTasks(ctx context.Context, tasks []Dow
 }
 
 func (s *SyncEngine) traverseAndQueue(ctx context.Context, folderID string, currentLocalPath string, taskChan chan<- DownloadTask) {
-	if s.checkPauseAndStop() {
+	if s.checkPauseAndStop() || (ctx != nil && ctx.Err() != nil) {
 		return
 	}
 
@@ -358,7 +409,7 @@ func (s *SyncEngine) traverseAndQueue(ctx context.Context, folderID string, curr
 	pageToken := ""
 
 	for {
-		if s.checkPauseAndStop() {
+		if s.checkPauseAndStop() || (ctx != nil && ctx.Err() != nil) {
 			return
 		}
 
@@ -367,9 +418,15 @@ func (s *SyncEngine) traverseAndQueue(ctx context.Context, folderID string, curr
 			PageSize(1000).
 			Fields("nextPageToken, files(id, name, mimeType, modifiedTime, size, md5Checksum)").
 			PageToken(pageToken)
+		if ctx != nil {
+			call = call.Context(ctx)
+		}
 
 		res, err := call.Do()
 		if err != nil {
+			if ctx != nil && ctx.Err() != nil {
+				return
+			}
 			s.log("ERROR", fmt.Sprintf("Drive API klasör listeleme hatası (Klasör ID: %s): %v", folderID, err))
 			return
 		}
@@ -377,7 +434,7 @@ func (s *SyncEngine) traverseAndQueue(ctx context.Context, folderID string, curr
 		s.log("DEBUG", fmt.Sprintf("Drive klasör içinde %d adet öğe bulundu (Klasör ID: %s).", len(res.Files), folderID))
 
 		for _, file := range res.Files {
-			if s.checkPauseAndStop() {
+			if s.checkPauseAndStop() || (ctx != nil && ctx.Err() != nil) {
 				return
 			}
 
@@ -451,9 +508,15 @@ func (s *SyncEngine) traverseAndQueue(ctx context.Context, folderID string, curr
 }
 
 func (s *SyncEngine) processTask(ctx context.Context, workerID int, task DownloadTask) {
-	if s.checkPauseAndStop() {
+	if s.checkPauseAndStop() || (ctx != nil && ctx.Err() != nil) {
 		return
 	}
+
+	s.activeFiles.Store(workerID, task.LocalPath)
+	defer s.activeFiles.Delete(workerID)
+
+	startTime := time.Now()
+	sizeStr := formatBytes(task.DriveSize)
 
 	currentProcessed := s.processedCount.Load()
 	s.emit("sync:progress", map[string]interface{}{
@@ -464,7 +527,7 @@ func (s *SyncEngine) processTask(ctx context.Context, workerID int, task Downloa
 		"current_file":    task.LocalPath,
 	})
 
-	if s.checkPauseAndStop() {
+	if s.checkPauseAndStop() || (ctx != nil && ctx.Err() != nil) {
 		return
 	}
 
@@ -491,14 +554,14 @@ func (s *SyncEngine) processTask(ctx context.Context, workerID int, task Downloa
 				}
 				counter++
 			}
-			s.log("INFO", fmt.Sprintf("'%s' yerelde mevcut. 'İki Dosyayı da Sakla' modu uyarınca yeni isimle indiriliyor -> '%s'", task.LocalPath, newPath))
+			s.log("INFO", fmt.Sprintf("[Worker #%d] '%s' yerelde mevcut. 'İki Dosyayı da Sakla' modu uyarınca yeni isimle indiriliyor -> '%s'", workerID, task.LocalPath, newPath))
 			task.LocalPath = newPath
 
 		case "newer_only":
 			if task.DriveMtime != "" {
 				if driveTime, parseErr := time.Parse(time.RFC3339, task.DriveMtime); parseErr == nil {
 					if !driveTime.After(info.ModTime().Add(2 * time.Second)) {
-						s.log("INFO", fmt.Sprintf("'%s' yerel dosya güncel veya daha yeni, indirme atlandı.", task.LocalPath))
+						s.log("INFO", fmt.Sprintf("[Worker #%d] '%s' yerel dosya güncel veya daha yeni, indirme atlandı.", workerID, task.LocalPath))
 						s.processedBytes.Add(task.DriveSize)
 						newCount := s.processedCount.Add(1)
 						s.emit("sync:progress", map[string]interface{}{
@@ -517,7 +580,7 @@ func (s *SyncEngine) processTask(ctx context.Context, workerID int, task Downloa
 			if info.Size() == task.DriveSize && task.DriveMd5 != "" && task.ExportMimeType == "" {
 				if localMD5, md5Err := CalculateFileMD5(task.LocalPath); md5Err == nil {
 					if strings.EqualFold(localMD5, task.DriveMd5) {
-						s.log("INFO", fmt.Sprintf("'%s' MD5 dijital parmak izi eşleşti, indirme atlandı.", task.LocalPath))
+						s.log("INFO", fmt.Sprintf("[Worker #%d] '%s' MD5 dijital parmak izi eşleşti, indirme atlandı.", workerID, task.LocalPath))
 						s.processedBytes.Add(task.DriveSize)
 						newCount := s.processedCount.Add(1)
 						s.emit("sync:progress", map[string]interface{}{
@@ -538,7 +601,7 @@ func (s *SyncEngine) processTask(ctx context.Context, workerID int, task Downloa
 					if driveTime, parseErr := time.Parse(time.RFC3339, task.DriveMtime); parseErr == nil {
 						diffSeconds := info.ModTime().Sub(driveTime).Seconds()
 						if diffSeconds <= 2 && diffSeconds >= -2 {
-							s.log("INFO", fmt.Sprintf("'%s' yerelde güncel (Boyut & Tarih aynı), indirme atlandı.", task.LocalPath))
+							s.log("INFO", fmt.Sprintf("[Worker #%d] '%s' yerelde güncel (Boyut & Tarih aynı), indirme atlandı.", workerID, task.LocalPath))
 							s.processedBytes.Add(task.DriveSize)
 							newCount := s.processedCount.Add(1)
 							s.emit("sync:progress", map[string]interface{}{
@@ -552,21 +615,61 @@ func (s *SyncEngine) processTask(ctx context.Context, workerID int, task Downloa
 						}
 					}
 				}
+
+				// Dates differ, but size matches: check MD5
+				if task.DriveMd5 != "" {
+					if localMD5, md5Err := CalculateFileMD5(task.LocalPath); md5Err == nil {
+						if strings.EqualFold(localMD5, task.DriveMd5) {
+							// Align timestamp so future checks are instant 0ms
+							if task.DriveMtime != "" {
+								if driveTime, parseErr := time.Parse(time.RFC3339, task.DriveMtime); parseErr == nil {
+									_ = os.Chtimes(task.LocalPath, driveTime, driveTime)
+								}
+							}
+							s.log("INFO", fmt.Sprintf("[Worker #%d] '%s' yerelde mevcut (MD5 hash doğrulandı), indirme atlandı.", workerID, task.LocalPath))
+							s.processedBytes.Add(task.DriveSize)
+							newCount := s.processedCount.Add(1)
+							s.emit("sync:progress", map[string]interface{}{
+								"processed":       newCount,
+								"total":           s.totalTasks.Load(),
+								"processed_bytes": s.processedBytes.Load(),
+								"total_bytes":     s.totalBytes.Load(),
+								"current_file":    task.LocalPath,
+							})
+							return
+						} else {
+							// MD5 differs: Auto-number local path to preserve both files
+							ext := filepath.Ext(task.LocalPath)
+							base := strings.TrimSuffix(task.LocalPath, ext)
+							counter := 1
+							newPath := task.LocalPath
+							for {
+								newPath = fmt.Sprintf("%s (%d)%s", base, counter, ext)
+								if _, statErr := os.Stat(newPath); os.IsNotExist(statErr) {
+									break
+								}
+								counter++
+							}
+							s.log("WARNING", fmt.Sprintf("[Worker #%d] '%s' yerelde mevcut ancak MD5 hash farklı! Numaralandırılarak indiriliyor -> '%s'", workerID, task.LocalPath, newPath))
+							task.LocalPath = newPath
+						}
+					}
+				}
 			}
 		}
 	}
 
-	if s.checkPauseAndStop() {
+	if s.checkPauseAndStop() || (ctx != nil && ctx.Err() != nil) {
 		return
 	}
 
 	// 2. Stream-download from Drive API to local temporary file (0-RAM usage)
-	s.log("INFO", fmt.Sprintf("[Worker #%d] İndiriliyor -> %s (%d bytes)", workerID, task.LocalPath, task.DriveSize))
+	s.log("INFO", fmt.Sprintf("[Worker #%d] 🚀 İndirme başladı: '%s' (%s) -> Yerel", workerID, task.FileName, sizeStr))
 
 	tmpPath := task.LocalPath + ".tmp"
 	out, err := os.Create(tmpPath)
 	if err != nil {
-		s.log("ERROR", fmt.Sprintf("[Worker #%d] Geçici dosya oluşturulamadı ('%s'): %v", workerID, tmpPath, err))
+		s.log("ERROR", fmt.Sprintf("[Worker #%d] ❌ Geçici dosya oluşturulamadı ('%s'): %v", workerID, tmpPath, err))
 		return
 	}
 
@@ -574,13 +677,24 @@ func (s *SyncEngine) processTask(ctx context.Context, workerID int, task Downloa
 	isAbusive := false
 	if task.ExportMimeType != "" {
 		s.log("DEBUG", fmt.Sprintf("[Worker #%d] Google Workspace Export isteği gönderiliyor (ID: %s, Export MIME: %s)...", workerID, task.FileID, task.ExportMimeType))
-		res, err = s.srv.Files.Export(task.FileID, task.ExportMimeType).Download()
+		call := s.srv.Files.Export(task.FileID, task.ExportMimeType)
+		if ctx != nil {
+			call = call.Context(ctx)
+		}
+		res, err = call.Download()
 	} else {
-		s.log("DEBUG", fmt.Sprintf("[Worker #%d] Drive API get_media isteği gönderiliyor (ID: %s)...", workerID, task.FileID))
-		res, err = s.srv.Files.Get(task.FileID).Download()
+		call := s.srv.Files.Get(task.FileID)
+		if ctx != nil {
+			call = call.Context(ctx)
+		}
+		res, err = call.Download()
 		if err != nil && (strings.Contains(err.Error(), "cannotDownloadAbusiveFile") || strings.Contains(err.Error(), "malware") || strings.Contains(err.Error(), "abuse")) {
 			s.log("WARNING", fmt.Sprintf("[Worker #%d] '%s' dosyası Google tarafından güvenlik riski/zararlı yazılım olarak işaretlenmiş. AcknowledgeAbuse ile güvenli modda indiriliyor...", workerID, task.FileName))
-			res, err = s.srv.Files.Get(task.FileID).AcknowledgeAbuse(true).Download()
+			abuseCall := s.srv.Files.Get(task.FileID).AcknowledgeAbuse(true)
+			if ctx != nil {
+				abuseCall = abuseCall.Context(ctx)
+			}
+			res, err = abuseCall.Download()
 			if err == nil {
 				isAbusive = true
 			}
@@ -589,12 +703,15 @@ func (s *SyncEngine) processTask(ctx context.Context, workerID int, task Downloa
 	if err != nil {
 		out.Close()
 		_ = os.Remove(tmpPath)
-		// DÜZELTME 1: Token silme işlemi SADECE gerçek yetki eksikliği (invalid_grant / insufficientPermissions) durumlarında yapılır, dosya engellemelerinde YAPILMAZ!
+		if (ctx != nil && ctx.Err() != nil) || s.stopRequested.Load() {
+			s.log("WARNING", fmt.Sprintf("[Worker #%d] 🛑 İndirme durduruldu: '%s'", workerID, task.LocalPath))
+			return
+		}
 		if strings.Contains(err.Error(), "invalid_grant") || strings.Contains(err.Error(), "insufficientPermissions") {
 			s.log("ERROR", fmt.Sprintf("[Worker #%d] Google Drive Oturum/Yetki Hatası! token.json siliniyor...", workerID))
 			_ = RemoveTokenFile()
 		}
-		s.log("ERROR", fmt.Sprintf("[Worker #%d] '%s' indirilirken API hatası: %v", workerID, task.LocalPath, err))
+		s.log("ERROR", fmt.Sprintf("[Worker #%d] ❌ '%s' indirilirken API hatası: %v", workerID, task.LocalPath, err))
 		return
 	}
 
@@ -605,11 +722,15 @@ func (s *SyncEngine) processTask(ctx context.Context, workerID int, task Downloa
 
 	if copyErr != nil {
 		_ = os.Remove(tmpPath)
-		s.log("ERROR", fmt.Sprintf("[Worker #%d] '%s' yazılırken IO hatası: %v", workerID, task.LocalPath, copyErr))
+		if (ctx != nil && ctx.Err() != nil) || s.stopRequested.Load() {
+			s.log("WARNING", fmt.Sprintf("[Worker #%d] 🛑 İndirme durduruldu: '%s'", workerID, task.LocalPath))
+			return
+		}
+		s.log("ERROR", fmt.Sprintf("[Worker #%d] ❌ '%s' yazılırken IO hatası: %v", workerID, task.LocalPath, copyErr))
 		return
 	}
 
-	// DÜZELTME 2: Google tarafından virüs/malware uyarısı verilen dosyalara özel dil uzantısı (.dikkat / .attention vb.) eklenir
+	// Google tarafından virüs/malware uyarısı verilen dosyalara özel dil uzantısı (.dikkat / .attention vb.) eklenir
 	targetLocalPath := task.LocalPath
 	if isAbusive {
 		suffix := s.CautionSuffix
@@ -622,7 +743,7 @@ func (s *SyncEngine) processTask(ctx context.Context, workerID int, task Downloa
 
 	// Rename .tmp to final path
 	if err := os.Rename(tmpPath, targetLocalPath); err != nil {
-		s.log("ERROR", fmt.Sprintf("[Worker #%d] Geçici dosya taşınamadı ('%s' -> '%s'): %v", workerID, tmpPath, targetLocalPath, err))
+		s.log("ERROR", fmt.Sprintf("[Worker #%d] ❌ Geçici dosya taşınamadı ('%s' -> '%s'): %v", workerID, tmpPath, targetLocalPath, err))
 		return
 	}
 
@@ -633,7 +754,8 @@ func (s *SyncEngine) processTask(ctx context.Context, workerID int, task Downloa
 		}
 	}
 
-	s.log("INFO", fmt.Sprintf("'%s' başarıyla indirildi.", targetLocalPath))
+	duration := time.Since(startTime).Round(time.Millisecond)
+	s.log("INFO", fmt.Sprintf("[Worker #%d] ✅ İndirme tamamlandı: '%s' (Süre: %v)", workerID, targetLocalPath, duration))
 	s.processedBytes.Add(task.DriveSize)
 	newCount := s.processedCount.Add(1)
 	s.emit("sync:progress", map[string]interface{}{

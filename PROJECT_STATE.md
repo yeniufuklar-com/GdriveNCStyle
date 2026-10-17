@@ -1,0 +1,197 @@
+# GDrive Araçları (GDriveAynalama) - Proje Durumu ve Hafıza Özeti
+
+> **Bu dosya, projenin başka bir bilgisayara veya yeni bir AI oturumuna taşınması durumunda yapay zeka asistanının tüm geçmişi, yapılanları ve sonraki adımları eksiksiz hatırlaması için hazırlanmıştır.**
+
+---
+
+## 📌 Proje Genel Bilgisi
+- **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
+- **Güncel Sürüm:** **v2.0.20**
+- **Sürümleme Kuralı:** `2.0.XX` biçiminde 2 haneli patch sürümleme; her derlemede +1 artar (örn. `2.0.15` -> `2.0.16`). Yeni özellik eklenmesi durumunda derleme öncesi kullanıcıya hatırlatılır.
+- **Çalışma Alanı:** `/media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama`
+- **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
+- **Mimari:** Go 1.22+ (Backend) + Wails v2 (IPC & Native Window) + Vanilla JS / HTML5 / CSS3 (Frontend Vite) + Google Drive API v3 + Gmail API v1.
+- **Hedef Platformlar:** **Linux Mint (Cinnamon/XFCE/MATE, Ubuntu Noble)** + **Windows (10/11)** + **Android (Tablet/Telefon)** [Tam Hibrit].
+
+---
+
+## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 24. Linux Ortamında Pencere Minimize İyileştirmesi ve Tray Desteği Kontrolü (v2.0.16)
+- **Kök Neden:** `MinimizeToTray = true` açıkken pencere minimize edildiğinde arka plan döngüsü `runtime.WindowHide()` çağırarak pencereyi masaüstünden tamamen gizliyordu. Windows'ta Win32 API ile saatin yanına tepsi simgesi konurken, Linux'ta yerel tepsi simgesi bulunmadığı için pencere tamamen kayboluyordu.
+- **Platform Kontrollü `HasTraySupport()`:** `pkg/tray/tray_windows.go` (`true`) ve `pkg/tray/tray_stub.go` (`false`) modüllerine `HasTraySupport()` eklendi.
+- **Güvenli Minimize:** `app.go` içerisindeki arka plan gizleme izleyicisi ve `MinimizeToTray()` metodu sadece yerel tepsi desteği olan platformlarda (`Windows`) `WindowHide` yapacak şekilde güncellendi. Linux ortamında pencere minimize edildiğinde işletim sisteminin standart görev çubuğu / panelinde simge olarak kalması ve tıklandığında anında geri açılması sağlandı.
+
+### 23. Bağımsız Dağıtım (Zero-Config Standalone Bootstrap) & İlk Kurulum Rehberi (v2.0.15)
+- **Tek Başına Çalışabilir Dağıtım (`BootstrapEnvironment`):** Uygulama (`GDriveTools.exe` veya Linux ikilisi) hiçbir yan dosya veya klasörün bulunmadığı tertemiz bir dizine kopyalanıp çalıştırıldığında:
+  1. `lang/` klasörü ve gömülü (embed) 9 dil JSON dosyası (`tr`, `en`, `de`, `fr`, `es`, `ru`, `ar`, `fa`, `el`) diske otomatik çıkartılır. Yapılandırma yoksa varsayılan dil **Türkçe (`tr`)** olarak seçilir.
+  2. `logs/` klasörü ve ilk çalışma günlüğü log dosyası anında oluşturulur.
+  3. `tokens/` klasörü gelecekteki OAuth jetonları için hazır edilir.
+- **İnteraktif İlk Kurulum Rehberi Modalı (`#modal-credentials-guide`):**
+  - Uygulama ilk açılışta `credentials.json` veya kayıtlı hesap/jeton bulamazsa kullanıcıyı karşılayan 3 adımlı kurulum rehberini otomatik açar.
+  - **1. Adım:** "🌐 Google Cloud Console'u Aç" butonu ile tek tıkla API & OAuth istemcisi oluşturma ekranına yönlendirir.
+  - **2. Adım:** "📁 credentials.json Dosyasını Seç & İçe Aktar" butonu ile seçilen dosyayı doğrular, geçerliyse çalışma dizinine kaydeder ve durum rozetini günceller. İstenirse "📂 Klasörü Aç" butonu ile dosya yöneticisinde çalışma dizinini açar.
+  - **3. Adım:** "☁️ Google Hesabı Ekle" butonu ile OAuth yetkilendirmesini başlatır.
+  - **Sürekli Erişim:** İhtiyaç duyulduğunda hem üst başlık çubuğundaki **"❓ Kurulum Rehberi"** butonundan hem de Ayarlar modalından rehber yeniden görüntülenebilir.
+  - **Çevrimdışı / NCommander Kullanımı:** Google hesabı bağlamadan da yerel diskler ve FTP/SFTP arasında dosya yöneticisi olarak çalışabilmesi için "Daha Sonra / Çevrimdışı Kullan" seçeneği sunulmuştur.
+
+### 22. Akıllı FXP (FTP'den FTP'ye Doğrudan Sunucu Transferi) ve Otomatik Yedek Akış (v2.0.14)
+- **0 KB İstemci Kotası (Doğrudan Sunucudan Sunucuya):** `pkg/ncommander/ftp_fxp.go` modülü geliştirildi. İki FTP sunucusu arasında dosya kopyalama/taşıma yapılırken istemci bilgisayarı aradan çıkarıp doğrudan `PASV` + `PORT` + `STOR` + `RETR` ile sunucular arası yüksek hızlı aktarım sağlandı.
+- **Akıllı NAT & Public IP Çözümleme:** Hedef sunucunun yerel/özel NAT IP dönmesi durumunda profil ana makinesinin genel (public) IP adresi otomatik çözümlenerek `PORT` komutuna enjekte edilir.
+- **Şeffaf Güvenlik Geri Düşüşü (Automatic Fallback):** Sunuculardan birinde FXP / Anti-Bounce güvenlik kısıtlaması (`500 Illegal PORT`, `501 Foreign address`) olması durumunda aktarım hata vermeden sessizce güvenli yerel disk tamponu (`spoolCopyRemoteToRemote`) akışına geri düşer ve transferi tamamlar.
+
+### 21. FTP ↔ Google Drive ve Uzak-Uzak Aktarımlarında Güvenilir Spool Tamponu & Chunking (v2.0.13)
+- **Kök Neden & Donma Sorunu:** FTP'den Google Drive'a kopyalama yaparken doğrudan `io.Pipe` üzerinden iki ağ soketinin kilitlenmesi durumunda; Google Drive API'nin HTTP istek aralıkları (backoff/throttling) veya parçalı yükleme (resumable chunk) adımları sırasında FTP veri soketinin beklemesi nedeniyle FTP sunucularının boşta kalma zaman aşımına (`421 Timeout`) uğraması ve Drive SDK'nın seek edilemeyen boru akışında başarısız chunk'ı yeniden deneyemeyip donup kalması problemi çözüldü.
+- **Akıllı Spool Tampon Mekanizması (`spoolCopyRemoteToRemote`):** `pkg/ncommander/operations.go` içerisine iki uzak uç nokta (FTP ↔ GDrive, SFTP ↔ GDrive vb.) arasındaki aktarımlar için geçici disk tamponu eklendi. Dosya FTP'den tam hat hızıyla indirilip FTP bağlantısı derhal serbest bırakılır; ardından Google Drive'a 8MB'lık standart yeniden denenebilir (resumable) parçalarla yüklenir.
+- **Lokal Doğrudan Giriş/Çıkış Optimizasyonu:** `Local -> Remote` aktarımlarda doğrudan `os.Open`, `Remote -> Local` aktarımlarda doğrudan `os.Create` kullanılarak boru ve tampon maliyeti sıfırlandı.
+- **Google Drive Parçalı Yükleme (8MB Resumable Chunk):** `pkg/ncommander/gdrive_source.go` içerisindeki `Upload` metoduna `googleapi.ChunkSize(8*1024*1024)` desteği eklenerek büyük dosyalarda kesintisiz ve hataya dayanıklı aktarım sağlandı.
+- **BackoffTransport Akış İyileştirmesi:** `pkg/gdrive/backoff.go` içerisinde yalnızca JSON üstveri isteklerinin gövdesi tamponlanacak şekilde sınırlandırıldı, medya akışlarının gereksiz bellek tüketmesi önlendi.
+
+### 20. FTP Eşzamanlı Bağlantı Havuzu & Socket Karışmasını Önleme (v2.0.12)
+- **Kök Neden:** FTP protokolü (RFC 959), port 21 kontrol soketinde durum korumalı (stateful) ve ardışıl (sequential) çalışır. NCommander transfer motoru 6 paralel iş parçacığı (worker) ile dosya yüklemeye başladığında, hepsi aynı anda tek bir `*ftp.ServerConn` kontrol soketine `STOR`, `MKD`, `CWD` komutları gönderdiği için soket senkronizasyonu bozulup bağlantı sunucu tarafından kapatılıyor (`use of closed network connection`) idi.
+- **FTP Bağlantı Havuzu (Connection Pool):** `pkg/ncommander/ftp_source.go` içerisine thread-safe, 10 bağlantıya kadar dinamik ölçeklenen `pool chan *ftp.ServerConn` mekanizması eklendi.
+- **İzole & Güvenli Aktarım:** Her iş parçacığı (`Upload`, `Download`, `List`, `CreateDirectory` vb.) havuzdan kendine özel bir bağlantı edinir (`acquireConn`) ve işlem bittiğinde bağlantıyı test ederek havuza iade eder (`releaseConn`). Ağ veya soket hatası alan bağlantılar havuzdan güvenle temizlenir.
+
+### 19. Google Drive İstek Hızı Düzenleyici & Burst Pacing (v2.0.11)
+- **25ms Mikro İstek Aralığı (Throttling / Pacer):** `pkg/gdrive/backoff.go` içerisine `pace(ctx)` metodu ve thread-safe `lastRequestMu` mekanizması entegre edildi. Seri/eşzamanlı istekler arasındaki ani tepe (burst spike) noktaları 25ms seviyesinde dengelenerek Google'ın ani hız sınırına takılma riski sıfırlandı.
+- **Context İptal Desteği:** Pacing sırasında kullanıcı işlemi iptal ettiğinde bekleme anında sonlandırılır.
+
+### 18. Google Drive TTL Önbelleği & Ön Ekli Temizleme (v2.0.10)
+- **10 Dakikalık TTL Destekli RAM Önbelleği:** `pkg/ncommander/gdrive_source.go` içerisine süreli (`folderCacheEntry`, `GetFolderCache`, `SetFolderCache`) bellek yapısı kuruldu.
+- **Ön Ekli Hiyerarşik Temizleme (Prefix Invalidation):** Bir klasör silindiğinde, adı değiştirildiğinde veya taşındığında o klasör ve altındaki tüm yollar önbellekten otomatik olarak temizlenir.
+- **Mükerrer Sorguların Sıfırlanması:** Dizin listeleme sırasında taze gelen tüm Drive ID'leri önbelleğe kaydedilerek `ResolveFolderID` için Google'a yapılan mükerrer `Files.List` sorguları engellendi.
+
+### 17. Google Drive Klasör Özelliklerinde İsteğe Bağlı (On-Demand) Hesaplama (v2.0.09)
+- **Drive API Kotasını Koruyan Buton Mekanizması:** NCommander'da Google Drive klasör özelliklerinde açılışta derin otomatik tarama kaldırıldı; yerine "İçerik" satırına şık bir "Hesapla" butonu eklendi.
+- **Tek Butonla Boyut ve İçerik Senkronizasyonu:** Kullanıcı butona bastığında klasörün toplam boyutu ve alt dosya/klasör sayısı tek bir asenkron taleple hesaplanıp güncellenir.
+- **Lokal Klasörler:** Yerel diskte kota kısıtı olmadığı için anlık otomatik hesaplama devam eder.
+
+### 16. Google Drive İstek Sınırı (403 userRateLimitExceeded) Otomatik İyileştirme (v2.0.08)
+- **403 Rate Limit Tespiti & Exponential Backoff:** `pkg/gdrive/backoff.go` içerisindeki `BackoffTransport` modülüne Google API'nin döndürdüğü `HTTP 403 (userRateLimitExceeded, rateLimitExceeded, quotaExceeded)` yanıtlarını otomatik yakalayıp 1-32 sn üstel geri çekilme (exponential backoff & jitter) ile şeffaf olarak yeniden deneme yeteneği eklendi.
+- **POST/PUT Request Body Tamponlaması:** Klasör oluşturma, taşıma ve yeniden adlandırma gibi POST/PATCH isteklerinde yeniden deneme sırasında request body'nin güvenle tekrar okunabilmesi sağlandı.
+- **Kullanıcı Dostu Hata Mesajları:** NCommander ve genel arayüzde olası kota/yoğunluk durumlarında teknik hata kodları yerine anlaşılır Türkçe bilgilendirme sağlandı.
+
+### 15. Google Drive Sıkıştırılmış Paketleri İndirmeden İnceleme (v2.0.07)
+- **Doğrudan Buluttan Range Reader (HTTP Range 206):** `pkg/ncommander/archive_remote.go` modülü geliştirildi. Google Drive API `Files.Get().Header().Set("Range", ...)` üzerinden dosyayı tamamen indirmeden yalnızca başlık/dizin bloklarını talep eden `gdriveRangeReaderAt` mekanizması kuruldu.
+- **ZIP/JAR/APK Merkezi Dizin Okuma:** ZIP dosyalarının sonundaki Central Directory tablosu ~few KB HTTP Range ile okunarak tüm dosya/klasör listesi, sıkıştırılmamış toplam boyut ve sıkıştırma oranı hesaplandı.
+- **RAR5/RAR4 Uzaktan Başlık Taraması:** Google Drive'daki RAR paketlerinin ilk 512KB'lık başlık bölgesi Range ile alınıp Pure Go parser ile indirmeden içerdiği dosyalar ve klasörler başarıyla listelendi.
+- **Özellikler Penceresi Entegrasyonu:** `pkg/ncommander/properties.go` içerisindeki `getGDriveItemProperties` Google Drive paneliyle tam uyumlu hale getirildi.
+
+### 14. RAR5, Sınırsız Arşiv Listesi ve Google Drive Medya Metaverisi (v2.0.06)
+- **RAR5 ve RAR4 Geliştirmesi:** `pkg/ncommander/archive_inspector.go` içerisine Pure Go RAR5 (`0x52 0x61 0x72 0x21 0x1A 0x07 0x01 0x00`) başlık ayrıştırıcısı (VINT, CRC32, HEAD_FILE), RAR4 Türkçe ve Unicode ad çözümlemesi ve 7z/unrar/WinRAR CLI yedek yolu entegre edildi.
+- **Sınırsız Arşiv Dosya Listesi:** 10 dosya sınırlaması kaldırılarak arşivdeki tüm dosyaların/klasörlerin listelenmesi ve dikey kaydırılabilir (scrollable) arayüz kutusu sağlandı.
+- **Google Drive Doğrudan Medya Metaverisi:** `pkg/ncommander/properties.go` içerisindeki `getGDriveItemProperties` sorgusuna `imageMediaMetadata` ve `videoMediaMetadata` eklendi. Drive'daki görsel boyutları (piksel) ile video çözünürlüğü ve video süresi dosyayı indirmeye gerek kalmadan doğrudan sunucudan alınıp gösterildi.
+
+### 1. Go Modülü ve Bağımlılıklar
+- `go.mod` dosyası standart Go sürümleri (Go 1.22+) ile uyumlu hale getirildi.
+- `go mod tidy` çalıştırıldı ve tüm bağımlılıklar Linux & Windows uyumlu olarak kilitlendi.
+
+### 2. Dosya Gezgini (NCommander) Sürücü ve Kök Listeleme
+- `pkg/ncommander/local_source_windows.go`: Windows `kernel32.dll` ve mantıksal sürücü (`C:\`, `D:\`) kodları `//go:build windows` altına izole edildi.
+- `pkg/ncommander/local_source_unix.go`: Linux Mint için dosya sistemi kökü (`/`), ev dizini (`~`), bağlı harici diskler (`/media/$USER/*`, `/mnt`) listelemesi `//go:build !windows` ile eklendi.
+- `local_source.go`, `gdrive_source.go`, `ftp_source.go`, `sftp_source.go`: Dosya ve URL açıcılar Linux (`xdg-open`), Windows (`cmd /c start`) ve macOS (`open`) için dinamik hale getirildi.
+
+### 3. Masaüstü Bildirimleri & Sistem Tepsisi
+- `pkg/tray/tray_stub.go`: Linux Mint masaüstü ortamında `notify-send` ile yerel balon bildirimleri gösterimi sağlandı.
+
+### 4. Gmail Headless Tarayıcı Tespiti
+- `pkg/gmail/attachments.go`: Linux üzerindeki Chrome, Chromium, Brave, Edge yolları ve `PATH` araması eklendi.
+
+### 5. Otomasyon ve Kurulum Betikleri
+- `scripts/setup_linux.sh`: Linux Mint / Ubuntu'da `golang`, `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `build-essential`, `nodejs`, `npm`, `wails` kuran tek komutluk script.
+- `scripts/bump_version.sh`: Linux için Conventional Commits sürüm artırma betiği.
+- `scripts/build_linux.sh`: Linux Mint için `-tags webkit2_41` ile derleme betiği.
+- `scripts/build_windows.sh`: Linux üzerinden Windows `.exe` çapraz derleme (cross-compilation) betiği.
+- `scripts/build_all.sh`: Hem Linux hem Windows sürümlerini tek seferde derleyen betik.
+- `build/linux/GDriveTools.desktop`: Linux Mint menüsü için masaüstü başlatıcı kısayolu.
+- `Makefile`: İşletim sistemini algılayıp Windows'ta PowerShell, Linux'ta Bash çalıştıran hibrit yapı.
+
+### 6. Testler ve Doğrulama
+- Tüm birim testler (`pkg/ncommander`, `pkg/config`, `pkg/tray`, `pkg/gdrive`, `pkg/gmail`, `app_test.go`) **%100 başarıyla** geçti.
+- **Linux Derlemesi:** `build/bin/GDriveTools` (21 MB) başarıyla üretildi.
+- **Windows Derlemesi:** `build/bin/GDriveTools.exe` (22 MB) başarıyla üretildi.
+- **Canlı Geliştirme (wails dev):** Linux Mint Cinnamon ekranında hot-reload ile test edildi.
+
+### 7. Android Platform Genişletmesi (Capacitor + Web + Gradle)
+- **Mobil Arayüz & Dokunmatik Uyumluluk:** `frontend/src/style.css` mobil medya sorguları (@media <= 768px), kaydırılabilir sekmeler, minimum 44px dokunmatik hedefler ve NCommander için akıllı tek panel geçiş düğmesi (`btn-nc-mobile-left`, `btn-nc-mobile-right`) eklendi.
+- **Capacitor Altyapısı:** `@capacitor/core`, `@capacitor/cli`, `@capacitor/android` entegre edildi. `frontend/capacitor.config.json` yapılandırıldı ve `npx cap add android` ile tam Gradle projesi (`frontend/android/`) üretildi.
+- **Çift Modlu Platform Köprüsü (`platformAdapter.js`):** Wails masaüstü (`window.go`, `window.runtime`) ile Android ortamı arasında şeffaf algılama ve polyfill sağlandı. Masaüstü kodları bozulmadan Android/Web üzerinde güvenle çalışabilirlik garanti altına alındı.
+- **Android Depolama ve Ağ İzinleri:** `AndroidManifest.xml` içerisine `INTERNET`, `ACCESS_NETWORK_STATE`, `MANAGE_EXTERNAL_STORAGE`, `READ_EXTERNAL_STORAGE`, `WRITE_EXTERNAL_STORAGE`, `POST_NOTIFICATIONS` ve `requestLegacyExternalStorage="true"` eklendi.
+- **Derleme Otomasyonu:**
+  - `scripts/build_android.ps1` (Windows PowerShell)
+  - `scripts/build_android.sh` (Linux Mint / Bash)
+  - `Makefile` içerisine `make build-android` hedefi eklendi.
+### 8. Karşılaştırma & Fark Analizi Arayüz İyileştirmesi ve Çift Platform Derlemesi
+- **Karşılaştır Sekmesi Düzeni:**
+  - Yerel Klasör ve Google Drive Klasörü bölümleri aynı satırda %50 - %50 eşit paylaşıma getirildi.
+  - "Drive'dan Değiştir / Seç..." butonu sadeleştirilerek "Gözat..." yapıldı.
+  - "🧹 Ekranı Temizle" ve "🔍 Karşılaştır & Fark Bul" butonları alt satıra ve sağa yanaşık hizalandı.
+### 9. NCommander Google Drive Benzersiz ID Seçim Düzeltmesi
+- **Problem:** Google Drive mimarisinde aynı isimde birden fazla klasör/dosya bulunabilmesi sebebiyle, NCommander'da bir klasöre tıklandığında aynı ada sahip diğer tüm klasörlerin de seçili hale gelmesi sorunu giderildi.
+- **Çözüm:** `frontend/src/modules/tabNCommander.js` içerisinde `getEntryKey(entry)` yardımcı fonksiyonu tanımlandı. Google Drive öğeleri için `gdrive:drive_id` benzersiz anahtarı kullanılarak tıklama, çift tıklama, Shift/Ctrl çoklu seçim, sağ tık bağlam menüsü, desen seçimi ve tersine çevirme işlemlerinin bağımsız çalışması sağlandı.
+
+### 10. Tüm Arayüz ve Tema Ayarlarının config.json Dosyasına Taşınması
+- **Amaç:** Linux (WebKit2GTK) ve Windows (WebView2) webview motorlarının yerel `localStorage` belleklerinin birbirinden bağımsız olması sebebiyle oluşan tema/ayar farklılıklarını önlemek.
+- **Uygulanan Değişiklikler:**
+  - `pkg/config/config.go`: `AppConfig` yapısına `nc_theme`, `nc_theme_slots`, `nc_column_config`, `nc_conflict_mode`, `drive_tree_sort_order` ve `log_height` alanları eklendi.
+  - `frontend/src/modules/tabNCommander.js`: NCommander aktif teması, 5 özel kayıt slotu, sütun genişlik/görünürlük yapılandırmaları ve çakışma modu `state.config` üzerinden okunup kaydedilecek şekilde bağlandı.
+  - `frontend/src/modules/logger.js`: Log konsolu yükseklik boyutu `config.json` ile eşitlendi.
+  - `frontend/src/modules/settings.js`: `autoSaveConfig()` mekanizması tüm bu UI tercihlerini otomatik olarak `config.json` dosyasına yazacak şekilde genişletildi.
+- **Sonuç:** Hem Linux hem de Windows sürümleri aynı `config.json` dosyasını okuyarak tamamen aynı tema ve arayüz ayarlarıyla açılır.
+
+### 11. Anında Durdurma (Cancel Context), Güvenli Kapatma Uyarısı ve Başlangıç/Bitiş Logları
+- **Sorun:** Çoklu iş parçacıklı yükleme/indirme sırasında (örneğin 10 worker) "Durdur" butonuna basıldığında aktif HTTP transferinde olan worker'ların hemen sonlanmaması ve pencere sağ üstteki "X" butonundan kapatıldığında arkadaki işlemler hakkında uyarı verilmeden kapanması.
+- **Çözüm:**
+  - **İptal Context'i (Cancel Context):** `UploadEngine` ve `SyncEngine` bileşenlerine `activeCancel context.CancelFunc` ve `activeFiles sync.Map` eklendi. "Durdur" butonuna tıklandığında aktif HTTP istekleri `activeCancel()` ile anında iptal edilir ve çalışan iş parçacıkları dosya isimleriyle birlikte loglanır.
+  - **Pencere Kapatma Koruması (OnBeforeClose):** `app.go` ve `main.go` içerisine `OnBeforeClose` kancası entegre edildi. Arka planda aktif bir işlem varken pencere kapatılmak istendiğinde kullanıcıya onay diyaloğu (`Kapat` / `Vazgeç`) gösterilir. Kullanıcı "Kapat" derse tüm motorlar durdurulup çıkış yapılır, "Vazgeç" derse kapatma engellenir.
+  - **Başlangıç ve Bitiş Logları:** Yükleme, indirme, kopyalama, taşıma ve silme işlemlerinde hem ekranda hem de disk loglarında başlangıç (`🚀 Başladı: dosya adı (boyut)`) ve bitiş (`✅ Tamamlandı: dosya adı (süre)`) açıkça loglanır.
+
+
+### 12. İşlem Barlarında Responsive Dosya/Klasör İsmi Gösterimi (Dinamik Ortadan Kısaltma)
+- **Talep:** İndirme, Yükleme, Gmail ve NCommander işlem barlarındaki "İşleniyor: [dosya/klasör adı]" alanlarında ekranda yeterli yer varsa tam ismin gösterilmesi; yer daraldığında ise ortadan `"..."` eklenerek (`Dosyaismi...falandır.ext`) dinamik olarak sığdırılması.
+- **Uygulama:**
+  - `frontend/src/modules/state.js`: `fitDisplayNameToWidth(text, maxPixelWidth, fontStyle)` ve `setProgressFileText(element, fullText, prefix, suffix)` fonksiyonları geliştirildi. HTML5 Canvas `measureText` API'si ve ikili arama (binary search) ile konteynerin piksel genişliğine göre ortadan dinamik kısaltma sağlandı.
+  - Pencere boyutu değiştiğinde (resize) tüm aktif progress barlarının metinlerinin anında otomatik yeniden hesaplanması sağlandı.
+  - `frontend/src/style.css`: `.progress-file-info` ve `.nc-op-file-info` içerisindeki sabit `max-width: 450px` sınırlamaları kaldırıldı; `flex: 1 1 auto; min-width: 0;` ile tam duyarlı hale getirildi.
+  - `main.js`, `tabDownload.js`, `tabUpload.js`, `tabGmail.js`, `tabNCommander.js` dosyalarındaki tüm işlem barları `setProgressFileText` mekanizmasına bağlandı ve `title` özniteliğiyle üzerine gelindiğinde tam yolun daima okunabilmesi sağlandı.
+
+### 13. Akıllı Atla (Smart Skip) İçin MD5 Hash Doğrulaması ve Otomatik Numaralandırma
+- **Sorun:** Dosya adı ve boyutu aynı olmasına rağmen Google Drive veya farklı ortamlarda yükleme tarihi/değiştirilme tarihi farklı olan dosyaların Akıllı Atla modunda gereksiz yere baştan yüklenmesi.
+- **Çözüm ve Mimari:**
+  - `pkg/ncommander/operations.go`: `ConflictSmartSkip` moduna iki aşamalı akıllı doğrulama eklendi:
+    1. **Hızlı Geçiş:** Boyut ve Tarih (±2 sn toleransla) aynıysa anında 0 ms ile atlanır.
+    2. **MD5 Doğrulaması:** Boyut aynı ancak Tarih farklı ise Google Drive'ın hazır `md5Checksum` değeri ile yerel dosyanın MD5 hash'i karşılaştırılır.
+       - **MD5 Aynıysa:** İçeriğin birebir aynı olduğu kesinleşir; transfer atlanır (Move/F6 işleminde yereldeki kaynak dosya güvenle silinir).
+       - **MD5 Farklıysa:** Boyut ve isim aynı olsa dahi içerik farklı olduğu için hedefteki dosyanın ezilmesini önlemek amacıyla hedefte otomatik `(1)` şeklinde numaralandırılarak (`dosya (1).mp4`) aktarılır.
+  - `pkg/gdrive/upload.go` ve `pkg/gdrive/sync.go`: Ana Yükleme ve İndirme motorlarındaki `smart_skip` mantığı da aynı MD5 doğrulama ve numaralandırma mimarisiyle güncellendi.
+  - `pkg/ncommander/models.go` ve `gdrive_source.go`: `FileEntry` modeline `Md5Checksum` alanı entegre edildi.
+  - `pkg/ncommander/operations_test.go`: Farklı tarihli ama aynı/farklı MD5 hash senaryolarını test eden kapsamlı birim testleri eklendi.
+
+---
+
+## 🚀 Hızlı Komutlar Özeti
+
+```bash
+# Canlı Geliştirme Modu (Hot-Reload):
+wails dev -tags webkit2_41
+
+# Linux İçin Derleme:
+make build-linux
+
+# Windows İçin Derleme (Linux üzerinden cross-compile veya yerel):
+make build-windows
+
+# Android Projesi Senkronizasyonu & APK Derleme:
+make build-android
+# veya PowerShell ile:
+powershell -ExecutionPolicy Bypass -File ./scripts/build_android.ps1
+
+# Android Projesini Android Studio ile Açma:
+cd frontend && npx cap open android
+
+# İki Masaüstü Platformunu Birden Derleme:
+make build-all
+
+# Testleri Koşturma:
+make test
+```

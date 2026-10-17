@@ -33,6 +33,11 @@ type RemoteServerProfile struct {
 	TLS      bool   `json:"tls"`
 }
 
+type NCThemeSlot struct {
+	Name   string            `json:"name"`
+	Colors map[string]string `json:"colors"`
+}
+
 type AppConfig struct {
 	DriveFolderID              string                          `json:"drive_folder_id"`
 	LocalSyncPath              string                          `json:"local_sync_path"`
@@ -63,6 +68,12 @@ type AppConfig struct {
 	EnableNotifications        bool                            `json:"enable_notifications"`
 	LogLevel                   string                          `json:"log_level"` // "normal" or "debug"
 	RemoteProfiles             []RemoteServerProfile           `json:"remote_profiles,omitempty"`
+	NCTheme                    map[string]string               `json:"nc_theme,omitempty"`
+	NCThemeSlots               []*NCThemeSlot                  `json:"nc_theme_slots,omitempty"`
+	NCColumnConfig             map[string]interface{}          `json:"nc_column_config,omitempty"`
+	NCConflictMode             string                          `json:"nc_conflict_mode,omitempty"`
+	DriveTreeSortOrder         string                          `json:"drive_tree_sort_order,omitempty"`
+	LogHeight                  int                             `json:"log_height,omitempty"`
 }
 
 const ConfigFileName = "config.json"
@@ -160,12 +171,15 @@ func LoadConfigFromPath(configPath string) (*AppConfig, error) {
 }
 
 func SaveConfig(cfg *AppConfig) error {
+	return SaveConfigToPath(cfg, getConfigFilePath())
+}
+
+func SaveConfigToPath(cfg *AppConfig, configPath string) error {
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
 
-	configPath := getConfigFilePath()
 	dir := filepath.Dir(configPath)
 	if dir != "" && dir != "." {
 		_ = os.MkdirAll(dir, 0755)

@@ -12,6 +12,7 @@ import {
 import {
     state,
     formatDisplayName,
+    setProgressFileText,
     sortDriveItems,
     escapeHtml
 } from './state.js';
@@ -38,7 +39,7 @@ export function resetGmailProgressBar() {
     if (syncProgressCard) syncProgressCard.style.display = 'block';
     if (gmailProgressBarFill) gmailProgressBarFill.style.width = '0%';
     if (gmailProgressPercent) gmailProgressPercent.textContent = '0%';
-    if (gmailProgressCurrentMail) gmailProgressCurrentMail.textContent = 'Hazırlanıyor...';
+    if (gmailProgressCurrentMail) setProgressFileText(gmailProgressCurrentMail, 'Hazırlanıyor...');
     if (gmailProgressSection) gmailProgressSection.style.display = 'block';
     if (btnCloseGmailProgress) btnCloseGmailProgress.style.display = 'none';
 }

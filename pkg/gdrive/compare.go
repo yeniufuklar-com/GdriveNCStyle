@@ -110,11 +110,11 @@ func (c *CompareEngine) CompareFolders(ctx context.Context, localRootPath string
 		localErr = c.scanLocalRecursive(localRootPath, localRootPath, visited, localMap)
 	}()
 
-	// 2. Scan Drive Directory Hierarchy Recursively in background goroutine
+	// 2. Scan Drive Directory Hierarchy Concurrently in background goroutine
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		driveErr = c.scanDriveRecursive(ctx, driveFolderID, "", driveMap)
+		driveErr = c.scanDriveConcurrent(ctx, driveFolderID, driveMap)
 	}()
 
 	wg.Wait()
@@ -142,7 +142,7 @@ func (c *CompareEngine) CompareFolders(ctx context.Context, localRootPath string
 	var result CompareResult
 	result.Items = make([]CompareItem, 0, len(allRelPaths))
 
-	for relPath, _ := range allRelPaths {
+	for relPath := range allRelPaths {
 		lEntry, hasLocal := localMap[relPath]
 		dEntry, hasDrive := driveMap[relPath]
 
@@ -240,8 +240,7 @@ func (c *CompareEngine) scanLocalRecursive(currentDir string, rootDir string, vi
 	}
 
 	for _, entry := range entries {
-		fullPath := filepath.Join(currentDir, entry.Name())
-		lInfo, lErr := os.Lstat(fullPath)
+		lInfo, lErr := entry.Info()
 		if lErr != nil {
 			continue
 		}
@@ -251,6 +250,7 @@ func (c *CompareEngine) scanLocalRecursive(currentDir string, rootDir string, vi
 			continue
 		}
 
+		fullPath := filepath.Join(currentDir, entry.Name())
 		relPath, rErr := filepath.Rel(rootDir, fullPath)
 		if rErr != nil {
 			continue
@@ -272,66 +272,117 @@ func (c *CompareEngine) scanLocalRecursive(currentDir string, rootDir string, vi
 	return nil
 }
 
-func (c *CompareEngine) scanDriveRecursive(ctx context.Context, folderID string, parentRelPath string, outMap map[string]driveMapEntry) error {
-	query := fmt.Sprintf("'%s' in parents and trashed = false", folderID)
-	pageToken := ""
+func (c *CompareEngine) scanDriveConcurrent(ctx context.Context, rootFolderID string, outMap map[string]driveMapEntry) error {
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 6)
 
-	for {
-		call := c.srv.Files.List().
-			Q(query).
-			PageSize(1000).
-			Fields("nextPageToken, files(id, name, mimeType, modifiedTime, size, parents)").
-			PageToken(pageToken)
+	var firstErr error
+	var errOnce sync.Once
 
-		res, err := call.Do()
-		if err != nil {
-			return err
+	var scanFolder func(folderID string, parentRelPath string)
+	scanFolder = func(folderID string, parentRelPath string) {
+		defer wg.Done()
+
+		if ctx.Err() != nil {
+			errOnce.Do(func() { firstErr = ctx.Err() })
+			return
 		}
 
-		for _, file := range res.Files {
-			cleanName := sanitizeFileName(file.Name)
-			_, ext, isWorkspace := GetGoogleWorkspaceExportInfo(file.MimeType)
-			if isWorkspace && !strings.HasSuffix(strings.ToLower(cleanName), ext) {
-				cleanName += ext
+		query := fmt.Sprintf("'%s' in parents and trashed = false", folderID)
+		pageToken := ""
+
+		var childFolders []struct {
+			id      string
+			relPath string
+		}
+
+		for {
+			select {
+			case <-ctx.Done():
+				errOnce.Do(func() { firstErr = ctx.Err() })
+				return
+			case sem <- struct{}{}:
 			}
 
-			relPath := cleanName
-			if parentRelPath != "" {
-				relPath = parentRelPath + "/" + cleanName
+			call := c.srv.Files.List().
+				Q(query).
+				PageSize(1000).
+				Fields("nextPageToken, files(id, name, mimeType, modifiedTime, size, parents)").
+				Context(ctx).
+				PageToken(pageToken)
+
+			res, err := call.Do()
+			<-sem
+
+			if err != nil {
+				errOnce.Do(func() { firstErr = err })
+				return
 			}
 
-			isFolder := (file.MimeType == "application/vnd.google-apps.folder")
-			var modTime time.Time
-			if file.ModifiedTime != "" {
-				if parsed, parseErr := time.Parse(time.RFC3339, file.ModifiedTime); parseErr == nil {
-					modTime = parsed
+			mu.Lock()
+			for _, file := range res.Files {
+				cleanName := sanitizeFileName(file.Name)
+				_, ext, isWorkspace := GetGoogleWorkspaceExportInfo(file.MimeType)
+				if isWorkspace && !strings.HasSuffix(strings.ToLower(cleanName), ext) {
+					cleanName += ext
+				}
+
+				relPath := cleanName
+				if parentRelPath != "" {
+					relPath = parentRelPath + "/" + cleanName
+				}
+
+				isFolder := (file.MimeType == "application/vnd.google-apps.folder")
+				var modTime time.Time
+				if file.ModifiedTime != "" {
+					if parsed, parseErr := time.Parse(time.RFC3339, file.ModifiedTime); parseErr == nil {
+						modTime = parsed
+					}
+				}
+
+				pID := folderID
+				if len(file.Parents) > 0 {
+					pID = file.Parents[0]
+				}
+
+				outMap[relPath] = driveMapEntry{
+					ID:           file.Id,
+					ParentID:     pID,
+					IsDir:        isFolder,
+					Size:         file.Size,
+					ModifiedTime: modTime,
+					MimeType:     file.MimeType,
+				}
+
+				if isFolder {
+					childFolders = append(childFolders, struct {
+						id      string
+						relPath string
+					}{id: file.Id, relPath: relPath})
 				}
 			}
+			mu.Unlock()
 
-			pID := folderID
-			if len(file.Parents) > 0 {
-				pID = file.Parents[0]
+			if res.NextPageToken == "" {
+				break
 			}
-
-			outMap[relPath] = driveMapEntry{
-				ID:           file.Id,
-				ParentID:     pID,
-				IsDir:        isFolder,
-				Size:         file.Size,
-				ModifiedTime: modTime,
-				MimeType:     file.MimeType,
-			}
-
-			if isFolder {
-				_ = c.scanDriveRecursive(ctx, file.Id, relPath, outMap)
-			}
+			pageToken = res.NextPageToken
 		}
 
-		if res.NextPageToken == "" {
-			break
+		// Concurrent subfolder expansion
+		for _, sub := range childFolders {
+			if ctx.Err() != nil {
+				break
+			}
+			wg.Add(1)
+			go scanFolder(sub.id, sub.relPath)
 		}
-		pageToken = res.NextPageToken
 	}
 
-	return nil
+	wg.Add(1)
+	go scanFolder(rootFolderID, "")
+	wg.Wait()
+
+	return firstErr
 }

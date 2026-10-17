@@ -1,5 +1,19 @@
 export namespace config {
 	
+	export class NCThemeSlot {
+	    name: string;
+	    colors: Record<string, string>;
+	
+	    static createFrom(source: any = {}) {
+	        return new NCThemeSlot(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.colors = source["colors"];
+	    }
+	}
 	export class RemoteServerProfile {
 	    id: string;
 	    name: string;
@@ -96,6 +110,12 @@ export namespace config {
 	    enable_notifications: boolean;
 	    log_level: string;
 	    remote_profiles?: RemoteServerProfile[];
+	    nc_theme?: Record<string, string>;
+	    nc_theme_slots?: NCThemeSlot[];
+	    nc_column_config?: Record<string, any>;
+	    nc_conflict_mode?: string;
+	    drive_tree_sort_order?: string;
+	    log_height?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new AppConfig(source);
@@ -132,6 +152,12 @@ export namespace config {
 	        this.enable_notifications = source["enable_notifications"];
 	        this.log_level = source["log_level"];
 	        this.remote_profiles = this.convertValues(source["remote_profiles"], RemoteServerProfile);
+	        this.nc_theme = source["nc_theme"];
+	        this.nc_theme_slots = this.convertValues(source["nc_theme_slots"], NCThemeSlot);
+	        this.nc_column_config = source["nc_column_config"];
+	        this.nc_conflict_mode = source["nc_conflict_mode"];
+	        this.drive_tree_sort_order = source["drive_tree_sort_order"];
+	        this.log_height = source["log_height"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -152,6 +178,78 @@ export namespace config {
 		    return a;
 		}
 	}
+	export class CompareFavoritePair {
+	    localPath: string;
+	    driveFolderId: string;
+	    driveFolderName: string;
+	    label?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new CompareFavoritePair(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.localPath = source["localPath"];
+	        this.driveFolderId = source["driveFolderId"];
+	        this.driveFolderName = source["driveFolderName"];
+	        this.label = source["label"];
+	    }
+	}
+	
+	export class NCFavoriteItem {
+	    path: string;
+	    source: string;
+	    title?: string;
+	    useCount?: number;
+	    lastUsed?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new NCFavoriteItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.source = source["source"];
+	        this.title = source["title"];
+	        this.useCount = source["useCount"];
+	        this.lastUsed = source["lastUsed"];
+	    }
+	}
+	export class FavoritesData {
+	    nc_favorites: NCFavoriteItem[];
+	    compare_favorites: CompareFavoritePair[];
+	
+	    static createFrom(source: any = {}) {
+	        return new FavoritesData(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.nc_favorites = this.convertValues(source["nc_favorites"], NCFavoriteItem);
+	        this.compare_favorites = this.convertValues(source["compare_favorites"], CompareFavoritePair);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
 	
 	
 
@@ -254,6 +352,91 @@ export namespace gdrive {
 		}
 	}
 	
+	export class DuplicateFolderGroup {
+	    folder_name: string;
+	    primary_folder_id: string;
+	    // Go type: time
+	    primary_created: any;
+	    duplicate_ids: string[];
+	    total_duplicates: number;
+	    moved_items: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DuplicateFolderGroup(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.folder_name = source["folder_name"];
+	        this.primary_folder_id = source["primary_folder_id"];
+	        this.primary_created = this.convertValues(source["primary_created"], null);
+	        this.duplicate_ids = source["duplicate_ids"];
+	        this.total_duplicates = source["total_duplicates"];
+	        this.moved_items = source["moved_items"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class DedupResult {
+	    target_folder_id: string;
+	    scanned_folders: number;
+	    duplicate_groups: number;
+	    merged_folders: number;
+	    moved_items: number;
+	    trashed_folders: number;
+	    details: DuplicateFolderGroup[];
+	    message: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DedupResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.target_folder_id = source["target_folder_id"];
+	        this.scanned_folders = source["scanned_folders"];
+	        this.duplicate_groups = source["duplicate_groups"];
+	        this.merged_folders = source["merged_folders"];
+	        this.moved_items = source["moved_items"];
+	        this.trashed_folders = source["trashed_folders"];
+	        this.details = this.convertValues(source["details"], DuplicateFolderGroup);
+	        this.message = source["message"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class DriveItem {
 	    id: string;
 	    name: string;
@@ -278,6 +461,7 @@ export namespace gdrive {
 	        this.has_children = source["has_children"];
 	    }
 	}
+	
 	export class FolderTarget {
 	    id: string;
 	    relative_path: string;
@@ -290,6 +474,32 @@ export namespace gdrive {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
 	        this.relative_path = source["relative_path"];
+	    }
+	}
+	export class GDriveAccountProfile {
+	    id: string;
+	    email: string;
+	    display_name: string;
+	    avatar_url: string;
+	    storage_used: number;
+	    storage_total: number;
+	    is_default: boolean;
+	    token_path: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new GDriveAccountProfile(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.email = source["email"];
+	        this.display_name = source["display_name"];
+	        this.avatar_url = source["avatar_url"];
+	        this.storage_used = source["storage_used"];
+	        this.storage_total = source["storage_total"];
+	        this.is_default = source["is_default"];
+	        this.token_path = source["token_path"];
 	    }
 	}
 
@@ -352,11 +562,71 @@ export namespace main {
 	        this.mod_time = source["mod_time"];
 	    }
 	}
+	export class SetupStatus {
+	    has_credentials: boolean;
+	    has_accounts: boolean;
+	    default_lang: string;
+	    app_version: string;
+	    base_dir: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SetupStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.has_credentials = source["has_credentials"];
+	        this.has_accounts = source["has_accounts"];
+	        this.default_lang = source["default_lang"];
+	        this.app_version = source["app_version"];
+	        this.base_dir = source["base_dir"];
+	    }
+	}
 
 }
 
 export namespace ncommander {
 	
+	export class ArchiveFileItem {
+	    name: string;
+	    size: number;
+	    size_display: string;
+	    is_dir: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ArchiveFileItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.size = source["size"];
+	        this.size_display = source["size_display"];
+	        this.is_dir = source["is_dir"];
+	    }
+	}
+	export class DeduplicateFilesResult {
+	    total_scanned_count: number;
+	    deleted_files_count: number;
+	    renamed_files_count: number;
+	    skipped_files_count: number;
+	    deleted_files: string[];
+	    errors: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new DeduplicateFilesResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.total_scanned_count = source["total_scanned_count"];
+	        this.deleted_files_count = source["deleted_files_count"];
+	        this.renamed_files_count = source["renamed_files_count"];
+	        this.skipped_files_count = source["skipped_files_count"];
+	        this.deleted_files = source["deleted_files"];
+	        this.errors = source["errors"];
+	    }
+	}
 	export class FileEntry {
 	    name: string;
 	    full_path: string;
@@ -370,6 +640,7 @@ export namespace ncommander {
 	    extension: string;
 	    drive_id?: string;
 	    mime_type?: string;
+	    md5_checksum?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new FileEntry(source);
@@ -388,6 +659,7 @@ export namespace ncommander {
 	        this.extension = source["extension"];
 	        this.drive_id = source["drive_id"];
 	        this.mime_type = source["mime_type"];
+	        this.md5_checksum = source["md5_checksum"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -429,6 +701,218 @@ export namespace ncommander {
 	        this.name = source["name"];
 	        this.info = source["info"];
 	    }
+	}
+	export class ItemProperties {
+	    name: string;
+	    full_path: string;
+	    is_dir: boolean;
+	    size: number;
+	    size_display: string;
+	    size_on_disk: number;
+	    size_on_disk_display: string;
+	    type_label: string;
+	    mime_type?: string;
+	    extension?: string;
+	    location: string;
+	    created_time_str?: string;
+	    modified_time_str?: string;
+	    accessed_time_str?: string;
+	    file_count: number;
+	    folder_count: number;
+	    md5_checksum?: string;
+	    sha256_checksum?: string;
+	    drive_id?: string;
+	    web_view_link?: string;
+	    owner_email?: string;
+	    version?: number;
+	    permissions?: string;
+	    attributes?: string;
+	    is_symlink?: boolean;
+	    symlink_target?: string;
+	    image_dimensions?: string;
+	    media_duration?: string;
+	    media_resolution?: string;
+	    media_bitrate?: string;
+	    media_sample_rate?: string;
+	    media_channels?: string;
+	    audio_title?: string;
+	    audio_artist?: string;
+	    audio_album?: string;
+	    audio_year?: string;
+	    audio_genre?: string;
+	    archive_file_count?: number;
+	    archive_folder_count?: number;
+	    archive_uncompressed_size?: number;
+	    archive_uncompressed_size_display?: string;
+	    archive_ratio?: string;
+	    archive_sample_files?: ArchiveFileItem[];
+	    archive_has_more_files?: boolean;
+	    archive_more_files_count?: number;
+	    doc_page_count?: number;
+	    doc_word_count?: number;
+	    doc_sheet_count?: number;
+	    doc_sheet_names?: string;
+	    doc_slide_count?: number;
+	    doc_summary_text?: string;
+	    doc_author?: string;
+	    doc_title?: string;
+	    is_multi_select: boolean;
+	    total_selected_files: number;
+	    total_selected_folders: number;
+	    source_kind: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ItemProperties(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.full_path = source["full_path"];
+	        this.is_dir = source["is_dir"];
+	        this.size = source["size"];
+	        this.size_display = source["size_display"];
+	        this.size_on_disk = source["size_on_disk"];
+	        this.size_on_disk_display = source["size_on_disk_display"];
+	        this.type_label = source["type_label"];
+	        this.mime_type = source["mime_type"];
+	        this.extension = source["extension"];
+	        this.location = source["location"];
+	        this.created_time_str = source["created_time_str"];
+	        this.modified_time_str = source["modified_time_str"];
+	        this.accessed_time_str = source["accessed_time_str"];
+	        this.file_count = source["file_count"];
+	        this.folder_count = source["folder_count"];
+	        this.md5_checksum = source["md5_checksum"];
+	        this.sha256_checksum = source["sha256_checksum"];
+	        this.drive_id = source["drive_id"];
+	        this.web_view_link = source["web_view_link"];
+	        this.owner_email = source["owner_email"];
+	        this.version = source["version"];
+	        this.permissions = source["permissions"];
+	        this.attributes = source["attributes"];
+	        this.is_symlink = source["is_symlink"];
+	        this.symlink_target = source["symlink_target"];
+	        this.image_dimensions = source["image_dimensions"];
+	        this.media_duration = source["media_duration"];
+	        this.media_resolution = source["media_resolution"];
+	        this.media_bitrate = source["media_bitrate"];
+	        this.media_sample_rate = source["media_sample_rate"];
+	        this.media_channels = source["media_channels"];
+	        this.audio_title = source["audio_title"];
+	        this.audio_artist = source["audio_artist"];
+	        this.audio_album = source["audio_album"];
+	        this.audio_year = source["audio_year"];
+	        this.audio_genre = source["audio_genre"];
+	        this.archive_file_count = source["archive_file_count"];
+	        this.archive_folder_count = source["archive_folder_count"];
+	        this.archive_uncompressed_size = source["archive_uncompressed_size"];
+	        this.archive_uncompressed_size_display = source["archive_uncompressed_size_display"];
+	        this.archive_ratio = source["archive_ratio"];
+	        this.archive_sample_files = this.convertValues(source["archive_sample_files"], ArchiveFileItem);
+	        this.archive_has_more_files = source["archive_has_more_files"];
+	        this.archive_more_files_count = source["archive_more_files_count"];
+	        this.doc_page_count = source["doc_page_count"];
+	        this.doc_word_count = source["doc_word_count"];
+	        this.doc_sheet_count = source["doc_sheet_count"];
+	        this.doc_sheet_names = source["doc_sheet_names"];
+	        this.doc_slide_count = source["doc_slide_count"];
+	        this.doc_summary_text = source["doc_summary_text"];
+	        this.doc_author = source["doc_author"];
+	        this.doc_title = source["doc_title"];
+	        this.is_multi_select = source["is_multi_select"];
+	        this.total_selected_files = source["total_selected_files"];
+	        this.total_selected_folders = source["total_selected_folders"];
+	        this.source_kind = source["source_kind"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class MergeFoldersResult {
+	    merged_folders_count: number;
+	    moved_files_count: number;
+	    skipped_files_count: number;
+	    renamed_files_count: number;
+	    deleted_folders: string[];
+	    master_folder_path: string;
+	    errors: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new MergeFoldersResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.merged_folders_count = source["merged_folders_count"];
+	        this.moved_files_count = source["moved_files_count"];
+	        this.skipped_files_count = source["skipped_files_count"];
+	        this.renamed_files_count = source["renamed_files_count"];
+	        this.deleted_folders = source["deleted_folders"];
+	        this.master_folder_path = source["master_folder_path"];
+	        this.errors = source["errors"];
+	    }
+	}
+	export class NCCompareResult {
+	    summary?: gdrive.CompareSummary;
+	    items?: gdrive.CompareItem[];
+	    left_differing: FileEntry[];
+	    right_differing: FileEntry[];
+	    is_deep_compare: boolean;
+	    drive_folder_id?: string;
+	    drive_path?: string;
+	    local_path?: string;
+	    message?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new NCCompareResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.summary = this.convertValues(source["summary"], gdrive.CompareSummary);
+	        this.items = this.convertValues(source["items"], gdrive.CompareItem);
+	        this.left_differing = this.convertValues(source["left_differing"], FileEntry);
+	        this.right_differing = this.convertValues(source["right_differing"], FileEntry);
+	        this.is_deep_compare = source["is_deep_compare"];
+	        this.drive_folder_id = source["drive_folder_id"];
+	        this.drive_path = source["drive_path"];
+	        this.local_path = source["local_path"];
+	        this.message = source["message"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class TransferStatusSummary {
 	    is_running: boolean;

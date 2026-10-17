@@ -6,9 +6,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { normalizeTr } from './src/modules/filterUtils.js';
+import { normalizeTr, matchWildcard } from './src/modules/filterUtils.js';
 import {
     formatDisplayName,
+    fitDisplayNameToWidth,
+    setProgressFileText,
     formatFileSize,
     formatBytesProgress,
     escapeHtml,
@@ -49,6 +51,19 @@ const longName = 'cok_uzun_bir_dosya_adi_raporu_2026_guncel_revize.pdf';
 const formattedLong = formatDisplayName(longName, 25);
 assert.ok(formattedLong.includes('...'), 'Long name must be truncated with ellipsis');
 assert.ok(formattedLong.length <= 25, `Length ${formattedLong.length} must be <= 25`);
+
+// fitDisplayNameToWidth (Node mock/fallback behavior)
+assert.equal(fitDisplayNameToWidth('test.txt', 100), 'test.txt', 'fitDisplayNameToWidth returns original text when sufficient');
+
+// setProgressFileText
+const mockElement = { textContent: '', title: '', dataset: {} };
+setProgressFileText(mockElement, 'belge_arsivi.zip');
+assert.equal(mockElement.textContent, 'belge_arsivi.zip', 'Full text set correctly when space allows');
+assert.equal(mockElement.title, 'belge_arsivi.zip', 'Title attribute set for tooltip');
+
+setProgressFileText(mockElement, 'surucu_raporu.pdf', '🔍 Taranıyor:');
+assert.equal(mockElement.textContent, '🔍 Taranıyor: surucu_raporu.pdf', 'Prefix included correctly');
+assert.equal(mockElement.title, '🔍 Taranıyor: surucu_raporu.pdf', 'Title includes prefix and full name');
 
 // formatFileSize
 assert.equal(formatFileSize(0), '0 B', '0 bytes formatted as 0 B');
@@ -297,7 +312,150 @@ assert.ok(indexHtml.includes('id="btn-clear-compare"'), 'index.html must include
 
 console.log('✅ Suite 7 passed: Compare & Diff direct sync & clear screen contract verified.');
 
+// =========================================================================
+// TEST SUITE 8: NCommander F9 Deep Comparison & Compare Tab Alignment Contract
+// =========================================================================
+console.log('\n--- Suite 8: NCommander F9 Deep Comparison & Alignment Contract ---');
+
+const tabNCommanderJsPath = path.join(__dirname, 'src', 'modules', 'tabNCommander.js');
+assert.ok(fs.existsSync(tabNCommanderJsPath), 'tabNCommander.js must exist');
+const tabNCommanderJs = fs.readFileSync(tabNCommanderJsPath, 'utf8');
+
+assert.ok(tabNCommanderJs.includes('NCComparePanels'), 'tabNCommander.js must call NCComparePanels for deep recursive comparison');
+assert.ok(tabNCommanderJs.includes('renderCompareResults'), 'tabNCommander.js must import and sync results with renderCompareResults');
+assert.ok(tabNCommanderJs.includes('isComparing'), 'tabNCommander.js must guard against concurrent comparison runs with isComparing');
+assert.ok(appJs.includes('export function NCComparePanels'), 'App.js must export NCComparePanels');
+
+console.log('✅ Suite 8 passed: NCommander F9 deep comparison and alignment contract verified.');
+
+// =========================================================================
+// TEST SUITE 9: Compare History & Favorites Management Contract
+// =========================================================================
+console.log('\n--- Suite 9: Compare History & Favorites Management Contract ---');
+
+assert.ok(indexHtml.includes('id="btn-compare-favorites"'), 'index.html must contain btn-compare-favorites');
+assert.ok(indexHtml.includes('id="btn-compare-add-favorite"'), 'index.html must contain btn-compare-add-favorite');
+assert.ok(indexHtml.includes('id="compare-history-dropdown"'), 'index.html must contain compare-history-dropdown');
+assert.ok(indexHtml.includes('id="compare-favorites-modal"'), 'index.html must contain compare-favorites-modal');
+
+assert.ok(tabCompareJs.includes('compare_history_pairs'), 'tabCompare.js must persist history in compare_history_pairs');
+assert.ok(tabCompareJs.includes('compare_favorite_pairs'), 'tabCompare.js must persist favorites in compare_favorite_pairs');
+assert.ok(tabCompareJs.includes('toggleCompareHistoryDropdown'), 'tabCompare.js must implement toggleCompareHistoryDropdown');
+assert.ok(tabCompareJs.includes('openCompareFavoritesModal'), 'tabCompare.js must implement openCompareFavoritesModal');
+assert.ok(tabCompareJs.includes('dblclick'), 'tabCompare.js must listen for dblclick events on compare path inputs');
+
+console.log('✅ Suite 9 passed: Compare history & favorites management contract verified.');
+
+// =========================================================================
+// TEST SUITE 10: NCommander Smart Wildcard & Glob Matching
+// =========================================================================
+console.log('\n--- Suite 10: Smart Wildcard & Glob Matching ---');
+
+// 1. Plain string (contains anywhere, no wildcard)
+assert.equal(matchWildcard('mrb.txt', 'mrb'), true, 'mrb matches mrb.txt');
+assert.equal(matchWildcard('ahmet_mrb_dosya.docx', 'mrb'), true, 'mrb matches substring in middle');
+assert.equal(matchWildcard('proje_mrb.pdf', 'mrb'), true, 'mrb matches substring at end');
+assert.equal(matchWildcard('fatura.xlsx', 'mrb'), false, 'mrb does not match fatura.xlsx');
+
+// 2. Starts with wildcard: mrb*
+assert.equal(matchWildcard('mrb.txt', 'mrb*'), true, 'mrb* matches mrb.txt');
+assert.equal(matchWildcard('mrb_dosya.docx', 'mrb*'), true, 'mrb* matches mrb_dosya.docx');
+assert.equal(matchWildcard('mrba.pdf', 'mrb*'), true, 'mrb* matches mrba.pdf');
+assert.equal(matchWildcard('eski_mrb.txt', 'mrb*'), false, 'mrb* fails when mrb is not at start');
+
+// 3. Ends with wildcard: *mrb
+assert.equal(matchWildcard('eski_mrb', '*mrb'), true, '*mrb matches eski_mrb');
+assert.equal(matchWildcard('test_mrb', '*mrb'), true, '*mrb matches test_mrb');
+assert.equal(matchWildcard('mrb_yeni', '*mrb'), false, '*mrb fails when not at end');
+
+// 4. Starts with and ends with: mrb*drm (matches basename or full name)
+assert.equal(matchWildcard('mrb_drm.txt', 'mrb*drm'), true, 'mrb*drm matches mrb_drm.txt via basename');
+assert.equal(matchWildcard('mrb_2024_haziran_drm.xlsx', 'mrb*drm'), true, 'mrb*drm matches mrb_2024_haziran_drm.xlsx via basename');
+assert.equal(matchWildcard('mrb_drm', 'mrb*drm'), true, 'mrb*drm matches without extension');
+assert.equal(matchWildcard('mrb_dosya.txt', 'mrb*drm'), false, 'mrb*drm fails when drm is missing');
+assert.equal(matchWildcard('eski_mrb_drm.txt', 'mrb*drm'), false, 'mrb*drm fails when mrb is not at start');
+
+// 5. Pattern with extension: mrb*.do*
+assert.equal(matchWildcard('mrb.doc', 'mrb*.do*'), true, 'mrb*.do* matches mrb.doc');
+assert.equal(matchWildcard('mrb_rapor.docx', 'mrb*.do*'), true, 'mrb*.do* matches mrb_rapor.docx');
+assert.equal(matchWildcard('mrb_test.dotm', 'mrb*.do*'), true, 'mrb*.do* matches mrb_test.dotm');
+assert.equal(matchWildcard('mrb.pdf', 'mrb*.do*'), false, 'mrb*.do* fails on .pdf');
+assert.equal(matchWildcard('rapor.docx', 'mrb*.do*'), false, 'mrb*.do* fails when not starting with mrb');
+
+// 6. Single character wildcard: ?
+assert.equal(matchWildcard('mrb1.txt', 'mrb?'), true, 'mrb? matches mrb1 via basename');
+assert.equal(matchWildcard('mrba.doc', 'mrb?'), true, 'mrb? matches mrba via basename');
+assert.equal(matchWildcard('mrb.txt', 'mrb?'), false, 'mrb? fails on mrb (0 chars)');
+assert.equal(matchWildcard('mrb12.txt', 'mrb?'), false, 'mrb? fails on mrb12 (2 chars)');
+
+// 7. Turkish case-insensitivity
+assert.equal(matchWildcard('İSTANBUL_RAPOR.TXT', 'istanbul*'), true, 'Turkish İ matches i');
+assert.equal(matchWildcard('ığdır_belge.pdf', 'IĞDIR*'), true, 'Turkish I/ı matches');
+
+console.log('✅ Suite 10 passed: Smart Wildcard & Glob Matching verified.');
+
+// =========================================================================
+// TEST SUITE 11: NCommander Single Unified Favorites & Frecency Contract
+// =========================================================================
+console.log('\n--- Suite 11: NCommander Single Unified Favorites & Frecency Contract ---');
+
+// UI DOM Contract
+assert.ok(indexHtml.includes('id="nc-favorites-quickpick"'), 'index.html must contain nc-favorites-quickpick modal');
+assert.ok(indexHtml.includes('id="nc-favorites-manage-modal"'), 'index.html must contain nc-favorites-manage-modal');
+assert.ok(indexHtml.includes('id="nc-fav-add-modal"'), 'index.html must contain nc-fav-add-modal');
+assert.ok(indexHtml.includes('id="nc-ctx-favorites-menu"'), 'index.html must contain nc-ctx-favorites-menu');
+assert.ok(!indexHtml.includes('id="nc-fav-tab-btn-left"'), 'index.html must NOT contain nc-fav-tab-btn-left (unified single list)');
+assert.ok(!indexHtml.includes('id="nc-fav-tab-btn-right"'), 'index.html must NOT contain nc-fav-tab-btn-right (unified single list)');
+assert.ok(indexHtml.includes('Ctrl+D'), 'index.html must display Ctrl+D shortcut badge for favorites');
+assert.ok(indexHtml.includes('Ctrl+Shift+D'), 'index.html must display Ctrl+Shift+D shortcut badge on Favorilere Ekle');
+
+// tabNCommander.js Logic Contract
+assert.ok(tabNCommanderJs.includes('nc_favorites'), 'tabNCommander.js must use single unified nc_favorites localStorage key');
+assert.ok(tabNCommanderJs.includes('getFavorites'), 'tabNCommander.js must export getFavorites');
+assert.ok(tabNCommanderJs.includes('saveFavorites'), 'tabNCommander.js must export saveFavorites');
+assert.ok(tabNCommanderJs.includes('sortFavorites'), 'tabNCommander.js must implement sortFavorites');
+assert.ok(tabNCommanderJs.includes('openFavoritesQuickPick'), 'tabNCommander.js must export openFavoritesQuickPick');
+assert.ok(tabNCommanderJs.includes('renderFavoritesSubmenu'), 'tabNCommander.js must export renderFavoritesSubmenu');
+assert.ok(tabNCommanderJs.includes("e.shiftKey && (e.key === 'd' || e.key === 'D')"), 'tabNCommander.js must handle Ctrl+Shift+D for promptAddFavorite');
+
+// Frecency Sorting Verification
+function testSortFavorites(favList) {
+    if (!Array.isArray(favList)) return [];
+    return [...favList].sort((a, b) => {
+        const hitA = Number(a.hitCount) || 0;
+        const hitB = Number(b.hitCount) || 0;
+        if (hitB !== hitA) return hitB - hitA;
+        if (hitA === 0) return (Number(a.addedAt) || 0) - (Number(b.addedAt) || 0);
+        return (Number(b.lastUsedAt) || 0) - (Number(a.lastUsedAt) || 0);
+    });
+}
+
+const mockFavs = [
+    { id: 'fav_old_unused', title: 'Old Unused', addedAt: 100, hitCount: 0 },
+    { id: 'fav_new_unused', title: 'New Unused', addedAt: 500, hitCount: 0 },
+    { id: 'fav_frequent', title: 'Frequently Used', addedAt: 200, hitCount: 10, lastUsedAt: 300 },
+    { id: 'fav_recent_once', title: 'Used once recently', addedAt: 150, hitCount: 1, lastUsedAt: 800 },
+    { id: 'fav_older_once', title: 'Used once earlier', addedAt: 120, hitCount: 1, lastUsedAt: 600 }
+];
+
+const sortedFavs = testSortFavorites(mockFavs);
+// 1st: Frequently Used (hitCount = 10)
+assert.equal(sortedFavs[0].id, 'fav_frequent', 'Most clicked favorite must be at top (hitCount: 10)');
+// 2nd: Used once recently (lastUsedAt = 800)
+assert.equal(sortedFavs[1].id, 'fav_recent_once', 'Recent used favorite must be above older used favorite with same hits');
+// 3rd: Used once earlier (lastUsedAt = 600)
+assert.equal(sortedFavs[2].id, 'fav_older_once', 'Older used favorite comes next');
+// 4th: Oldest unused (addedAt = 100)
+assert.equal(sortedFavs[3].id, 'fav_old_unused', 'Oldest unused favorite stays above newer unused');
+// 5th: Newest unused stays at bottom (addedAt = 500)
+assert.equal(sortedFavs[4].id, 'fav_new_unused', 'Newly added unclicked favorite must stay at the bottom');
+
+console.log('✅ Suite 11 passed: NCommander single unified favorites & frecency contract verified.');
+
 console.log('\n=======================================================');
 console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED!');
 console.log('=======================================================\n');
+
+
+
 

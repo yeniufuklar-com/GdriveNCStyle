@@ -400,3 +400,9 @@ func showContextMenu(hwnd uintptr) {
 func loword(dw uint32) uint16 {
 	return uint16(dw & 0xFFFF)
 }
+
+// HasTraySupport returns whether the current OS platform has native system tray icon support.
+func HasTraySupport() bool {
+	return true
+}
+

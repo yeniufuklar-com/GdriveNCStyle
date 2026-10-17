@@ -4,12 +4,12 @@ go 1.26.0
 
 require (
 	github.com/jlaffaye/ftp v0.2.4
-	github.com/pkg/sftp v1.13.11
-	github.com/wailsapp/wails/v2 v2.14.0
-	golang.org/x/crypto v0.57.0
-	golang.org/x/image v0.45.0
+	github.com/pkg/sftp v1.13.6
+	github.com/wailsapp/wails/v2 v2.15.0
+	golang.org/x/crypto v0.55.0
+	golang.org/x/image v0.41.0
 	golang.org/x/oauth2 v0.36.0
-	google.golang.org/api v0.293.0
+	google.golang.org/api v0.287.1
 )
 
 require (
