@@ -13,19 +13,27 @@ var favoritesMutex sync.RWMutex
 
 // NCFavoriteItem represents an individual favorite folder in NCommander
 type NCFavoriteItem struct {
-	Path     string `json:"path"`
-	Source   string `json:"source"` // "local" or "remote"
-	Title    string `json:"title,omitempty"`
-	UseCount int    `json:"useCount,omitempty"`
-	LastUsed int64  `json:"lastUsed,omitempty"`
+	ID         string `json:"id,omitempty"`
+	Path       string `json:"path"`
+	Source     string `json:"source"` // "local" or "remote" or "gdrive:..."
+	Title      string `json:"title,omitempty"`
+	AddedAt    int64  `json:"addedAt,omitempty"`
+	HitCount   int    `json:"hitCount,omitempty"`
+	LastUsedAt int64  `json:"lastUsedAt,omitempty"`
+	UseCount   int    `json:"useCount,omitempty"`
+	LastUsed   int64  `json:"lastUsed,omitempty"`
 }
 
 // CompareFavoritePair represents a saved folder pair comparison in Compare tab
 type CompareFavoritePair struct {
+	ID              string `json:"id,omitempty"`
 	LocalPath       string `json:"localPath"`
-	DriveFolderID   string `json:"driveFolderId"`
-	DriveFolderName string `json:"driveFolderName"`
+	DriveFolderID   string `json:"driveFolderId,omitempty"`
+	DriveFolderName string `json:"driveFolderName,omitempty"`
+	DriveID         string `json:"driveID,omitempty"`
+	DrivePath       string `json:"drivePath,omitempty"`
 	Label           string `json:"label,omitempty"`
+	CreatedAt       int64  `json:"createdAt,omitempty"`
 }
 
 // FavoritesData bundles all user favorites for NCommander and Compare tab

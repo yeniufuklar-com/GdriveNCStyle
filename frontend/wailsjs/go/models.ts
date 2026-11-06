@@ -179,10 +179,14 @@ export namespace config {
 		}
 	}
 	export class CompareFavoritePair {
+	    id?: string;
 	    localPath: string;
-	    driveFolderId: string;
-	    driveFolderName: string;
+	    driveFolderId?: string;
+	    driveFolderName?: string;
+	    driveID?: string;
+	    drivePath?: string;
 	    label?: string;
+	    createdAt?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new CompareFavoritePair(source);
@@ -190,17 +194,25 @@ export namespace config {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
 	        this.localPath = source["localPath"];
 	        this.driveFolderId = source["driveFolderId"];
 	        this.driveFolderName = source["driveFolderName"];
+	        this.driveID = source["driveID"];
+	        this.drivePath = source["drivePath"];
 	        this.label = source["label"];
+	        this.createdAt = source["createdAt"];
 	    }
 	}
 	
 	export class NCFavoriteItem {
+	    id?: string;
 	    path: string;
 	    source: string;
 	    title?: string;
+	    addedAt?: number;
+	    hitCount?: number;
+	    lastUsedAt?: number;
 	    useCount?: number;
 	    lastUsed?: number;
 	
@@ -210,9 +222,13 @@ export namespace config {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
 	        this.path = source["path"];
 	        this.source = source["source"];
 	        this.title = source["title"];
+	        this.addedAt = source["addedAt"];
+	        this.hitCount = source["hitCount"];
+	        this.lastUsedAt = source["lastUsedAt"];
 	        this.useCount = source["useCount"];
 	        this.lastUsed = source["lastUsed"];
 	    }

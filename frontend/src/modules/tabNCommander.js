@@ -305,6 +305,7 @@ export function onNCommanderLanguageChanged() {
             }
         }
         renderDriveButtons(panelId);
+        renderBreadcrumbs(panelId);
         updateSortIndicators(panelId);
     });
     applyColumnConfig();
@@ -700,6 +701,216 @@ function renderDriveButtons(panelId) {
         };
         container.appendChild(btn);
     });
+}
+
+/**
+ * Breadcrumb Navigation for NCommander Address Bar
+ */
+export function enablePathEditMode(panelId) {
+    const container = document.getElementById(`nc-${panelId}-path-container`);
+    const pathInput = document.getElementById(`nc-${panelId}-path-input`);
+    if (!container || !pathInput) return;
+
+    container.classList.add('is-editing');
+    pathInput.focus();
+    pathInput.select();
+}
+
+export function disablePathEditMode(panelId) {
+    const container = document.getElementById(`nc-${panelId}-path-container`);
+    if (container) {
+        container.classList.remove('is-editing');
+    }
+}
+
+export function renderBreadcrumbs(panelId) {
+    const panel = ncState.panels[panelId];
+    if (!panel) return;
+
+    const container = document.getElementById(`nc-${panelId}-path-container`);
+    const breadcrumbsBar = document.getElementById(`nc-${panelId}-breadcrumbs`);
+    if (!breadcrumbsBar) return;
+
+    // Reset editing mode
+    if (container) {
+        container.classList.remove('is-editing');
+    }
+
+    const currentPath = panel.currentPath || '';
+    const source = panel.source || 'local';
+
+    const segments = []; // { label, targetPath, isRoot }
+
+    if (source === 'local') {
+        if (isComputerRoot(panel) || !currentPath) {
+            segments.push({
+                label: `💻 ${t('nc_my_computer', 'Bu Bilgisayar')}`,
+                targetPath: '',
+                isRoot: true
+            });
+        } else {
+            // Check for Windows drive letter (e.g. C:\... or D:/...)
+            const winMatch = currentPath.match(/^([a-zA-Z]:)[\\/]*(.*)$/);
+            if (winMatch) {
+                const driveLetter = winMatch[1].toUpperCase() + '\\';
+                segments.push({
+                    label: driveLetter,
+                    targetPath: driveLetter,
+                    isRoot: true
+                });
+
+                const rest = winMatch[2].replace(/[\\/]+$/, '');
+                if (rest) {
+                    const parts = rest.split(/[\\/]+/).filter(Boolean);
+                    let accPath = driveLetter;
+                    parts.forEach(part => {
+                        accPath = accPath.endsWith('\\') ? (accPath + part) : (accPath + '\\' + part);
+                        segments.push({
+                            label: part,
+                            targetPath: accPath
+                        });
+                    });
+                }
+            } else if (currentPath.startsWith('\\\\')) {
+                // Windows UNC share: \\server\share\folder
+                const parts = currentPath.replace(/^\\\\/, '').split(/[\\/]+/).filter(Boolean);
+                let acc = '\\\\' + (parts[0] || '');
+                segments.push({ label: acc, targetPath: acc, isRoot: true });
+                for (let i = 1; i < parts.length; i++) {
+                    acc += '\\' + parts[i];
+                    segments.push({ label: parts[i], targetPath: acc });
+                }
+            } else {
+                // POSIX / Linux local path (e.g. /home/user/...)
+                segments.push({
+                    label: '🐧 /',
+                    targetPath: '/',
+                    isRoot: true
+                });
+                const clean = currentPath.replace(/^\/+/, '').replace(/\/+$/, '');
+                if (clean) {
+                    const parts = clean.split(/\/+/).filter(Boolean);
+                    let acc = '';
+                    parts.forEach(part => {
+                        acc += '/' + part;
+                        segments.push({
+                            label: part,
+                            targetPath: acc
+                        });
+                    });
+                }
+            }
+        }
+    } else if (source === 'gdrive' || source.startsWith('gdrive:')) {
+        let driveLabel = '☁️ Google Drive';
+        if (ncState.gdriveAccounts && ncState.gdriveAccounts.length > 0) {
+            const accId = source.startsWith('gdrive:') ? source.substring(7) : null;
+            const acc = accId ? ncState.gdriveAccounts.find(a => a.id === accId) : (ncState.gdriveAccounts.find(a => a.is_default) || ncState.gdriveAccounts[0]);
+            if (acc) {
+                const mail = acc.email || acc.display_name || 'Google Drive';
+                driveLabel = `☁️ ${mail}`;
+            }
+        }
+        segments.push({
+            label: driveLabel,
+            targetPath: '/',
+            isRoot: true
+        });
+
+        const clean = (currentPath || '').replace(/^\/+/, '').replace(/\/+$/, '');
+        if (clean) {
+            const parts = clean.split(/\/+/).filter(Boolean);
+            let acc = '';
+            parts.forEach(part => {
+                acc += '/' + part;
+                segments.push({
+                    label: part,
+                    targetPath: acc
+                });
+            });
+        }
+    } else {
+        // Remote server (FTP / SFTP)
+        const profile = (ncState.remoteProfiles || []).find(p => p.id === source);
+        const isSFTP = (profile?.protocol || 'ftp').toLowerCase() === 'sftp';
+        const protoIcon = isSFTP ? '🔐' : '🌐';
+        const protoName = (profile?.protocol || 'FTP').toUpperCase();
+        const serverLabel = profile ? `${protoIcon} [${protoName}] ${profile.name || profile.host}` : `${protoIcon} /`;
+
+        segments.push({
+            label: serverLabel,
+            targetPath: '/',
+            isRoot: true
+        });
+
+        const clean = (currentPath || '').replace(/^\/+/, '').replace(/\/+$/, '');
+        if (clean) {
+            const parts = clean.split(/\/+/).filter(Boolean);
+            let acc = '';
+            parts.forEach(part => {
+                acc += '/' + part;
+                segments.push({
+                    label: part,
+                    targetPath: acc
+                });
+            });
+        }
+    }
+
+    breadcrumbsBar.innerHTML = '';
+    const breadcrumbList = document.createElement('div');
+    breadcrumbList.className = 'nc-breadcrumb-inner';
+
+    segments.forEach((seg, idx) => {
+        if (idx > 0) {
+            const sep = document.createElement('span');
+            sep.className = 'nc-breadcrumb-separator';
+            sep.textContent = '›';
+            breadcrumbList.appendChild(sep);
+        }
+
+        const segBtn = document.createElement('button');
+        segBtn.type = 'button';
+        segBtn.className = 'nc-breadcrumb-segment';
+        segBtn.textContent = seg.label;
+        segBtn.title = seg.targetPath || seg.label;
+        if (idx === segments.length - 1) {
+            segBtn.classList.add('is-current');
+        }
+
+        segBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            setActivePanel(panelId);
+            loadPanel(panelId, seg.targetPath);
+        });
+
+        breadcrumbList.appendChild(segBtn);
+    });
+
+    const spacer = document.createElement('div');
+    spacer.className = 'nc-breadcrumb-space';
+    spacer.title = t('nc_click_to_edit_path', 'Adresi düzenlemek için tıklayın');
+    spacer.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setActivePanel(panelId);
+        enablePathEditMode(panelId);
+    });
+    breadcrumbList.appendChild(spacer);
+
+    breadcrumbsBar.appendChild(breadcrumbList);
+
+    // Click anywhere on breadcrumbsBar background to switch to edit mode
+    breadcrumbsBar.onclick = (e) => {
+        if (e.target === breadcrumbsBar || e.target === breadcrumbList) {
+            setActivePanel(panelId);
+            enablePathEditMode(panelId);
+        }
+    };
+
+    // Scroll to right end so active child folder is immediately visible
+    setTimeout(() => {
+        breadcrumbsBar.scrollLeft = breadcrumbsBar.scrollWidth;
+    }, 10);
 }
 
 /**
@@ -1143,6 +1354,7 @@ export async function loadPanel(panelId, targetPath, keepSelection = false) {
             ? t('nc_my_computer', 'Bu Bilgisayar') 
             : (panel.currentPath || (panel.source === 'local' ? t('nc_my_computer', 'Bu Bilgisayar') : '/'));
     }
+    renderBreadcrumbs(panelId);
 
     const tbody = document.getElementById(`nc-${panelId}-tbody`);
     if (tbody) {
@@ -1666,7 +1878,10 @@ export function showContextMenu(clientX, clientY) {
     const sub = document.getElementById('nc-ctx-favorites-submenu');
     if (sub) {
         sub.style.display = 'none';
-        sub.classList.remove('open-left');
+        sub.classList.remove('open-left', 'open-up');
+        sub.style.maxHeight = '';
+        sub.style.top = '';
+        sub.style.bottom = '';
     }
 
     lastNCContextMenuOpenTime = Date.now();
@@ -2968,14 +3183,44 @@ function setupDOMListeners() {
 
         const goBtn = document.getElementById(`nc-${panelId}-btn-go`);
         const pathInp = document.getElementById(`nc-${panelId}-path-input`);
+        const breadcrumbsBar = document.getElementById(`nc-${panelId}-breadcrumbs`);
+
         if (goBtn && pathInp) {
             const doGo = () => {
                 const p = (pathInp.value || '').trim();
+                disablePathEditMode(panelId);
                 loadPanel(panelId, p);
             };
             goBtn.onclick = doGo;
             pathInp.onkeydown = (e) => {
-                if (e.key === 'Enter') doGo();
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    doGo();
+                } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    disablePathEditMode(panelId);
+                }
+            };
+            pathInp.onblur = () => {
+                setTimeout(() => {
+                    if (document.activeElement !== goBtn && document.activeElement !== pathInp) {
+                        disablePathEditMode(panelId);
+                    }
+                }, 180);
+            };
+        }
+
+        if (breadcrumbsBar) {
+            breadcrumbsBar.ondblclick = () => {
+                setActivePanel(panelId);
+                enablePathEditMode(panelId);
+            };
+            breadcrumbsBar.onkeydown = (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setActivePanel(panelId);
+                    enablePathEditMode(panelId);
+                }
             };
         }
 
@@ -3312,21 +3557,55 @@ function setupDOMListeners() {
         favCtxMenu.addEventListener('mouseenter', () => {
             renderFavoritesSubmenu(ncState.activePanelId);
             favCtxSub.style.display = 'block';
-            const r = favCtxSub.getBoundingClientRect();
-            if (r.right > window.innerWidth - 10) {
+            favCtxSub.classList.remove('open-left', 'open-up');
+            favCtxSub.style.maxHeight = '';
+            favCtxSub.style.top = '';
+            favCtxSub.style.bottom = '';
+
+            const rect = favCtxSub.getBoundingClientRect();
+            const winW = window.innerWidth;
+            const winH = window.innerHeight;
+
+            // 1. Yatay akıllı taşma kontrolü (Sağ / Sol)
+            if (rect.right > winW - 10) {
                 favCtxSub.classList.add('open-left');
             } else {
                 favCtxSub.classList.remove('open-left');
+            }
+
+            // 2. Dikey akıllı taşma ve yukarı açılma kontrolü (Yukarı / Aşağı)
+            if (rect.bottom > winH - 10) {
+                favCtxSub.classList.add('open-up');
+
+                // Yukarı açıldığında ekranın üst sınırını aşıyor mu kontrol et
+                const flippedRect = favCtxSub.getBoundingClientRect();
+                if (flippedRect.top < 10) {
+                    const availableH = Math.max(160, winH - 20);
+                    favCtxSub.style.maxHeight = `${availableH}px`;
+                    favCtxSub.style.bottom = 'auto';
+                    const parentRect = favCtxMenu.getBoundingClientRect();
+                    favCtxSub.style.top = `${Math.max(-parentRect.top + 10, -parentRect.top + (winH - availableH) / 2)}px`;
+                }
+            } else {
+                // Aşağı açılırken pencere alt sınırına sıkışıyorsa max-height sınırla
+                const availableBelow = winH - rect.top - 15;
+                if (availableBelow < rect.height) {
+                    favCtxSub.style.maxHeight = `${Math.max(160, availableBelow)}px`;
+                }
             }
         });
         favCtxMenu.addEventListener('mouseleave', (e) => {
             if (!e.relatedTarget || !favCtxSub.contains(e.relatedTarget)) {
                 favCtxSub.style.display = 'none';
+                favCtxSub.classList.remove('open-up');
+                favCtxSub.style.maxHeight = '';
             }
         });
         favCtxSub.addEventListener('mouseleave', (e) => {
             if (!e.relatedTarget || !favCtxMenu.contains(e.relatedTarget)) {
                 favCtxSub.style.display = 'none';
+                favCtxSub.classList.remove('open-up');
+                favCtxSub.style.maxHeight = '';
             }
         });
     }
@@ -4027,7 +4306,27 @@ export function getFavorites() {
         const raw = localStorage.getItem('nc_favorites');
         if (raw) {
             const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed)) return parsed;
+            if (Array.isArray(parsed)) {
+                let modified = false;
+                parsed.forEach((item, idx) => {
+                    if (!item.id) {
+                        item.id = 'fav_' + (item.addedAt || Date.now()) + '_' + idx + '_' + Math.random().toString(36).substring(2, 7);
+                        modified = true;
+                    }
+                    if (item.hitCount === undefined && item.useCount !== undefined) {
+                        item.hitCount = item.useCount;
+                        modified = true;
+                    }
+                    if (item.lastUsedAt === undefined && item.lastUsed !== undefined) {
+                        item.lastUsedAt = item.lastUsed;
+                        modified = true;
+                    }
+                });
+                if (modified) {
+                    localStorage.setItem('nc_favorites', JSON.stringify(parsed));
+                }
+                return parsed;
+            }
         }
 
         // Migration from previous separate panel favorites
@@ -4041,10 +4340,13 @@ export function getFavorites() {
             try {
                 const list = JSON.parse(rawStr);
                 if (Array.isArray(list)) {
-                    list.forEach(item => {
+                    list.forEach((item, idx) => {
                         const key = `${item.source || 'local'}:${item.path}`;
                         if (!seen.has(key)) {
                             seen.add(key);
+                            if (!item.id) {
+                                item.id = 'fav_' + Date.now() + '_' + idx + '_' + Math.random().toString(36).substring(2, 7);
+                            }
                             combined.push(item);
                         }
                     });
@@ -4089,7 +4391,21 @@ export async function syncFavoritesToFile() {
         let compareFavs = [];
         try {
             const rawComp = localStorage.getItem('compare_favorite_pairs');
-            if (rawComp) compareFavs = JSON.parse(rawComp);
+            if (rawComp) {
+                const list = JSON.parse(rawComp);
+                if (Array.isArray(list)) {
+                    compareFavs = list.map(item => ({
+                        id: item.id,
+                        localPath: item.localPath,
+                        driveFolderId: item.driveID || item.driveFolderId || 'root',
+                        driveFolderName: item.drivePath || item.driveFolderName || '',
+                        driveID: item.driveID || item.driveFolderId || 'root',
+                        drivePath: item.drivePath || item.driveFolderName || '',
+                        label: item.label || '',
+                        createdAt: item.createdAt || 0
+                    }));
+                }
+            }
         } catch (_) {}
 
         await window.go.main.App.SaveFavorites({
@@ -4116,9 +4432,27 @@ export async function initFavoritesFromFile() {
         const hasDiskCompare = Array.isArray(diskData?.compare_favorites) && diskData.compare_favorites.length > 0;
 
         if (hasDiskNC) {
+            diskData.nc_favorites.forEach((item, idx) => {
+                if (!item.id) {
+                    item.id = 'fav_' + (item.addedAt || Date.now()) + '_' + idx + '_' + Math.random().toString(36).substring(2, 7);
+                }
+                if (item.hitCount === undefined && item.useCount !== undefined) {
+                    item.hitCount = item.useCount;
+                }
+                if (item.lastUsedAt === undefined && item.lastUsed !== undefined) {
+                    item.lastUsedAt = item.lastUsed;
+                }
+            });
             localStorage.setItem('nc_favorites', JSON.stringify(diskData.nc_favorites));
         }
         if (hasDiskCompare) {
+            diskData.compare_favorites.forEach((item, idx) => {
+                if (!item.id) {
+                    item.id = 'fav_comp_' + (item.createdAt || Date.now()) + '_' + idx + '_' + Math.random().toString(36).substring(2, 7);
+                }
+                if (!item.drivePath && item.driveFolderName) item.drivePath = item.driveFolderName;
+                if (!item.driveID && item.driveFolderId) item.driveID = item.driveFolderId;
+            });
             localStorage.setItem('compare_favorite_pairs', JSON.stringify(diskData.compare_favorites));
         }
 
@@ -4262,13 +4596,15 @@ export function closeAddFavoriteModal() {
 /**
  * Open a favorite in the active/target panel
  */
-export function openFavorite(panelId, fav) {
+export async function openFavorite(panelId, fav) {
     const targetPanelId = panelId || ncState.activePanelId || 'left';
     if (!fav || !targetPanelId) return;
 
+    setActivePanel(targetPanelId);
+
     // Increment hit counter and record usage timestamp
     const favs = getFavorites();
-    const item = favs.find(f => f.id === fav.id);
+    const item = favs.find(f => (fav.id && f.id === fav.id) || (f.path === fav.path && f.source === fav.source));
     if (item) {
         item.hitCount = (Number(item.hitCount) || 0) + 1;
         item.lastUsedAt = Date.now();
@@ -4276,19 +4612,33 @@ export function openFavorite(panelId, fav) {
     }
 
     // Switch source if different
-    if (fav.source && fav.source !== ncState.panels[targetPanelId].source) {
-        ncState.panels[targetPanelId].source = fav.source;
-        const sel = document.getElementById(`nc-${targetPanelId}-source-select`);
-        if (sel) sel.value = fav.source;
+    let targetSource = fav.source || 'local';
+    if (targetSource === 'gdrive' && ncState.gdriveAccounts && ncState.gdriveAccounts.length > 0) {
+        const defAcc = ncState.gdriveAccounts.find(a => a.is_default) || ncState.gdriveAccounts[0];
+        targetSource = `gdrive:${defAcc.id}`;
     }
 
-    // Load directory in the target panel
-    loadPanel(targetPanelId, fav.path);
+    if (ncState.panels[targetPanelId].source !== targetSource) {
+        ncState.panels[targetPanelId].source = targetSource;
+        const sel = document.getElementById(`nc-${targetPanelId}-source-select`);
+        if (sel) {
+            const hasOpt = Array.from(sel.options).some(o => o.value === targetSource);
+            if (hasOpt) {
+                sel.value = targetSource;
+            } else {
+                updateSourceSelects();
+                sel.value = targetSource;
+            }
+        }
+    }
 
-    // Close any open menus/modals
+    // Close any open menus/modals first
     hideContextMenu();
     closeFavoritesQuickPick();
     closeFavoritesManageModal();
+
+    // Load directory in the target panel
+    await loadPanel(targetPanelId, fav.path);
 }
 
 /**
@@ -4336,7 +4686,8 @@ export function renderFavoritesSubmenu(panelId) {
             e.stopPropagation();
             hideContextMenu();
             const favId = el.getAttribute('data-favid');
-            const targetFav = rawFavs.find(f => f.id === favId);
+            const targetPath = el.getAttribute('title');
+            const targetFav = rawFavs.find(f => f.id === favId) || sorted.find(f => f.id === favId) || rawFavs.find(f => f.path === targetPath);
             if (targetFav) {
                 openFavorite(targetPanelId, targetFav);
             }
@@ -4445,7 +4796,15 @@ function renderQuickPickList() {
     listEl.querySelectorAll('.nc-fav-qp-item').forEach(el => {
         el.addEventListener('click', () => {
             const favId = el.getAttribute('data-favid');
-            const targetFav = rawFavs.find(f => f.id === favId);
+            const idxStr = el.getAttribute('data-index');
+            const idx = parseInt(idxStr, 10);
+            let targetFav = null;
+            if (favId && favId !== 'undefined') {
+                targetFav = rawFavs.find(f => f.id === favId) || favs.find(f => f.id === favId);
+            }
+            if (!targetFav && !isNaN(idx) && favs[idx]) {
+                targetFav = favs[idx];
+            }
             if (targetFav) {
                 openFavorite(activeQpPanelId, targetFav);
             }
@@ -4561,7 +4920,7 @@ function renderManageFavoritesList() {
 
         btnOpen?.addEventListener('click', () => {
             const favs = getFavorites();
-            const targetFav = favs.find(f => f.id === favId);
+            const targetFav = favs.find(f => f.id === favId) || sorted.find(f => f.id === favId);
             if (targetFav) {
                 openFavorite(ncState.activePanelId, targetFav);
             }
@@ -4570,7 +4929,7 @@ function renderManageFavoritesList() {
         btnDelete?.addEventListener('click', () => {
             if (confirm(t('nc_fav_delete_confirm', 'Bu favoriyi kaldırmak istediğinize emin misiniz?'))) {
                 let favs = getFavorites();
-                favs = favs.filter(f => f.id !== favId);
+                favs = favs.filter(f => f.id !== favId && (f.id || f.path !== fav.path));
                 saveFavorites(favs);
                 renderManageFavoritesList();
             }

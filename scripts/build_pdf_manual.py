@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-GDrive Araçları - Profesyonel Resimli PDF Kullanım Kılavuzu Oluşturucu
-ReportLab Platypus kullanarak A4 boyutunda, sayfa taşması ve görsel bozulması olmayan PDF üretir.
+GDrive Araçları - Kapsamlı ve Profesyonel PDF Kullanım Kılavuzu Oluşturucu
+ReportLab Platypus kullanarak A4 boyutunda, Türkçe karakter uyumlu,
+menüleri, özellikleri, kısayolları ve ayarları detaylı anlatan PDF üretir.
 """
 
 import os
@@ -65,7 +66,7 @@ class NumberedCanvas(canvas.Canvas):
 
         # Sayfa 1 (Kapak) hariç üstbilgi çiz
         if self._pageNumber > 1:
-            self.drawString(42, 810, "GDrive Araçları v2.0.16 — Kullanım Kılavuzu")
+            self.drawString(42, 810, "GDrive Araçları v2.0.20 — Kapsamlı Kullanım Kılavuzu")
             self.setStrokeColor(colors.HexColor("#e2e8f0"))
             self.setLineWidth(0.75)
             self.line(42, 804, 553, 804)
@@ -77,14 +78,14 @@ class NumberedCanvas(canvas.Canvas):
 
         page_str = f"Sayfa {self._pageNumber} / {page_count}"
         self.drawRightString(553, 32, page_str)
-        self.drawString(42, 32, "© 2026 GDrive Araçları. Tüm hakları saklıdır.")
+        self.drawString(42, 32, "© 2026 Yeni Ufuklar Bilgisayar Bilişim Teknolojileri. Tüm hakları saklıdır.")
         self.restoreState()
 
 
 # ----------------------------------------------------------------------
 # Helper: Resim Ekleme (Taşmasız, Orantılı ve Çerçeveli)
 # ----------------------------------------------------------------------
-def create_scaled_image(img_path, max_w=470, max_h=380, caption=""):
+def create_scaled_image(img_path, max_w=470, max_h=280, caption=""):
     if not os.path.exists(img_path):
         return None
 
@@ -97,7 +98,7 @@ def create_scaled_image(img_path, max_w=470, max_h=380, caption=""):
         final_h = orig_h * scale
 
         flowables = []
-        flowables.append(Spacer(1, 6))
+        flowables.append(Spacer(1, 4))
         flowables.append(Image(img_path, width=final_w, height=final_h))
         if caption:
             caption_style = ParagraphStyle(
@@ -108,11 +109,11 @@ def create_scaled_image(img_path, max_w=470, max_h=380, caption=""):
                 alignment=TA_CENTER,
                 textColor=colors.HexColor('#64748b'),
                 spaceBefore=4,
-                spaceAfter=8
+                spaceAfter=6
             )
             flowables.append(Paragraph(f"{caption}", caption_style))
         else:
-            flowables.append(Spacer(1, 6))
+            flowables.append(Spacer(1, 4))
 
         return KeepTogether(flowables)
     except Exception as e:
@@ -122,20 +123,20 @@ def create_scaled_image(img_path, max_w=470, max_h=380, caption=""):
 # ----------------------------------------------------------------------
 # Helper: Callout Kutusu (Bilgi / Uyarı)
 # ----------------------------------------------------------------------
-def create_callout(text, title="İPUCU / NOT", bg_hex="#f0f9ff", border_hex="#0284c7"):
+def create_callout(text, title="BİLGİ / NOT", bg_hex="#f0f9ff", border_hex="#0284c7"):
     title_style = ParagraphStyle(
         'CalloutTitle',
         fontName='AppFont-Bold',
-        fontSize=9.5,
+        fontSize=9,
         leading=12,
         textColor=colors.HexColor(border_hex),
-        spaceAfter=3
+        spaceAfter=2
     )
     body_style = ParagraphStyle(
         'CalloutBody',
         fontName='AppFont',
-        fontSize=9,
-        leading=13,
+        fontSize=8.5,
+        leading=12.5,
         textColor=colors.HexColor('#334155')
     )
 
@@ -144,13 +145,13 @@ def create_callout(text, title="İPUCU / NOT", bg_hex="#f0f9ff", border_hex="#02
         Paragraph(text, body_style)
     ]
 
-    t = Table([[content]], colWidths=[500])
+    t = Table([[content]], colWidths=[510])
     t.setStyle(TableStyle([
         ('BACKGROUND', (0, 0), (-1, -1), colors.HexColor(bg_hex)),
-        ('LEFTPADDING', (0, 0), (-1, -1), 12),
-        ('RIGHTPADDING', (0, 0), (-1, -1), 12),
-        ('TOPPADDING', (0, 0), (-1, -1), 8),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 8),
+        ('LEFTPADDING', (0, 0), (-1, -1), 10),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 10),
+        ('TOPPADDING', (0, 0), (-1, -1), 6),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
         ('LINEBEFORE', (0, 0), (0, -1), 3.5, colors.HexColor(border_hex)),
         ('BOX', (0, 0), (-1, -1), 0.5, colors.HexColor("#e2e8f0")),
     ]))
@@ -166,83 +167,81 @@ def build_manual_pdf(workspace_dir):
     doc = SimpleDocTemplate(
         output_pdf,
         pagesize=A4,
-        leftMargin=42,
-        rightMargin=42,
-        topMargin=48,
-        bottomMargin=48
+        leftMargin=38,
+        rightMargin=38,
+        topMargin=44,
+        bottomMargin=44
     )
-
-    styles = getSampleStyleSheet()
 
     # Özel Stiller
     title_style = ParagraphStyle(
         'DocTitle',
         fontName='AppFont-Bold',
-        fontSize=20,
-        leading=24,
+        fontSize=18,
+        leading=22,
         textColor=colors.HexColor('#1e3a8a'),
         alignment=TA_LEFT,
-        spaceAfter=4
+        spaceAfter=3
     )
     subtitle_style = ParagraphStyle(
         'DocSubTitle',
         fontName='AppFont',
-        fontSize=11,
-        leading=15,
+        fontSize=10,
+        leading=14,
         textColor=colors.HexColor('#475569'),
         alignment=TA_LEFT,
-        spaceAfter=14
+        spaceAfter=10
     )
     h1_style = ParagraphStyle(
         'H1',
         fontName='AppFont-Bold',
-        fontSize=13.5,
-        leading=17,
+        fontSize=12.5,
+        leading=16,
         textColor=colors.HexColor('#1d4ed8'),
-        spaceBefore=14,
-        spaceAfter=6,
+        spaceBefore=10,
+        spaceAfter=5,
         keepWithNext=True
     )
     h2_style = ParagraphStyle(
         'H2',
         fontName='AppFont-Bold',
-        fontSize=11,
-        leading=14,
+        fontSize=10.5,
+        leading=13.5,
         textColor=colors.HexColor('#0f766e'),
-        spaceBefore=10,
-        spaceAfter=4,
+        spaceBefore=8,
+        spaceAfter=3,
         keepWithNext=True
     )
     body_style = ParagraphStyle(
         'Body',
         fontName='AppFont',
-        fontSize=9.5,
-        leading=14,
+        fontSize=9,
+        leading=13,
         textColor=colors.HexColor('#1e293b'),
-        spaceAfter=6,
+        spaceAfter=5,
         alignment=TA_JUSTIFY
     )
     bullet_style = ParagraphStyle(
         'Bullet',
         fontName='AppFont',
-        fontSize=9.5,
-        leading=13.5,
+        fontSize=9,
+        leading=12.5,
         textColor=colors.HexColor('#1e293b'),
-        leftIndent=14,
-        spaceAfter=3
+        leftIndent=12,
+        spaceAfter=2.5
     )
     table_cell_style = ParagraphStyle(
         'TableCell',
         fontName='AppFont',
-        fontSize=8.5,
-        leading=11.5,
+        fontSize=8,
+        leading=11,
         textColor=colors.HexColor('#1e293b')
     )
     table_hdr_style = ParagraphStyle(
         'TableHdr',
         fontName='AppFont-Bold',
-        fontSize=9,
-        leading=12,
+        fontSize=8.5,
+        leading=11.5,
         textColor=colors.white
     )
 
@@ -251,53 +250,53 @@ def build_manual_pdf(workspace_dir):
     # ------------------------------------------------------------------
     # Başlık Alanı
     # ------------------------------------------------------------------
-    story.append(Paragraph("📖 GDrive Araçları — Kullanım Kılavuzu", title_style))
-    story.append(Paragraph("Google Drive, Yerel Disk ve FTP/SFTP Çift Panelli Dosya Yönetim ve Yedekleme Aracı • Sürüm v2.0.16", subtitle_style))
-    story.append(HRFlowable(width="100%", thickness=1.5, color=colors.HexColor('#2563eb'), spaceBefore=0, spaceAfter=12))
+    story.append(Paragraph("📖 GDrive Araçları — Kapsamlı Kullanım Kılavuzu", title_style))
+    story.append(Paragraph("Google Drive, Yerel Disk ve FTP/SFTP Çift Panelli Dosya Yönetim ve Aynalama Aracı • Sürüm v2.0.20", subtitle_style))
+    story.append(HRFlowable(width="100%", thickness=1.5, color=colors.HexColor('#2563eb'), spaceBefore=0, spaceAfter=8))
 
     # ------------------------------------------------------------------
-    # 1. Program Ne İşe Yarar?
+    # 1. Programın Amacı ve Temel Yetenekleri
     # ------------------------------------------------------------------
     story.append(Paragraph("1. Program Ne İşe Yarar?", h1_style))
     story.append(Paragraph(
-        "<b>GDrive Araçları</b>, bulut depolama, yerel bilgisayarınız ve uzak sunucular arasındaki tüm transfer ve yönetim işlemlerini tek bir sade arayüzde toplayan gelişmiş bir masaüstü uygulamasıdır:",
+        "<b>GDrive Araçları</b>, bulut depolama (Google Drive), yerel bilgisayarınız ve uzak sunucular (FTP/SFTP) arasındaki transfer, yedekleme ve yönetim işlemlerini tek bir güvenli, sade ve performanslı arayüzde bir araya getiren profesyonel bir masaüstü uygulamasıdır:",
         body_style
     ))
-    story.append(Paragraph("• <b>Çift Panelli NCommander Yönetimi:</b> Bilgisayarınız (C:, D:, USB), Google Drive hesaplarınız ve FTP/SFTP web sunucularınız arasında hızlı dosya kopyalama/taşıma.", bullet_style))
-    story.append(Paragraph("• <b>Toplu İndirme ve Yükleme:</b> Klasör hiyerarşisini ve dosya tarihlerini bozmadan çok kanallı (Multi-worker) yüksek hızlı senkronizasyon.", bullet_style))
-    story.append(Paragraph("• <b>Fark Analizi (Karşılaştırma):</b> Yerel klasör ile bulut klasörünü boyut, MD5 ve tarih bazlı karşılaştırıp eksik/farklı dosyaları renklerle gösterme.", bullet_style))
-    story.append(Paragraph("• <b>Gmail Eklerini Otomatik Arşivleme:</b> Fatura, dekont ve ekleri filtreleyip e-posta metnini görsel olarak kaydederek Google Drive'a arşivleme.", bullet_style))
-    story.append(Paragraph("• <b>Mükerrer Temizliği:</b> Çift kopyalanmış klasörleri ve aynı içerikli dosyaları güvenle birleştirme.", bullet_style))
+    story.append(Paragraph("• <b>Çift Panelli NCommander:</b> Yerel diskleriniz (C:, D:, USB), birden fazla Google Drive hesabı ve FTP/SFTP sunucuları arasında sürükle-bırak veya tek tuşla (F5/F6) hızlı transfer.", bullet_style))
+    story.append(Paragraph("• <b>Toplu İndirme ve Yükleme:</b> Klasör yapısını ve orijinal dosya değiştirilme tarihlerini birebir koruyarak çok iş parçacıklı (Multi-worker) aktarım.", bullet_style))
+    story.append(Paragraph("• <b>Karşılaştırma ve Fark Analizi:</b> Yerel klasör ile bulut klasörünü boyut, MD5 ve tarih bazlı karşılaştırıp eksik/farklı dosyaları renklerle listeleme.", bullet_style))
+    story.append(Paragraph("• <b>Gmail Ek Arşivleyici:</b> Gelen kutusundaki fatura ve belgeleri filtreleyip görsel e-posta gövdesiyle birlikte doğrudan Drive'a yedekleme.", bullet_style))
+    story.append(Paragraph("• <b>Mükerrer Dosya ve Klasör Temizliği:</b> Çift kopyalanmış klasörleri ve aynı içerikli dosyaları güvenle tespit edip tek klasörde birleştirme.", bullet_style))
 
-    story.append(Spacer(1, 8))
+    story.append(Spacer(1, 4))
 
     # ------------------------------------------------------------------
-    # 2. İlk Açılış ve Kurulum Rehberi (Görselli)
+    # 2. Kurulum ve İlk Açılış
     # ------------------------------------------------------------------
-    story.append(Paragraph("2. İlk Açılış ve Kolay Kurulum", h1_style))
+    story.append(Paragraph("2. Kurulum ve İlk Çalıştırma", h1_style))
     story.append(Paragraph(
-        "Program taşınabilir (standalone) yapıdadır; ek bir kurulum veya veritabanı gerektirmez. İlk çalıştırmada <code>lang/</code> (diller), <code>logs/</code> (günlükler) ve <code>tokens/</code> (oturumlar) klasörlerini kendisi hazırlar.",
+        "Program taşınabilir mimaridedir ve harici bir veritabanı gerektirmez. İlk çalıştığında çalışma dizininde <code>lang/</code> (9 dil dosyası), <code>logs/</code> (işlem kayıtları) ve <code>tokens/</code> (şifrelenmiş oturumlar) klasörlerini otomatik hazırlar.",
         body_style
     ))
 
-    story.append(Paragraph("Google Hesabı Bağlama (3 Adım):", h2_style))
-    story.append(Paragraph("1. Sağ üstteki <b>'❓ Kurulum Rehberi'</b> butonuna tıklayın.", bullet_style))
-    story.append(Paragraph("2. Google Cloud Konsolu'ndan indirdiğiniz <code>credentials.json</code> dosyasını <b>'Dosya Seç ve İçe Aktar'</b> butonuyla programa tanıtın.", bullet_style))
-    story.append(Paragraph("3. <b>'Google Hesabı Ekle'</b> butonuna basarak tarayıcınızda açılan ekranda Google hesabınıza onay verin.", bullet_style))
+    story.append(Paragraph("Google Drive Bağlantısı (3 Kolay Adım):", h2_style))
+    story.append(Paragraph("1. Sağ üst menüdeki <b>'❓ Kurulum Rehberi'</b> butonuna tıklayın.", bullet_style))
+    story.append(Paragraph("2. Google Cloud Konsolu'ndan aldığınız <code>credentials.json</code> dosyasını <b>'Dosya Seç ve İçe Aktar'</b> ile programa tanıtın.", bullet_style))
+    story.append(Paragraph("3. <b>'Google Hesabı Ekle'</b> butonuna basarak tarayıcıda açılan ekranda onay verin.", bullet_style))
 
     story.append(create_callout(
-        "Kendi OAuth <code>credentials.json</code> dosyanızı kullandığınız için Google ilk girişte <i>'Uygulama doğrulanmadı'</i> uyarısı gösterebilir. <b>'Gelişmiş'</b> linkine basıp <b>'Uygulamaya Git'</b> seçeneğiyle güvenle onaylayabilirsiniz. Şifreleriniz ve anahtarlarınız tamamen kendi cihazınızda (0600 izinli) saklanır.",
-        title="GÜVENLİK NOTU",
+        "Kendi OAuth <code>credentials.json</code> dosyanızı kullandığınız için Google ilk girişte <i>'Uygulama doğrulanmadı'</i> uyarısı gösterebilir. <b>'Gelişmiş'</b> linkine tıklayıp <b>'Uygulamaya Git'</b> seçeneğiyle güvenle onaylayabilirsiniz. Kimlik ve oturum verileriniz AES-256 ile yalnızca kendi cihazınızda saklanır; hiçbir 3. taraf sunucuya gönderilmez.",
+        title="GÜVENLİK VE GİZLİLİK",
         bg_hex="#f8fafc",
         border_hex="#3b82f6"
     ))
 
-    # NCommander Genel Ekran Görüntüsü
+    # NCommander Ekran Görüntüsü
     img1 = create_scaled_image(
         os.path.join(workspace_dir, "docs/img/ncommander_overview.png"),
-        max_w=470,
-        max_h=320,
-        caption="Şekil 1: NCommander Çift Panelli Ana Ekranı (Sol: Yerel Disk, Sağ: FTP Sunucusu)"
+        max_w=480,
+        max_h=240,
+        caption="Şekil 1: NCommander Çift Panelli Arayüzü (Sol: Yerel Disk, Sağ: FTP Sunucusu)"
     )
     if img1:
         story.append(img1)
@@ -305,49 +304,75 @@ def build_manual_pdf(workspace_dir):
     story.append(PageBreak())
 
     # ------------------------------------------------------------------
-    # 3. NCommander (Çift Panelli Dosya Yöneticisi)
+    # 3. Üst Menü Çubuğu ve Genel Menüler
     # ------------------------------------------------------------------
-    story.append(Paragraph("3. NCommander — Çift Panelli Dosya Yöneticisi", h1_style))
+    story.append(Paragraph("3. Üst Menü Çubuğu ve Ekranlar", h1_style))
     story.append(Paragraph(
-        "Klasik Norton Commander mantığını modern bulut teknolojileriyle birleştiren bu ekranda bağımsız iki panel yer alır. Her iki panelde de şu kaynakları açabilirsiniz:",
-        body_style
-    ))
-    story.append(Paragraph("• 💻 <b>Yerel Disk:</b> Bilgisayarınızdaki sürücüler (C:\\, D:\\, Harici Diskler, Masaüstü).", bullet_style))
-    story.append(Paragraph("• ☁️ <b>Google Drive:</b> Bağlı olan Google Drive hesabınız veya birden çok hesabınız.", bullet_style))
-    story.append(Paragraph("• 🌐 <b>Uzak Sunucular (FTP / SFTP):</b> Web sitenizin veya şirketinizin sunucuları.", bullet_style))
-
-    story.append(Paragraph("Öne Çıkan NCommander Özellikleri:", h2_style))
-    story.append(Paragraph("• <b>.ZIP Arşivlerini Klasör Gibi Açma:</b> Sıkıştırılmış zip dosyalarına çift tıklayarak içine sanal klasör gibi girebilir, içindeki tek bir dosyayı diğer panele çıkarabilirsiniz.", bullet_style))
-    story.append(Paragraph("• <b>Akıllı Filtreleme:</b> Arama kutusuna <code>*.pdf</code> yazarak yalnızca belgeleri listeleyebilir, <code>d:proje</code> yazarak sadece klasörleri süzebilirsiniz.", bullet_style))
-    story.append(Paragraph("• <b>Çakışma Politikaları:</b> Kopyalama sırasında hedefte aynı dosya varsa: <i>Akıllı Atla (boyut/tarih aynıysa geç)</i>, <i>Üzerine Yaz</i>, <i>Yeniyse Güncelle</i> veya <i>İkisini de Koru (numaralandır)</i> seçeneklerinden birini kullanabilirsiniz.", bullet_style))
-    story.append(Paragraph("• <b>Hız ve İş Parçacığı (Worker):</b> Ağ hızınıza göre 1 ile 16 iş parçacığı arasında eşzamanlı aktarım ve MB/s hız sınırı belirleyebilirsiniz.", bullet_style))
-
-    story.append(Spacer(1, 10))
-
-    # ------------------------------------------------------------------
-    # 4. GDrive'dan Lokale İndirme ve Yükleme
-    # ------------------------------------------------------------------
-    story.append(Paragraph("4. Toplu İndirme ve Yükleme Sekmeleri", h1_style))
-    story.append(Paragraph(
-        "<b>GDrive'dan Lokale:</b> Google Drive klasör ağacını hiyerarşik olarak gezinip indirmek istediğiniz klasör ve dosyaların yanındaki kutucukları işaretleyin. <b>'İndirmeyi Başlat'</b> butonuna bastığınızda tüm seçimleriniz arka planda yüksek hızda bilgisayarınıza indirilir.",
-        body_style
-    ))
-    story.append(Paragraph(
-        "<b>Lokalden GDrive'a:</b> Bilgisayarınızdaki klasörleri veya dosyaları sürükle-bırak yöntemiyle listeye ekleyin. Drive'daki hedef klasörü seçip <b>'Yüklemeyi Başlat'</b> demeniz yeterlidir.",
+        "Uygulamanın en üstünde ana sekmeler ve global ayar butonları yer alır. Buradaki her bir butonun işlevi aşağıda özetlenmiştir:",
         body_style
     ))
 
-    story.append(Spacer(1, 10))
+    menu_table_data = [
+        [Paragraph("Menü / Buton", table_hdr_style), Paragraph("İşlev ve Açıklama", table_hdr_style)],
+        [Paragraph("<b>📂 NCommander</b>", table_cell_style), Paragraph("Klasik iki panelli ana dosya yöneticisi. Yerel disk, Drive ve FTP/SFTP arasında doğrudan aktarım sağlar.", table_cell_style)],
+        [Paragraph("<b>⬇️ GDrive'dan Lokale</b>", table_cell_style), Paragraph("Drive klasör ağacından seçtiğiniz klasör ve dosyaları bilgisayarınıza topluca indirir.", table_cell_style)],
+        [Paragraph("<b>⬆️ Lokalden GDrive'a</b>", table_cell_style), Paragraph("Bilgisayarınızdaki dosya veya klasörleri sürükle-bırak ile Drive'a topluca yükler.", table_cell_style)],
+        [Paragraph("<b>⚖️ Karşılaştır</b>", table_cell_style), Paragraph("Yerel klasör ile Drive klasörünü boyut, tarih ve içerik olarak karşılaştırıp farkları renkli listeler.", table_cell_style)],
+        [Paragraph("<b>✉️ Gmail Ekleri</b>", table_cell_style), Paragraph("Gelen kutusundaki e-posta eklerini ve e-posta görsellerini otomatik filtreleyip Drive'a arşivler.", table_cell_style)],
+        [Paragraph("<b>🌐 Dil Seçimi</b>", table_cell_style), Paragraph("9 farklı dil arasında anında geçiş yapar (Türkçe, İngilizce, Almanca, Fransızca vb.).", table_cell_style)],
+        [Paragraph("<b>⚙️ Ayarlar</b>", table_cell_style), Paragraph("Eşzamanlı iş parçacığı (worker) sayısı, hız limiti, günlük klasörü açma ve anahtar sıfırlama ayarları.", table_cell_style)],
+        [Paragraph("<b>❓ Kurulum Rehberi</b>", table_cell_style), Paragraph("Google API credentials yükleme, hesap bağlama ve yetkilendirme adımları sihirbazı.", table_cell_style)],
+    ]
+
+    t_menus = Table(menu_table_data, colWidths=[120, 390])
+    t_menus.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#1e3a8a")),
+        ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('TOPPADDING', (0, 0), (-1, -1), 4),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+        ('LEFTPADDING', (0, 0), (-1, -1), 6),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 6),
+        ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
+    ]))
+    story.append(t_menus)
+
+    story.append(Spacer(1, 8))
 
     # ------------------------------------------------------------------
-    # 5. Karşılaştır & Fark Analizi
+    # 4. NCommander Özellikleri ve Detayları
     # ------------------------------------------------------------------
-    story.append(Paragraph("5. Karşılaştır & Fark Analizi", h1_style))
+    story.append(Paragraph("4. NCommander (Dosya Yöneticisi) Ayrıntıları", h1_style))
     story.append(Paragraph(
-        "Yerel klasör ile Google Drive klasörünü eşitleyip denetlemek için kullanılır. Karşılaştırma sonucunda öğeler şu renklerle listelenir:",
+        "NCommander, klasik Norton Commander konseptini modern bulut API'leriyle birleştirir. Her iki panel de bağımsız kaynak seçicisine sahiptir:",
         body_style
     ))
-    story.append(Paragraph("• 🟢 <b>Sadece Yerelde Var:</b> Buluta henüz yüklenmemiş yeni dosyalarınız.", bullet_style))
+    story.append(Paragraph("• <b>Kaynak Seçimi:</b> Panel başlığındaki açılır menüden <i>Yerel Disk</i>, <i>Google Drive (Hesap Seçimli)</i> veya <i>Uzak Sunucu (FTP/SFTP Profili)</i> seçilebilir.", bullet_style))
+    story.append(Paragraph("• <b>★ Favoriler Menüsü:</b> Sık kullandığınız yerel veya uzak klasörleri favorilere ekleyerek tek tıkla o dizine geçebilirsiniz (Veriler <code>favorites.json</code> dosyasında saklanır).", bullet_style))
+    story.append(Paragraph("• <b>.ZIP Arşiv Gezgini:</b> ZIP dosyalarına klasör gibi çift tıklayıp içine girebilir, tek bir dosyayı diğer panele çıkarabilirsiniz.", bullet_style))
+    story.append(Paragraph("• <b>Akıllı Arama ve Filtreleme:</b> Arama çubuğuna <code>*.pdf</code> yazarak sadece belgeleri listeleyebilir, <code>d:foto</code> yazarak sadece klasörleri süzebilirsiniz.", bullet_style))
+    story.append(Paragraph("• <b>Çakışma Politikaları:</b> Kopyalama penceresinde aynı isimde dosya varsa: <i>Akıllı Atla (boyut/tarih aynıysa geç)</i>, <i>Üzerine Yaz</i>, <i>Yeniyse Güncelle</i> veya <i>İkisini de Koru (numaralandır)</i> seçilebilir.", bullet_style))
+
+    story.append(Spacer(1, 8))
+
+    # ------------------------------------------------------------------
+    # 5. İndirme, Yükleme ve Karşılaştırma Sekmeleri
+    # ------------------------------------------------------------------
+    story.append(Paragraph("5. İndirme, Yükleme ve Karşılaştırma", h1_style))
+    story.append(Paragraph(
+        "<b>GDrive'dan Lokale:</b> Klasör ağacını hiyerarşik olarak gezip kutucukları işaretleyin. 'İndirmeyi Başlat' butonuna bastığınızda seçilen tüm öğeler klasör yapısı korunarak arka planda indirilir.",
+        body_style
+    ))
+    story.append(Paragraph(
+        "<b>Lokalden GDrive'a:</b> Bilgisayarınızdaki dosya veya klasörleri ekleyin veya sürükleyip bırakın. Drive'daki hedef klasörü seçip 'Yüklemeyi Başlat' diyerek güvenle aktarın.",
+        body_style
+    ))
+    story.append(Paragraph(
+        "<b>Karşılaştır & Fark Analizi:</b> Yerel klasör ile Drive klasörünü eşleştirdiğinizde dosya durumları renk kodlarıyla listelenir:",
+        body_style
+    ))
+    story.append(Paragraph("• 🟢 <b>Sadece Yerelde Var:</b> Buluta henüz yüklenmemiş yeni dosyalar.", bullet_style))
     story.append(Paragraph("• 🔵 <b>Sadece Drive'da Var:</b> Bilgisayarınızda eksik olan dosyalar.", bullet_style))
     story.append(Paragraph("• 🟡 <b>Farklı Boyut / Tarih:</b> İki tarafta da bulunan ancak içeriği değişmiş dosyalar.", bullet_style))
     story.append(Paragraph("• ⚪ <b>Birebir Aynı:</b> Her iki tarafta da tam eşleşen dosyalar.", bullet_style))
@@ -355,28 +380,28 @@ def build_manual_pdf(workspace_dir):
     story.append(PageBreak())
 
     # ------------------------------------------------------------------
-    # 6. Gmail Ek Kaydedici (Görselli)
+    # 6. Gmail Ek Kaydedici
     # ------------------------------------------------------------------
     story.append(Paragraph("6. Gmail Ek Kaydedici", h1_style))
     story.append(Paragraph(
-        "Gelen kutunuzdaki faturaları, sözleşmeleri ve iş eklerini filtreleyerek doğrudan Google Drive klasörlerinize arşivler:",
+        "Gelen kutunuzdaki fatura, dekont, sözleşme ve fotoğrafları otomatik olarak ayıklayıp Drive klasörünüze arşivler:",
         body_style
     ))
-    story.append(Paragraph("• <b>Filtreler:</b> Son 30 gün, belirli tarih aralığı, belirli gönderici (örn: <code>fatura@sirket.com</code>) veya belirli dosya uzantıları (<code>pdf, xlsx, docx, jpg</code>).", bullet_style))
-    story.append(Paragraph("• <b>E-posta Görseli:</b> İsteğe bağlı olarak e-postanın gövde metnini ve yanıtlarını da görsel (PNG) olarak eklerin yanına kaydeder.", bullet_style))
-    story.append(Paragraph("• <b>İşlendi Etiketi:</b> Aynı e-postanın tekrar tekrar işlenmesini önlemek için işlenen maillere otomatik olarak <i>'Drive'a Kaydedildi'</i> Gmail etiketi uygulanır.", bullet_style))
+    story.append(Paragraph("• <b>Esnek Filtreler:</b> Son 30 gün veya özel tarih aralığı, belirli gönderici (örn: <code>fatura@firma.com</code>) veya belirli dosya uzantıları (<code>pdf, xlsx, docx, jpg</code>).", bullet_style))
+    story.append(Paragraph("• <b>E-posta Görseli:</b> E-postanın gövde metnini görsel (PNG) olarak kaydederek eklerin yanına yerleştirir.", bullet_style))
+    story.append(Paragraph("• <b>Etiketleme:</b> Mükerrer işlemeyi engellemek için işlenen e-postalara otomatik <i>'Drive'a Kaydedildi'</i> Gmail etiketi uygulanır.", bullet_style))
 
     # Gmail Ekran Görüntüsü
     img2 = create_scaled_image(
         os.path.join(workspace_dir, "docs/img/gmail_tab_hd.png"),
-        max_w=470,
-        max_h=300,
-        caption="Şekil 2: Gmail Ek Kaydedici Yapılandırma Ekranı"
+        max_w=480,
+        max_h=230,
+        caption="Şekil 2: Gmail Ek Kaydedici Filtreleme ve Yapılandırma Ekranı"
     )
     if img2:
         story.append(img2)
 
-    story.append(Spacer(1, 10))
+    story.append(Spacer(1, 6))
 
     # ------------------------------------------------------------------
     # 7. Klavye Kısayolları Tablosu
@@ -387,10 +412,10 @@ def build_manual_pdf(workspace_dir):
     table_data = [
         [Paragraph("Kısayol", table_hdr_style), Paragraph("İşlem", table_hdr_style), Paragraph("Açıklama", table_hdr_style)],
         [Paragraph("<b>Tab</b>", table_cell_style), Paragraph("Panel Değiştir", table_cell_style), Paragraph("Sol ve sağ panel arasında odak geçişi yapar.", table_cell_style)],
-        [Paragraph("<b>Space / Insert</b>", table_cell_style), Paragraph("Öğe Seç / Kaldır", table_cell_style), Paragraph("İmleçteki dosyayı seçer ve bir alt satıra geçer.", table_cell_style)],
+        [Paragraph("<b>Space / Ins</b>", table_cell_style), Paragraph("Öğe Seç / Kaldır", table_cell_style), Paragraph("İmleçteki dosyayı seçer ve bir alt satıra geçer.", table_cell_style)],
         [Paragraph("<b>Shift + Click</b>", table_cell_style), Paragraph("Aralık Seç", table_cell_style), Paragraph("İki dosya arasındaki tüm öğeleri topluca seçer.", table_cell_style)],
         [Paragraph("<b>Enter</b>", table_cell_style), Paragraph("Aç / Klasöre Gir", table_cell_style), Paragraph("Klasöre veya zip içine girer; dosyayı varsayılan programla açar.", table_cell_style)],
-        [Paragraph("<b>Backspace / ..</b>", table_cell_style), Paragraph("Üst Klasör", table_cell_style), Paragraph("Bir üst dizine veya sürücü listesine döner.", table_cell_style)],
+        [Paragraph("<b>Backspace</b>", table_cell_style), Paragraph("Üst Klasör", table_cell_style), Paragraph("Bir üst dizine veya sürücü listesine döner.", table_cell_style)],
         [Paragraph("<b>F1</b>", table_cell_style), Paragraph("Yardım", table_cell_style), Paragraph("Kısayol ve yardım penceresini açar.", table_cell_style)],
         [Paragraph("<b>F2</b>", table_cell_style), Paragraph("Yeniden Adlandır", table_cell_style), Paragraph("Seçili dosya veya klasörün adını değiştirir.", table_cell_style)],
         [Paragraph("<b>F3</b>", table_cell_style), Paragraph("Önizle", table_cell_style), Paragraph("Metin, resim, ses ve PDF dosyalarını görüntüler.", table_cell_style)],
@@ -403,33 +428,41 @@ def build_manual_pdf(workspace_dir):
         [Paragraph("<b>F10</b>", table_cell_style), Paragraph("Tema Ayarı", table_cell_style), Paragraph("Renk paletini ve tema slotlarını özelleştirir.", table_cell_style)],
     ]
 
-    t_shortcuts = Table(table_data, colWidths=[80, 110, 310])
+    t_shortcuts = Table(table_data, colWidths=[75, 105, 330])
     t_shortcuts.setStyle(TableStyle([
         ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#1e3a8a")),
         ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
         ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-        ('TOPPADDING', (0, 0), (-1, -1), 4),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
-        ('LEFTPADDING', (0, 0), (-1, -1), 6),
-        ('RIGHTPADDING', (0, 0), (-1, -1), 6),
+        ('TOPPADDING', (0, 0), (-1, -1), 3),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
+        ('LEFTPADDING', (0, 0), (-1, -1), 5),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 5),
         ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
         ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
     ]))
-
     story.append(t_shortcuts)
 
-    story.append(Spacer(1, 14))
+    story.append(Spacer(1, 8))
 
     # ------------------------------------------------------------------
-    # 8. Dil, Tema ve SSS
+    # 8. Ayarlar, Dosya Yapısı ve SSS
     # ------------------------------------------------------------------
-    story.append(Paragraph("8. Dil ve Tema Seçenekleri", h1_style))
-    story.append(Paragraph("• <b>9 Dil Desteği:</b> Türkçe (Varsayılan), English, Deutsch, Français, Español, Русский, العربية, فارسی, Ελληνικά.", bullet_style))
-    story.append(Paragraph("• <b>Temalar:</b> F10 tuşuyla <i>Klasik NC (Mavi)</i>, <i>Koyu (Dark)</i>, <i>Varsayılan (Açık)</i> ve <i>Gece Mavisi</i> temaları arasında geçiş yapabilir, renkleri dilediğiniz gibi slotlara kaydedebilirsiniz.", bullet_style))
+    story.append(Paragraph("8. Yapılandırma Dosyaları ve Ayarlar", h1_style))
+    story.append(Paragraph(
+        "Program tüm yapılandırma ve durum bilgilerini uygulama dizininde JSON formatında tutar:",
+        body_style
+    ))
+    story.append(Paragraph("• <code>config.json</code>: Genel uygulama ayarları (hız sınırı, worker sayısı, aktif dil).", bullet_style))
+    story.append(Paragraph("• <code>accounts.json</code>: Bağlı Google Drive hesaplarının profilleri.", bullet_style))
+    story.append(Paragraph("• <code>remote_profiles.json</code>: Kayıtlı FTP / SFTP sunucu bağlantı profilleri.", bullet_style))
+    story.append(Paragraph("• <code>favorites.json</code>: NCommander hızlı erişim favorileri (<code>nc_favorites</code>) ve Karşılaştırma çiftleri (<code>compare_favorites</code>).", bullet_style))
+    story.append(Paragraph("• <code>logs/</code>: Günlük bazlı detaylı işlem ve hata kayıtları (Ayarlar menüsünden tek tıkla açılabilir).", bullet_style))
+
+    story.append(Spacer(1, 6))
 
     story.append(Paragraph("9. Sıkça Sorulan Sorular (SSS)", h1_style))
-    story.append(Paragraph("<b>S: İnternet kesilirse dosya aktarımı ne olur?</b><br/>C: Program otomatik yeniden deneme özelliğine sahiptir. Yeniden başlattığınızda 'Akıllı Atla' modu sayesinde tamamlanmış dosyalar tekrar indirilmez, sadece kalanlar aktarılır.", body_style))
-    story.append(Paragraph("<b>S: FTP sunucusundan doğrudan Google Drive'a kopyalama yapabilir miyim?</b><br/>C: Evet. Sol panele FTP sunucunuzu, sağ panele Google Drive'ınızı açıp F5 (Kopyala) tuşuna basarak doğrudan transfer edebilirsiniz.", body_style))
+    story.append(Paragraph("<b>S: İnternet kesilirse dosya aktarımı ne olur?</b><br/>C: Program otomatik yeniden deneme (exponential backoff) özelliğine sahiptir. Bağlantı tekrar sağlandığında 'Akıllı Atla' modu sayesinde tamamlanmış dosyalar tekrar aktarılmaz, sadece eksik kalanlar tamamlanır.", body_style))
+    story.append(Paragraph("<b>S: FTP sunucusundan doğrudan Google Drive'a kopyalama yapabilir miyim?</b><br/>C: Evet. Sol panele FTP sunucunuzu, sağ panele Google Drive hesabınızı açıp F5 (Kopyala) tuşuna basarak doğrudan sunucudan buluta aktarım gerçekleştirebilirsiniz.", body_style))
 
     # Belgeyi Oluştur
     print(f"PDF derleniyor: {output_pdf}")

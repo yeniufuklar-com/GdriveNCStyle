@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v2.0.20**
+- **Güncel Sürüm:** **v2.1.1**
 - **Sürümleme Kuralı:** `2.0.XX` biçiminde 2 haneli patch sürümleme; her derlemede +1 artar (örn. `2.0.15` -> `2.0.16`). Yeni özellik eklenmesi durumunda derleme öncesi kullanıcıya hatırlatılır.
 - **Çalışma Alanı:** `/media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama`
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)

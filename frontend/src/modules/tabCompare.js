@@ -693,7 +693,30 @@ export function saveCompareHistory(localPath, drivePath, driveID) {
 export function getCompareFavorites() {
     try {
         const data = localStorage.getItem(STORAGE_KEY_FAVORITES);
-        return data ? JSON.parse(data) : [];
+        if (!data) return [];
+        const parsed = JSON.parse(data);
+        if (Array.isArray(parsed)) {
+            let modified = false;
+            parsed.forEach((item, idx) => {
+                if (!item.id) {
+                    item.id = 'fav_comp_' + (item.createdAt || Date.now()) + '_' + idx + '_' + Math.random().toString(36).substring(2, 7);
+                    modified = true;
+                }
+                if (!item.drivePath && item.driveFolderName) {
+                    item.drivePath = item.driveFolderName;
+                    modified = true;
+                }
+                if (!item.driveID && item.driveFolderId) {
+                    item.driveID = item.driveFolderId;
+                    modified = true;
+                }
+            });
+            if (modified) {
+                localStorage.setItem(STORAGE_KEY_FAVORITES, JSON.stringify(parsed));
+            }
+            return parsed;
+        }
+        return [];
     } catch (e) {
         return [];
     }

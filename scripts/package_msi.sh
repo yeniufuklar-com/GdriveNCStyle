@@ -74,6 +74,9 @@ cat << EOF > "$WXS_FILE"
              Compressed='yes' 
              SummaryCodepage='1252' />
 
+    <!-- Per-Machine (Tüm Kullanıcılar) Kurulum Ayarı -->
+    <Property Id='ALLUSERS' Value='1' />
+
     <!-- Mükerrer kayıtları önleme ve eski sürümü/aynı sürümü otomatik güncelleme -->
     <MajorUpgrade 
         AllowSameVersionUpgrades="yes" 

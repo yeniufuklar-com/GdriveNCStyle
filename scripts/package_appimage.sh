@@ -58,15 +58,27 @@ chmod 755 "$APPDIR/AppRun"
 # 6. appimagetool Kontrolü
 TOOL="/tmp/appimagetool"
 if [ ! -x "$TOOL" ]; then
-    echo "appimagetool indiriliyor..."
-    curl -sSL "https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage" -o "$TOOL"
-    chmod +x "$TOOL"
+    if command -v appimagetool >/dev/null 2>&1; then
+        TOOL="$(command -v appimagetool)"
+    else
+        echo "appimagetool kontrol ediliyor..."
+        if ! curl -sSL --connect-timeout 5 "https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage" -o "$TOOL" 2>/dev/null; then
+            echo "Uyarı: appimagetool indirilemedi veya ağ erişimi yok. AppImage paketi atlanıyor."
+            rm -rf "$APPDIR"
+            exit 0
+        fi
+        chmod +x "$TOOL" 2>/dev/null || true
+    fi
 fi
 
 # 7. AppImage Oluştur
 export ARCH=x86_64
 export APPIMAGE_EXTRACT_AND_RUN=1
-"$TOOL" "$APPDIR" "$OUTPUT_APPIMAGE"
+if ! "$TOOL" "$APPDIR" "$OUTPUT_APPIMAGE"; then
+    echo "Uyarı: AppImage oluşturulamadı. Adım atlanıyor."
+    rm -rf "$APPDIR"
+    exit 0
+fi
 
 chmod +x "$OUTPUT_APPIMAGE"
 rm -rf "$APPDIR"
