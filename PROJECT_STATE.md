@@ -17,6 +17,26 @@
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
 
+### 27. 10 Gbps Hız Desteği, Dinamik Bellek Havuzları ve 32 Worker Ölçekleme (v2.2.2)
+- **Kilit-Serbest (Lock-Free) Sınırsız Hız:** `pkg/gdrive/ratelimit.go` içerisinde `MaxSpeedMBps == 0` durumunda mutex ve atomic sayıcıları devre dışı bırakan sıfır ek yüklü doğrudan akış.
+- **Büyük Paket Deadlock Çözümü:** `count > maxBurst` durumlarında token kovasının kilitlenmesini önleyen dilimleme (slicing) mantığı.
+- **Hafıza Havuzu (1 MB `sync.Pool`):** GC baskısını ve bellek tüketimini önleyen 1 MB'lık dinamik tampon havuzu.
+- **Google Drive Chunk & Worker Ölçekleme:** 512 MB bellek sınırı dahilinde 64 MB'a kadar uyarlanabilir yükleme parçaları ve 32 paralel worker desteği.
+- **0 - 10.000 MB/s Hız Denetimi:** Arayüzde parçalı slider ve doğrudan tıklanabilir sayısal giriş; transfer anında dinamik hız değişimi (`SetMaxSpeedMBps`).
+
+### 26. NCommander Canlı İlerleme, Tarayıcı Kuyruğu ve UX İyileştirmeleri (v2.2.1)
+- **Unblocked Scanner Queue:** Tarayıcı kanal kuyruk kapasitesi `4096`'dan `131072`'ye çıkarılarak büyük dizin ağaçlarında anında toplam dosya ve MB keşfi sağlandı.
+- **Hibrit İlerleme Yüzdesi (%):** Tarama devam ederken ve dosyalar kopyalanırken progress bar'ın gerçek durumu canlı yansıtması sağlandı.
+- **Canlı Konsol `#sync-status` Rozeti:** NCommander operasyonları sırasında alt paneldeki durum rozetinin güncel kalması sağlandı.
+- **Linux Sürücü Butonları:** `/m`, `/h` kısaltmaları yerine `/ (Kök)`, `🏠 user`, `💾 DATA` gibi açıklayıcı etiketler tanımlandı.
+
+### 25. v2.0 Streaming TransferEngine & Veri Kaybı Önleme Mimarisi (v2.2.0)
+- **Authoritative Singleflight Folder Index:** Google Drive'da paralel worker'ların aynı klasörü mükerrer oluşturmasını engelleyen tekil uçuş dizini.
+- **Fail-Closed Stat:** Ağ/API hatalarında dosyanın yok sayılmasını önleyen hata fırlatma sözleşmesi.
+- **Güvenli Taşıma (OpMove):** Bulut yüklemesi tamamlandıktan sonra MD5 veya boyut doğrulanmadan kaynak yerel dosya asla silinmez.
+- **Atomik İndirme:** `.gdrivetools-tmp-*` uzantısıyla geçici indirme ve başarı anında atomik taşıma.
+- **Boş Dizin Temizliği:** Taşıma sonrası kaynak dizin ağacındaki boş klasörlerin güvenle temizlenmesi (`RemoveEmptyDirectory`).
+
 ### 24. Linux Ortamında Pencere Minimize İyileştirmesi ve Tray Desteği Kontrolü (v2.0.16)
 - **Kök Neden:** `MinimizeToTray = true` açıkken pencere minimize edildiğinde arka plan döngüsü `runtime.WindowHide()` çağırarak pencereyi masaüstünden tamamen gizliyordu. Windows'ta Win32 API ile saatin yanına tepsi simgesi konurken, Linux'ta yerel tepsi simgesi bulunmadığı için pencere tamamen kayboluyordu.
 - **Platform Kontrollü `HasTraySupport()`:** `pkg/tray/tray_windows.go` (`true`) ve `pkg/tray/tray_stub.go` (`false`) modüllerine `HasTraySupport()` eklendi.
