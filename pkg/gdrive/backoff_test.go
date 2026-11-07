@@ -197,3 +197,94 @@ func TestRetryWithBackoff_Helper(t *testing.T) {
 		t.Errorf("expected 3 tries, got %d", count)
 	}
 }
+
+func TestBackoffTransport_MediaStreamPaceExemption(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer ts.Close()
+
+	transport := NewBackoffTransport(http.DefaultTransport, nil)
+	transport.MinInterval = 200 * time.Millisecond // 200ms pace barrier
+
+	client := &http.Client{Transport: transport}
+
+	// 1. Regular metadata request: should trigger pace
+	req1, _ := http.NewRequest(http.MethodGet, ts.URL+"/drive/v3/files", nil)
+	_, err := client.Do(req1)
+	if err != nil {
+		t.Fatalf("first metadata request failed: %v", err)
+	}
+
+	startPaced := time.Now()
+	req2, _ := http.NewRequest(http.MethodGet, ts.URL+"/drive/v3/files", nil)
+	_, err = client.Do(req2)
+	if err != nil {
+		t.Fatalf("second metadata request failed: %v", err)
+	}
+	pacedDuration := time.Since(startPaced)
+	if pacedDuration < 150*time.Millisecond {
+		t.Errorf("expected non-media request to be paced >= 150ms, got %v", pacedDuration)
+	}
+
+	// 2. Media upload stream: should be EXEMPT from pace barrier
+	reqUpload1, _ := http.NewRequest(http.MethodPost, ts.URL+"/upload/drive/v3/files?uploadType=resumable", nil)
+	_, err = client.Do(reqUpload1)
+	if err != nil {
+		t.Fatalf("upload request 1 failed: %v", err)
+	}
+
+	startUpload := time.Now()
+	reqUpload2, _ := http.NewRequest(http.MethodPut, ts.URL+"/upload/drive/v3/files?uploadType=resumable", nil)
+	_, err = client.Do(reqUpload2)
+	if err != nil {
+		t.Fatalf("upload request 2 failed: %v", err)
+	}
+	uploadDuration := time.Since(startUpload)
+	if uploadDuration > 100*time.Millisecond {
+		t.Errorf("expected upload media request to bypass pace barrier (<100ms), got %v", uploadDuration)
+	}
+
+	// 3. Media download stream (?alt=media): should be EXEMPT from pace barrier
+	reqDown1, _ := http.NewRequest(http.MethodGet, ts.URL+"/drive/v3/files/xyz?alt=media", nil)
+	_, err = client.Do(reqDown1)
+	if err != nil {
+		t.Fatalf("download media request 1 failed: %v", err)
+	}
+
+	startDownload := time.Now()
+	reqDown2, _ := http.NewRequest(http.MethodGet, ts.URL+"/drive/v3/files/xyz?alt=media", nil)
+	_, err = client.Do(reqDown2)
+	if err != nil {
+		t.Fatalf("download media request 2 failed: %v", err)
+	}
+	downloadDuration := time.Since(startDownload)
+	if downloadDuration > 100*time.Millisecond {
+		t.Errorf("expected download media request to bypass pace barrier (<100ms), got %v", downloadDuration)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestBackoffTransport_NilURLSafe(t *testing.T) {
+	mockBase := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK}, nil
+	})
+	transport := NewBackoffTransport(mockBase, nil)
+	// Request with nil URL should not panic
+	req := &http.Request{}
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("unexpected error with nil URL: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("expected 200, got %d", resp.StatusCode)
+	}
+}
+
+

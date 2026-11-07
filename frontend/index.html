@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8"/>
     <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
-    <title>GDrive Araçları v2.1.1</title>
+    <title>GDrive Araçları v2.2.2</title>
     <link rel="stylesheet" href="./src/style.css">
 </head>
 <body>
@@ -11,7 +11,7 @@
         <!-- Top Header -->
         <header class="app-header">
             <div class="header-title">
-                <h1 data-i18n="app_title">GDrive Araçları v2.1.1</h1>
+                <h1 data-i18n="app_title">GDrive Araçları v2.2.2</h1>
                 <div class="header-right-tools">
                     <button id="btn-open-setup-guide" type="button" class="btn btn-sm btn-outline" style="font-size: 12px; padding: 4px 9px; display: flex; align-items: center; gap: 4px; border-color: rgba(255,255,255,0.35); color: #fff; background: rgba(255,255,255,0.1);" data-i18n="btn_setup_guide" title="İlk Kurulum & Başlangıç Rehberi">❓ Kurulum Rehberi</button>
                     <select id="lang-selector" class="lang-selector">
@@ -733,11 +733,12 @@
                                 <label for="concurrent-workers-slider" data-i18n="label_concurrent_workers">⚡ İş Parçacığı:</label>
                                 <span id="concurrent-workers-val" class="badge-slider-val-compact">6 İş Parçacığı</span>
                             </div>
-                            <input type="range" id="concurrent-workers-slider" min="1" max="16" value="6" step="1" />
+                            <input type="range" id="concurrent-workers-slider" min="1" max="32" value="6" step="1" />
                             <div class="slider-ticks-compact">
                                 <span>1 (Min)</span>
-                                <span>6 (Önerilen)</span>
-                                <span>16 (Max)</span>
+                                <span>8 (Önerilen)</span>
+                                <span>16</span>
+                                <span>32 (Max)</span>
                             </div>
                         </div>
 
@@ -745,14 +746,14 @@
                         <div class="form-group slider-group-compact">
                             <div class="slider-header-compact">
                                 <label for="max-speed-slider" data-i18n="label_max_speed">🚀 Hız Limiti:</label>
-                                <span id="max-speed-val" class="badge-slider-val-compact">Sınırsız</span>
+                                <span id="max-speed-val" class="badge-slider-val-compact" style="cursor: pointer;" title="Hız limitini (0-10000 MB/s) doğrudan girmek için tıklayın">Sınırsız</span>
                             </div>
                             <input type="range" id="max-speed-slider" min="0" max="100" value="0" step="1" />
                             <div class="slider-ticks-compact">
                                 <span data-i18n="opt_speed_unlimited">0 (Sınırsız)</span>
-                                <span>25 MB/s</span>
-                                <span>50 MB/s</span>
                                 <span>100 MB/s</span>
+                                <span>1000 MB/s</span>
+                                <span>10000 MB/s</span>
                             </div>
                         </div>
                     </div>

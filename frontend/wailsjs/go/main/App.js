@@ -314,6 +314,10 @@ export function SetDefaultGDriveAccount(arg1) {
   return window['go']['main']['App']['SetDefaultGDriveAccount'](arg1);
 }
 
+export function SetMaxSpeedMBps(arg1) {
+  return window['go']['main']['App']['SetMaxSpeedMBps'](arg1);
+}
+
 export function ShowNotification(arg1, arg2) {
   return window['go']['main']['App']['ShowNotification'](arg1, arg2);
 }

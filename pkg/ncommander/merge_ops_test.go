@@ -115,7 +115,9 @@ func (m *mockFileSource) Exists(ctx context.Context, p string) (bool, error) {
 	_, ok := m.stats[p]
 	return ok, nil
 }
-func (m *mockFileSource) CreateDirectory(ctx context.Context, p string) error { return nil }
+func (m *mockFileSource) CreateDirectory(ctx context.Context, p string) error      { return nil }
+func (m *mockFileSource) RemoveEmptyDirectory(ctx context.Context, p string) error { return nil }
+func (m *mockFileSource) RemoveEmptyDir(ctx context.Context, p string) error       { return nil }
 func (m *mockFileSource) Delete(ctx context.Context, p string) error {
 	if strings.HasPrefix(p, "id:") {
 		id := strings.TrimPrefix(p, "id:")

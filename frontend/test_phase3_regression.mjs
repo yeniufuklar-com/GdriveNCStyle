@@ -452,9 +452,251 @@ assert.equal(sortedFavs[4].id, 'fav_new_unused', 'Newly added unclicked favorite
 
 console.log('✅ Suite 11 passed: NCommander single unified favorites & frecency contract verified.');
 
+// =========================================================================
+// TEST SUITE 12: NCommander Drive Buttons & getSourceDisplayName Contract
+// =========================================================================
+console.log('\n--- Suite 12: Drive Buttons Formatting & Source Display Names ---');
+
+function formatDriveButton(drv) {
+    const fullPath = drv.full_path || '';
+    let btnText = '';
+    let btnTitle = '';
+
+    if (/^[A-Za-z]:/.test(fullPath)) {
+        const letter = fullPath.substring(0, 2);
+        btnText = letter;
+        btnTitle = `${drv.name || letter} (${fullPath})`;
+    } else if (fullPath === '/') {
+        btnText = '/ (Kök)';
+        btnTitle = `${drv.name || 'Kök Dizin'} (/)`;
+    } else if (fullPath.startsWith('/home/') || drv.type_label === 'Kullanıcı Alanı') {
+        const base = fullPath.split('/').filter(Boolean).pop() || 'Ev';
+        btnText = `🏠 ${base}`;
+        btnTitle = `${drv.name || 'Ev Dizini'} (${fullPath})`;
+    } else {
+        const base = fullPath.split('/').filter(Boolean).pop() || fullPath;
+        btnText = `💾 ${base}`;
+        btnTitle = `${drv.name || base} (${fullPath})`;
+    }
+    return { btnText, btnTitle };
+}
+
+// 1. Windows drive
+const winDrive = formatDriveButton({ full_path: 'C:\\Users\\test', name: 'C:\\' });
+assert.equal(winDrive.btnText, 'C:', 'Windows drive letter must be 2 chars like C:');
+assert.equal(winDrive.btnTitle, 'C:\\ (C:\\Users\\test)');
+
+// 2. Linux root
+const rootDrive = formatDriveButton({ full_path: '/', name: 'Kök Dizin (/)' });
+assert.equal(rootDrive.btnText, '/ (Kök)', 'Linux root must display / (Kök)');
+
+// 3. Linux home
+const homeDrive = formatDriveButton({ full_path: '/home/user', name: 'Ev Dizini (user)', type_label: 'Kullanıcı Alanı' });
+assert.equal(homeDrive.btnText, '🏠 user', 'Linux home must display 🏠 username');
+
+// 4. Linux media / mnt
+const mediaDrive = formatDriveButton({ full_path: '/media/user/DATA', name: 'DATA (Bağlı Disk)' });
+assert.equal(mediaDrive.btnText, '💾 DATA', 'Linux media drive must display 💾 foldername');
+
+const mntDrive = formatDriveButton({ full_path: '/mnt/backup', name: 'backup (Bağlı Disk)' });
+assert.equal(mntDrive.btnText, '💾 backup', 'Linux mnt drive must display 💾 foldername');
+
+// 5. Test Source Display Name logic
+function testGetSourceDisplayName(sourceKey, gdriveAccounts = [], remoteProfiles = []) {
+    if (!sourceKey) return '';
+    const lower = sourceKey.toLowerCase();
+    if (lower === 'local') return 'Yerel Disk';
+    if (lower === 'gdrive') {
+        if (Array.isArray(gdriveAccounts) && gdriveAccounts.length > 0) {
+            const defAcc = gdriveAccounts.find(a => a.is_default) || gdriveAccounts[0];
+            return defAcc.email || defAcc.display_name || 'Google Drive';
+        }
+        return 'Google Drive';
+    }
+    if (lower.startsWith('gdrive:')) {
+        const accId = sourceKey.substring(7);
+        if (Array.isArray(gdriveAccounts)) {
+            const found = gdriveAccounts.find(a => String(a?.id || '').toLowerCase() === accId.toLowerCase());
+            if (found) return found.email || found.display_name || 'Google Drive';
+        }
+        return `Google Drive (${accId})`;
+    }
+    if (Array.isArray(remoteProfiles)) {
+        const found = remoteProfiles.find(p => p && (p.id === sourceKey || String(p.id || '').toLowerCase() === sourceKey.toLowerCase()));
+        if (found) return `[${(found.protocol || 'FTP').toUpperCase()}] ${found.name || found.host}`;
+    }
+    return sourceKey.toUpperCase();
+}
+
+const accounts = [
+    { email: 'no_id@example.com' }, // malformed entry without id
+    { id: 'ACC_1789258000000', email: 'user@example.com', display_name: 'Test User', is_default: true }
+];
+assert.equal(testGetSourceDisplayName('gdrive:ACC_1789258000000', accounts), 'user@example.com', 'gdrive:ACC_... must resolve to account email');
+assert.equal(testGetSourceDisplayName('GDRIVE:ACC_1789258000000', accounts), 'user@example.com', 'GDRIVE:ACC_... (uppercase) must resolve to account email');
+assert.equal(testGetSourceDisplayName('gdrive', accounts), 'user@example.com', 'gdrive generic must resolve to default account email');
+assert.equal(testGetSourceDisplayName('local', accounts), 'Yerel Disk', 'local must resolve to Yerel Disk');
+assert.equal(testGetSourceDisplayName('gdrive:nonexistent', accounts), 'Google Drive (nonexistent)', 'missing account fallback');
+
+// 6. Test sync-status reset regex / case normalization
+const staleStatuses = [
+    'Durum: Yükleme işlemi durduruldu.',
+    'Durum: NCommander aktarımı tamamlandı',
+    'DURUM: İŞLEM TAMAMLANDI',
+    'Status: Sync stopped',
+    'Durum: NCommander işlemi durduruldu'
+];
+staleStatuses.forEach(st => {
+    const txt = st.toLowerCase();
+    const shouldReset = txt.includes('durduruldu') || txt.includes('tamamlandı') || txt.includes('tamamlandi') || txt.includes('stopped') || txt.includes('completed');
+    assert.ok(shouldReset, `Stale status '${st}' must be recognized as reset-eligible`);
+});
+
+console.log('✅ Suite 12 passed: Drive buttons formatting and source display name contract verified.');
+
+// =========================================================================
+// TEST SUITE 13: High-Bandwidth Scaling, Piecewise Speed Sliders & 32-Worker Cap
+// =========================================================================
+console.log('\n--- Suite 13: High-Bandwidth Piecewise Sliders, Formatting & 32-Worker Cap ---');
+
+const settingsJsPath = path.join(__dirname, 'src', 'modules', 'settings.js');
+assert.ok(fs.existsSync(settingsJsPath), 'settings.js must exist');
+const settingsCode = fs.readFileSync(settingsJsPath, 'utf8');
+
+const sliderPosToSpeedMatch = settingsCode.match(/export function sliderPosToSpeedMBps\(pos\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(sliderPosToSpeedMatch, 'sliderPosToSpeedMBps function must be defined and exported in settings.js');
+const sliderPosToSpeedMBps = new Function('pos', sliderPosToSpeedMatch[1]);
+
+const speedMBpsToSliderMatch = settingsCode.match(/export function speedMBpsToSliderPos\(mbps\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(speedMBpsToSliderMatch, 'speedMBpsToSliderPos function must be defined and exported in settings.js');
+const speedMBpsToSliderPos = new Function('mbps', speedMBpsToSliderMatch[1]);
+
+const updateMaxSpeedDisplayMatch = settingsCode.match(/export function updateMaxSpeedDisplay\(mbps\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(updateMaxSpeedDisplayMatch, 'updateMaxSpeedDisplay function must be defined and exported in settings.js');
+const updateMaxSpeedDisplay = new Function('mbps', 'document', 't', updateMaxSpeedDisplayMatch[1]);
+
+// 1. Exact Piecewise Boundaries
+assert.equal(sliderPosToSpeedMBps(0), 0, 'Slider pos 0 must be 0 MB/s (Unlimited)');
+assert.equal(speedMBpsToSliderPos(0), 0, 'Speed 0 MB/s must be slider pos 0');
+
+assert.equal(sliderPosToSpeedMBps(40), 100, 'Slider pos 40 must be 100 MB/s (Tier 1 upper boundary)');
+assert.equal(speedMBpsToSliderPos(100), 40, 'Speed 100 MB/s must map back to slider pos 40');
+
+assert.equal(sliderPosToSpeedMBps(76), 1000, 'Slider pos 76 must be 1000 MB/s (Tier 2 upper boundary)');
+assert.equal(speedMBpsToSliderPos(1000), 76, 'Speed 1000 MB/s must map back to slider pos 76');
+
+assert.equal(sliderPosToSpeedMBps(100), 10000, 'Slider pos 100 must be 10000 MB/s (Tier 3 upper boundary / 10 GB/s)');
+assert.equal(speedMBpsToSliderPos(10000), 100, 'Speed 10000 MB/s must map back to slider pos 100');
+
+// Clamping of out-of-range inputs
+assert.equal(sliderPosToSpeedMBps(-10), 0, 'Negative slider pos clamps to 0');
+assert.equal(speedMBpsToSliderPos(-50), 0, 'Negative speed clamps to pos 0');
+assert.equal(speedMBpsToSliderPos(15000), 100, 'Speed > 10000 clamps to pos 100');
+
+// 2. Full 100% Round-Trip Reversibility Across All Slider Positions (0..100)
+for (let p = 0; p <= 100; p++) {
+    const mbps = sliderPosToSpeedMBps(p);
+    const roundTrip = speedMBpsToSliderPos(mbps);
+    assert.equal(roundTrip, p, `Round-trip mismatch for pos ${p} (mapped to ${mbps} MB/s, got back ${roundTrip})`);
+}
+
+// 3. Intermediate Speed Verification in all three Tiers
+// Tier 1: 1..40 -> 1..100 MB/s
+assert.equal(sliderPosToSpeedMBps(20), 50, 'Pos 20 should yield 50 MB/s');
+assert.equal(speedMBpsToSliderPos(50), 20, '50 MB/s should yield pos 20');
+
+// Tier 2: 41..76 -> 125..1000 MB/s in 25 MB/s steps
+assert.equal(sliderPosToSpeedMBps(44), 200, 'Pos 44 should yield 200 MB/s');
+assert.equal(speedMBpsToSliderPos(200), 44, '200 MB/s should yield pos 44');
+assert.equal(sliderPosToSpeedMBps(56), 500, 'Pos 56 should yield 500 MB/s');
+assert.equal(speedMBpsToSliderPos(500), 56, '500 MB/s should yield pos 56');
+
+// Tier 3: 77..100 -> 1000..10000 MB/s in 250 MB/s steps
+assert.equal(sliderPosToSpeedMBps(84), 4000, 'Pos 84 should yield 4000 MB/s');
+assert.equal(speedMBpsToSliderPos(4000), 84, '4000 MB/s should yield pos 84');
+assert.equal(sliderPosToSpeedMBps(87), 5250, 'Pos 87 should yield 5250 MB/s');
+assert.equal(speedMBpsToSliderPos(5250), 87, '5250 MB/s should yield pos 87');
+
+// 4. updateMaxSpeedDisplay Formatting Checks
+const mockSpeedEl = { textContent: '', style: {} };
+const mockDoc = { getElementById: (id) => id === 'max-speed-val' ? mockSpeedEl : null };
+const mockT = (k) => k === 'opt_speed_unlimited' ? 'Sınırsız' : '';
+
+// 0 MB/s -> Sınırsız
+updateMaxSpeedDisplay(0, mockDoc, mockT);
+assert.equal(mockSpeedEl.textContent, 'Sınırsız', '0 MB/s displays Sınırsız');
+assert.equal(mockSpeedEl.style.color, '#0d9488');
+
+// Sub-1000 MB/s
+updateMaxSpeedDisplay(50, mockDoc, mockT);
+assert.equal(mockSpeedEl.textContent, '50 MB/s');
+
+// 1000 MB/s -> 1000 MB/s (1 GB/s)
+updateMaxSpeedDisplay(1000, mockDoc, mockT);
+assert.equal(mockSpeedEl.textContent, '1000 MB/s (1 GB/s)', '1000 MB/s must format as 1000 MB/s (1 GB/s)');
+assert.equal(mockSpeedEl.style.color, '#2563eb');
+
+// 1500 MB/s -> 1500 MB/s (1.5 GB/s)
+updateMaxSpeedDisplay(1500, mockDoc, mockT);
+assert.equal(mockSpeedEl.textContent, '1500 MB/s (1.5 GB/s)', '1500 MB/s must format as 1500 MB/s (1.5 GB/s)');
+
+// 10000 MB/s -> 10000 MB/s (10 GB/s)
+updateMaxSpeedDisplay(10000, mockDoc, mockT);
+assert.equal(mockSpeedEl.textContent, '10000 MB/s (10 GB/s)', '10000 MB/s must format as 10000 MB/s (10 GB/s)');
+
+// 5. 32-Worker Upper Bound Verification
+// In HTML input
+assert.ok(indexHtml.includes('id="concurrent-workers-slider"'), 'concurrent-workers-slider must exist in index.html');
+const workerSliderMatch = indexHtml.match(/<input[^>]*id="concurrent-workers-slider"[^>]*>/);
+assert.ok(workerSliderMatch, 'concurrent-workers-slider tag found');
+assert.ok(workerSliderMatch[0].includes('max="32"'), 'concurrent-workers-slider max attribute must be 32');
+assert.ok(workerSliderMatch[0].includes('min="1"'), 'concurrent-workers-slider min attribute must be 1');
+
+// In tabNCommander.js getWorkerCount logic
+assert.ok(tabNCommanderJs.includes('val <= 32'), 'tabNCommander.js getWorkerCount must clamp workerCount to max 32');
+
+// 6. getEffectiveMaxSpeedMBps Contract Verification
+const getEffectiveMaxSpeedMatch = settingsCode.match(/export function getEffectiveMaxSpeedMBps\(\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(getEffectiveMaxSpeedMatch, 'getEffectiveMaxSpeedMBps function must be defined and exported in settings.js');
+const getEffectiveMaxSpeedMBps = new Function('document', 'sliderPosToSpeedMBps', getEffectiveMaxSpeedMatch[1]);
+
+// 6a. Element missing -> returns 0
+const docNoEl = { getElementById: () => null };
+assert.equal(getEffectiveMaxSpeedMBps(docNoEl, sliderPosToSpeedMBps), 0, 'Missing slider element must return 0 MB/s');
+
+// 6b. Dataset mbps present and valid
+const docWithDataset = {
+    getElementById: (id) => id === 'max-speed-slider' ? {
+        dataset: { mbps: '7500' },
+        value: '93'
+    } : null
+};
+assert.equal(getEffectiveMaxSpeedMBps(docWithDataset, sliderPosToSpeedMBps), 7500, 'dataset.mbps must take precedence when present');
+
+// 6c. Dataset mbps > 10000 clamps to 10000
+const docOver10000 = {
+    getElementById: (id) => id === 'max-speed-slider' ? {
+        dataset: { mbps: '15000' },
+        value: '100'
+    } : null
+};
+assert.equal(getEffectiveMaxSpeedMBps(docOver10000, sliderPosToSpeedMBps), 10000, 'dataset.mbps > 10000 must clamp to 10000 MB/s');
+
+// 6d. Dataset mbps undefined -> falls back to sliderPosToSpeedMBps(slider.value)
+const docFallback = {
+    getElementById: (id) => id === 'max-speed-slider' ? {
+        dataset: {},
+        value: '40'
+    } : null
+};
+assert.equal(getEffectiveMaxSpeedMBps(docFallback, sliderPosToSpeedMBps), 100, 'Undefined dataset.mbps must fall back to slider pos (pos 40 -> 100 MB/s)');
+
+console.log('✅ Suite 13 passed: High-bandwidth piecewise sliders, formatting (1GB/s & 10GB/s) and 32-worker cap verified.');
+
 console.log('\n=======================================================');
 console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED!');
 console.log('=======================================================\n');
+
 
 
 

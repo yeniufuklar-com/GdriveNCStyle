@@ -2,11 +2,13 @@ package ncommander
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -22,6 +24,7 @@ type TransferEngine struct {
 	isRunning     atomic.Bool
 	isPaused      atomic.Bool
 	stopRequested atomic.Bool
+	scanningDone  atomic.Bool
 
 	processedCount atomic.Int64
 	totalTasks     atomic.Int64
@@ -33,6 +36,9 @@ type TransferEngine struct {
 
 	activeCancel context.CancelFunc
 	currentFiles sync.Map // map[int]string -> workerId: filename
+	taintedDirs  sync.Map // map[string]bool -> source directory paths that must NOT be removed in OpMove
+
+	taskQueueSize int // queue capacity for taskChan (default: 131072)
 
 	lastEmitTime    time.Time
 	lastBytes       int64
@@ -49,8 +55,10 @@ type TransferEngine struct {
 // NewTransferEngine creates a new TransferEngine
 func NewTransferEngine(logger func(string, string), eventEmitter func(string, interface{})) *TransferEngine {
 	return &TransferEngine{
-		Logger:       logger,
-		EventEmitter: eventEmitter,
+		Logger:        logger,
+		EventEmitter:  eventEmitter,
+		RateLimiter:   gdrive.NewRateLimiter(0),
+		taskQueueSize: 131072,
 	}
 }
 
@@ -114,6 +122,27 @@ func (e *TransferEngine) Stop() {
 	}
 }
 
+// SetMaxSpeedMBps dynamically updates the transfer rate limiter (0 = unlimited)
+func (e *TransferEngine) SetMaxSpeedMBps(maxSpeedMBps int) {
+	if e == nil {
+		return
+	}
+	if maxSpeedMBps < 0 {
+		maxSpeedMBps = 0
+	}
+	if maxSpeedMBps > 10000 {
+		maxSpeedMBps = 10000
+	}
+	if e.RateLimiter == nil {
+		e.RateLimiter = gdrive.NewRateLimiter(0)
+	}
+	if maxSpeedMBps > 0 {
+		e.RateLimiter.SetBytesPerSec(int64(maxSpeedMBps) * 1024 * 1024)
+	} else {
+		e.RateLimiter.SetBytesPerSec(0)
+	}
+}
+
 func (e *TransferEngine) GetStatus() TransferStatusSummary {
 	var curFile string
 	e.currentFiles.Range(func(k, v interface{}) bool {
@@ -124,6 +153,11 @@ func (e *TransferEngine) GetStatus() TransferStatusSummary {
 		return true
 	})
 
+	e.mu.Lock()
+	speed := e.currentSpeedStr
+	op := e.opType
+	e.mu.Unlock()
+
 	return TransferStatusSummary{
 		IsRunning:      e.isRunning.Load(),
 		IsPaused:       e.isPaused.Load(),
@@ -131,10 +165,86 @@ func (e *TransferEngine) GetStatus() TransferStatusSummary {
 		Total:          e.totalTasks.Load(),
 		ProcessedBytes: e.processedBytes.Load(),
 		TotalBytes:     e.totalBytes.Load(),
-		SpeedStr:       e.currentSpeedStr,
+		SpeedStr:       speed,
 		CurrentFile:    curFile,
-		OpType:         e.opType,
+		OpType:         op,
 	}
+}
+
+// taintDirAndAncestors marks dirPath and all its ancestor directories as tainted so they are not deleted during OpMove cleanup
+func (e *TransferEngine) taintDirAndAncestors(kind FileSourceKind, dirPath string) {
+	if kind == SourceGDrive {
+		dir := normalizeVirtualPath(dirPath)
+		for dir != "" && dir != "/" && dir != "." {
+			e.taintedDirs.Store(dir, true)
+			parent := path.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
+		}
+		return
+	}
+	dir := filepath.Clean(dirPath)
+	if runtime.GOOS == "windows" {
+		dir = strings.ToLower(dir)
+	}
+	for dir != "" && dir != "." && dir != "/" && dir != "\\" {
+		e.taintedDirs.Store(dir, true)
+		parent := filepath.Dir(dir)
+		if runtime.GOOS == "windows" {
+			parent = strings.ToLower(parent)
+		}
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+}
+
+// taintPath marks the parent directory of sourcePath and all its ancestors as tainted so they are not deleted during OpMove cleanup
+func (e *TransferEngine) taintPath(kind FileSourceKind, sourcePath string) {
+	if kind == SourceGDrive {
+		e.taintDirAndAncestors(kind, path.Dir(normalizeVirtualPath(sourcePath)))
+		return
+	}
+	e.taintDirAndAncestors(kind, filepath.Dir(sourcePath))
+}
+
+// isSameFileSystem returns true if srcFs and tgtFs represent the same storage backend instance
+func isSameFileSystem(srcFs, tgtFs FileSource) bool {
+	if srcFs == tgtFs {
+		return true
+	}
+	if srcFs.Kind() != tgtFs.Kind() {
+		return false
+	}
+	switch srcFs.Kind() {
+	case SourceLocal:
+		return true
+	case SourceGDrive:
+		srcGDrive, okSrc := srcFs.(*GDriveFileSource)
+		tgtGDrive, okTgt := tgtFs.(*GDriveFileSource)
+		if okSrc && okTgt {
+			return srcGDrive.AccountID() == tgtGDrive.AccountID()
+		}
+		return true
+	case SourceFTP:
+		srcFtp, okSrc := srcFs.(*FTPFileSource)
+		tgtFtp, okTgt := tgtFs.(*FTPFileSource)
+		if okSrc && okTgt {
+			return srcFtp.GetProfile().ID == tgtFtp.GetProfile().ID
+		}
+		return true
+	case SourceSFTP:
+		srcSftp, okSrc := srcFs.(*SFTPFileSource)
+		tgtSftp, okTgt := tgtFs.(*SFTPFileSource)
+		if okSrc && okTgt {
+			return srcSftp.GetProfile().ID == tgtSftp.GetProfile().ID
+		}
+		return true
+	}
+	return true
 }
 
 func (e *TransferEngine) checkPauseAndStop(ctx context.Context) bool {
@@ -170,30 +280,54 @@ func (e *TransferEngine) StartTransfer(
 	e.isRunning.Store(true)
 	e.isPaused.Store(false)
 	e.stopRequested.Store(false)
+	e.scanningDone.Store(false)
 	e.processedCount.Store(0)
 	e.totalTasks.Store(0)
 	e.processedBytes.Store(0)
 	e.totalBytes.Store(0)
 	e.activeWorkers.Store(0)
 	e.lastBytes = 0
-	e.lastEmitTime = time.Now()
+	srcLabel := string(srcFs.Kind())
+	if gFs, ok := srcFs.(*GDriveFileSource); ok && gFs.AccountID() != "" {
+		srcLabel = "gdrive:" + gFs.AccountID()
+	}
+	tgtLabel := string(tgtFs.Kind())
+	if gFs, ok := tgtFs.(*GDriveFileSource); ok && gFs.AccountID() != "" {
+		tgtLabel = "gdrive:" + gFs.AccountID()
+	}
+
+	e.mu.Lock()
 	e.currentSpeedStr = "0 KB/s"
 	e.currentSpeedBps = 0
 	e.opType = string(op)
-	e.srcKind = string(srcFs.Kind())
-	e.tgtKind = string(tgtFs.Kind())
+	e.srcKind = srcLabel
+	e.tgtKind = tgtLabel
+	e.mu.Unlock()
+	e.taintedDirs.Range(func(k, _ interface{}) bool {
+		e.taintedDirs.Delete(k)
+		return true
+	})
 
 	if workerCount <= 0 {
 		workerCount = 4
 	}
-	if workerCount > 16 {
-		workerCount = 16
+	if workerCount > 32 {
+		workerCount = 32
 	}
 
+	if maxSpeedMBps < 0 {
+		maxSpeedMBps = 0
+	}
+	if maxSpeedMBps > 10000 {
+		maxSpeedMBps = 10000
+	}
+	if e.RateLimiter == nil {
+		e.RateLimiter = gdrive.NewRateLimiter(0)
+	}
 	if maxSpeedMBps > 0 {
-		e.RateLimiter = gdrive.NewRateLimiter(int64(maxSpeedMBps) * 1024 * 1024)
+		e.RateLimiter.SetBytesPerSec(int64(maxSpeedMBps) * 1024 * 1024)
 	} else {
-		e.RateLimiter = nil
+		e.RateLimiter.SetBytesPerSec(0)
 	}
 
 	go func() {
@@ -201,6 +335,7 @@ func (e *TransferEngine) StartTransfer(
 			e.isRunning.Store(false)
 			e.isPaused.Store(false)
 			e.stopRequested.Store(false)
+			e.scanningDone.Store(true)
 			e.mu.Lock()
 			e.activeCancel = nil
 			e.mu.Unlock()
@@ -219,80 +354,47 @@ func (e *TransferEngine) StartTransfer(
 
 		e.log("INFO", fmt.Sprintf("NCommander: %s başlatılıyor (%s ➔ %s, %d iş parçacığı)...", opTitle, srcFs.Kind(), tgtFs.Kind(), workerCount))
 
-		// 1. Pre-scan items and prepare tasks
-		tasks, sourceFolders, totalBytes, err := e.ScanAndPrepareTasks(transferCtx, op, srcFs, items, tgtFs, targetDir)
-		if err != nil {
-			e.log("ERROR", fmt.Sprintf("NCommander ön tarama hatası: %v", err))
-			e.emit("nc:finished", TransferFinishEvent{
-				Processed:      0,
-				Total:          0,
-				ProcessedBytes: 0,
-				TotalBytes:     0,
-				Stopped:        true,
-				OpType:         string(op),
-				Errors:         []string{err.Error()},
-			})
-			return
-		}
-
-		totalCount := int64(len(tasks))
-		e.totalTasks.Store(totalCount)
-		e.totalBytes.Store(totalBytes)
-
-		if totalCount == 0 {
-			// If OpMove and we have source folders (e.g. empty folder or tree of empty folders)
-			isStopped := e.stopRequested.Load() || transferCtx.Err() != nil
-			if op == OpMove && len(sourceFolders) > 0 && !isStopped {
-				// Sort from longest path to shortest path (deepest child first)
-				sort.Slice(sourceFolders, func(i, j int) bool {
-					return len(sourceFolders[i]) > len(sourceFolders[j])
-				})
-
-				deletedCount := 0
-				for _, sDir := range sourceFolders {
-					if e.checkPauseAndStop(transferCtx) {
-						break
-					}
-					if delErr := srcFs.Delete(transferCtx, sDir); delErr == nil {
-						deletedCount++
-						e.log("INFO", fmt.Sprintf("NCommander: Boş kaynak klasör taşındı/silindi: '%s'", sDir))
-					} else {
-						e.log("WARNING", fmt.Sprintf("NCommander: Boş kaynak klasör silinemedi ('%s'): %v", sDir, delErr))
-					}
-				}
-				e.log("INFO", fmt.Sprintf("NCommander: Taşıma tamamlandı (0 dosya, %d boş klasör taşındı/silindi).", deletedCount))
-			} else {
-				e.log("INFO", "NCommander: Aktarılacak dosya bulunamadı.")
-			}
-
-			e.emit("nc:finished", TransferFinishEvent{
-				Processed:      0,
-				Total:          0,
-				ProcessedBytes: 0,
-				TotalBytes:     0,
-				Stopped:        false,
-				OpType:         string(op),
-			})
-			return
-		}
-
 		e.emit("nc:start", map[string]interface{}{
-			"total_files":   totalCount,
-			"total_bytes":   totalBytes,
-			"worker_count":  workerCount,
-			"op_type":       string(op),
-			"src_kind":      string(srcFs.Kind()),
-			"tgt_kind":      string(tgtFs.Kind()),
-			"target_dir":    targetDir,
+			"total_files":  int64(0),
+			"total_bytes":  int64(0),
+			"worker_count": workerCount,
+			"op_type":      string(op),
+			"src_kind":     srcLabel,
+			"tgt_kind":     tgtLabel,
+			"target_dir":   targetDir,
 		})
 
-		// 2. Dispatch tasks to worker pool
-		taskChan := make(chan TransferTask, totalCount)
-		for _, task := range tasks {
-			taskChan <- task
+		// Bounded task channel (default capacity 131072)
+		qSize := e.taskQueueSize
+		if qSize <= 0 {
+			qSize = 131072
 		}
-		close(taskChan)
+		taskChan := make(chan TransferTask, qSize)
+		var sourceFolders []string
+		var sourceFoldersMu sync.Mutex
+		var scanErr error
+		var scanErrMu sync.Mutex
 
+		// 1. Start streaming producer (scanning goroutine)
+		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					e.log("ERROR", fmt.Sprintf("NCommander tarayıcı panik kurtarıldı: %v", r))
+				}
+				e.scanningDone.Store(true)
+				e.emitProgressThrottled(true)
+				close(taskChan)
+			}()
+			err := e.streamScanAndEnqueue(transferCtx, op, srcFs, items, tgtFs, targetDir, taskChan, &sourceFolders, &sourceFoldersMu)
+			if err != nil {
+				scanErrMu.Lock()
+				scanErr = err
+				scanErrMu.Unlock()
+				e.log("ERROR", fmt.Sprintf("NCommander tarama hatası: %v", err))
+			}
+		}()
+
+		// 2. Start consumer worker pool immediately
 		var wg sync.WaitGroup
 		var errorsMu sync.Mutex
 		var transferErrors []string
@@ -300,7 +402,12 @@ func (e *TransferEngine) StartTransfer(
 		for w := 1; w <= workerCount; w++ {
 			wg.Add(1)
 			go func(workerID int) {
-				defer wg.Done()
+				defer func() {
+					if r := recover(); r != nil {
+						e.log("ERROR", fmt.Sprintf("NCommander iş parçacığı #%d panik kurtarıldı: %v", workerID, r))
+					}
+					wg.Done()
+				}()
 				e.activeWorkers.Add(1)
 				defer e.activeWorkers.Add(-1)
 
@@ -313,6 +420,13 @@ func (e *TransferEngine) StartTransfer(
 
 					err := e.executeTask(transferCtx, workerID, task, conflict)
 					if err != nil {
+						if task.Op == OpMove {
+							if task.IsDir {
+								e.taintDirAndAncestors(task.SourceFs.Kind(), task.SourcePath)
+							} else {
+								e.taintPath(task.SourceFs.Kind(), task.SourcePath)
+							}
+						}
 						errMsg := fmt.Sprintf("%s: %v", task.SourceName, err)
 						errorsMu.Lock()
 						transferErrors = append(transferErrors, errMsg)
@@ -329,18 +443,78 @@ func (e *TransferEngine) StartTransfer(
 
 		wg.Wait()
 
+		scanErrMu.Lock()
+		if scanErr != nil {
+			errorsMu.Lock()
+			transferErrors = append(transferErrors, fmt.Sprintf("Tarama hatası: %v", scanErr))
+			errorsMu.Unlock()
+		}
+		scanErrMu.Unlock()
+
 		stopped := e.stopRequested.Load() || (transferCtx.Err() != nil)
 
 		// 3. If Move operation succeeded and not stopped, delete empty source directories from deepest to root
-		if op == OpMove && !stopped && len(sourceFolders) > 0 {
+		if op == OpMove && !stopped && scanErr == nil && len(sourceFolders) > 0 {
+			sourceFoldersMu.Lock()
+			foldersCopy := make([]string, len(sourceFolders))
+			copy(foldersCopy, sourceFolders)
+			sourceFoldersMu.Unlock()
+
+			// Deduplicate folders
+			seenFolders := make(map[string]bool, len(foldersCopy))
+			var uniqueFolders []string
+			for _, f := range foldersCopy {
+				var key string
+				if srcFs.Kind() == SourceGDrive {
+					key = normalizeVirtualPath(f)
+				} else if runtime.GOOS == "windows" {
+					key = strings.ToLower(filepath.Clean(f))
+				} else {
+					key = filepath.Clean(f)
+				}
+				if !seenFolders[key] {
+					seenFolders[key] = true
+					uniqueFolders = append(uniqueFolders, f)
+				}
+			}
+			foldersCopy = uniqueFolders
+
 			// Sort source folders descending by path length to delete children before parents
-			sort.Slice(sourceFolders, func(i, j int) bool {
-				return len(sourceFolders[i]) > len(sourceFolders[j])
+			sort.Slice(foldersCopy, func(i, j int) bool {
+				return len(foldersCopy[i]) > len(foldersCopy[j])
 			})
 
-			for _, folderPath := range sourceFolders {
-				if delErr := srcFs.Delete(transferCtx, folderPath); delErr == nil {
-					e.log("INFO", fmt.Sprintf("NCommander: Kaynak klasör silindi -> '%s'", folderPath))
+			for _, folderPath := range foldersCopy {
+				if e.checkPauseAndStop(transferCtx) {
+					break
+				}
+
+				isTainted := false
+				if srcFs.Kind() == SourceGDrive {
+					norm := normalizeVirtualPath(folderPath)
+					if _, ok := e.taintedDirs.Load(norm); ok {
+						isTainted = true
+					}
+				} else {
+					clean := filepath.Clean(folderPath)
+					if runtime.GOOS == "windows" {
+						clean = strings.ToLower(clean)
+					}
+					if _, ok := e.taintedDirs.Load(clean); ok {
+						isTainted = true
+					}
+				}
+
+				if isTainted {
+					e.log("INFO", fmt.Sprintf("NCommander: Kaynak klasör korundu (içinde aktarılmayan/korunan öğeler var): '%s'", folderPath))
+					continue
+				}
+
+				if delErr := srcFs.RemoveEmptyDirectory(transferCtx, folderPath); delErr == nil {
+					e.log("INFO", fmt.Sprintf("NCommander: Boşalan kaynak klasör silindi -> '%s'", folderPath))
+				} else {
+					e.taintDirAndAncestors(srcFs.Kind(), folderPath)
+					e.log("WARNING", fmt.Sprintf("NCommander: Kaynak klasör silinemedi ('%s'): %v", folderPath, delErr))
 				}
 			}
 		}
@@ -348,17 +522,21 @@ func (e *TransferEngine) StartTransfer(
 		e.emitProgressThrottled(true)
 
 		finalProcessed := e.processedCount.Load()
+		finalTotal := e.totalTasks.Load()
 		finalBytes := e.processedBytes.Load()
+		totalBytes := e.totalBytes.Load()
 
-		if stopped {
-			e.log("WARNING", fmt.Sprintf("NCommander: %s işlemi durduruldu. (%d / %d dosya tamamlandı)", opTitle, finalProcessed, totalCount))
+		if finalTotal == 0 && scanErr == nil {
+			e.log("INFO", "NCommander: Aktarılacak dosya veya klasör bulunamadı.")
+		} else if stopped {
+			e.log("WARNING", fmt.Sprintf("NCommander: %s işlemi durduruldu. (%d / %d işlem tamamlandı)", opTitle, finalProcessed, finalTotal))
 		} else {
-			e.log("INFO", fmt.Sprintf("NCommander: %s işlemi başarıyla tamamlandı! (%d dosya, %s)", opTitle, finalProcessed, FormatSizeDisplay(finalBytes, false)))
+			e.log("INFO", fmt.Sprintf("NCommander: %s işlemi başarıyla tamamlandı! (%d işlem, %s)", opTitle, finalProcessed, FormatSizeDisplay(finalBytes, false)))
 		}
 
 		e.emit("nc:finished", TransferFinishEvent{
 			Processed:      finalProcessed,
-			Total:          totalCount,
+			Total:          finalTotal,
 			ProcessedBytes: finalBytes,
 			TotalBytes:     totalBytes,
 			Stopped:        stopped,
@@ -368,7 +546,274 @@ func (e *TransferEngine) StartTransfer(
 	}()
 }
 
-// ScanAndPrepareTasks discovers directory tree, creates target directory structure, and builds flat task list
+// streamScanAndEnqueue scans source items and enqueues TransferTasks into taskChan in streaming fashion
+func (e *TransferEngine) streamScanAndEnqueue(
+	ctx context.Context,
+	op OperationType,
+	srcFs FileSource,
+	items []string,
+	tgtFs FileSource,
+	targetDir string,
+	taskChan chan<- TransferTask,
+	sourceFolders *[]string,
+	sourceFoldersMu *sync.Mutex,
+) error {
+	parentCache := make(map[string][]FileEntry)
+
+	for _, itemPath := range items {
+		if e.checkPauseAndStop(ctx) {
+			return ctx.Err()
+		}
+
+		baseName := filepath.Base(itemPath)
+		parentDir := filepath.Dir(itemPath)
+		if srcFs.Kind() == SourceGDrive {
+			norm := normalizeVirtualPath(itemPath)
+			baseName = path.Base(norm)
+			parentDir = path.Dir(norm)
+		} else if srcFs.Kind() != SourceLocal {
+			baseName = path.Base(itemPath)
+			parentDir = path.Dir(itemPath)
+		}
+
+		// Find item info in parent cache
+		list, ok := parentCache[parentDir]
+		if !ok {
+			var err error
+			list, err = srcFs.List(ctx, parentDir)
+			if err != nil {
+				// Fallback to direct Stat if parent directory listing fails
+				entry, statErr := srcFs.Stat(ctx, itemPath)
+				if statErr == nil && entry != nil {
+					list = []FileEntry{*entry}
+				} else {
+					return fmt.Errorf("kaynak listelenemedi (%s): %w", parentDir, err)
+				}
+			}
+			parentCache[parentDir] = list
+		}
+
+		var matched *FileEntry
+		for i := range list {
+			if list[i].Name == baseName {
+				matched = &list[i]
+				break
+			}
+		}
+		if matched == nil {
+			for i := range list {
+				if strings.EqualFold(list[i].Name, baseName) {
+					matched = &list[i]
+					break
+				}
+			}
+		}
+
+		if matched == nil {
+			entry, statErr := srcFs.Stat(ctx, itemPath)
+			if statErr == nil && entry != nil {
+				matched = entry
+			}
+		}
+
+		if matched == nil {
+			e.log("WARNING", fmt.Sprintf("NCommander: Öğe bulunamadı, atlandı: '%s'", itemPath))
+			continue
+		}
+
+		// Filter out special files and symlinks on SourceLocal
+		var localFi os.FileInfo
+		if srcFs.Kind() == SourceLocal {
+			fi, lErr := os.Lstat(matched.FullPath)
+			if lErr != nil {
+				e.log("WARNING", fmt.Sprintf("NCommander: Dosya bilgisi okunamadı ('%s'): %v", matched.FullPath, lErr))
+				continue
+			}
+			localFi = fi
+			mode := fi.Mode()
+			if mode&(os.ModeSymlink|os.ModeNamedPipe|os.ModeSocket|os.ModeDevice|os.ModeCharDevice) != 0 {
+				e.log("WARNING", fmt.Sprintf("NCommander: Özel dosya veya sembolik bağ atlandı: '%s'", matched.FullPath))
+				continue
+			}
+		}
+
+		if matched.IsDir {
+			targetPath := joinPath(tgtFs.Kind(), targetDir, matched.Name)
+			if isSameFileSystem(srcFs, tgtFs) && isSubPath(srcFs.Kind(), matched.FullPath, targetPath) {
+				return fmt.Errorf("kaynak ve hedef klasör aynı ya da iç içe olamaz: %s -> %s", matched.FullPath, targetPath)
+			}
+
+			sourceFoldersMu.Lock()
+			*sourceFolders = append(*sourceFolders, matched.FullPath)
+			sourceFoldersMu.Unlock()
+
+			var ancestors []os.FileInfo
+			if localFi != nil {
+				ancestors = append(ancestors, localFi)
+			}
+
+			err := e.streamScanDirRecursive(ctx, op, srcFs, matched.FullPath, tgtFs, targetPath, taskChan, sourceFolders, sourceFoldersMu, ancestors)
+			if err != nil {
+				return err
+			}
+		} else {
+			task := TransferTask{
+				SourceFs:     srcFs,
+				SourcePath:   matched.FullPath,
+				SourceName:   matched.Name,
+				TargetFs:     tgtFs,
+				TargetDir:    targetDir,
+				RelativePath: matched.Name,
+				Size:         matched.Size,
+				ModTime:      matched.ModifiedUtc,
+				IsDir:        false,
+				Op:           op,
+			}
+			select {
+			case taskChan <- task:
+				e.totalTasks.Add(1)
+				e.totalBytes.Add(task.Size)
+				e.emitProgressThrottled(false)
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+
+	return nil
+}
+
+func (e *TransferEngine) streamScanDirRecursive(
+	ctx context.Context,
+	op OperationType,
+	srcFs FileSource,
+	currentSrcDir string,
+	tgtFs FileSource,
+	currentTgtDir string,
+	taskChan chan<- TransferTask,
+	sourceFolders *[]string,
+	sourceFoldersMu *sync.Mutex,
+	ancestors []os.FileInfo,
+) error {
+	if e.checkPauseAndStop(ctx) {
+		return ctx.Err()
+	}
+
+	e.emitScanProgressThrottled(currentSrcDir, e.totalTasks.Load(), e.totalBytes.Load())
+
+	children, err := srcFs.List(ctx, currentSrcDir)
+	if err != nil {
+		return err
+	}
+
+	var validChildren []FileEntry
+	for _, child := range children {
+		if child.Name == ".." || child.Name == "." {
+			continue
+		}
+		if srcFs.Kind() == SourceLocal {
+			cfi, lErr := os.Lstat(child.FullPath)
+			if lErr != nil {
+				e.log("WARNING", fmt.Sprintf("NCommander: Dosya bilgisi okunamadı ('%s'): %v", child.FullPath, lErr))
+				continue
+			}
+			mode := cfi.Mode()
+			if mode&(os.ModeSymlink|os.ModeNamedPipe|os.ModeSocket|os.ModeDevice|os.ModeCharDevice) != 0 {
+				e.log("WARNING", fmt.Sprintf("NCommander: Özel dosya veya sembolik bağ atlandı: '%s'", child.FullPath))
+				continue
+			}
+		}
+		validChildren = append(validChildren, child)
+	}
+
+	if len(validChildren) == 0 {
+		baseName := filepath.Base(currentSrcDir)
+		if srcFs.Kind() == SourceGDrive {
+			baseName = path.Base(normalizeVirtualPath(currentSrcDir))
+		} else if srcFs.Kind() != SourceLocal {
+			baseName = path.Base(currentSrcDir)
+		}
+		dirTask := TransferTask{
+			SourceFs:     srcFs,
+			SourcePath:   currentSrcDir,
+			SourceName:   baseName,
+			TargetFs:     tgtFs,
+			TargetDir:    currentTgtDir,
+			RelativePath: baseName,
+			Size:         0,
+			ModTime:      nil,
+			IsDir:        true,
+			Op:           op,
+		}
+		select {
+		case taskChan <- dirTask:
+			e.totalTasks.Add(1)
+			e.emitProgressThrottled(false)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		return nil
+	}
+
+	for _, child := range validChildren {
+		childTgtPath := joinPath(tgtFs.Kind(), currentTgtDir, child.Name)
+
+		if child.IsDir {
+			sourceFoldersMu.Lock()
+			*sourceFolders = append(*sourceFolders, child.FullPath)
+			sourceFoldersMu.Unlock()
+
+			childAncestors := ancestors
+			if srcFs.Kind() == SourceLocal {
+				childFi, statErr := os.Stat(child.FullPath)
+				if statErr == nil {
+					isCycle := false
+					for _, anc := range ancestors {
+						if os.SameFile(childFi, anc) {
+							e.log("WARNING", fmt.Sprintf("NCommander: Döngüsel dizin (cycle) algılandı, atlandı: '%s'", child.FullPath))
+							isCycle = true
+							break
+						}
+					}
+					if isCycle {
+						continue
+					}
+					childAncestors = append(childAncestors, childFi)
+				}
+			}
+
+			err := e.streamScanDirRecursive(ctx, op, srcFs, child.FullPath, tgtFs, childTgtPath, taskChan, sourceFolders, sourceFoldersMu, childAncestors)
+			if err != nil {
+				return err
+			}
+		} else {
+			fileTask := TransferTask{
+				SourceFs:     srcFs,
+				SourcePath:   child.FullPath,
+				SourceName:   child.Name,
+				TargetFs:     tgtFs,
+				TargetDir:    currentTgtDir,
+				RelativePath: child.Name,
+				Size:         child.Size,
+				ModTime:      child.ModifiedUtc,
+				IsDir:        false,
+				Op:           op,
+			}
+			select {
+			case taskChan <- fileTask:
+				e.totalTasks.Add(1)
+				e.totalBytes.Add(fileTask.Size)
+				e.emitProgressThrottled(false)
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+
+	return nil
+}
+
+// ScanAndPrepareTasks discovers directory tree and builds flat task list without creating directories on target during scan
 func (e *TransferEngine) ScanAndPrepareTasks(
 	ctx context.Context,
 	op OperationType,
@@ -381,6 +826,8 @@ func (e *TransferEngine) ScanAndPrepareTasks(
 	var sourceFolders []string
 	var totalBytes int64
 
+	parentCache := make(map[string][]FileEntry)
+
 	for _, itemPath := range items {
 		if e.checkPauseAndStop(ctx) {
 			return nil, nil, 0, ctx.Err()
@@ -392,41 +839,85 @@ func (e *TransferEngine) ScanAndPrepareTasks(
 			norm := normalizeVirtualPath(itemPath)
 			baseName = path.Base(norm)
 			parentDir = path.Dir(norm)
+		} else if srcFs.Kind() != SourceLocal {
+			baseName = path.Base(itemPath)
+			parentDir = path.Dir(itemPath)
 		}
 
-		// Find item info in parent
-		list, err := srcFs.List(ctx, parentDir)
-		if err != nil {
-			return nil, nil, 0, fmt.Errorf("kaynak listelenemedi (%s): %w", parentDir, err)
+		// Find item info in parent cache
+		list, ok := parentCache[parentDir]
+		if !ok {
+			var err error
+			list, err = srcFs.List(ctx, parentDir)
+			if err != nil {
+				// Fallback to direct Stat if parent directory listing fails
+				entry, statErr := srcFs.Stat(ctx, itemPath)
+				if statErr == nil && entry != nil {
+					list = []FileEntry{*entry}
+				} else {
+					return nil, nil, 0, fmt.Errorf("kaynak listelenemedi (%s): %w", parentDir, err)
+				}
+			}
+			parentCache[parentDir] = list
 		}
 
 		var matched *FileEntry
-		for _, ent := range list {
-			if strings.EqualFold(ent.Name, baseName) {
-				matched = &ent
+		for i := range list {
+			if list[i].Name == baseName {
+				matched = &list[i]
 				break
+			}
+		}
+		if matched == nil {
+			for i := range list {
+				if strings.EqualFold(list[i].Name, baseName) {
+					matched = &list[i]
+					break
+				}
 			}
 		}
 
 		if matched == nil {
+			entry, statErr := srcFs.Stat(ctx, itemPath)
+			if statErr == nil && entry != nil {
+				matched = entry
+			}
+		}
+
+		if matched == nil {
+			e.log("WARNING", fmt.Sprintf("NCommander: Öğe bulunamadı, atlandı: '%s'", itemPath))
 			continue
 		}
 
+		var localFi os.FileInfo
+		if srcFs.Kind() == SourceLocal {
+			fi, lErr := os.Lstat(matched.FullPath)
+			if lErr != nil {
+				e.log("WARNING", fmt.Sprintf("NCommander: Dosya bilgisi okunamadı ('%s'): %v", matched.FullPath, lErr))
+				continue
+			}
+			localFi = fi
+			mode := fi.Mode()
+			if mode&(os.ModeSymlink|os.ModeNamedPipe|os.ModeSocket|os.ModeDevice|os.ModeCharDevice) != 0 {
+				e.log("WARNING", fmt.Sprintf("NCommander: Özel dosya veya sembolik bağ atlandı: '%s'", matched.FullPath))
+				continue
+			}
+		}
+
 		if matched.IsDir {
-			// Subpath check
 			targetPath := joinPath(tgtFs.Kind(), targetDir, matched.Name)
-			if srcFs.Kind() == tgtFs.Kind() && isSubPath(srcFs.Kind(), matched.FullPath, targetPath) {
+			if isSameFileSystem(srcFs, tgtFs) && isSubPath(srcFs.Kind(), matched.FullPath, targetPath) {
 				return nil, nil, 0, fmt.Errorf("kaynak ve hedef klasör aynı ya da iç içe olamaz: %s -> %s", matched.FullPath, targetPath)
 			}
 
-			// Pre-create root directory on target
-			if mkErr := tgtFs.CreateDirectory(ctx, targetPath); mkErr == nil {
-				e.log("INFO", fmt.Sprintf("NCommander: Klasör oluşturuluyor -> '%s'", targetPath))
-			}
 			sourceFolders = append(sourceFolders, matched.FullPath)
 
-			// Scan directory recursively
-			err := e.scanDirRecursive(ctx, op, srcFs, matched.FullPath, tgtFs, targetPath, &tasks, &sourceFolders, &totalBytes)
+			var ancestors []os.FileInfo
+			if localFi != nil {
+				ancestors = append(ancestors, localFi)
+			}
+
+			err := e.scanDirRecursive(ctx, op, srcFs, matched.FullPath, tgtFs, targetPath, &tasks, &sourceFolders, &totalBytes, ancestors)
 			if err != nil {
 				return nil, nil, 0, err
 			}
@@ -460,36 +951,87 @@ func (e *TransferEngine) scanDirRecursive(
 	tasks *[]TransferTask,
 	sourceFolders *[]string,
 	totalBytes *int64,
+	ancestors []os.FileInfo,
 ) error {
 	if e.checkPauseAndStop(ctx) {
 		return ctx.Err()
 	}
 
-	e.emit("nc:scan_progress", TransferScanEvent{
-		CurrentFolder: currentSrcDir,
-		FoundFiles:    int64(len(*tasks)),
-		FoundBytes:    *totalBytes,
-	})
+	e.emitScanProgressThrottled(currentSrcDir, int64(len(*tasks)), *totalBytes)
 
 	children, err := srcFs.List(ctx, currentSrcDir)
 	if err != nil {
 		return err
 	}
 
+	var validChildren []FileEntry
 	for _, child := range children {
-		if child.Name == ".." {
+		if child.Name == ".." || child.Name == "." {
 			continue
 		}
+		if srcFs.Kind() == SourceLocal {
+			cfi, lErr := os.Lstat(child.FullPath)
+			if lErr != nil {
+				e.log("WARNING", fmt.Sprintf("NCommander: Dosya bilgisi okunamadı ('%s'): %v", child.FullPath, lErr))
+				continue
+			}
+			mode := cfi.Mode()
+			if mode&(os.ModeSymlink|os.ModeNamedPipe|os.ModeSocket|os.ModeDevice|os.ModeCharDevice) != 0 {
+				e.log("WARNING", fmt.Sprintf("NCommander: Özel dosya veya sembolik bağ atlandı: '%s'", child.FullPath))
+				continue
+			}
+		}
+		validChildren = append(validChildren, child)
+	}
 
+	if len(validChildren) == 0 {
+		baseName := filepath.Base(currentSrcDir)
+		if srcFs.Kind() == SourceGDrive {
+			baseName = path.Base(normalizeVirtualPath(currentSrcDir))
+		} else if srcFs.Kind() != SourceLocal {
+			baseName = path.Base(currentSrcDir)
+		}
+		*tasks = append(*tasks, TransferTask{
+			SourceFs:     srcFs,
+			SourcePath:   currentSrcDir,
+			SourceName:   baseName,
+			TargetFs:     tgtFs,
+			TargetDir:    currentTgtDir,
+			RelativePath: baseName,
+			Size:         0,
+			ModTime:      nil,
+			IsDir:        true,
+			Op:           op,
+		})
+		return nil
+	}
+
+	for _, child := range validChildren {
 		childTgtPath := joinPath(tgtFs.Kind(), currentTgtDir, child.Name)
 
 		if child.IsDir {
 			*sourceFolders = append(*sourceFolders, child.FullPath)
-			if mkErr := tgtFs.CreateDirectory(ctx, childTgtPath); mkErr == nil {
-				e.log("INFO", fmt.Sprintf("NCommander: Klasör oluşturuluyor -> '%s'", childTgtPath))
+
+			childAncestors := ancestors
+			if srcFs.Kind() == SourceLocal {
+				childFi, statErr := os.Stat(child.FullPath)
+				if statErr == nil {
+					isCycle := false
+					for _, anc := range ancestors {
+						if os.SameFile(childFi, anc) {
+							e.log("WARNING", fmt.Sprintf("NCommander: Döngüsel dizin (cycle) algılandı, atlandı: '%s'", child.FullPath))
+							isCycle = true
+							break
+						}
+					}
+					if isCycle {
+						continue
+					}
+					childAncestors = append(childAncestors, childFi)
+				}
 			}
 
-			err := e.scanDirRecursive(ctx, op, srcFs, child.FullPath, tgtFs, childTgtPath, tasks, sourceFolders, totalBytes)
+			err := e.scanDirRecursive(ctx, op, srcFs, child.FullPath, tgtFs, childTgtPath, tasks, sourceFolders, totalBytes, childAncestors)
 			if err != nil {
 				return err
 			}
@@ -514,31 +1056,85 @@ func (e *TransferEngine) scanDirRecursive(
 }
 
 // deleteSourceIfMove deletes the source file if task is OpMove and operation is not cancelled.
-func (e *TransferEngine) deleteSourceIfMove(ctx context.Context, task TransferTask, reason string) {
+// Performs a TOCTOU check on SourceLocal to ensure the file has not been modified since queued.
+func (e *TransferEngine) deleteSourceIfMove(ctx context.Context, task TransferTask, reason string) error {
 	if task.Op != OpMove || e.stopRequested.Load() || (ctx != nil && ctx.Err() != nil) {
-		return
+		return nil
 	}
+
+	// TOCTOU check on SourceLocal: verify size and modification time haven't changed since queued
+	if task.SourceFs.Kind() == SourceLocal {
+		fi, err := os.Lstat(task.SourcePath)
+		if err != nil {
+			e.log("WARNING", fmt.Sprintf("NCommander: Taşıma (%s) - TOCTOU kontrolü başarısız ('%s'): %v", reason, task.SourcePath, err))
+			e.taintPath(task.SourceFs.Kind(), task.SourcePath)
+			return err
+		}
+		if fi.Size() != task.Size {
+			e.log("WARNING", fmt.Sprintf("NCommander: Taşıma (%s) - TOCTOU uyarısı: '%s' boyutu değişti (%d != %d), silme iptal edildi!",
+				reason, task.SourcePath, fi.Size(), task.Size))
+			e.taintPath(task.SourceFs.Kind(), task.SourcePath)
+			return fmt.Errorf("dosya boyutu aktarım sırasında değişti: %s", task.SourcePath)
+		}
+		if task.ModTime != nil {
+			diff := fi.ModTime().Sub(*task.ModTime)
+			if diff < -1*time.Second || diff > 1*time.Second {
+				e.log("WARNING", fmt.Sprintf("NCommander: Taşıma (%s) - TOCTOU uyarısı: '%s' değiştirilme tarihi değişti (%v != %v), silme iptal edildi!",
+					reason, task.SourcePath, fi.ModTime(), *task.ModTime))
+				e.taintPath(task.SourceFs.Kind(), task.SourcePath)
+				return fmt.Errorf("dosya değiştirilme tarihi aktarım sırasında değişti: %s", task.SourcePath)
+			}
+		}
+	}
+
 	delErr := task.SourceFs.Delete(ctx, task.SourcePath)
 	if delErr != nil {
 		e.log("WARNING", fmt.Sprintf("NCommander: Taşıma (%s) - Kaynak dosya silinemedi ('%s'): %v", reason, task.SourceName, delErr))
-	} else {
-		e.log("INFO", fmt.Sprintf("NCommander: Taşıma (%s) - '%s' hedefte mevcut olduğundan kaynak dosya silindi.", reason, task.SourceName))
+		e.taintPath(task.SourceFs.Kind(), task.SourcePath)
+		return delErr
 	}
+	e.log("INFO", fmt.Sprintf("NCommander: Taşıma (%s) - Kaynak dosya silindi: '%s'", reason, task.SourceName))
+	return nil
 }
 
 // executeTask handles single file transfer, conflict resolution, progress piping, and move deletion
 func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task TransferTask, conflict ConflictAction) error {
 	finalTargetDir := task.TargetDir
 	finalTargetName := task.SourceName
+
+	// 1. Directory task: create lazily on target and return
+	if task.IsDir {
+		if err := task.TargetFs.CreateDirectory(ctx, task.TargetDir); err != nil {
+			return fmt.Errorf("hedef klasör oluşturulamadı (%s): %w", task.TargetDir, err)
+		}
+		e.log("INFO", fmt.Sprintf("NCommander: Klasör oluşturuldu -> '%s'", task.TargetDir))
+		return nil
+	}
+
+	// 2. File task (!task.IsDir):
+	// Create target directory FIRST before Stat so the authoritative folder index is initialized!
+	if err := task.TargetFs.CreateDirectory(ctx, finalTargetDir); err != nil {
+		return fmt.Errorf("hedef klasör oluşturulamadı (%s): %w", finalTargetDir, err)
+	}
+
 	targetPath := joinPath(task.TargetFs.Kind(), finalTargetDir, finalTargetName)
 
 	targetEntry, statErr := task.TargetFs.Stat(ctx, targetPath)
-	if statErr == nil && targetEntry != nil {
+	if statErr != nil {
+		if !errors.Is(statErr, os.ErrNotExist) {
+			return fmt.Errorf("hedef durum kontrolü başarısız (%s): %w", targetPath, statErr)
+		}
+		targetEntry = nil
+	}
+
+	if targetEntry != nil {
 		switch conflict {
 		case ConflictSkip:
 			e.log("INFO", fmt.Sprintf("NCommander: '%s' hedefte mevcut, kullanıcı kuralı (Atla) gereği atlandı.", task.SourceName))
 			e.processedBytes.Add(task.Size)
-			e.deleteSourceIfMove(ctx, task, "Kullanıcı Kuralı: Atla")
+			if task.Op == OpMove {
+				e.taintPath(task.SourceFs.Kind(), task.SourcePath)
+			}
 			return nil
 
 		case ConflictSmartSkip, "":
@@ -550,7 +1146,9 @@ func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task Tra
 					if diffSec <= 2 && diffSec >= -2 {
 						e.log("INFO", fmt.Sprintf("NCommander: '%s' hedefte güncel (Boyut & Tarih aynı), aktarım atlandı.", task.SourceName))
 						e.processedBytes.Add(task.Size)
-						e.deleteSourceIfMove(ctx, task, "Akıllı Atla: Boyut & Tarih Aynı")
+						if err := e.deleteSourceIfMove(ctx, task, "Akıllı Atla: Boyut & Tarih Aynı"); err != nil {
+							return err
+						}
 						return nil
 					}
 				}
@@ -563,7 +1161,9 @@ func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task Tra
 					if strings.EqualFold(srcMD5, tgtMD5) {
 						e.log("INFO", fmt.Sprintf("NCommander: '%s' hedefte mevcut, MD5 hash doğrulandı (%s), aktarım atlandı.", task.SourceName, srcMD5))
 						e.processedBytes.Add(task.Size)
-						e.deleteSourceIfMove(ctx, task, "Akıllı Atla: MD5 Hash Doğrulandı")
+						if err := e.deleteSourceIfMove(ctx, task, "Akıllı Atla: MD5 Hash Doğrulandı"); err != nil {
+							return err
+						}
 						return nil
 					} else {
 						// MD5 differs: Same name & size, but different contents! Number/rename to protect target
@@ -572,10 +1172,14 @@ func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task Tra
 						targetPath = joinPath(task.TargetFs.Kind(), finalTargetDir, finalTargetName)
 						e.log("WARNING", fmt.Sprintf("NCommander: '%s' hedefte mevcut ancak MD5 hash farklı! Güvenlik için numaralandırılıyor -> '%s'", task.SourceName, finalTargetName))
 					}
-				} else if task.ModTime == nil || targetEntry.ModifiedUtc == nil {
-					e.log("INFO", fmt.Sprintf("NCommander: '%s' hedefte mevcut ve boyutu aynı (%s), aktarım atlandı.", task.SourceName, FormatSizeDisplay(task.Size, false)))
+				} else {
+					// Fallback when both MD5 and ModTime cannot verify equality:
+					// Content equality not proven: DO NOT delete source in OpMove!
+					e.log("INFO", fmt.Sprintf("NCommander: '%s' hedefte mevcut ve boyutu aynı (%s), ancak içerik eşitliği doğrulanamadığından aktarım atlandı.", task.SourceName, FormatSizeDisplay(task.Size, false)))
 					e.processedBytes.Add(task.Size)
-					e.deleteSourceIfMove(ctx, task, "Akıllı Atla: Boyut Aynı")
+					if task.Op == OpMove {
+						e.taintPath(task.SourceFs.Kind(), task.SourcePath)
+					}
 					return nil
 				}
 			} else {
@@ -593,7 +1197,9 @@ func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task Tra
 				if !task.ModTime.After(targetEntry.ModifiedUtc.Add(2 * time.Second)) {
 					e.log("INFO", fmt.Sprintf("NCommander: '%s' hedef dosya güncel veya daha yeni, aktarım atlandı.", task.SourceName))
 					e.processedBytes.Add(task.Size)
-					e.deleteSourceIfMove(ctx, task, "Hedef Güncel")
+					if task.Op == OpMove {
+						e.taintPath(task.SourceFs.Kind(), task.SourcePath)
+					}
 					return nil
 				}
 			}
@@ -606,7 +1212,9 @@ func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task Tra
 				if srcErr == nil && tgtErr == nil && srcMD5 != "" && tgtMD5 != "" && strings.EqualFold(srcMD5, tgtMD5) {
 					e.log("INFO", fmt.Sprintf("NCommander: '%s' hedefte doğrulandı (MD5 hash eşleşti), aktarım atlandı.", task.SourceName))
 					e.processedBytes.Add(task.Size)
-					e.deleteSourceIfMove(ctx, task, "MD5 Doğrulandı")
+					if err := e.deleteSourceIfMove(ctx, task, "MD5 Doğrulandı"); err != nil {
+						return err
+					}
 					return nil
 				}
 			}
@@ -686,13 +1294,8 @@ func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task Tra
 				e.log("INFO", fmt.Sprintf("[Worker #%d] ✅ [FXP Sunucular Arası Aktarım] %s tamamlandı: '%s' (%s - Süre: %v)",
 					workerID, opLabel, finalTargetName, sizeStr, duration))
 
-				// If Move operation, delete source file
-				if task.Op == OpMove && !e.stopRequested.Load() && (ctx == nil || ctx.Err() == nil) {
-					if delErr := task.SourceFs.Delete(ctx, task.SourcePath); delErr != nil {
-						e.log("WARNING", fmt.Sprintf("NCommander kaynak silinemedi (%s): %v", task.SourcePath, delErr))
-					} else {
-						e.log("INFO", fmt.Sprintf("NCommander: Kaynak dosya silindi -> '%s'", task.SourcePath))
-					}
+				if err := e.deleteSourceIfMove(ctx, task, "FXP Başarılı Aktarım"); err != nil {
+					return err
 				}
 				return nil
 			}
@@ -728,13 +1331,8 @@ func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task Tra
 	duration := time.Since(startTime).Round(time.Millisecond)
 	e.log("INFO", fmt.Sprintf("[Worker #%d] ✅ %s tamamlandı: '%s' (Süre: %v)", workerID, opLabel, finalTargetName, duration))
 
-	// If Move operation, delete source file
-	if task.Op == OpMove && !e.stopRequested.Load() && (ctx == nil || ctx.Err() == nil) {
-		if delErr := task.SourceFs.Delete(ctx, task.SourcePath); delErr != nil {
-			e.log("WARNING", fmt.Sprintf("NCommander kaynak silinemedi (%s): %v", task.SourcePath, delErr))
-		} else {
-			e.log("INFO", fmt.Sprintf("NCommander: Kaynak dosya silindi -> '%s'", task.SourcePath))
-		}
+	if err := e.deleteSourceIfMove(ctx, task, "Başarılı Aktarım"); err != nil {
+		return err
 	}
 
 	return nil
@@ -754,14 +1352,15 @@ func (e *TransferEngine) streamCopyFile(
 	// 1. Direct optimization: Local -> Remote (e.g. Local -> GDrive, Local -> FTP, Local -> SFTP)
 	if sourceFs.Kind() == SourceLocal {
 		localFile, err := os.Open(sourcePath)
-		if err == nil {
-			defer localFile.Close()
-			var r io.Reader = localFile
-			if e.RateLimiter != nil {
-				r = gdrive.NewRateLimitedReader(ctx, localFile, e.RateLimiter)
-			}
-			return targetFs.Upload(ctx, r, targetPath, size, modTime, onProgress)
+		if err != nil {
+			return err
 		}
+		defer localFile.Close()
+		var r io.Reader = localFile
+		if e.RateLimiter != nil {
+			r = gdrive.NewRateLimitedReader(ctx, localFile, e.RateLimiter)
+		}
+		return targetFs.Upload(ctx, r, targetPath, size, modTime, onProgress)
 	}
 
 	// 2. Direct optimization: Remote -> Local (e.g. GDrive -> Local, FTP -> Local, SFTP -> Local)
@@ -774,13 +1373,27 @@ func (e *TransferEngine) streamCopyFile(
 		if err != nil {
 			return err
 		}
-		defer localFile.Close()
+		defer func() {
+			if localFile != nil {
+				_ = localFile.Close()
+			}
+		}()
 
 		var w io.Writer = localFile
-		err = sourceFs.Download(ctx, sourcePath, w, onProgress)
-		if err != nil {
+		if e.RateLimiter != nil {
+			w = gdrive.NewRateLimitedWriter(ctx, localFile, e.RateLimiter)
+		}
+		downloadErr := sourceFs.Download(ctx, sourcePath, w, onProgress)
+		closeErr := localFile.Close()
+		localFile = nil
+
+		if downloadErr != nil {
 			_ = os.Remove(targetPath)
-			return err
+			return downloadErr
+		}
+		if closeErr != nil {
+			_ = os.Remove(targetPath)
+			return closeErr
 		}
 		if modTime != nil {
 			_ = os.Chtimes(targetPath, *modTime, *modTime)
@@ -823,7 +1436,12 @@ func (e *TransferEngine) spoolCopyRemoteToRemote(
 		}
 	}
 
-	err = sourceFs.Download(ctx, sourcePath, spoolFile, downloadProgress)
+	var spoolWriter io.Writer = spoolFile
+	if e.RateLimiter != nil {
+		spoolWriter = gdrive.NewRateLimitedWriter(ctx, spoolFile, e.RateLimiter)
+	}
+
+	err = sourceFs.Download(ctx, sourcePath, spoolWriter, downloadProgress)
 	if err != nil {
 		return fmt.Errorf("kaynaktan indirme hatası: %w", err)
 	}
@@ -873,12 +1491,22 @@ func (e *TransferEngine) generateUniqueName(ctx context.Context, targetFs FileSo
 	nameOnly := strings.TrimSuffix(baseName, ext)
 
 	counter := 1
+	errCount := 0
 	for {
+		if ctx != nil && ctx.Err() != nil {
+			return fmt.Sprintf("%s_%d%s", nameOnly, time.Now().Unix(), ext)
+		}
 		candidate := fmt.Sprintf("%s (%d)%s", nameOnly, counter, ext)
 		candPath := joinPath(targetFs.Kind(), targetDir, candidate)
-		exists, _ := targetFs.Exists(ctx, candPath)
-		if !exists {
+		exists, err := targetFs.Exists(ctx, candPath)
+		if err == nil && !exists {
 			return candidate
+		}
+		if err != nil {
+			errCount++
+			if errCount >= 3 {
+				return fmt.Sprintf("%s_%d%s", nameOnly, time.Now().Unix(), ext)
+			}
 		}
 		counter++
 		if counter > 9999 {
@@ -937,15 +1565,32 @@ func (e *TransferEngine) emitProgressThrottled(force bool) {
 		e.lastBytes = curBytes
 		e.lastEmitTime = now
 	}
+	curSpeedStr := e.currentSpeedStr
+	curSpeedBps := e.currentSpeedBps
+	opType := e.opType
+	srcKind := e.srcKind
+	tgtKind := e.tgtKind
 	e.mu.Unlock()
 
 	percent := float64(0)
-	if totBytes > 0 {
+	if totTasks > 1 && totBytes > 0 {
+		const virtualFileWeight = float64(64 * 1024)
+		weightedCur := float64(procCount)*virtualFileWeight + float64(curBytes)
+		weightedTot := float64(totTasks)*virtualFileWeight + float64(totBytes)
+		if weightedTot > 0 {
+			percent = (weightedCur / weightedTot) * 100.0
+		}
+	} else if totTasks == 1 && totBytes > 0 {
 		percent = (float64(curBytes) / float64(totBytes)) * 100.0
-	} else if totTasks > 0 {
+	} else if totBytes == 0 && totTasks > 0 {
 		percent = (float64(procCount) / float64(totTasks)) * 100.0
 	}
-	if percent > 100.0 {
+
+	if !e.scanningDone.Load() {
+		if percent > 99.0 {
+			percent = 99.0
+		}
+	} else if percent > 100.0 {
 		percent = 100.0
 	}
 
@@ -966,13 +1611,23 @@ func (e *TransferEngine) emitProgressThrottled(force bool) {
 		CurrentFile:      sampleFile,
 		CurrentIndex:     int(procCount),
 		TotalFiles:       int(totTasks),
-		SpeedStr:         e.currentSpeedStr,
-		SpeedBps:         e.currentSpeedBps,
+		SpeedStr:         curSpeedStr,
+		SpeedBps:         curSpeedBps,
 		ActiveWorkers:    int(e.activeWorkers.Load()),
-		OpType:           e.opType,
-		SrcKind:          e.srcKind,
-		TgtKind:          e.tgtKind,
+		OpType:           opType,
+		SrcKind:          srcKind,
+		TgtKind:          tgtKind,
 	})
+}
+
+// emitScanProgressThrottled emits scan progress and triggers progress update
+func (e *TransferEngine) emitScanProgressThrottled(folder string, foundFiles, foundBytes int64) {
+	e.emit("nc:scan_progress", TransferScanEvent{
+		CurrentFolder: folder,
+		FoundFiles:    foundFiles,
+		FoundBytes:    foundBytes,
+	})
+	e.emitProgressThrottled(false)
 }
 
 func formatSpeed(bps float64) string {
@@ -996,15 +1651,23 @@ func joinPath(kind FileSourceKind, dir, file string) string {
 
 func isSubPath(kind FileSourceKind, parent, sub string) bool {
 	if kind == SourceLocal {
-		pClean := strings.ToLower(filepath.Clean(parent))
-		sClean := strings.ToLower(filepath.Clean(sub))
+		pClean := filepath.Clean(parent)
+		sClean := filepath.Clean(sub)
+		if runtime.GOOS == "windows" {
+			pClean = strings.ToLower(pClean)
+			sClean = strings.ToLower(sClean)
+		}
 		if pClean == sClean {
 			return true
 		}
-		return strings.HasPrefix(sClean, pClean+string(filepath.Separator))
+		sep := string(filepath.Separator)
+		if !strings.HasSuffix(pClean, sep) {
+			pClean += sep
+		}
+		return strings.HasPrefix(sClean, pClean)
 	}
-	pNorm := strings.ToLower(normalizeVirtualPath(parent))
-	sNorm := strings.ToLower(normalizeVirtualPath(sub))
+	pNorm := normalizeVirtualPath(parent)
+	sNorm := normalizeVirtualPath(sub)
 	if pNorm == sNorm {
 		return true
 	}

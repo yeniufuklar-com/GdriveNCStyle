@@ -30,7 +30,10 @@ import {
     autoSaveConfig,
     updateConcurrentWorkersDisplay,
     updateMaxSpeedDisplay,
-    checkAndShowInitialSetupGuide
+    checkAndShowInitialSetupGuide,
+    sliderPosToSpeedMBps,
+    speedMBpsToSliderPos,
+    getEffectiveMaxSpeedMBps
 } from './modules/settings.js';
 
 import {
@@ -61,7 +64,8 @@ import {
     onNCommanderLanguageChanged,
     initTheme,
     initColumnConfig,
-    initFavoritesFromFile
+    initFavoritesFromFile,
+    ncState
 } from './modules/tabNCommander.js';
 
 /**
@@ -101,6 +105,16 @@ export function switchTab(tabName, skipSave = false) {
             if (tItem.panel) tItem.panel.classList.remove('active');
         }
     });
+
+    if (!state.isDownloadRunning && !state.isUploadRunning && !ncState?.isBusy) {
+        const syncStatus = document.getElementById('sync-status');
+        if (syncStatus) {
+            const txt = (syncStatus.textContent || '').toLowerCase();
+            if (txt.includes('durduruldu') || txt.includes('tamamlandı') || txt.includes('tamamlandi') || txt.includes('stopped') || txt.includes('completed')) {
+                syncStatus.textContent = t('status_idle', 'Durum: Beklemede');
+            }
+        }
+    }
 
     if (tabName === 'ncommander') {
         onNCommanderTabActivated();
@@ -571,10 +585,14 @@ async function loadInitialData() {
                 updateConcurrentWorkersDisplay(concurrentWorkersSlider.value);
             }
             if (typeof cfg.max_speed_mbps !== 'undefined' && maxSpeedSlider) {
-                maxSpeedSlider.value = cfg.max_speed_mbps;
-                updateMaxSpeedDisplay(cfg.max_speed_mbps);
+                const savedMBps = Math.max(0, Math.min(10000, parseInt(cfg.max_speed_mbps, 10) || 0));
+                maxSpeedSlider.dataset.mbps = String(savedMBps);
+                maxSpeedSlider.value = String(speedMBpsToSliderPos(savedMBps));
+                updateMaxSpeedDisplay(savedMBps);
             } else if (maxSpeedSlider) {
-                updateMaxSpeedDisplay(maxSpeedSlider.value);
+                const initialMBps = sliderPosToSpeedMBps(maxSpeedSlider.value);
+                maxSpeedSlider.dataset.mbps = String(initialMBps);
+                updateMaxSpeedDisplay(initialMBps);
             }
             if (cfg.upload_target_drive_id && uploadTargetDriveIDInput) {
                 uploadTargetDriveIDInput.value = cfg.upload_target_drive_id;
@@ -694,8 +712,9 @@ function initApp() {
     setupGmailTabLogic(switchTab);
     setupNCommanderTab(switchTab);
 
-    // Setup settings and sort controls
+    // Setup settings, speed slider controls, and sort controls
     setupSettingsUI();
+    setupSpeedSliderControls();
     setupLogPanelResize();
     setupSortControls(() => {
         loadFolderTree(state.configuredRootID || 'root');
@@ -711,7 +730,7 @@ function initApp() {
         const workersSlider = document.getElementById('concurrent-workers-slider');
         if (workersSlider) updateConcurrentWorkersDisplay(workersSlider.value);
         const speedSlider = document.getElementById('max-speed-slider');
-        if (speedSlider) updateMaxSpeedDisplay(speedSlider.value);
+        if (speedSlider) updateMaxSpeedDisplay(getEffectiveMaxSpeedMBps());
         onNCommanderLanguageChanged();
     });
 
@@ -720,6 +739,98 @@ function initApp() {
 
     // Load initial data and configuration
     loadInitialData();
+}
+
+function setupSpeedSliderControls() {
+    const maxSpeedSlider = document.getElementById('max-speed-slider');
+    const maxSpeedVal = document.getElementById('max-speed-val');
+
+    if (maxSpeedSlider) {
+        maxSpeedSlider.addEventListener('input', (e) => {
+            const mbps = sliderPosToSpeedMBps(e.target.value);
+            e.target.dataset.mbps = String(mbps);
+            updateMaxSpeedDisplay(mbps);
+            if (window.go?.main?.App?.SetMaxSpeedMBps) {
+                try {
+                    const res = window.go.main.App.SetMaxSpeedMBps(mbps);
+                    if (res && typeof res.catch === 'function') {
+                        res.catch(err => console.error('SetMaxSpeedMBps error:', err));
+                    }
+                } catch (err) {
+                    console.error('SetMaxSpeedMBps error:', err);
+                }
+            }
+            autoSaveConfig();
+        });
+        maxSpeedSlider.addEventListener('change', autoSaveConfig);
+    }
+
+    if (maxSpeedVal && maxSpeedSlider) {
+        maxSpeedVal.addEventListener('click', () => {
+            if (maxSpeedVal.querySelector('input')) return;
+
+            const currentMBps = getEffectiveMaxSpeedMBps();
+            const input = document.createElement('input');
+            input.type = 'number';
+            input.min = '0';
+            input.max = '10000';
+            input.step = '1';
+            input.value = String(currentMBps);
+            input.style.cssText = 'width:64px;height:18px;font-size:11px;padding:0 2px;margin:0;border:1px solid #2563eb;border-radius:3px;text-align:center;background:#ffffff;color:#1e293b;outline:none;';
+
+            maxSpeedVal.textContent = '';
+            maxSpeedVal.appendChild(input);
+
+            let finished = false;
+            const finishEdit = (valStr) => {
+                if (finished) return;
+                finished = true;
+                let val = parseInt(valStr, 10);
+                if (isNaN(val) || val < 0) val = 0;
+                if (val > 10000) val = 10000;
+
+                maxSpeedSlider.dataset.mbps = String(val);
+                maxSpeedSlider.value = String(speedMBpsToSliderPos(val));
+                updateMaxSpeedDisplay(val);
+                if (window.go?.main?.App?.SetMaxSpeedMBps) {
+                    try {
+                        const res = window.go.main.App.SetMaxSpeedMBps(val);
+                        if (res && typeof res.catch === 'function') {
+                            res.catch(err => console.error('SetMaxSpeedMBps error:', err));
+                        }
+                    } catch (err) {
+                        console.error('SetMaxSpeedMBps error:', err);
+                    }
+                }
+                autoSaveConfig();
+            };
+
+            input.addEventListener('click', (e) => {
+                e.stopPropagation();
+            });
+
+            input.addEventListener('blur', () => {
+                finishEdit(input.value);
+            });
+
+            input.addEventListener('keydown', (ke) => {
+                ke.stopPropagation();
+                if (ke.key === 'Enter') {
+                    ke.preventDefault();
+                    finishEdit(input.value);
+                } else if (ke.key === 'Escape') {
+                    ke.preventDefault();
+                    finished = true;
+                    updateMaxSpeedDisplay(currentMBps);
+                }
+            });
+
+            setTimeout(() => {
+                input.focus();
+                input.select();
+            }, 30);
+        });
+    }
 }
 
 if (document.readyState === 'loading') {

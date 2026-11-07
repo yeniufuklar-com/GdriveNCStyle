@@ -138,9 +138,12 @@ func (t *BackoffTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			req.Body = body
 		}
 
-		// Smooth burst rate
-		if pErr := t.pace(req.Context()); pErr != nil {
-			return nil, pErr
+		// Smooth burst rate (media upload/download streams are exempt from the 25ms pace barrier)
+		isMediaStream := req.URL != nil && (strings.Contains(req.URL.Path, "/upload/") || req.URL.Query().Get("alt") == "media")
+		if !isMediaStream {
+			if pErr := t.pace(req.Context()); pErr != nil {
+				return nil, pErr
+			}
 		}
 
 		resp, err := t.Base.RoundTrip(req)

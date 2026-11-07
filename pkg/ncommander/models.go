@@ -207,15 +207,15 @@ type TransferFinishEvent struct {
 
 // TransferStatusSummary represents active state for polling/status inspection
 type TransferStatusSummary struct {
-	IsRunning      bool    `json:"is_running"`
-	IsPaused       bool    `json:"is_paused"`
-	Processed      int64   `json:"processed"`
-	Total          int64   `json:"total"`
-	ProcessedBytes int64   `json:"processed_bytes"`
-	TotalBytes     int64   `json:"total_bytes"`
-	SpeedStr       string  `json:"speed_str"`
-	CurrentFile    string  `json:"current_file"`
-	OpType         string  `json:"op_type"`
+	IsRunning      bool   `json:"is_running"`
+	IsPaused       bool   `json:"is_paused"`
+	Processed      int64  `json:"processed"`
+	Total          int64  `json:"total"`
+	ProcessedBytes int64  `json:"processed_bytes"`
+	TotalBytes     int64  `json:"total_bytes"`
+	SpeedStr       string `json:"speed_str"`
+	CurrentFile    string `json:"current_file"`
+	OpType         string `json:"op_type"`
 }
 
 // CompareDiffItem represents an item differing in a panel comparison
@@ -255,6 +255,3 @@ func (cr *countingReader) Read(p []byte) (int, error) {
 	}
 	return n, err
 }
-
-
-

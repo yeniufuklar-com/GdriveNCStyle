@@ -233,6 +233,17 @@ func GetDriveServiceWithTokenFile(ctx context.Context, tokenFile string, logger 
 	return srv, nil
 }
 
+func newHighThroughputTransport() *http.Transport {
+	base := http.DefaultTransport.(*http.Transport).Clone()
+	base.MaxIdleConns = 128
+	base.MaxIdleConnsPerHost = 64
+	base.MaxConnsPerHost = 0
+	base.IdleConnTimeout = 90 * time.Second
+	base.WriteBufferSize = 256 * 1024
+	base.ReadBufferSize = 256 * 1024
+	return base
+}
+
 // AuthorizeNewAccount explicitly starts an OAuth flow to authenticate a new account and saves the token to destTokenFile.
 func AuthorizeNewAccount(ctx context.Context, destTokenFile string, logger func(string, string)) (*drive.Service, error) {
 	credFile := GetCredentialsFilePath()
@@ -259,11 +270,13 @@ func AuthorizeNewAccount(ctx context.Context, destTokenFile string, logger func(
 		return nil, fmt.Errorf("yeni token kaydedilemedi (%s): %w", destTokenFile, err)
 	}
 
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, &http.Client{Transport: newHighThroughputTransport()})
 	client := config.Client(ctx, tok)
 	client.Transport = NewBackoffTransport(client.Transport, logger)
 
 	return drive.NewService(ctx, option.WithHTTPClient(client))
 }
+
 
 // GetGmailService loads credentials and returns an authenticated Gmail v1 service.
 func GetGmailService(ctx context.Context, logger func(string, string)) (*gmail.Service, error) {
@@ -306,6 +319,7 @@ func getClient(ctx context.Context, config *oauth2.Config, logger func(string, s
 }
 
 func getClientForTokenFile(ctx context.Context, config *oauth2.Config, tokenFile string, logger func(string, string)) (*http.Client, error) {
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, &http.Client{Transport: newHighThroughputTransport()})
 	tokenFile = ResolveTokenPath(tokenFile)
 	tok, err := tokenFromFile(tokenFile)
 	if err == nil && tok != nil {
@@ -414,6 +428,7 @@ func getTokenFromWeb(config *oauth2.Config, logger func(string, string)) (*oauth
 
 	timeoutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
+	timeoutCtx = context.WithValue(timeoutCtx, oauth2.HTTPClient, &http.Client{Transport: newHighThroughputTransport()})
 
 	var code string
 	select {

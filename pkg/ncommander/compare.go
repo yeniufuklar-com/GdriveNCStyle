@@ -295,4 +295,3 @@ func scanLocalDirRecursive(currentDir string, rootDir string, visited map[string
 
 	return nil
 }
-

@@ -24,33 +24,33 @@ import (
 
 // ItemProperties represents detailed metadata for a file, folder, or multi-selection
 type ItemProperties struct {
-	Name                 string `json:"name"`
-	FullPath             string `json:"full_path"`
-	IsDir                bool   `json:"is_dir"`
-	Size                 int64  `json:"size"`
-	SizeDisplay          string `json:"size_display"`
-	SizeOnDisk           int64  `json:"size_on_disk"`
-	SizeOnDiskDisplay    string `json:"size_on_disk_display"`
-	TypeLabel            string `json:"type_label"`
-	MimeType             string `json:"mime_type,omitempty"`
-	Extension            string `json:"extension,omitempty"`
-	Location             string `json:"location"`
-	CreatedTimeStr       string `json:"created_time_str,omitempty"`
-	ModifiedTimeStr      string `json:"modified_time_str,omitempty"`
-	AccessedTimeStr      string `json:"accessed_time_str,omitempty"`
-	FileCount            int64  `json:"file_count"`
-	FolderCount          int64  `json:"folder_count"`
-	Md5Checksum          string `json:"md5_checksum,omitempty"`
-	Sha256Checksum       string `json:"sha256_checksum,omitempty"`
-	DriveID              string `json:"drive_id,omitempty"`
-	WebViewLink          string `json:"web_view_link,omitempty"`
-	OwnerEmail           string `json:"owner_email,omitempty"`
-	Version              int64  `json:"version,omitempty"`
-	Permissions          string `json:"permissions,omitempty"`
-	Attributes           string `json:"attributes,omitempty"`
-	IsSymlink            bool   `json:"is_symlink,omitempty"`
-	SymlinkTarget        string `json:"symlink_target,omitempty"`
-	ImageDimensions      string `json:"image_dimensions,omitempty"`
+	Name              string `json:"name"`
+	FullPath          string `json:"full_path"`
+	IsDir             bool   `json:"is_dir"`
+	Size              int64  `json:"size"`
+	SizeDisplay       string `json:"size_display"`
+	SizeOnDisk        int64  `json:"size_on_disk"`
+	SizeOnDiskDisplay string `json:"size_on_disk_display"`
+	TypeLabel         string `json:"type_label"`
+	MimeType          string `json:"mime_type,omitempty"`
+	Extension         string `json:"extension,omitempty"`
+	Location          string `json:"location"`
+	CreatedTimeStr    string `json:"created_time_str,omitempty"`
+	ModifiedTimeStr   string `json:"modified_time_str,omitempty"`
+	AccessedTimeStr   string `json:"accessed_time_str,omitempty"`
+	FileCount         int64  `json:"file_count"`
+	FolderCount       int64  `json:"folder_count"`
+	Md5Checksum       string `json:"md5_checksum,omitempty"`
+	Sha256Checksum    string `json:"sha256_checksum,omitempty"`
+	DriveID           string `json:"drive_id,omitempty"`
+	WebViewLink       string `json:"web_view_link,omitempty"`
+	OwnerEmail        string `json:"owner_email,omitempty"`
+	Version           int64  `json:"version,omitempty"`
+	Permissions       string `json:"permissions,omitempty"`
+	Attributes        string `json:"attributes,omitempty"`
+	IsSymlink         bool   `json:"is_symlink,omitempty"`
+	SymlinkTarget     string `json:"symlink_target,omitempty"`
+	ImageDimensions   string `json:"image_dimensions,omitempty"`
 
 	// Multimedia properties
 	MediaDuration   string `json:"media_duration,omitempty"`
@@ -268,13 +268,13 @@ func (m *Manager) getGDriveItemProperties(ctx context.Context, src *GDriveFileSo
 
 	if virtualPath == "root" || normPath == "/" || rawID == "root" || rawID == "" {
 		return &ItemProperties{
-			Name:            "Google Drive (Kök Dizin)",
-			FullPath:        "/",
-			IsDir:           true,
-			TypeLabel:       "Google Drive Klasörü",
-			Location:        "Google Drive",
-			DriveID:         "root",
-			SourceKind:      sourceKind,
+			Name:       "Google Drive (Kök Dizin)",
+			FullPath:   "/",
+			IsDir:      true,
+			TypeLabel:  "Google Drive Klasörü",
+			Location:   "Google Drive",
+			DriveID:    "root",
+			SourceKind: sourceKind,
 		}, nil
 	}
 

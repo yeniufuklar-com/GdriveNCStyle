@@ -21,8 +21,8 @@ func TestParseWAV(t *testing.T) {
 	channels := uint16(2)
 	bitsPerSample := uint16(16)
 	byteRate := sampleRate * uint32(channels) * uint32(bitsPerSample/8) // 176400
-	blockAlign := channels * (bitsPerSample / 8)                       // 4
-	dataSize := byteRate * 2                                          // 352800 bytes = 2.0s
+	blockAlign := channels * (bitsPerSample / 8)                        // 4
+	dataSize := byteRate * 2                                            // 352800 bytes = 2.0s
 
 	f.WriteString("RIFF")
 	binary.Write(f, binary.LittleEndian, uint32(36+dataSize))

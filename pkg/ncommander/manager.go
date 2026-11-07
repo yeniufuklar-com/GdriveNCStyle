@@ -10,8 +10,8 @@ import (
 	"strings"
 	"sync"
 
-	"google.golang.org/api/drive/v3"
 	"gdrive_mirror_wails/pkg/config"
+	"google.golang.org/api/drive/v3"
 )
 
 // Manager is the top-level facade coordinating sources, remote connections, and operations
@@ -220,6 +220,14 @@ func (m *Manager) Cancel() {
 
 func (m *Manager) GetTransferStatus() TransferStatusSummary {
 	return m.transferEngine.GetStatus()
+}
+
+// SetMaxSpeedMBps dynamically updates the transfer rate limiter (0 = unlimited)
+func (m *Manager) SetMaxSpeedMBps(maxSpeedMBps int) {
+	if m == nil || m.transferEngine == nil {
+		return
+	}
+	m.transferEngine.SetMaxSpeedMBps(maxSpeedMBps)
 }
 
 func (m *Manager) Delete(ctx context.Context, sourceKind string, itemPaths []string) error {

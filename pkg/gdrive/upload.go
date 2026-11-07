@@ -927,6 +927,39 @@ func CalculateOptimalChunkSize(fileSize int64) int {
 	return 32 * 1024 * 1024
 }
 
+// CalculateOptimalChunkSizeWithBudget returns optimal chunk size for resumable uploads
+// scaled for high throughput and bounded by a 512MB total memory budget across workers.
+func CalculateOptimalChunkSizeWithBudget(fileSize int64, workerCount int) int {
+	if fileSize < 8*1024*1024 {
+		return 0
+	}
+
+	var chunk int
+	if fileSize < 64*1024*1024 {
+		chunk = 8 * 1024 * 1024
+	} else if fileSize < 256*1024*1024 {
+		chunk = 16 * 1024 * 1024
+	} else if fileSize < 1024*1024*1024 {
+		chunk = 32 * 1024 * 1024
+	} else {
+		chunk = 64 * 1024 * 1024
+	}
+
+	if workerCount > 0 {
+		maxPerWorker := (512 * 1024 * 1024) / workerCount
+		maxPerWorker = (maxPerWorker / (256 * 1024)) * (256 * 1024) // 256KB katına yuvarla
+		if maxPerWorker < 8*1024*1024 {
+			maxPerWorker = 8 * 1024 * 1024
+		}
+		if chunk > maxPerWorker {
+			chunk = maxPerWorker
+		}
+	}
+
+	return chunk
+}
+
+
 func formatBytes(b int64) string {
 	const unit = 1024
 	if b < unit {

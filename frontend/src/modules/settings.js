@@ -27,6 +27,47 @@ export function autoSaveConfig(immediate = false) {
     });
 }
 
+// Converts slider position (0..100) to speed in MB/s (0..10000)
+export function sliderPosToSpeedMBps(pos) {
+    const p = parseInt(pos, 10) || 0;
+    if (p <= 0) return 0; // Unlimited
+    if (p <= 40) {
+        // Tier 1: 1..40 -> 1..100 MB/s
+        return Math.max(1, Math.round((p / 40) * 100));
+    }
+    if (p <= 76) {
+        // Tier 2: 41..76 -> 125..1000 MB/s (25 MB/s steps)
+        return 100 + (p - 40) * 25;
+    }
+    // Tier 3: 77..100 -> 1000..10000 MB/s (375 MB/s steps, rounded to 250 MB/s)
+    const raw = 1000 + ((p - 76) / 24) * 9000;
+    return Math.min(10000, Math.round(raw / 250) * 250);
+}
+
+// Converts speed in MB/s (0..10000) to slider position (0..100)
+export function speedMBpsToSliderPos(mbps) {
+    const m = parseInt(mbps, 10) || 0;
+    if (m <= 0) return 0;
+    if (m <= 100) {
+        return Math.max(1, Math.min(40, Math.round((m / 100) * 40)));
+    }
+    if (m <= 1000) {
+        return Math.min(76, 40 + Math.round((m - 100) / 25));
+    }
+    const clamped = Math.min(10000, m);
+    return Math.min(100, 76 + Math.round(((clamped - 1000) / 9000) * 24));
+}
+
+export function getEffectiveMaxSpeedMBps() {
+    const maxSpeedSlider = document.getElementById('max-speed-slider');
+    if (!maxSpeedSlider) return 0;
+    if (maxSpeedSlider.dataset && typeof maxSpeedSlider.dataset.mbps !== 'undefined') {
+        const dVal = parseInt(maxSpeedSlider.dataset.mbps, 10);
+        if (!isNaN(dVal) && dVal >= 0) return Math.min(10000, dVal);
+    }
+    return sliderPosToSpeedMBps(maxSpeedSlider.value);
+}
+
 async function executeSaveConfig() {
     const localPathInput = document.getElementById('local-path-input');
     const enableLoggingCheckbox = document.getElementById('enable-logging-checkbox');
@@ -75,7 +116,7 @@ async function executeSaveConfig() {
         download_conflict_mode: downloadConflictModeSelect ? downloadConflictModeSelect.value : 'smart_skip',
         upload_conflict_mode: uploadConflictModeSelect ? uploadConflictModeSelect.value : 'smart_skip',
         concurrent_workers: concurrentWorkersSlider ? parseInt(concurrentWorkersSlider.value) || 6 : 6,
-        max_speed_mbps: maxSpeedSlider ? parseInt(maxSpeedSlider.value) || 0 : 0,
+        max_speed_mbps: getEffectiveMaxSpeedMBps(),
         gmail_target_drive_folder_id: gmailTargetFolderIDInput ? gmailTargetFolderIDInput.value.trim() : '',
         gmail_target_drive_folder_name: (gmailTargetFolderInput && gmailTargetFolderInput.value.trim()) || 'Gelen Maillerim',
         gmail_grouping_type: groupingType,
@@ -113,13 +154,17 @@ export function updateConcurrentWorkersDisplay(val) {
     concurrentWorkersVal.textContent = `${count} ${unit}`;
 }
 
-export function updateMaxSpeedDisplay(val) {
+export function updateMaxSpeedDisplay(mbps) {
     const maxSpeedVal = document.getElementById('max-speed-val');
     if (!maxSpeedVal) return;
-    const speed = parseInt(val) || 0;
+    const speed = parseInt(mbps, 10) || 0;
     if (speed <= 0) {
-        maxSpeedVal.textContent = t('speed_unlimited_badge') || 'Sınırsız (Maksimum)';
+        maxSpeedVal.textContent = t('opt_speed_unlimited') || 'Sınırsız';
         maxSpeedVal.style.color = '#0d9488';
+    } else if (speed >= 1000) {
+        const gbps = Number((speed / 1000).toFixed(2));
+        maxSpeedVal.textContent = `${speed} MB/s (${gbps} GB/s)`;
+        maxSpeedVal.style.color = '#2563eb';
     } else {
         maxSpeedVal.textContent = `${speed} MB/s`;
         maxSpeedVal.style.color = '#2563eb';
@@ -151,7 +196,6 @@ export function setupSettingsUI() {
     const logConsole = document.getElementById('log-console');
 
     const concurrentWorkersSlider = document.getElementById('concurrent-workers-slider');
-    const maxSpeedSlider = document.getElementById('max-speed-slider');
     const minimizeToTrayCheckbox = document.getElementById('minimize-to-tray-checkbox');
     const enableNotificationsCheckbox = document.getElementById('enable-notifications-checkbox');
     const enableLoggingCheckbox = document.getElementById('enable-logging-checkbox');
@@ -236,13 +280,6 @@ export function setupSettingsUI() {
             updateConcurrentWorkersDisplay(e.target.value);
         });
         concurrentWorkersSlider.addEventListener('change', autoSaveConfig);
-    }
-
-    if (maxSpeedSlider) {
-        maxSpeedSlider.addEventListener('input', (e) => {
-            updateMaxSpeedDisplay(e.target.value);
-        });
-        maxSpeedSlider.addEventListener('change', autoSaveConfig);
     }
 
     if (minimizeToTrayCheckbox) {

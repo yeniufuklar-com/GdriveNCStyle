@@ -4,6 +4,21 @@ Bu projedeki tüm önemli değişiklikler bu dosyada belgelenecektir.
 Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve [SemVer](https://semver.org/lang/tr/) sürümleme modeline dayanır.
 
 ## [Unreleased]
+n## [2.2.2] - 2026-11-07
+
+### Changed
+- Release v2.2.2.
+
+n## [2.2.1] - 2026-11-07
+
+### Changed
+- Release v2.2.1.
+
+n## [2.2.0] - 2026-11-07
+
+### Changed
+- Release v2.2.0.
+
 n## [2.1.1] - 2026-10-21
 
 ### Changed

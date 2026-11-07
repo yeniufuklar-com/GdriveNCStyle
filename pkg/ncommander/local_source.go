@@ -9,8 +9,16 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
+
+var localIOBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 1024*1024)
+		return &b
+	},
+}
 
 const ComputerRootPath = ""
 
@@ -24,7 +32,6 @@ func NewLocalFileSource() *LocalFileSource {
 func (s *LocalFileSource) Kind() FileSourceKind {
 	return SourceLocal
 }
-
 
 func (s *LocalFileSource) List(ctx context.Context, path string) ([]FileEntry, error) {
 	if path == ComputerRootPath {
@@ -89,19 +96,36 @@ func (s *LocalFileSource) List(ctx context.Context, path string) ([]FileEntry, e
 }
 
 func (s *LocalFileSource) Download(ctx context.Context, remotePath string, target io.Writer, progress func(transferred int64, total int64)) error {
+	lstatInfo, lErr := os.Lstat(remotePath)
+	if lErr != nil {
+		return lErr
+	}
+	if lstatInfo.Mode()&(os.ModeNamedPipe|os.ModeSocket|os.ModeDevice|os.ModeCharDevice) != 0 {
+		return fmt.Errorf("özel dosya türleri (FIFO, Socket, Cihaz) aktarılamaz: %s", remotePath)
+	}
+
+	statInfo, sErr := os.Stat(remotePath)
+	if sErr != nil {
+		return sErr
+	}
+	if statInfo.IsDir() {
+		return fmt.Errorf("seçilen yol bir klasördür, dosya olarak indirilemez: %s", remotePath)
+	}
+	if statInfo.Mode()&(os.ModeNamedPipe|os.ModeSocket|os.ModeDevice|os.ModeCharDevice) != 0 {
+		return fmt.Errorf("özel dosya türleri (FIFO, Socket, Cihaz) aktarılamaz: %s", remotePath)
+	}
+
 	f, err := os.Open(remotePath)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 
-	info, err := f.Stat()
-	var total int64
-	if err == nil {
-		total = info.Size()
-	}
+	total := statInfo.Size()
 
-	buf := make([]byte, 128*1024)
+	bufPtr := localIOBufPool.Get().(*[]byte)
+	defer localIOBufPool.Put(bufPtr)
+	buf := *bufPtr
 	var transferred int64
 
 	for {
@@ -116,6 +140,9 @@ func (s *LocalFileSource) Download(ctx context.Context, remotePath string, targe
 			wN, wErr := target.Write(buf[:n])
 			if wErr != nil {
 				return wErr
+			}
+			if wN < n {
+				return io.ErrShortWrite
 			}
 			transferred += int64(wN)
 			if progress != nil {
@@ -134,18 +161,33 @@ func (s *LocalFileSource) Download(ctx context.Context, remotePath string, targe
 }
 
 func (s *LocalFileSource) Upload(ctx context.Context, source io.Reader, remotePath string, totalBytes int64, modTime *time.Time, progress func(transferred int64, total int64)) error {
-	dir := filepath.Dir(remotePath)
+	cleanPath := filepath.Clean(remotePath)
+	if st, err := os.Stat(cleanPath); err == nil && st.IsDir() {
+		return fmt.Errorf("hedef yol bir klasördür, dosya yazılamaz: %s", cleanPath)
+	}
+
+	dir := filepath.Dir(cleanPath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
 
-	f, err := os.Create(remotePath)
+	tmpFile, err := os.CreateTemp(dir, ".gdrivetools-tmp-*")
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	partPath := tmpFile.Name()
 
-	buf := make([]byte, 128*1024)
+	success := false
+	defer func() {
+		_ = tmpFile.Close()
+		if !success {
+			_ = os.Remove(partPath)
+		}
+	}()
+
+	bufPtr := localIOBufPool.Get().(*[]byte)
+	defer localIOBufPool.Put(bufPtr)
+	buf := *bufPtr
 	var transferred int64
 
 	for {
@@ -157,9 +199,12 @@ func (s *LocalFileSource) Upload(ctx context.Context, source io.Reader, remotePa
 
 		n, rErr := source.Read(buf)
 		if n > 0 {
-			wN, wErr := f.Write(buf[:n])
+			wN, wErr := tmpFile.Write(buf[:n])
 			if wErr != nil {
 				return wErr
+			}
+			if wN < n {
+				return io.ErrShortWrite
 			}
 			transferred += int64(wN)
 			if progress != nil {
@@ -174,8 +219,30 @@ func (s *LocalFileSource) Upload(ctx context.Context, source io.Reader, remotePa
 		}
 	}
 
+	if totalBytes >= 0 && transferred != totalBytes {
+		return fmt.Errorf("eksik yerel yazım: beklenen %d, yazılan %d bayt", totalBytes, transferred)
+	}
+
+	// Flush and close before rename
+	if err := tmpFile.Sync(); err != nil {
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+
+	// On Windows, os.Rename fails if the destination already exists
+	if runtime.GOOS == "windows" {
+		_ = os.Remove(cleanPath)
+	}
+
+	if err := os.Rename(partPath, cleanPath); err != nil {
+		return fmt.Errorf("geçici dosya adlandırılamadı (%s -> %s): %w", partPath, cleanPath, err)
+	}
+	success = true
+
 	if modTime != nil {
-		_ = os.Chtimes(remotePath, *modTime, *modTime)
+		_ = os.Chtimes(cleanPath, *modTime, *modTime)
 	}
 
 	return nil
@@ -183,6 +250,18 @@ func (s *LocalFileSource) Upload(ctx context.Context, source io.Reader, remotePa
 
 func (s *LocalFileSource) Delete(ctx context.Context, path string) error {
 	return os.RemoveAll(path)
+}
+
+func (s *LocalFileSource) RemoveEmptyDirectory(ctx context.Context, path string) error {
+	clean := filepath.Clean(path)
+	if clean == "" || clean == "." || clean == "/" || clean == filepath.VolumeName(clean)+"\\" || clean == filepath.VolumeName(clean)+"/" {
+		return fmt.Errorf("kök dizin silinemez: %s", path)
+	}
+	return os.Remove(clean)
+}
+
+func (s *LocalFileSource) RemoveEmptyDir(ctx context.Context, path string) error {
+	return s.RemoveEmptyDirectory(ctx, path)
 }
 
 func (s *LocalFileSource) CreateDirectory(ctx context.Context, path string) error {
@@ -253,4 +332,3 @@ func (s *LocalFileSource) OpenDefault(ctx context.Context, path string) error {
 		return exec.Command("xdg-open", path).Start()
 	}
 }
-

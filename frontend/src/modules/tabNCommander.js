@@ -5,7 +5,7 @@ import { EventsOn } from '../../wailsjs/runtime/runtime';
 import { showAppAlert, showAppConfirm } from './dialogs.js';
 import { state, formatBytesProgress, setProgressFileText, formatFileSize } from './state.js';
 import { t } from './i18n.js';
-import { autoSaveConfig } from './settings.js';
+import { autoSaveConfig, getEffectiveMaxSpeedMBps } from './settings.js';
 import { renderCompareResults, saveCompareHistory } from './tabCompare.js';
 import { logAction } from './logger.js';
 import { matchWildcard } from './filterUtils.js';
@@ -685,11 +685,32 @@ function renderDriveButtons(panelId) {
     container.innerHTML = '';
 
     ncState.drives.forEach(drv => {
-        const letter = (drv.full_path || '').substring(0, 2);
+        const fullPath = drv.full_path || '';
+        if (!fullPath) return;
+        let btnText = '';
+        let btnTitle = '';
+
+        if (/^[A-Za-z]:/.test(fullPath)) {
+            const letter = fullPath.substring(0, 2);
+            btnText = letter;
+            btnTitle = `${drv.name || letter} (${fullPath})`;
+        } else if (fullPath === '/') {
+            btnText = '/ (Kök)';
+            btnTitle = `${drv.name || 'Kök Dizin'} (/)`;
+        } else if (fullPath.startsWith('/home/') || drv.type_label === 'Kullanıcı Alanı') {
+            const base = fullPath.split('/').filter(Boolean).pop() || 'Ev';
+            btnText = `🏠 ${base}`;
+            btnTitle = `${drv.name || 'Ev Dizini'} (${fullPath})`;
+        } else {
+            const base = fullPath.split('/').filter(Boolean).pop() || fullPath;
+            btnText = `💾 ${base}`;
+            btnTitle = `${drv.name || base} (${fullPath})`;
+        }
+
         const btn = document.createElement('button');
         btn.className = 'btn btn-sm nc-btn-drive';
-        btn.textContent = letter;
-        btn.title = `${letter}\\ (${t('nc_drive_suffix', 'Sürücü')})`;
+        btn.textContent = btnText;
+        btn.title = btnTitle;
         btn.onclick = (e) => {
             e.stopPropagation();
             setActivePanel(panelId);
@@ -945,22 +966,31 @@ window.ncReloadGDriveAccounts = loadGDriveAccounts;
 
 export function getSourceLabel(sourceKey) {
     if (!sourceKey) return '';
-    if (sourceKey === 'local') return t('nc_source_local', 'Yerel Disk');
-    if (sourceKey === 'gdrive') return 'Google Drive';
-    if (sourceKey.startsWith('gdrive:')) {
-        const accId = sourceKey.replace('gdrive:', '');
-        if (ncState.gdriveAccounts) {
-            const found = ncState.gdriveAccounts.find(a => a.id === accId);
+    const lower = sourceKey.toLowerCase();
+    if (lower === 'local') return t('nc_source_local', 'Yerel Disk');
+    if (lower === 'gdrive') {
+        if (ncState.gdriveAccounts && ncState.gdriveAccounts.length > 0) {
+            const defAcc = ncState.gdriveAccounts.find(a => a.is_default) || ncState.gdriveAccounts[0];
+            return defAcc.email || defAcc.display_name || 'Google Drive';
+        }
+        return 'Google Drive';
+    }
+    if (lower.startsWith('gdrive:')) {
+        const accId = sourceKey.substring(7);
+        if (Array.isArray(ncState.gdriveAccounts)) {
+            const found = ncState.gdriveAccounts.find(a => String(a?.id || '').toLowerCase() === accId.toLowerCase());
             if (found) return found.email || found.display_name || 'Google Drive';
         }
         return `Google Drive (${accId})`;
     }
-    if (ncState.remoteProfiles) {
-        const found = ncState.remoteProfiles.find(p => p.id === sourceKey);
+    if (Array.isArray(ncState.remoteProfiles)) {
+        const found = ncState.remoteProfiles.find(p => p && (p.id === sourceKey || String(p.id || '').toLowerCase() === sourceKey.toLowerCase()));
         if (found) return `[${(found.protocol || 'FTP').toUpperCase()}] ${found.name || found.host}`;
     }
     return sourceKey.toUpperCase();
 }
+
+export const getSourceDisplayName = getSourceLabel;
 
 export async function handleAddNewGDriveAccountFromNC(panelId) {
     try {
@@ -1948,7 +1978,7 @@ function getWorkerCount() {
     const slider = document.getElementById('concurrent-workers-slider');
     if (slider && slider.value) {
         const val = parseInt(slider.value, 10);
-        if (!isNaN(val) && val >= 1 && val <= 16) {
+        if (!isNaN(val) && val >= 1 && val <= 32) {
             return val;
         }
     }
@@ -1956,12 +1986,7 @@ function getWorkerCount() {
 }
 
 function getMaxSpeedMBps() {
-    const speedInp = document.getElementById('max-speed-limit');
-    if (speedInp && speedInp.value) {
-        const val = parseInt(speedInp.value, 10);
-        if (!isNaN(val) && val > 0) return val;
-    }
-    return 0;
+    return getEffectiveMaxSpeedMBps();
 }
 
 export function getConflictMode() {
@@ -3039,8 +3064,14 @@ export function executeNCFunction(fKey) {
 /**
  * Progress Bar UI helpers
  */
+let ncSyncStatusTimeout = null;
+
 export function showOperationProgress(opType, srcKind, tgtKind, workers, totalFiles) {
     ncState.isBusy = true;
+    if (ncSyncStatusTimeout) {
+        clearTimeout(ncSyncStatusTimeout);
+        ncSyncStatusTimeout = null;
+    }
     const card = document.getElementById('nc-operation-progress-card');
     const tEl = document.getElementById('nc-op-title');
     const fEl = document.getElementById('nc-op-current-filename');
@@ -3053,15 +3084,13 @@ export function showOperationProgress(opType, srcKind, tgtKind, workers, totalFi
     const btnClose = document.getElementById('btn-nc-close-op');
 
     const opLabel = opType === 'move' ? t('nc_f6', 'Taşı') : t('nc_f5', 'Kopyala');
-    const getSourceLabel = (src) => {
-        if (src === 'gdrive') return 'GDrive';
-        if (src === 'local') return t('nc_local_disk', 'Lokal');
-        const prof = ncState.remoteProfiles.find(p => p.id === src);
-        if (prof) return `${prof.name || prof.host} (${(prof.protocol || 'FTP').toUpperCase()})`;
-        return (src || '').toUpperCase();
-    };
-    const srcName = getSourceLabel(srcKind);
-    const tgtName = getSourceLabel(tgtKind);
+    const srcName = getSourceDisplayName(srcKind);
+    const tgtName = getSourceDisplayName(tgtKind);
+
+    const syncStatus = document.getElementById('sync-status');
+    if (syncStatus) {
+        syncStatus.textContent = `Durum: NCommander ${opLabel} işlemi çalışıyor...`;
+    }
 
     if (tEl) tEl.textContent = `📁 NCommander: ${opLabel} (${srcName} ➔ ${tgtName}) [${workers} ${t('label_concurrent_workers', 'İş Parçacığı').replace(':', '')}]`;
     if (fEl) setProgressFileText(fEl, t('nc_status_loading', 'Taranıyor ve hazırlanıyor...'));
@@ -3093,6 +3122,11 @@ export function updateOperationProgress(p) {
 
     const percent = Math.min(100, Math.max(0, p.percent || 0)).toFixed(0);
     const bytesFormatted = formatBytesProgress(p.bytes_transferred, p.total_bytes);
+
+    const syncStatus = document.getElementById('sync-status');
+    if (syncStatus) {
+        syncStatus.textContent = `Durum: NCommander Aktarılıyor... %${percent} (${p.current_index || 0}/${p.total_files || 0})`;
+    }
 
     if (pEl) pEl.textContent = `${percent}% (${p.current_index || 0} / ${p.total_files || 0})${bytesFormatted}`;
     if (bEl) bEl.style.width = `${percent}%`;
@@ -3130,6 +3164,24 @@ export function onTransferFinished(finishData) {
     const total = finishData?.total || 0;
     const processed = finishData?.processed || total;
     const bytesFormatted = formatBytesProgress(finishData?.processed_bytes, finishData?.total_bytes);
+
+    const syncStatus = document.getElementById('sync-status');
+    if (syncStatus) {
+        syncStatus.textContent = stopped ? 'Durum: NCommander işlemi durduruldu' : 'Durum: NCommander aktarımı tamamlandı';
+        if (ncSyncStatusTimeout) {
+            clearTimeout(ncSyncStatusTimeout);
+            ncSyncStatusTimeout = null;
+        }
+        ncSyncStatusTimeout = setTimeout(() => {
+            if (!ncState.isBusy) {
+                const cur = document.getElementById('sync-status');
+                if (cur && (cur.textContent.includes('NCommander işlemi durduruldu') || cur.textContent.includes('NCommander aktarımı tamamlandı'))) {
+                    cur.textContent = t('status_idle', 'Durum: Beklemede');
+                }
+            }
+            ncSyncStatusTimeout = null;
+        }, 5000);
+    }
 
     if (bEl) bEl.style.width = stopped ? `${Math.round((processed / (total || 1)) * 100)}%` : '100%';
     if (pEl) pEl.textContent = `${stopped ? t('msg_sync_stopped', 'Durduruldu') : '100%'} (${processed} / ${total})${bytesFormatted}`;
@@ -4228,32 +4280,46 @@ function handleGlobalKeydown(e) {
  * Wails Events
  */
 function setupWailsEventListeners() {
+    let activeTransferFile = '';
+
     EventsOn('nc:start', (data) => {
-        // Transfer started
+        activeTransferFile = '';
+        if (data) {
+            const card = document.getElementById('nc-operation-progress-card');
+            if (!card || card.style.display === 'none') {
+                showOperationProgress(data.op_type, data.src_kind, data.tgt_kind, data.worker_count, data.total_files);
+            }
+        }
     });
 
     EventsOn('nc:scan_progress', (data) => {
         const fEl = document.getElementById('nc-op-current-filename');
         if (fEl && data) {
-            const found = data.found_files || 0;
-            const bytesFmt = formatBytes(data.found_bytes || 0);
-            const scanPrefix = `🔍 ${t('progress_processing', 'Taranıyor')}:`;
-            const scanSuffix = `(${found} ${t('nc_op_file', 'dosya')}, ${bytesFmt})`;
-            setProgressFileText(fEl, data.current_folder || '', scanPrefix, scanSuffix);
+            // Avoid flickering: only show scanning folder if no file is currently transferring
+            if (!activeTransferFile) {
+                const found = data.found_files || 0;
+                const bytesFmt = formatBytes(data.found_bytes || 0);
+                const scanPrefix = `🔍 ${t('progress_processing', 'Taranıyor')}:`;
+                const scanSuffix = `(${found} ${t('nc_op_file', 'dosya')}, ${bytesFmt})`;
+                setProgressFileText(fEl, data.current_folder || '', scanPrefix, scanSuffix);
+            }
         }
     });
 
     EventsOn('nc:progress', (p) => {
         if (p) {
+            activeTransferFile = p.current_file || '';
             updateOperationProgress(p);
         }
     });
 
     EventsOn('nc:finished', (finishData) => {
+        activeTransferFile = '';
         onTransferFinished(finishData);
     });
 
     EventsOn('nc:completed', (d) => {
+        activeTransferFile = '';
         onTransferFinished(d);
     });
 }

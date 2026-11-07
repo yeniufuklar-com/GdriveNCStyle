@@ -1,6 +1,7 @@
 package ncommander
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -16,9 +17,16 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jlaffaye/ftp"
 	"gdrive_mirror_wails/pkg/config"
+	"github.com/jlaffaye/ftp"
 )
+
+var ftpIOBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 1024*1024)
+		return &b
+	},
+}
 
 // FTPFileSource implements FileSource for standard FTP and FTPS protocols with concurrent connection pooling
 type FTPFileSource struct {
@@ -266,7 +274,9 @@ func (s *FTPFileSource) Download(ctx context.Context, remotePath string, target 
 	}
 	defer resp.Close()
 
-	buf := make([]byte, 64*1024)
+	bufPtr := ftpIOBufPool.Get().(*[]byte)
+	defer ftpIOBufPool.Put(bufPtr)
+	buf := *bufPtr
 	var transferred int64
 
 	for {
@@ -277,11 +287,16 @@ func (s *FTPFileSource) Download(ctx context.Context, remotePath string, target 
 
 		n, rErr := resp.Read(buf)
 		if n > 0 {
-			if _, wErr := target.Write(buf[:n]); wErr != nil {
+			wN, wErr := target.Write(buf[:n])
+			if wErr != nil {
 				err = wErr
 				return err
 			}
-			transferred += int64(n)
+			if wN < n {
+				err = io.ErrShortWrite
+				return err
+			}
+			transferred += int64(wN)
 			if progress != nil {
 				progress(transferred, -1)
 			}
@@ -313,16 +328,36 @@ func (s *FTPFileSource) Upload(ctx context.Context, source io.Reader, remotePath
 		_ = s.createDirRecursive(c, parentDir)
 	}
 
+	partPath := fmt.Sprintf("%s.part.%d", cleanPath, time.Now().UnixNano())
+
 	cr := &countingReader{
-		reader:     source,
+		reader:     &contextReader{ctx: ctx, r: source},
 		total:      totalBytes,
 		onProgress: progress,
 	}
 
-	storErr := c.Stor(cleanPath, cr)
+	bufferedCr := bufio.NewReaderSize(cr, 1024*1024)
+	storErr := c.Stor(partPath, bufferedCr)
 	if storErr != nil {
+		_ = c.Delete(partPath)
 		err = fmt.Errorf("FTP yükleme hatası (%s): %w", cleanPath, storErr)
 		return err
+	}
+
+	if totalBytes >= 0 && cr.transferred != totalBytes {
+		_ = c.Delete(partPath)
+		err = fmt.Errorf("eksik FTP yazımı: beklenen %d, yazılan %d bayt", totalBytes, cr.transferred)
+		return err
+	}
+
+	// Rename .part to destination
+	if rErr := c.Rename(partPath, cleanPath); rErr != nil {
+		_ = c.Delete(cleanPath)
+		if rErr2 := c.Rename(partPath, cleanPath); rErr2 != nil {
+			_ = c.Delete(partPath)
+			err = fmt.Errorf("FTP geçici dosya adlandırılamadı (%s -> %s): %w", partPath, cleanPath, rErr2)
+			return err
+		}
 	}
 
 	return nil
@@ -353,6 +388,26 @@ func (s *FTPFileSource) Delete(ctx context.Context, itemPath string) (err error)
 
 	err = c.RemoveDir(cleanPath)
 	return err
+}
+
+func (s *FTPFileSource) RemoveEmptyDirectory(ctx context.Context, dirPath string) (err error) {
+	c, acqErr := s.acquireConn(ctx)
+	if acqErr != nil {
+		return acqErr
+	}
+	defer func() {
+		s.releaseConn(c, err)
+	}()
+
+	cleanPath := s.normalizeFTPPath(dirPath)
+	if cleanPath == "/" || cleanPath == "." || cleanPath == "" {
+		return fmt.Errorf("kök dizin silinemez")
+	}
+	return c.RemoveDir(cleanPath)
+}
+
+func (s *FTPFileSource) RemoveEmptyDir(ctx context.Context, dirPath string) error {
+	return s.RemoveEmptyDirectory(ctx, dirPath)
 }
 
 func (s *FTPFileSource) createDirRecursive(c *ftp.ServerConn, dirPath string) error {
@@ -392,12 +447,16 @@ func (s *FTPFileSource) Exists(ctx context.Context, itemPath string) (exists boo
 	}()
 
 	cleanPath := s.normalizeFTPPath(itemPath)
+	if cleanPath == "/" || cleanPath == "." || cleanPath == "" {
+		return true, nil
+	}
+
 	parent := path.Dir(cleanPath)
 	base := path.Base(cleanPath)
 
 	entries, listErr := c.List(parent)
 	if listErr != nil {
-		return false, nil
+		return false, listErr
 	}
 
 	for _, e := range entries {
@@ -418,6 +477,16 @@ func (s *FTPFileSource) Stat(ctx context.Context, itemPath string) (entry *FileE
 	}()
 
 	cleanPath := s.normalizeFTPPath(itemPath)
+	if cleanPath == "/" || cleanPath == "." || cleanPath == "" {
+		return &FileEntry{
+			Name:        "/",
+			FullPath:    "/",
+			IsDir:       true,
+			TypeLabel:   "FTP Klasörü",
+			SizeDisplay: "-",
+		}, nil
+	}
+
 	parent := path.Dir(cleanPath)
 	base := path.Base(cleanPath)
 
@@ -440,7 +509,7 @@ func (s *FTPFileSource) Stat(ctx context.Context, itemPath string) (entry *FileE
 			}, nil
 		}
 	}
-	err = fmt.Errorf("FTP öğesi bulunamadı: %s", itemPath)
+	err = fmt.Errorf("FTP öğesi bulunamadı (%s): %w", itemPath, os.ErrNotExist)
 	return nil, err
 }
 
@@ -494,4 +563,3 @@ func (s *FTPFileSource) OpenDefault(ctx context.Context, itemPath string) error 
 		return exec.Command("xdg-open", tempFile).Start()
 	}
 }
-

@@ -162,6 +162,8 @@ export function SelectFolderDialog():Promise<string>;
 
 export function SetDefaultGDriveAccount(arg1:string):Promise<void>;
 
+export function SetMaxSpeedMBps(arg1:number):Promise<void>;
+
 export function ShowNotification(arg1:string,arg2:string):Promise<void>;
 
 export function StartDeduplicateDriveFolders(arg1:string):Promise<string>;

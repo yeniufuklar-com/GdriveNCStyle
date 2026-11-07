@@ -43,6 +43,9 @@ func GetDrives() []FileEntry {
 
 	// 3. User media mounts (/media, /media/$USER, /run/media/$USER)
 	user := os.Getenv("USER")
+	if user == "" {
+		user = os.Getenv("LOGNAME")
+	}
 	mediaPaths := []string{"/media", "/mnt"}
 	if user != "" {
 		mediaPaths = append(mediaPaths, filepath.Join("/media", user), filepath.Join("/run/media", user))
@@ -55,6 +58,10 @@ func GetDrives() []FileEntry {
 					fullPath := filepath.Join(mediaBase, entry.Name())
 					// Skip if it is the user folder inside /media itself
 					if mediaBase == "/media" && user != "" && entry.Name() == user {
+						continue
+					}
+					subEntries, err := os.ReadDir(fullPath)
+					if err != nil || len(subEntries) == 0 {
 						continue
 					}
 					addEntry(fullPath, fmt.Sprintf("%s (Bağlı Disk)", entry.Name()), "Harici / Bağlı Disk")

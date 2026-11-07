@@ -2,8 +2,12 @@ package ncommander
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path"
 	"runtime"
@@ -11,11 +15,98 @@ import (
 	"sync"
 	"time"
 
+	"gdrive_mirror_wails/pkg/gdrive"
 	"google.golang.org/api/drive/v3"
 	"google.golang.org/api/googleapi"
 )
 
 const FolderMimeType = "application/vnd.google-apps.folder"
+
+// callGroup implements lightweight singleflight request coalescing with context-awareness
+type callGroup struct {
+	mu sync.Mutex
+	m  map[string]*call
+}
+
+type call struct {
+	done chan struct{}
+	val  any
+	err  error
+}
+
+func (g *callGroup) Do(ctx context.Context, key string, fn func() (any, error)) (any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	g.mu.Lock()
+	if g.m == nil {
+		g.m = make(map[string]*call)
+	}
+	if c, ok := g.m[key]; ok {
+		g.mu.Unlock()
+		select {
+		case <-c.done:
+			// If leader canceled but waiter's context is not canceled, retry as new leader
+			if c.err != nil && (errors.Is(c.err, context.Canceled) || errors.Is(c.err, context.DeadlineExceeded)) && ctx.Err() == nil {
+				return g.Do(ctx, key, fn)
+			}
+			return c.val, c.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
+	c := &call{
+		done: make(chan struct{}),
+	}
+	g.m[key] = c
+	g.mu.Unlock()
+
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				c.err = fmt.Errorf("singleflight panic: %v", r)
+			}
+			g.mu.Lock()
+			if g.m[key] == c {
+				delete(g.m, key)
+			}
+			close(c.done)
+			g.mu.Unlock()
+		}()
+		c.val, c.err = fn()
+	}()
+
+	return c.val, c.err
+}
+
+type FileReservationState int
+
+const (
+	ReservationNone FileReservationState = iota
+	ReservationPending
+	ReservationCommitted
+)
+
+type cachedFileItem struct {
+	id          string
+	name        string
+	isDir       bool
+	size        int64
+	modTime     *time.Time
+	md5Checksum string
+	mimeType    string
+	state       FileReservationState
+}
+
+type folderIndexEntry struct {
+	folderID      string
+	authoritative bool
+	updatedAt     time.Time
+	files         map[string]*cachedFileItem // key: strings.ToLower(name)
+	dirs          map[string]*cachedFileItem // key: strings.ToLower(name)
+}
 
 // GDriveFileSource implements FileSource for Google Drive using official Drive API
 type folderCacheEntry struct {
@@ -28,6 +119,8 @@ type GDriveFileSource struct {
 	accountID     string
 	email         string
 	folderIDCache map[string]folderCacheEntry
+	folderIndices map[string]*folderIndexEntry
+	sf            callGroup
 	cacheMu       sync.RWMutex
 }
 
@@ -35,6 +128,7 @@ func NewGDriveFileSource(srv *drive.Service) *GDriveFileSource {
 	return &GDriveFileSource{
 		srv:           srv,
 		folderIDCache: make(map[string]folderCacheEntry),
+		folderIndices: make(map[string]*folderIndexEntry),
 	}
 }
 
@@ -44,6 +138,7 @@ func NewGDriveFileSourceWithAccount(srv *drive.Service, accountID, email string)
 		accountID:     accountID,
 		email:         email,
 		folderIDCache: make(map[string]folderCacheEntry),
+		folderIndices: make(map[string]*folderIndexEntry),
 	}
 }
 
@@ -81,6 +176,7 @@ func (s *GDriveFileSource) SetService(srv *drive.Service) {
 	defer s.cacheMu.Unlock()
 	s.srv = srv
 	s.folderIDCache = make(map[string]folderCacheEntry)
+	s.folderIndices = make(map[string]*folderIndexEntry)
 }
 
 func (s *GDriveFileSource) SetFolderCache(virtualPath string, id string, ttl time.Duration) {
@@ -116,6 +212,168 @@ func (s *GDriveFileSource) GetFolderCache(virtualPath string) (string, bool) {
 	return entry.id, true
 }
 
+func (s *GDriveFileSource) initAuthoritativeFolder(virtualPath string, folderID string) {
+	norm := normalizeVirtualPath(virtualPath)
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	s.folderIndices[norm] = &folderIndexEntry{
+		folderID:      folderID,
+		authoritative: true,
+		updatedAt:     time.Now(),
+		files:         make(map[string]*cachedFileItem),
+		dirs:          make(map[string]*cachedFileItem),
+	}
+}
+
+func (s *GDriveFileSource) getFolderIndex(virtualPath string) (*folderIndexEntry, bool) {
+	norm := normalizeVirtualPath(virtualPath)
+	s.cacheMu.RLock()
+	defer s.cacheMu.RUnlock()
+	entry, exists := s.folderIndices[norm]
+	return entry, exists
+}
+
+func (s *GDriveFileSource) getFileFromIndex(parentVirtualPath, baseName string) (*cachedFileItem, bool) {
+	norm := normalizeVirtualPath(parentVirtualPath)
+	lowerName := strings.ToLower(baseName)
+	s.cacheMu.RLock()
+	defer s.cacheMu.RUnlock()
+	idx, ok := s.folderIndices[norm]
+	if !ok || idx == nil || !idx.authoritative || time.Since(idx.updatedAt) >= 10*time.Minute {
+		return nil, false
+	}
+	item, found := idx.files[lowerName]
+	if !found || item == nil || item.state != ReservationCommitted {
+		return nil, false
+	}
+	return item, true
+}
+
+func (s *GDriveFileSource) reserveFileInIndex(parentVirtualPath, baseName string) (bool, func()) {
+	norm := normalizeVirtualPath(parentVirtualPath)
+	lowerName := strings.ToLower(baseName)
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+
+	idx, ok := s.folderIndices[norm]
+	if !ok || idx == nil {
+		idx = &folderIndexEntry{
+			authoritative: false,
+			files:         make(map[string]*cachedFileItem),
+			dirs:          make(map[string]*cachedFileItem),
+		}
+		s.folderIndices[norm] = idx
+	}
+
+	if existing, found := idx.files[lowerName]; found && existing != nil {
+		if existing.state == ReservationPending || existing.state == ReservationCommitted {
+			return false, nil
+		}
+	}
+
+	idx.files[lowerName] = &cachedFileItem{
+		name:  baseName,
+		state: ReservationPending,
+	}
+
+	cleanup := func() {
+		s.cacheMu.Lock()
+		defer s.cacheMu.Unlock()
+		if cur, ok := idx.files[lowerName]; ok && cur != nil && cur.state == ReservationPending {
+			delete(idx.files, lowerName)
+		}
+	}
+	return true, cleanup
+}
+
+func (s *GDriveFileSource) commitFileInIndexLocked(parentVirtualPath string, idx *folderIndexEntry, f *drive.File) {
+	if f == nil || idx == nil {
+		return
+	}
+	if idx.files == nil {
+		idx.files = make(map[string]*cachedFileItem)
+	}
+	if idx.dirs == nil {
+		idx.dirs = make(map[string]*cachedFileItem)
+	}
+	lowerName := strings.ToLower(f.Name)
+	dispName := getVirtualDisplayName(f.Name, f.MimeType)
+	lowerDisp := strings.ToLower(dispName)
+
+	var modTime *time.Time
+	if f.ModifiedTime != "" {
+		if t, err := time.Parse(time.RFC3339, f.ModifiedTime); err == nil {
+			utc := t.UTC()
+			modTime = &utc
+		}
+	}
+
+	cached := &cachedFileItem{
+		id:          f.Id,
+		name:        f.Name,
+		isDir:       f.MimeType == FolderMimeType,
+		size:        f.Size,
+		modTime:     modTime,
+		md5Checksum: f.Md5Checksum,
+		mimeType:    f.MimeType,
+		state:       ReservationCommitted,
+	}
+
+	if cached.isDir {
+		idx.dirs[lowerName] = cached
+		if cur, exists := idx.files[lowerName]; !exists || cur.isDir {
+			idx.files[lowerName] = cached
+		}
+	} else {
+		idx.files[lowerName] = cached
+		if lowerDisp != lowerName {
+			idx.files[lowerDisp] = cached
+		}
+	}
+}
+
+func (s *GDriveFileSource) commitFileInIndex(parentVirtualPath string, f *drive.File) {
+	if f == nil {
+		return
+	}
+	norm := normalizeVirtualPath(parentVirtualPath)
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+
+	idx, ok := s.folderIndices[norm]
+	if !ok || idx == nil {
+		idx = &folderIndexEntry{
+			authoritative: false,
+			files:         make(map[string]*cachedFileItem),
+			dirs:          make(map[string]*cachedFileItem),
+		}
+		s.folderIndices[norm] = idx
+	}
+
+	s.commitFileInIndexLocked(parentVirtualPath, idx, f)
+}
+
+func (s *GDriveFileSource) removeFileFromIndex(parentVirtualPath, baseName string) {
+	norm := normalizeVirtualPath(parentVirtualPath)
+	lowerName := strings.ToLower(baseName)
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	if idx, ok := s.folderIndices[norm]; ok && idx != nil {
+		if item, ok := idx.files[lowerName]; ok && item != nil {
+			delete(idx.files, strings.ToLower(item.name))
+			disp := getVirtualDisplayName(item.name, item.mimeType)
+			delete(idx.files, strings.ToLower(disp))
+		}
+		delete(idx.files, lowerName)
+		if idx.dirs != nil {
+			if item, ok := idx.dirs[lowerName]; ok && item != nil {
+				delete(idx.dirs, strings.ToLower(item.name))
+			}
+			delete(idx.dirs, lowerName)
+		}
+	}
+}
+
 func (s *GDriveFileSource) InvalidateFolderCache(virtualPath string) {
 	norm := normalizeVirtualPath(virtualPath)
 	prefix := norm
@@ -125,9 +383,15 @@ func (s *GDriveFileSource) InvalidateFolderCache(virtualPath string) {
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
 	delete(s.folderIDCache, norm)
+	delete(s.folderIndices, norm)
 	for k := range s.folderIDCache {
 		if strings.HasPrefix(k, prefix) {
 			delete(s.folderIDCache, k)
+		}
+	}
+	for k := range s.folderIndices {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.folderIndices, k)
 		}
 	}
 }
@@ -136,6 +400,7 @@ func (s *GDriveFileSource) ClearFolderCache() {
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
 	s.folderIDCache = make(map[string]folderCacheEntry)
+	s.folderIndices = make(map[string]*folderIndexEntry)
 }
 
 func normalizeVirtualPath(p string) string {
@@ -171,44 +436,110 @@ func (s *GDriveFileSource) ResolveFolderID(ctx context.Context, virtualPath stri
 	if id, ok := s.GetFolderCache(norm); ok && id != "" {
 		return id, nil
 	}
-
-	segments := strings.Split(strings.TrimPrefix(norm, "/"), "/")
-	parentID := "root"
-	currentPath := ""
-
-	for _, seg := range segments {
-		if seg == "" || seg == "." || seg == ".." {
-			continue
-		}
-		currentPath = currentPath + "/" + seg
-
-		if cachedID, exists := s.GetFolderCache(currentPath); exists && cachedID != "" {
-			parentID = cachedID
-			continue
-		}
-
-		if parentID == "" || parentID == "." {
-			parentID = "root"
-		}
-
-		q := fmt.Sprintf("'%s' in parents and name = '%s' and mimeType = '%s' and trashed = false",
-			parentID, strings.ReplaceAll(seg, "'", "\\'"), FolderMimeType)
-
-		res, err := s.srv.Files.List().Context(ctx).Q(q).Fields("files(id, name)").SupportsAllDrives(true).IncludeItemsFromAllDrives(true).PageSize(1).Do()
-		if err != nil {
-			return "", fmt.Errorf("Drive klasörü aranırken hata (%s): %w", seg, err)
-		}
-		if len(res.Files) == 0 {
-			// If not found, invalidate cache for this subpath
-			s.InvalidateFolderCache(currentPath)
-			return "", fmt.Errorf("Drive klasörü bulunamadı: %s", currentPath)
-		}
-
-		parentID = res.Files[0].Id
-		s.SetFolderCache(currentPath, parentID, 10*time.Minute)
+	s.cacheMu.RLock()
+	if idx, ok := s.folderIndices[norm]; ok && idx != nil && idx.folderID != "" && idx.authoritative && time.Since(idx.updatedAt) < 10*time.Minute {
+		s.cacheMu.RUnlock()
+		s.SetFolderCache(norm, idx.folderID, 10*time.Minute)
+		return idx.folderID, nil
 	}
+	s.cacheMu.RUnlock()
 
-	return parentID, nil
+	val, err := s.sf.Do(ctx, "resFolder:"+norm, func() (any, error) {
+		if id, ok := s.GetFolderCache(norm); ok && id != "" {
+			return id, nil
+		}
+		s.cacheMu.RLock()
+		if idx, ok := s.folderIndices[norm]; ok && idx != nil && idx.folderID != "" && idx.authoritative && time.Since(idx.updatedAt) < 10*time.Minute {
+			s.cacheMu.RUnlock()
+			s.SetFolderCache(norm, idx.folderID, 10*time.Minute)
+			return idx.folderID, nil
+		}
+		s.cacheMu.RUnlock()
+
+		segments := strings.Split(strings.TrimPrefix(norm, "/"), "/")
+		parentID := "root"
+		currentPath := ""
+
+		for _, seg := range segments {
+			if seg == "" || seg == "." || seg == ".." {
+				continue
+			}
+			prevPath := currentPath
+			if prevPath == "" {
+				prevPath = "/"
+			}
+			currentPath = currentPath + "/" + seg
+
+			if cachedID, exists := s.GetFolderCache(currentPath); exists && cachedID != "" {
+				parentID = cachedID
+				continue
+			}
+			s.cacheMu.RLock()
+			if cIdx, exists := s.folderIndices[currentPath]; exists && cIdx != nil && cIdx.folderID != "" && cIdx.authoritative && time.Since(cIdx.updatedAt) < 10*time.Minute {
+				s.cacheMu.RUnlock()
+				s.SetFolderCache(currentPath, cIdx.folderID, 10*time.Minute)
+				parentID = cIdx.folderID
+				continue
+			}
+			// Check if parent path has an authoritative index
+			if pIdx, ok := s.folderIndices[prevPath]; ok && pIdx != nil && pIdx.authoritative && time.Since(pIdx.updatedAt) < 10*time.Minute {
+				lowerSeg := strings.ToLower(seg)
+				if pIdx.dirs != nil {
+					if item, found := pIdx.dirs[lowerSeg]; found && item != nil && item.state == ReservationCommitted {
+						s.cacheMu.RUnlock()
+						s.SetFolderCache(currentPath, item.id, 10*time.Minute)
+						parentID = item.id
+						continue
+					}
+				}
+				if item, found := pIdx.files[lowerSeg]; found && item != nil && item.state == ReservationCommitted && item.isDir {
+					s.cacheMu.RUnlock()
+					s.SetFolderCache(currentPath, item.id, 10*time.Minute)
+					parentID = item.id
+					continue
+				}
+				s.cacheMu.RUnlock()
+				return "", fmt.Errorf("Drive klasörü bulunamadı: %s: %w", currentPath, os.ErrNotExist)
+			}
+			s.cacheMu.RUnlock()
+
+			if parentID == "" || parentID == "." {
+				parentID = "root"
+			}
+
+			if s.srv == nil {
+				return "", fmt.Errorf("Google Drive servisi bağlı değil")
+			}
+
+			safeSeg := gdrive.EscapeDriveQueryLiteral(seg)
+			q := fmt.Sprintf("'%s' in parents and name = '%s' and mimeType = '%s' and trashed = false",
+				parentID, safeSeg, FolderMimeType)
+
+			res, err := s.srv.Files.List().Context(ctx).Q(q).Fields("files(id, name, mimeType)").SupportsAllDrives(true).IncludeItemsFromAllDrives(true).PageSize(1).Do()
+			if err != nil {
+				return "", fmt.Errorf("Drive klasörü aranırken hata (%s): %w", seg, err)
+			}
+			if len(res.Files) == 0 {
+				s.InvalidateFolderCache(currentPath)
+				return "", fmt.Errorf("Drive klasörü bulunamadı: %s: %w", currentPath, os.ErrNotExist)
+			}
+
+			foundItem := res.Files[0]
+			if foundItem.MimeType == "" {
+				foundItem.MimeType = FolderMimeType
+			}
+			parentID = foundItem.Id
+			s.SetFolderCache(currentPath, parentID, 10*time.Minute)
+			s.commitFileInIndex(prevPath, foundItem)
+		}
+
+		return parentID, nil
+	})
+
+	if err != nil {
+		return "", err
+	}
+	return val.(string), nil
 }
 
 func getVirtualDisplayName(name string, mimeType string) string {
@@ -252,16 +583,24 @@ func (s *GDriveFileSource) List(ctx context.Context, virtualPath string) ([]File
 	var entries []FileEntry
 	normPath := normalizeVirtualPath(virtualPath)
 
-	req := s.srv.Files.List().Context(ctx).
-		Q(fmt.Sprintf("'%s' in parents and trashed = false", folderID)).
-		Fields("nextPageToken, files(id, name, mimeType, size, modifiedTime, md5Checksum)").
-		SupportsAllDrives(true).
-		IncludeItemsFromAllDrives(true).
-		PageSize(1000)
+	// Prepare authoritative folder index for this path
+	s.initAuthoritativeFolder(normPath, folderID)
 
+	pageToken := ""
 	for {
-		res, err := req.Do()
+		call := s.srv.Files.List().Context(ctx).
+			Q(fmt.Sprintf("'%s' in parents and trashed = false", folderID)).
+			Fields("nextPageToken, files(id, name, mimeType, size, modifiedTime, md5Checksum)").
+			SupportsAllDrives(true).
+			IncludeItemsFromAllDrives(true).
+			PageSize(1000)
+		if pageToken != "" {
+			call = call.PageToken(pageToken)
+		}
+
+		res, err := call.Do()
 		if err != nil {
+			s.InvalidateFolderCache(normPath)
 			return nil, fmt.Errorf("Drive listeleme hatası: %w", err)
 		}
 
@@ -276,6 +615,8 @@ func (s *GDriveFileSource) List(ctx context.Context, virtualPath string) ([]File
 			if isDir && f.Id != "" {
 				s.SetFolderCache(fullPath, f.Id, 10*time.Minute)
 			}
+
+			s.commitFileInIndex(normPath, f)
 
 			var modTime *time.Time
 			var modTimeStr string
@@ -307,7 +648,7 @@ func (s *GDriveFileSource) List(ctx context.Context, virtualPath string) ([]File
 		if res.NextPageToken == "" {
 			break
 		}
-		req.PageToken(res.NextPageToken)
+		pageToken = res.NextPageToken
 	}
 
 	return entries, nil
@@ -318,6 +659,9 @@ func (s *GDriveFileSource) resolveFileID(ctx context.Context, remotePath string)
 		rawID := strings.TrimPrefix(remotePath, "id:")
 		f, err := s.srv.Files.Get(rawID).Context(ctx).Fields("id, name, mimeType, size, modifiedTime, md5Checksum").SupportsAllDrives(true).Do()
 		if err != nil {
+			if gErr, ok := err.(*googleapi.Error); ok && gErr.Code == 404 {
+				return "", nil, fmt.Errorf("Drive dosyası bulunamadı (id:%s): %w", rawID, os.ErrNotExist)
+			}
 			return "", nil, err
 		}
 		return f.Id, f, nil
@@ -326,29 +670,189 @@ func (s *GDriveFileSource) resolveFileID(ctx context.Context, remotePath string)
 	norm := normalizeVirtualPath(remotePath)
 	parentPath := path.Dir(norm)
 	baseName := path.Base(norm)
+	lowerBase := strings.ToLower(baseName)
 
-	parentID, err := s.ResolveFolderID(ctx, parentPath)
+	// 1. In-memory Authoritative Folder Index Check (0 ms Fast-Path)
+	s.cacheMu.RLock()
+	idx, hasIdx := s.folderIndices[parentPath]
+	if hasIdx && idx != nil && idx.authoritative && time.Since(idx.updatedAt) < 10*time.Minute {
+		if item, found := idx.files[lowerBase]; found && item != nil && item.state == ReservationCommitted && !item.isDir {
+			fMeta := &drive.File{
+				Id:          item.id,
+				Name:        item.name,
+				Size:        item.size,
+				Md5Checksum: item.md5Checksum,
+				MimeType:    item.mimeType,
+			}
+			if item.modTime != nil {
+				fMeta.ModifiedTime = item.modTime.Format(time.RFC3339)
+			}
+			s.cacheMu.RUnlock()
+			return item.id, fMeta, nil
+		}
+		if item, found := idx.files[lowerBase]; found && item != nil && item.state == ReservationCommitted {
+			fMeta := &drive.File{
+				Id:          item.id,
+				Name:        item.name,
+				Size:        item.size,
+				Md5Checksum: item.md5Checksum,
+				MimeType:    item.mimeType,
+			}
+			if item.modTime != nil {
+				fMeta.ModifiedTime = item.modTime.Format(time.RFC3339)
+			}
+			s.cacheMu.RUnlock()
+			return item.id, fMeta, nil
+		}
+		s.cacheMu.RUnlock()
+		return "", nil, fmt.Errorf("Drive üzerinde dosya bulunamadı (%s): %w", baseName, os.ErrNotExist)
+	}
+	s.cacheMu.RUnlock()
+
+	if s.srv == nil {
+		return "", nil, fmt.Errorf("Google Drive servisi bağlı değil")
+	}
+
+	// 2. Populate folder's authoritative index via singleflight coalesced paginated list
+	_, err := s.sf.Do(ctx, "idx:"+parentPath, func() (any, error) {
+		s.cacheMu.RLock()
+		if curIdx, exists := s.folderIndices[parentPath]; exists && curIdx != nil && curIdx.authoritative && time.Since(curIdx.updatedAt) < 10*time.Minute {
+			s.cacheMu.RUnlock()
+			return nil, nil
+		}
+		s.cacheMu.RUnlock()
+
+		parentID, rErr := s.ResolveFolderID(ctx, parentPath)
+		if rErr != nil {
+			return nil, rErr
+		}
+		if parentID == "" || parentID == "." {
+			parentID = "root"
+		}
+
+		var collectedFiles []*drive.File
+		pageToken := ""
+		for {
+			call := s.srv.Files.List().Context(ctx).
+				Q(fmt.Sprintf("'%s' in parents and trashed = false", parentID)).
+				Fields("nextPageToken, files(id, name, mimeType, size, modifiedTime, md5Checksum)").
+				SupportsAllDrives(true).
+				IncludeItemsFromAllDrives(true).
+				PageSize(1000)
+			if pageToken != "" {
+				call = call.PageToken(pageToken)
+			}
+
+			res, pErr := call.Do()
+			if pErr != nil {
+				return nil, pErr
+			}
+
+			collectedFiles = append(collectedFiles, res.Files...)
+
+			if res.NextPageToken == "" {
+				break
+			}
+			pageToken = res.NextPageToken
+		}
+
+		// Mark authoritative and commit all files atomically ONLY when all pages succeeded without error
+		s.cacheMu.Lock()
+		curIdx, exists := s.folderIndices[parentPath]
+		if !exists || curIdx == nil {
+			curIdx = &folderIndexEntry{
+				folderID:      parentID,
+				authoritative: true,
+				updatedAt:     time.Now(),
+				files:         make(map[string]*cachedFileItem),
+				dirs:          make(map[string]*cachedFileItem),
+			}
+			s.folderIndices[parentPath] = curIdx
+		} else {
+			curIdx.authoritative = true
+			curIdx.updatedAt = time.Now()
+			if curIdx.folderID == "" {
+				curIdx.folderID = parentID
+			}
+			if curIdx.dirs == nil {
+				curIdx.dirs = make(map[string]*cachedFileItem)
+			}
+			// Reset stale items while preserving any in-flight ReservationPending items
+			preserved := make(map[string]*cachedFileItem)
+			for k, v := range curIdx.files {
+				if v != nil && v.state == ReservationPending {
+					preserved[k] = v
+				}
+			}
+			curIdx.files = preserved
+			curIdx.dirs = make(map[string]*cachedFileItem)
+		}
+
+		for _, f := range collectedFiles {
+			if f.Name == "" || f.Name == "." || f.Name == ".." {
+				continue
+			}
+			s.commitFileInIndexLocked(parentPath, curIdx, f)
+			if f.MimeType == FolderMimeType {
+				subPath := path.Join(parentPath, f.Name)
+				if parentPath == "/" {
+					subPath = "/" + f.Name
+				}
+				s.folderIDCache[subPath] = folderCacheEntry{
+					id:        f.Id,
+					expiresAt: time.Now().Add(10 * time.Minute),
+				}
+			}
+		}
+		s.cacheMu.Unlock()
+
+		return nil, nil
+	})
 	if err != nil {
 		return "", nil, err
 	}
-	if parentID == "" || parentID == "." {
-		parentID = "root"
-	}
 
-	q := fmt.Sprintf("'%s' in parents and trashed = false", parentID)
-	res, err := s.srv.Files.List().Context(ctx).Q(q).Fields("files(id, name, mimeType, size, modifiedTime, md5Checksum)").SupportsAllDrives(true).IncludeItemsFromAllDrives(true).PageSize(1000).Do()
-	if err != nil {
-		return "", nil, err
-	}
-
-	for _, f := range res.Files {
-		disp := getVirtualDisplayName(f.Name, f.MimeType)
-		if strings.EqualFold(disp, baseName) || strings.EqualFold(f.Name, baseName) {
-			return f.Id, f, nil
+	// 3. Fast lookup in newly authoritative folder index (0 ms)
+	s.cacheMu.RLock()
+	defer s.cacheMu.RUnlock()
+	idx, hasIdx = s.folderIndices[parentPath]
+	if hasIdx && idx != nil {
+		if item, found := idx.files[lowerBase]; found && item != nil && item.state == ReservationCommitted && !item.isDir {
+			fMeta := &drive.File{
+				Id:          item.id,
+				Name:        item.name,
+				Size:        item.size,
+				Md5Checksum: item.md5Checksum,
+				MimeType:    item.mimeType,
+			}
+			if item.modTime != nil {
+				fMeta.ModifiedTime = item.modTime.Format(time.RFC3339)
+			}
+			return item.id, fMeta, nil
+		}
+		if item, found := idx.files[lowerBase]; found && item != nil && item.state == ReservationCommitted {
+			fMeta := &drive.File{
+				Id:          item.id,
+				Name:        item.name,
+				Size:        item.size,
+				Md5Checksum: item.md5Checksum,
+				MimeType:    item.mimeType,
+			}
+			if item.modTime != nil {
+				fMeta.ModifiedTime = item.modTime.Format(time.RFC3339)
+			}
+			return item.id, fMeta, nil
 		}
 	}
 
-	return "", nil, fmt.Errorf("Drive üzerinde dosya bulunamadı: %s", baseName)
+	return "", nil, fmt.Errorf("Drive üzerinde dosya bulunamadı (%s): %w", baseName, os.ErrNotExist)
+}
+
+var gdriveIOBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 1024*1024)
+		return &b
+	},
 }
 
 func (s *GDriveFileSource) Download(ctx context.Context, remotePath string, target io.Writer, progress func(transferred int64, total int64)) error {
@@ -359,6 +863,9 @@ func (s *GDriveFileSource) Download(ctx context.Context, remotePath string, targ
 	fileID, meta, err := s.resolveFileID(ctx, remotePath)
 	if err != nil {
 		return err
+	}
+	if meta != nil && meta.MimeType == FolderMimeType {
+		return fmt.Errorf("klasörler doğrudan indirilemez: %s", remotePath)
 	}
 
 	var totalBytes = meta.Size
@@ -391,8 +898,11 @@ func (s *GDriveFileSource) Download(ctx context.Context, remotePath string, targ
 	}
 	defer respBody.Close()
 
-	buf := make([]byte, 128*1024)
+	bufPtr := gdriveIOBufPool.Get().(*[]byte)
+	defer gdriveIOBufPool.Put(bufPtr)
+	buf := *bufPtr
 	var transferred int64
+
 
 	for {
 		select {
@@ -406,6 +916,9 @@ func (s *GDriveFileSource) Download(ctx context.Context, remotePath string, targ
 			wN, wErr := target.Write(buf[:n])
 			if wErr != nil {
 				return wErr
+			}
+			if wN < n {
+				return io.ErrShortWrite
 			}
 			transferred += int64(wN)
 			if progress != nil {
@@ -437,9 +950,60 @@ func (s *GDriveFileSource) Upload(ctx context.Context, source io.Reader, remoteP
 		return err
 	}
 
-	existingID, _, _ := s.resolveFileID(ctx, remotePath)
+	// Fast resolution of existingID: check cache/authoritative index first
+	existingID := ""
+	lowerBase := strings.ToLower(baseName)
+	s.cacheMu.RLock()
+	if idx, ok := s.folderIndices[parentPath]; ok && idx != nil && idx.authoritative && time.Since(idx.updatedAt) < 10*time.Minute {
+		if idx.dirs != nil {
+			if dirItem, isDirFound := idx.dirs[lowerBase]; isDirFound && dirItem != nil && dirItem.state == ReservationCommitted {
+				s.cacheMu.RUnlock()
+				return fmt.Errorf("hedef bir klasör olduğu için dosya yüklenemez: %s", remotePath)
+			}
+		}
+		if item, found := idx.files[lowerBase]; found && item != nil && item.state == ReservationCommitted {
+			if item.isDir {
+				s.cacheMu.RUnlock()
+				return fmt.Errorf("hedef bir klasör olduğu için dosya yüklenemez: %s", remotePath)
+			}
+			existingID = item.id
+		}
+	}
+	s.cacheMu.RUnlock()
+
+	if existingID == "" {
+		s.cacheMu.RLock()
+		idx := s.folderIndices[parentPath]
+		isAuth := idx != nil && idx.authoritative && time.Since(idx.updatedAt) < 10*time.Minute
+		s.cacheMu.RUnlock()
+
+		if !isAuth {
+			if fID, meta, resolveErr := s.resolveFileID(ctx, remotePath); resolveErr == nil {
+				if meta != nil && meta.MimeType == FolderMimeType {
+					return fmt.Errorf("hedef bir klasör olduğu için dosya yüklenemez: %s", remotePath)
+				}
+				existingID = fID
+			} else if !errors.Is(resolveErr, os.ErrNotExist) {
+				return resolveErr
+			}
+		}
+	}
+
+	// Name reservation for new files
+	if existingID == "" {
+		reserved, cleanup := s.reserveFileInIndex(parentPath, baseName)
+		if !reserved {
+			return fmt.Errorf("dosya adı aktarım için rezerve edilmiş durumda: %s", baseName)
+		}
+		defer cleanup()
+	}
+
+	// MD5 hashing stream via io.TeeReader wrapped with contextReader for prompt cancellation
+	hasher := md5.New()
+	teeReader := io.TeeReader(&contextReader{ctx: ctx, r: source}, hasher)
+
 	cr := &countingReader{
-		reader:     source,
+		reader:     teeReader,
 		total:      totalBytes,
 		onProgress: progress,
 	}
@@ -450,11 +1014,13 @@ func (s *GDriveFileSource) Upload(ctx context.Context, source io.Reader, remoteP
 	}
 
 	var mediaOptions []googleapi.MediaOption
-	// 8MB chunk size for large files to enable Google Drive Resumable Upload
-	if totalBytes > 8*1024*1024 {
-		mediaOptions = append(mediaOptions, googleapi.ChunkSize(8*1024*1024))
+	chunkSize := gdrive.CalculateOptimalChunkSizeWithBudget(totalBytes, 8)
+	if chunkSize > 0 {
+		mediaOptions = append(mediaOptions, googleapi.ChunkSize(chunkSize))
 	}
 
+
+	var resFile *drive.File
 	if existingID != "" {
 		driveFile := &drive.File{
 			Name: baseName,
@@ -462,7 +1028,12 @@ func (s *GDriveFileSource) Upload(ctx context.Context, source io.Reader, remoteP
 		if modTimeStr != "" {
 			driveFile.ModifiedTime = modTimeStr
 		}
-		_, err = s.srv.Files.Update(existingID, driveFile).Context(ctx).SupportsAllDrives(true).Media(cr, mediaOptions...).Do()
+		resFile, err = s.srv.Files.Update(existingID, driveFile).
+			Context(ctx).
+			SupportsAllDrives(true).
+			Fields("id, name, size, md5Checksum, mimeType, modifiedTime").
+			Media(cr, mediaOptions...).
+			Do()
 	} else {
 		driveFile := &drive.File{
 			Name:    baseName,
@@ -471,10 +1042,61 @@ func (s *GDriveFileSource) Upload(ctx context.Context, source io.Reader, remoteP
 		if modTimeStr != "" {
 			driveFile.ModifiedTime = modTimeStr
 		}
-		_, err = s.srv.Files.Create(driveFile).Context(ctx).SupportsAllDrives(true).Media(cr, mediaOptions...).Do()
+		resFile, err = s.srv.Files.Create(driveFile).
+			Context(ctx).
+			SupportsAllDrives(true).
+			Fields("id, name, size, md5Checksum, mimeType, modifiedTime").
+			Media(cr, mediaOptions...).
+			Do()
 	}
 
-	return err
+	if err != nil {
+		return fmt.Errorf("Drive yükleme hatası (%s): %w", baseName, err)
+	}
+
+	// Verify integrity: stream size, MD5 checksum, and Drive file size
+	writtenBytes := cr.transferred
+	if totalBytes >= 0 && writtenBytes != totalBytes {
+		if existingID == "" && resFile != nil && resFile.Id != "" {
+			delCtx, delCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			_ = s.srv.Files.Delete(resFile.Id).Context(delCtx).SupportsAllDrives(true).Do()
+			delCancel()
+		} else if existingID != "" {
+			s.removeFileFromIndex(parentPath, baseName)
+		}
+		return fmt.Errorf("Drive yükleme bütünlük hatası: okunan bayt eşleşmiyor (beklenen: %d, okunan: %d)", totalBytes, writtenBytes)
+	}
+
+	localMD5 := hex.EncodeToString(hasher.Sum(nil))
+	if resFile != nil && resFile.Md5Checksum != "" {
+		if !strings.EqualFold(resFile.Md5Checksum, localMD5) {
+			if existingID == "" && resFile.Id != "" {
+				delCtx, delCancel := context.WithTimeout(context.Background(), 10*time.Second)
+				_ = s.srv.Files.Delete(resFile.Id).Context(delCtx).SupportsAllDrives(true).Do()
+				delCancel()
+			} else if existingID != "" {
+				s.removeFileFromIndex(parentPath, baseName)
+			}
+			return fmt.Errorf("Drive yükleme bütünlük hatası: MD5 eşleşmiyor (yerel: %s, drive: %s)", localMD5, resFile.Md5Checksum)
+		}
+	}
+
+	if totalBytes > 0 && resFile != nil && resFile.Size > 0 && resFile.Size != totalBytes {
+		if existingID == "" && resFile.Id != "" {
+			delCtx, delCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			_ = s.srv.Files.Delete(resFile.Id).Context(delCtx).SupportsAllDrives(true).Do()
+			delCancel()
+		} else if existingID != "" {
+			s.removeFileFromIndex(parentPath, baseName)
+		}
+		return fmt.Errorf("Drive yükleme bütünlük hatası: boyut eşleşmiyor (yerel: %d, drive: %d)", totalBytes, resFile.Size)
+	}
+
+	if resFile != nil {
+		s.commitFileInIndex(parentPath, resFile)
+	}
+
+	return nil
 }
 
 func (s *GDriveFileSource) Delete(ctx context.Context, virtualPath string) error {
@@ -482,76 +1104,213 @@ func (s *GDriveFileSource) Delete(ctx context.Context, virtualPath string) error
 		return fmt.Errorf("Google Drive servisi bağlı değil")
 	}
 
+	norm := normalizeVirtualPath(virtualPath)
 	fileID, _, err := s.resolveFileID(ctx, virtualPath)
 	if err != nil {
-		return err
+		folderID, fErr := s.ResolveFolderID(ctx, virtualPath)
+		if fErr == nil && folderID != "" && folderID != "root" {
+			fileID = folderID
+		} else {
+			return err
+		}
 	}
 
 	err = s.srv.Files.Delete(fileID).Context(ctx).SupportsAllDrives(true).Do()
 	if err == nil {
 		s.InvalidateFolderCache(virtualPath)
+		s.removeFileFromIndex(path.Dir(norm), path.Base(norm))
 	}
 	return err
 }
 
-func (s *GDriveFileSource) CreateDirectory(ctx context.Context, virtualPath string) error {
+func (s *GDriveFileSource) EnsureDirectory(ctx context.Context, virtualPath string) (string, error) {
 	if s.srv == nil {
-		return fmt.Errorf("Google Drive servisi bağlı değil")
+		return "", fmt.Errorf("Google Drive servisi bağlı değil")
 	}
 
 	norm := normalizeVirtualPath(virtualPath)
 	if norm == "/" {
-		return nil
+		return "root", nil
 	}
 
-	// 1. In-memory cache check: if already known, don't recreate!
+	// 1. In-memory cache check
 	if cachedID, exists := s.GetFolderCache(norm); exists && cachedID != "" {
-		return nil
+		return cachedID, nil
 	}
 
 	parentPath := path.Dir(norm)
 	dirName := path.Base(norm)
+	lowerDirName := strings.ToLower(dirName)
 
-	parentID, err := s.ResolveFolderID(ctx, parentPath)
+	s.cacheMu.RLock()
+	if pIdx, ok := s.folderIndices[parentPath]; ok && pIdx != nil && pIdx.authoritative && time.Since(pIdx.updatedAt) < 10*time.Minute {
+		if pIdx.dirs != nil {
+			if item, found := pIdx.dirs[lowerDirName]; found && item != nil && item.state == ReservationCommitted {
+				s.cacheMu.RUnlock()
+				s.SetFolderCache(norm, item.id, 10*time.Minute)
+				return item.id, nil
+			}
+		}
+		if item, found := pIdx.files[lowerDirName]; found && item != nil && item.state == ReservationCommitted && item.isDir {
+			s.cacheMu.RUnlock()
+			s.SetFolderCache(norm, item.id, 10*time.Minute)
+			return item.id, nil
+		}
+	}
+	s.cacheMu.RUnlock()
+
+	// 2. Ensure parent exists first
+	parentID, pErr := s.EnsureDirectory(ctx, parentPath)
+	if pErr != nil {
+		return "", pErr
+	}
+
+	// 3. Singleflight coalescing per path
+	val, err := s.sf.Do(ctx, "ensureDir:"+norm, func() (any, error) {
+		if cachedID, exists := s.GetFolderCache(norm); exists && cachedID != "" {
+			return cachedID, nil
+		}
+
+		s.cacheMu.RLock()
+		idx, hasIdx := s.folderIndices[parentPath]
+		isAuth := hasIdx && idx != nil && idx.authoritative && time.Since(idx.updatedAt) < 10*time.Minute
+		var existingFolderID string
+		if isAuth {
+			if idx.dirs != nil {
+				if item, found := idx.dirs[lowerDirName]; found && item != nil && item.state == ReservationCommitted {
+					existingFolderID = item.id
+				}
+			}
+			if existingFolderID == "" {
+				if item, found := idx.files[lowerDirName]; found && item != nil && item.state == ReservationCommitted && item.isDir {
+					existingFolderID = item.id
+				}
+			}
+		}
+		s.cacheMu.RUnlock()
+
+		if existingFolderID != "" {
+			s.SetFolderCache(norm, existingFolderID, 10*time.Minute)
+			return existingFolderID, nil
+		}
+
+		if !isAuth {
+			// Parent is not authoritative: check remote if folder already exists
+			safeDirName := gdrive.EscapeDriveQueryLiteral(dirName)
+			q := fmt.Sprintf("'%s' in parents and name = '%s' and mimeType = '%s' and trashed = false", parentID, safeDirName, FolderMimeType)
+			chkRes, chkErr := s.srv.Files.List().Context(ctx).Q(q).Fields("files(id, name, mimeType)").SupportsAllDrives(true).IncludeItemsFromAllDrives(true).PageSize(1).Do()
+			if chkErr != nil {
+				return "", fmt.Errorf("Drive klasörü kontrol edilirken hata (%s): %w", dirName, chkErr)
+			}
+			if len(chkRes.Files) > 0 {
+				folderID := chkRes.Files[0].Id
+				s.SetFolderCache(norm, folderID, 10*time.Minute)
+				folderItem := chkRes.Files[0]
+				if folderItem.MimeType == "" {
+					folderItem.MimeType = FolderMimeType
+				}
+				s.commitFileInIndex(parentPath, folderItem)
+				return folderID, nil
+			}
+		}
+
+		// Create new directory on Google Drive (skipping remote check if parent is authoritative)
+		folderFile := &drive.File{
+			Name:     dirName,
+			MimeType: FolderMimeType,
+			Parents:  []string{parentID},
+		}
+
+		created, cErr := s.srv.Files.Create(folderFile).Context(ctx).Fields("id").SupportsAllDrives(true).Do()
+		if cErr != nil {
+			return "", fmt.Errorf("Drive klasörü oluşturulamadı (%s): %w", dirName, cErr)
+		}
+
+		s.SetFolderCache(norm, created.Id, 10*time.Minute)
+		s.commitFileInIndex(parentPath, &drive.File{Id: created.Id, Name: dirName, MimeType: FolderMimeType})
+		s.initAuthoritativeFolder(norm, created.Id)
+		return created.Id, nil
+	})
+
 	if err != nil {
-		return err
+		return "", err
+	}
+	return val.(string), nil
+}
+
+func (s *GDriveFileSource) CreateDirectory(ctx context.Context, virtualPath string) error {
+	_, err := s.EnsureDirectory(ctx, virtualPath)
+	return err
+}
+
+func (s *GDriveFileSource) RemoveEmptyDirectory(ctx context.Context, virtualPath string) error {
+	if s.srv == nil {
+		return fmt.Errorf("Google Drive servisi bağlı değil")
 	}
 
-	// 2. Remote check: Verify if folder with same name already exists under parent
-	safeDirName := strings.ReplaceAll(dirName, "'", "\\'")
-	q := fmt.Sprintf("'%s' in parents and name = '%s' and mimeType = '%s' and trashed = false", parentID, safeDirName, FolderMimeType)
-	chkRes, chkErr := s.srv.Files.List().Context(ctx).Q(q).Fields("files(id, name)").SupportsAllDrives(true).IncludeItemsFromAllDrives(true).PageSize(1).Do()
-	if chkErr == nil && len(chkRes.Files) > 0 {
-		// Existing directory found! Reuse it and update cache.
-		s.SetFolderCache(norm, chkRes.Files[0].Id, 10*time.Minute)
-		return nil
+	var folderID string
+	var norm string
+	isID := strings.HasPrefix(virtualPath, "id:")
+
+	if isID {
+		folderID = strings.TrimSpace(strings.TrimPrefix(virtualPath, "id:"))
+		if folderID == "" || folderID == "root" || folderID == "." || folderID == "/" || folderID == ".." {
+			return fmt.Errorf("kök dizin silinemez")
+		}
+	} else {
+		norm = normalizeVirtualPath(virtualPath)
+		if norm == "/" {
+			return fmt.Errorf("kök dizin silinemez")
+		}
+
+		var err error
+		folderID, err = s.ResolveFolderID(ctx, norm)
+		if err != nil {
+			return err
+		}
+		if folderID == "root" || folderID == "" {
+			return fmt.Errorf("kök dizin silinemez")
+		}
 	}
 
-	// 3. Create new directory only if it doesn't exist
-	folderFile := &drive.File{
-		Name:     dirName,
-		MimeType: FolderMimeType,
-		Parents:  []string{parentID},
-	}
-
-	created, err := s.srv.Files.Create(folderFile).Context(ctx).Fields("id").SupportsAllDrives(true).Do()
+	// Verify folder has 0 non-trashed children
+	q := fmt.Sprintf("'%s' in parents and trashed = false", folderID)
+	res, err := s.srv.Files.List().Context(ctx).Q(q).Fields("files(id)").SupportsAllDrives(true).IncludeItemsFromAllDrives(true).PageSize(1).Do()
 	if err != nil {
-		return err
+		return fmt.Errorf("Drive klasörü kontrol edilirken hata: %w", err)
+	}
+	if len(res.Files) > 0 {
+		return fmt.Errorf("klasör boş değil: %s", virtualPath)
 	}
 
-	s.SetFolderCache(norm, created.Id, 10*time.Minute)
-	return nil
+	err = s.srv.Files.Delete(folderID).Context(ctx).SupportsAllDrives(true).Do()
+	if err == nil {
+		if isID {
+			s.ClearFolderCache()
+		} else {
+			s.InvalidateFolderCache(norm)
+			s.removeFileFromIndex(path.Dir(norm), path.Base(norm))
+		}
+	}
+	return err
+}
+
+func (s *GDriveFileSource) RemoveEmptyDir(ctx context.Context, virtualPath string) error {
+	return s.RemoveEmptyDirectory(ctx, virtualPath)
 }
 
 func (s *GDriveFileSource) Exists(ctx context.Context, virtualPath string) (bool, error) {
 	if s.srv == nil {
 		return false, fmt.Errorf("Google Drive servisi bağlı değil")
 	}
-	_, _, err := s.resolveFileID(ctx, virtualPath)
+	_, err := s.Stat(ctx, virtualPath)
 	if err == nil {
 		return true, nil
 	}
-	return false, nil
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return false, err
 }
 
 func (s *GDriveFileSource) Stat(ctx context.Context, virtualPath string) (*FileEntry, error) {
@@ -568,21 +1327,66 @@ func (s *GDriveFileSource) Stat(ctx context.Context, virtualPath string) (*FileE
 			SizeDisplay: "-",
 		}, nil
 	}
+
 	fileID, f, err := s.resolveFileID(ctx, virtualPath)
 	if err != nil {
-		folderID, fErr := s.ResolveFolderID(ctx, virtualPath)
-		if fErr == nil && folderID != "" {
-			return &FileEntry{
-				DriveID:     folderID,
-				Name:        path.Base(virtualPath),
-				FullPath:    virtualPath,
-				IsDir:       true,
-				TypeLabel:   "Google Drive Klasörü",
-				SizeDisplay: "-",
-			}, nil
+		if errors.Is(err, os.ErrNotExist) {
+			norm := normalizeVirtualPath(virtualPath)
+			parentPath := path.Dir(norm)
+			baseName := path.Base(norm)
+			lowerBase := strings.ToLower(baseName)
+
+			s.cacheMu.RLock()
+			pIdx, hasPIdx := s.folderIndices[parentPath]
+			if hasPIdx && pIdx != nil && pIdx.authoritative && time.Since(pIdx.updatedAt) < 10*time.Minute {
+				if pIdx.dirs != nil {
+					if item, found := pIdx.dirs[lowerBase]; found && item != nil && item.state == ReservationCommitted {
+						s.cacheMu.RUnlock()
+						return &FileEntry{
+							DriveID:     item.id,
+							Name:        item.name,
+							FullPath:    norm,
+							IsDir:       true,
+							TypeLabel:   "Google Drive Klasörü",
+							SizeDisplay: "-",
+						}, nil
+					}
+				}
+				if item, found := pIdx.files[lowerBase]; found && item != nil && item.state == ReservationCommitted && item.isDir {
+					s.cacheMu.RUnlock()
+					return &FileEntry{
+						DriveID:     item.id,
+						Name:        item.name,
+						FullPath:    norm,
+						IsDir:       true,
+						TypeLabel:   "Google Drive Klasörü",
+						SizeDisplay: "-",
+					}, nil
+				}
+				s.cacheMu.RUnlock()
+				return nil, os.ErrNotExist
+			}
+			s.cacheMu.RUnlock()
+
+			folderID, fErr := s.ResolveFolderID(ctx, virtualPath)
+			if fErr == nil && folderID != "" && folderID != "root" {
+				return &FileEntry{
+					DriveID:     folderID,
+					Name:        path.Base(virtualPath),
+					FullPath:    virtualPath,
+					IsDir:       true,
+					TypeLabel:   "Google Drive Klasörü",
+					SizeDisplay: "-",
+				}, nil
+			}
+			if fErr != nil && !errors.Is(fErr, os.ErrNotExist) {
+				return nil, fErr
+			}
+			return nil, os.ErrNotExist
 		}
 		return nil, err
 	}
+
 	var modTime *time.Time
 	if f.ModifiedTime != "" {
 		if t, parseErr := time.Parse(time.RFC3339, f.ModifiedTime); parseErr == nil {
@@ -606,16 +1410,26 @@ func (s *GDriveFileSource) Rename(ctx context.Context, virtualPath string, newNa
 	if s.srv == nil {
 		return fmt.Errorf("Google Drive servisi bağlı değil")
 	}
-	fileID, _, err := s.resolveFileID(ctx, virtualPath)
+	fileID, oldMeta, err := s.resolveFileID(ctx, virtualPath)
 	if err != nil {
 		return err
 	}
 	updateFile := &drive.File{
 		Name: newName,
 	}
-	_, err = s.srv.Files.Update(fileID, updateFile).Context(ctx).Do()
+	res, err := s.srv.Files.Update(fileID, updateFile).Context(ctx).Fields("id, name, mimeType, size, modifiedTime, md5Checksum").SupportsAllDrives(true).Do()
 	if err == nil {
+		norm := normalizeVirtualPath(virtualPath)
+		parentPath := path.Dir(norm)
+		oldBase := path.Base(norm)
+		s.removeFileFromIndex(parentPath, oldBase)
 		s.InvalidateFolderCache(virtualPath)
+		if res != nil {
+			s.commitFileInIndex(parentPath, res)
+		} else if oldMeta != nil {
+			oldMeta.Name = newName
+			s.commitFileInIndex(parentPath, oldMeta)
+		}
 	}
 	return err
 }
@@ -813,5 +1627,3 @@ func (s *GDriveFileSource) CrossAccountServerSideMove(
 
 	return copied, nil
 }
-
-

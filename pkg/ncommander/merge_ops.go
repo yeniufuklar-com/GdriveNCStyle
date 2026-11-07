@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // MergeFoldersResult contains summary information for a folder merge operation
@@ -47,6 +49,7 @@ func (e *TransferEngine) MergeDuplicateFolders(
 		DeletedFolders: make([]string, 0),
 		Errors:         make([]string, 0),
 	}
+	e.taintedDirs = sync.Map{}
 
 	// 1. Gather folder entries to evaluate
 	var folderEntries []FileEntry
@@ -128,7 +131,7 @@ func (e *TransferEngine) MergeDuplicateFolders(
 			}
 
 			if len(childPaths) > 0 {
-				tasks, _, _, scanErr := e.ScanAndPrepareTasks(ctx, OpMove, fs, childPaths, fs, masterFolder.FullPath)
+				tasks, subFolders, _, scanErr := e.ScanAndPrepareTasks(ctx, OpMove, fs, childPaths, fs, masterFolder.FullPath)
 				if scanErr != nil {
 					errMsg := fmt.Sprintf("Ön tarama hatası (%s): %v", dupFolder.FullPath, scanErr)
 					result.Errors = append(result.Errors, errMsg)
@@ -138,20 +141,57 @@ func (e *TransferEngine) MergeDuplicateFolders(
 
 				for _, task := range tasks {
 					if err := e.executeTask(ctx, 1, task, ConflictSmartSkip); err != nil {
+						if task.IsDir {
+							e.taintDirAndAncestors(task.SourceFs.Kind(), task.SourcePath)
+						} else {
+							e.taintPath(task.SourceFs.Kind(), task.SourcePath)
+						}
 						errMsg := fmt.Sprintf("Aktarım hatası (%s): %v", task.SourceName, err)
 						result.Errors = append(result.Errors, errMsg)
 						e.log("ERROR", errMsg)
 					} else {
-						result.MovedFilesCount++
+						if !task.IsDir {
+							result.MovedFilesCount++
+						}
+					}
+				}
+
+				// Clean up empty subfolders deepest first
+				if len(subFolders) > 0 {
+					sort.Slice(subFolders, func(i, j int) bool {
+						return len(subFolders[i]) > len(subFolders[j])
+					})
+					for _, sf := range subFolders {
+						isTainted := false
+						if fs.Kind() == SourceGDrive {
+							norm := normalizeVirtualPath(sf)
+							if _, ok := e.taintedDirs.Load(norm); ok {
+								isTainted = true
+							}
+						} else {
+							clean := filepath.Clean(sf)
+							if runtime.GOOS == "windows" {
+								clean = strings.ToLower(clean)
+							}
+							if _, ok := e.taintedDirs.Load(clean); ok {
+								isTainted = true
+							}
+						}
+						if isTainted {
+							continue
+						}
+						if delErr := fs.RemoveEmptyDirectory(ctx, sf); delErr != nil {
+							e.taintDirAndAncestors(fs.Kind(), sf)
+						}
 					}
 				}
 			}
 
-			// Verify duplicate folder is now empty and delete it
+			// Verify duplicate folder is now empty and delete it safely using RemoveEmptyDirectory
 			remaining, _ := fs.List(ctx, dupFolder.FullPath)
 			hasItems := false
 			for _, r := range remaining {
-				if r.Name != ".." {
+				if r.Name != ".." && r.Name != "." {
 					hasItems = true
 					break
 				}
@@ -162,7 +202,7 @@ func (e *TransferEngine) MergeDuplicateFolders(
 				if dupFolder.DriveID != "" && fs.Kind() == SourceGDrive {
 					deleteTarget = "id:" + dupFolder.DriveID
 				}
-				if delErr := fs.Delete(ctx, deleteTarget); delErr == nil {
+				if delErr := fs.RemoveEmptyDirectory(ctx, deleteTarget); delErr == nil {
 					result.DeletedFolders = append(result.DeletedFolders, dupFolder.FullPath)
 					result.MergedFoldersCount++
 					e.log("INFO", fmt.Sprintf("NCommander [Klasörleri Birleştir]: Boşalan mükerrer klasör silindi -> '%s'", dupFolder.FullPath))

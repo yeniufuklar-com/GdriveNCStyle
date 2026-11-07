@@ -29,7 +29,7 @@ import (
 //go:embed lang/*.json
 var langFS embed.FS
 
-const AppVersion = "2.1.1"
+const AppVersion = "2.2.2"
 
 func (a *App) GetAppVersion() string {
 	return AppVersion
@@ -1342,6 +1342,29 @@ func (a *App) GetSyncState() map[string]interface{} {
 	return map[string]interface{}{
 		"is_running": isRunning,
 		"is_paused":  isPaused,
+	}
+}
+
+// SetMaxSpeedMBps dynamically updates the speed limit (in MB/s, 0 = Unlimited) across all active transfer engines
+func (a *App) SetMaxSpeedMBps(maxSpeedMBps int) {
+	if a == nil {
+		return
+	}
+	if maxSpeedMBps < 0 {
+		maxSpeedMBps = 0
+	}
+	if maxSpeedMBps > 10000 {
+		maxSpeedMBps = 10000
+	}
+	bps := int64(maxSpeedMBps) * 1024 * 1024
+	if a.syncEngine != nil && a.syncEngine.RateLimiter != nil {
+		a.syncEngine.RateLimiter.SetBytesPerSec(bps)
+	}
+	if a.uploadEngine != nil && a.uploadEngine.RateLimiter != nil {
+		a.uploadEngine.RateLimiter.SetBytesPerSec(bps)
+	}
+	if a.ncManager != nil {
+		a.ncManager.SetMaxSpeedMBps(maxSpeedMBps)
 	}
 }
 

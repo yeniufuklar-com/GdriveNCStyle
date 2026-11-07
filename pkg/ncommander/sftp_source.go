@@ -3,6 +3,7 @@ package ncommander
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -17,10 +18,17 @@ import (
 	"sync/atomic"
 	"time"
 
+	"gdrive_mirror_wails/pkg/config"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
-	"gdrive_mirror_wails/pkg/config"
 )
+
+var sftpIOBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 1024*1024)
+		return &b
+	},
+}
 
 // SFTPFileSource implements FileSource for SFTP (SSH File Transfer Protocol)
 type SFTPFileSource struct {
@@ -96,7 +104,7 @@ func (s *SFTPFileSource) connect() (*sftp.Client, error) {
 		Timeout:         10 * time.Second,
 	}
 
-	addr := fmt.Sprintf("%s:%d", s.profile.Host, s.profile.Port)
+	addr := net.JoinHostPort(s.profile.Host, fmt.Sprintf("%d", s.profile.Port))
 	conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
 	if err != nil {
 		return nil, fmt.Errorf("SFTP sunucusuna ulaşılamadı (%s): %w", addr, err)
@@ -109,7 +117,12 @@ func (s *SFTPFileSource) connect() (*sftp.Client, error) {
 	}
 
 	client := ssh.NewClient(sshConn, chans, reqs)
-	sftpClient, err := sftp.NewClient(client)
+	sftpClient, err := sftp.NewClient(
+		client,
+		sftp.UseConcurrentWrites(true),
+		sftp.UseConcurrentReads(true),
+		sftp.MaxConcurrentRequestsPerFile(64),
+	)
 	if err != nil {
 		_ = client.Close()
 		return nil, fmt.Errorf("SFTP alt sistemi başlatılamadı: %w", err)
@@ -203,11 +216,18 @@ func (s *SFTPFileSource) Download(ctx context.Context, remotePath string, target
 	cleanPath := s.normalizeSFTPPath(remotePath)
 	srcFile, err := c.Open(cleanPath)
 	if err != nil {
-		return fmt.Errorf("SFTP dosya açılamadı (%s): %w", cleanPath, err)
+		return fmt.Errorf("SFTP kaynak dosya açılamadı (%s): %w", cleanPath, err)
 	}
 	defer srcFile.Close()
 
-	buf := make([]byte, 64*1024)
+	var totalBytes int64 = -1
+	if st, sErr := srcFile.Stat(); sErr == nil && st.Size() >= 0 {
+		totalBytes = st.Size()
+	}
+
+	bufPtr := sftpIOBufPool.Get().(*[]byte)
+	defer sftpIOBufPool.Put(bufPtr)
+	buf := *bufPtr
 	var transferred int64
 
 	for {
@@ -217,12 +237,16 @@ func (s *SFTPFileSource) Download(ctx context.Context, remotePath string, target
 
 		n, rErr := srcFile.Read(buf)
 		if n > 0 {
-			if _, wErr := target.Write(buf[:n]); wErr != nil {
+			wN, wErr := target.Write(buf[:n])
+			if wErr != nil {
 				return wErr
 			}
-			transferred += int64(n)
+			if wN < n {
+				return io.ErrShortWrite
+			}
+			transferred += int64(wN)
 			if progress != nil {
-				progress(transferred, -1)
+				progress(transferred, totalBytes)
 			}
 		}
 		if rErr != nil {
@@ -248,13 +272,23 @@ func (s *SFTPFileSource) Upload(ctx context.Context, source io.Reader, remotePat
 		_ = c.MkdirAll(parentDir)
 	}
 
-	dstFile, err := c.Create(cleanPath)
+	partPath := fmt.Sprintf("%s.part.%d", cleanPath, time.Now().UnixNano())
+	dstFile, err := c.Create(partPath)
 	if err != nil {
-		return fmt.Errorf("SFTP hedef dosya oluşturulamadı (%s): %w", cleanPath, err)
+		return fmt.Errorf("SFTP hedef dosya oluşturulamadı (%s): %w", partPath, err)
 	}
-	defer dstFile.Close()
 
-	buf := make([]byte, 64*1024)
+	success := false
+	defer func() {
+		_ = dstFile.Close()
+		if !success {
+			_ = c.Remove(partPath)
+		}
+	}()
+
+	bufPtr := sftpIOBufPool.Get().(*[]byte)
+	defer sftpIOBufPool.Put(bufPtr)
+	buf := *bufPtr
 	var transferred atomic.Int64
 
 	for {
@@ -264,10 +298,14 @@ func (s *SFTPFileSource) Upload(ctx context.Context, source io.Reader, remotePat
 
 		n, rErr := source.Read(buf)
 		if n > 0 {
-			if _, wErr := dstFile.Write(buf[:n]); wErr != nil {
+			wN, wErr := dstFile.Write(buf[:n])
+			if wErr != nil {
 				return wErr
 			}
-			cur := transferred.Add(int64(n))
+			if wN < n {
+				return io.ErrShortWrite
+			}
+			cur := transferred.Add(int64(wN))
 			if progress != nil {
 				progress(cur, totalBytes)
 			}
@@ -279,6 +317,25 @@ func (s *SFTPFileSource) Upload(ctx context.Context, source io.Reader, remotePat
 			return rErr
 		}
 	}
+
+	if totalBytes >= 0 && transferred.Load() != totalBytes {
+		return fmt.Errorf("eksik SFTP yazımı: beklenen %d, yazılan %d bayt", totalBytes, transferred.Load())
+	}
+
+	if err := dstFile.Close(); err != nil {
+		return err
+	}
+
+	// Rename part file to cleanPath
+	if rErr := c.PosixRename(partPath, cleanPath); rErr != nil {
+		if rErr2 := c.Rename(partPath, cleanPath); rErr2 != nil {
+			_ = c.Remove(cleanPath)
+			if rErr3 := c.Rename(partPath, cleanPath); rErr3 != nil {
+				return fmt.Errorf("SFTP geçici dosya adlandırılamadı (%s -> %s): %w", partPath, cleanPath, rErr3)
+			}
+		}
+	}
+	success = true
 
 	if modTime != nil {
 		_ = c.Chtimes(cleanPath, *modTime, *modTime)
@@ -304,6 +361,22 @@ func (s *SFTPFileSource) Delete(ctx context.Context, itemPath string) error {
 		return s.removeDirRecursive(c, cleanPath)
 	}
 	return c.Remove(cleanPath)
+}
+
+func (s *SFTPFileSource) RemoveEmptyDirectory(ctx context.Context, dirPath string) error {
+	c, err := s.connect()
+	if err != nil {
+		return err
+	}
+	cleanPath := s.normalizeSFTPPath(dirPath)
+	if cleanPath == "/" || cleanPath == "." || cleanPath == "" {
+		return fmt.Errorf("kök dizin silinemez")
+	}
+	return c.RemoveDirectory(cleanPath)
+}
+
+func (s *SFTPFileSource) RemoveEmptyDir(ctx context.Context, dirPath string) error {
+	return s.RemoveEmptyDirectory(ctx, dirPath)
 }
 
 func (s *SFTPFileSource) removeDirRecursive(c *sftp.Client, dirPath string) error {
@@ -338,9 +411,15 @@ func (s *SFTPFileSource) Exists(ctx context.Context, itemPath string) (bool, err
 		return false, err
 	}
 	cleanPath := s.normalizeSFTPPath(itemPath)
+	if cleanPath == "/" || cleanPath == "." || cleanPath == "" {
+		return true, nil
+	}
 	_, err = c.Stat(cleanPath)
 	if err != nil {
-		return false, nil
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
 	}
 	return true, nil
 }
@@ -351,8 +430,20 @@ func (s *SFTPFileSource) Stat(ctx context.Context, itemPath string) (*FileEntry,
 		return nil, err
 	}
 	cleanPath := s.normalizeSFTPPath(itemPath)
+	if cleanPath == "/" || cleanPath == "." || cleanPath == "" {
+		return &FileEntry{
+			Name:        "/",
+			FullPath:    "/",
+			IsDir:       true,
+			TypeLabel:   "SFTP Klasörü",
+			SizeDisplay: "-",
+		}, nil
+	}
 	info, err := c.Stat(cleanPath)
 	if err != nil {
+		if os.IsNotExist(err) && !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("%w: %v", os.ErrNotExist, err)
+		}
 		return nil, err
 	}
 	t := info.ModTime()
@@ -412,4 +503,3 @@ func (s *SFTPFileSource) OpenDefault(ctx context.Context, itemPath string) error
 		return exec.Command("xdg-open", tempFile).Start()
 	}
 }
-
