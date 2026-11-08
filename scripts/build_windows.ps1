@@ -1,9 +1,9 @@
-<#
+﻿<#
 .SYNOPSIS
-    GDrive Araçları & NCommander - Windows Derleme ve Paketleme Betiği
+    GDrive Araclari & NCommander - Windows Derleme ve Paketleme Betigi
 .DESCRIPTION
-    Bu script, Windows ortamında Frontend (Vite), Wails EXE ve NSIS Setup Installer
-    dosyalarını otomatik olarak derler ve build\bin dizininde hazırlar.
+    Bu script, Windows ortaminda Frontend (Vite), Wails EXE ve NSIS Setup Installer
+    dosyalarini otomatik olarak derler ve build\\bin dizininde hazirlar.
 #>
 
 [CmdletBinding()]
@@ -19,54 +19,62 @@ $ProjectRoot = Resolve-Path "$PSScriptRoot\.."
 Set-Location $ProjectRoot
 
 Write-Host "=====================================================================" -ForegroundColor Cyan
-Write-Host "   GDrive Araçları - Windows Derleme Scripti (PowerShell)            " -ForegroundColor Cyan
+Write-Host "   GDrive Araclari - Windows Derleme Scripti (PowerShell)            " -ForegroundColor Cyan
 Write-Host "=====================================================================" -ForegroundColor Cyan
 
 # 1. Gereksinim Kontrolleri
-Write-Host "`n[1/5] Geliştirme araçları kontrol ediliyor..." -ForegroundColor Yellow
+Write-Host ""
+Write-Host "[1/5] Gelistirme araclari kontrol ediliyor..." -ForegroundColor Yellow
 
 if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
-    Write-Error "Go derleyicisi bulunamadı! Lütfen Go yükleyin: https://go.dev/dl/"
+    Write-Error "Go derleyicisi bulunamadi! Lutfen Go yukleyin: https://go.dev/dl/"
 }
 
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-    Write-Error "Node.js bulunamadı! Lütfen Node.js yükleyin: https://nodejs.org/"
+    Write-Error "Node.js bulunamadi! Lutfen Node.js yukleyin: https://nodejs.org/"
 }
 
 if (-not (Get-Command wails -ErrorAction SilentlyContinue)) {
-    Write-Host "Wails CLI doğrudan PATH üzerinde bulunamadı. Go bin kontrol ediliyor..." -ForegroundColor Yellow
+    Write-Host "Wails CLI dogrudan PATH uzerinde bulunamadi. Go bin kontrol ediliyor..." -ForegroundColor Yellow
     $goBin = Join-Path (go env GOPATH) "bin"
     if (Test-Path (Join-Path $goBin "wails.exe")) {
         $env:PATH = "$goBin;$env:PATH"
     } else {
-        Write-Host "Wails CLI otomatik yükleniyor..." -ForegroundColor Cyan
+        Write-Host "Wails CLI otomatik yukleniyor..." -ForegroundColor Cyan
         go install github.com/wailsapp/wails/v2/cmd/wails@latest
         $env:PATH = "$goBin;$env:PATH"
     }
 }
 
-# NSIS kontrolü
+# NSIS kontrolu
 $hasNSIS = $false
 if (-not $NoSetup) {
+    $pfX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+    $pf = [Environment]::GetEnvironmentVariable("ProgramFiles")
+
     if (Get-Command makensis -ErrorAction SilentlyContinue) {
         $hasNSIS = $true
-    } elseif (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe") {
-        $env:PATH = "${env:ProgramFiles(x86)}\NSIS;$env:PATH"
+    } elseif ($pfX86 -and (Test-Path (Join-Path $pfX86 "NSIS\makensis.exe"))) {
+        $nsisDir = Join-Path $pfX86 "NSIS"
+        $env:PATH = "$nsisDir;$env:PATH"
         $hasNSIS = $true
-    } elseif (Test-Path "$env:ProgramFiles\NSIS\makensis.exe") {
-        $env:PATH = "$env:ProgramFiles\NSIS;$env:PATH"
+    } elseif ($pf -and (Test-Path (Join-Path $pf "NSIS\makensis.exe"))) {
+        $nsisDir = Join-Path $pf "NSIS"
+        $env:PATH = "$nsisDir;$env:PATH"
         $hasNSIS = $true
     }
+
     if ($hasNSIS) {
-        Write-Host "✓ NSIS bulundu. Kurulum dosyası (Setup Installer) üretilecek." -ForegroundColor Green
+        Write-Host "[OK] NSIS bulundu. Kurulum dosyasi (Setup Installer) uretilecek." -ForegroundColor Green
     } else {
-        Write-Host "! NSIS bulunamadı. Yalnızca taşınabilir GDriveTools.exe üretilecek." -ForegroundColor DarkYellow
-        Write-Host "  (Setup dosyası üretmek için: https://nsis.sourceforge.io veya choco install nsis)" -ForegroundColor Gray
+        Write-Host "[BILGI] NSIS bulunamadi. Yalnizca tasinabilir GDriveTools.exe uretilecek." -ForegroundColor DarkYellow
+        Write-Host "  (Setup dosyasi uretmek icin: https://nsis.sourceforge.io)" -ForegroundColor Gray
     }
 }
 
-# 2. Mevcut Yapılandırma Dosyalarını Yedekle
-Write-Host "`n[2/5] Kullanıcı ayarları güvenceye alınıyor..." -ForegroundColor Yellow
+# 2. Mevcut Yapilandirma Dosyalarini Yedekle
+Write-Host ""
+Write-Host "[2/5] Kullanici ayarlari guvenceye aliniyor..." -ForegroundColor Yellow
 $backupDir = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), [System.IO.Path]::GetRandomFileName())
 New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
 $configFiles = @("config.json", "token.json", "credentials.json", "remote_profiles.json", "favorites.json", "accounts.json")
@@ -81,10 +89,11 @@ foreach ($f in $configFiles) {
 
 # 3. Frontend Derlemesi
 if (-not $SkipFrontend) {
-    Write-Host "`n[3/5] Frontend derleniyor (Vite Production Build)..." -ForegroundColor Yellow
+    Write-Host ""
+    Write-Host "[3/5] Frontend derleniyor (Vite Production Build)..." -ForegroundColor Yellow
     Set-Location (Join-Path $ProjectRoot "frontend")
     if (-not (Test-Path "node_modules")) {
-        Write-Host "node_modules bulunamadı, bağımlılıklar yükleniyor (npm install)..." -ForegroundColor Cyan
+        Write-Host "node_modules bulunamadi, bagimliliklar yukleniyor (npm install)..." -ForegroundColor Cyan
         npm install
     }
     npm run build
@@ -92,11 +101,12 @@ if (-not $SkipFrontend) {
 }
 
 # 4. Wails Derlemesi
-Write-Host "`n[4/5] Windows Binary derleniyor..." -ForegroundColor Yellow
+Write-Host ""
+Write-Host "[4/5] Windows Binary derleniyor..." -ForegroundColor Yellow
 $exePath = "build\bin\GDriveTools.exe"
 if (Test-Path $exePath) {
     try {
-        Rename-Item -Path $exePath -NewName "GDriveTools.exe~" -Force -ErrorAction SilentlyContinue
+        Rename-Item -Path $exePath -NewName "GDriveTools.exe.old" -Force -ErrorAction SilentlyContinue
     } catch {}
 }
 
@@ -106,13 +116,14 @@ if ($hasNSIS) {
     wails build -platform windows/amd64
 }
 
-# Setup adlandırma düzeltmesi
+# Setup adlandirma duzeltmesi
 if (Test-Path "build\bin\GDriveTools-amd64-installer.exe") {
     Move-Item -Path "build\bin\GDriveTools-amd64-installer.exe" -Destination "build\bin\GDriveTools-x64-setup.exe" -Force
 }
 
-# 5. Dil ve Yapılandırma Dosyalarını Geri Yükle
-Write-Host "`n[5/5] Dil ve ayar dosyaları kopyalanıyor..." -ForegroundColor Yellow
+# 5. Dil ve Yapilandirma Dosyalarini Geri Yukle
+Write-Host ""
+Write-Host "[5/5] Dil ve ayar dosyalari kopyalaniyor..." -ForegroundColor Yellow
 $langDest = "build\bin\lang"
 New-Item -ItemType Directory -Path $langDest -Force | Out-Null
 if (Test-Path "lang") {
@@ -127,10 +138,11 @@ foreach ($f in $configFiles) {
 }
 Remove-Item -Recurse -Force $backupDir -ErrorAction SilentlyContinue
 
-Write-Host "`n=====================================================================" -ForegroundColor Green
-Write-Host "🎉 Windows Derlemesi Başarıyla Tamamlandı!" -ForegroundColor Green
+Write-Host ""
 Write-Host "=====================================================================" -ForegroundColor Green
-Write-Host " - Taşınabilir EXE : build\bin\GDriveTools.exe" -ForegroundColor White
+Write-Host "[OK] Windows Derlemesi Basariyla Tamamlandi!" -ForegroundColor Green
+Write-Host "=====================================================================" -ForegroundColor Green
+Write-Host " - Tasinabilir EXE : build\bin\GDriveTools.exe" -ForegroundColor White
 if (Test-Path "build\bin\GDriveTools-x64-setup.exe") {
     Write-Host " - Setup Installer : build\bin\GDriveTools-x64-setup.exe" -ForegroundColor White
 }

@@ -1,13 +1,13 @@
 @echo off
 chcp 65001 >nul
-title GDrive Araçları - Windows Derleyici
+title GDrive Araclari - Windows Derleyici
 echo =====================================================================
-echo    GDrive Araçları - Windows Derleme Başlatılıyor...
+echo    GDrive Araclari - Windows Derleme Baslatiliyor...
 echo =====================================================================
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\build_windows.ps1" %*
 if %ERRORLEVEL% NEQ 0 (
     echo.
-    echo [HATA] Derleme sırasında bir hata oluştu! Hata Kodu: %ERRORLEVEL%
+    echo [HATA] Derleme sirasinda bir hata olustu! Hata Kodu: %ERRORLEVEL%
     pause
     exit /b %ERRORLEVEL%
 )
