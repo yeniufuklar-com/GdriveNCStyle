@@ -47,9 +47,9 @@ else
 fi
 
 if command -v wails >/dev/null 2>&1; then
-    wails build -platform windows/amd64 -tags native_webview2loader ${NSIS_FLAG}
+    wails build -platform windows/amd64 ${NSIS_FLAG}
 elif [ -f "$HOME/go/bin/wails" ]; then
-    "$HOME/go/bin/wails" build -platform windows/amd64 -tags native_webview2loader ${NSIS_FLAG}
+    "$HOME/go/bin/wails" build -platform windows/amd64 ${NSIS_FLAG}
 else
     echo "Wails CLI doğrudan bulunamadı, standart Go GUI derleyicisi kullanılıyor..."
     GOOS=windows go build -tags desktop,native_webview2loader,wv2runtime.download,production -ldflags "-H windowsgui -s -w" -o build/bin/GDriveTools.exe .
