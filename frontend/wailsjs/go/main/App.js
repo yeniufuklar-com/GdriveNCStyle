@@ -106,8 +106,24 @@ export function NCCalculateFolderStats(arg1, arg2) {
   return window['go']['main']['App']['NCCalculateFolderStats'](arg1, arg2);
 }
 
+export function NCCancelActiveJob() {
+  return window['go']['main']['App']['NCCancelActiveJob']();
+}
+
+export function NCCancelAllJobs() {
+  return window['go']['main']['App']['NCCancelAllJobs']();
+}
+
 export function NCCancelOperation() {
   return window['go']['main']['App']['NCCancelOperation']();
+}
+
+export function NCCancelQueueJob(arg1) {
+  return window['go']['main']['App']['NCCancelQueueJob'](arg1);
+}
+
+export function NCClearUnfinishedJobs() {
+  return window['go']['main']['App']['NCClearUnfinishedJobs']();
 }
 
 export function NCCompare(arg1, arg2) {
@@ -150,8 +166,16 @@ export function NCGetDrives() {
   return window['go']['main']['App']['NCGetDrives']();
 }
 
+export function NCGetFailedItems(arg1) {
+  return window['go']['main']['App']['NCGetFailedItems'](arg1);
+}
+
 export function NCGetItemProperties(arg1, arg2) {
   return window['go']['main']['App']['NCGetItemProperties'](arg1, arg2);
+}
+
+export function NCGetPendingJobs() {
+  return window['go']['main']['App']['NCGetPendingJobs']();
 }
 
 export function NCGetPreview(arg1, arg2) {
@@ -190,8 +214,24 @@ export function NCRename(arg1, arg2, arg3) {
   return window['go']['main']['App']['NCRename'](arg1, arg2, arg3);
 }
 
+export function NCReorderQueue(arg1, arg2) {
+  return window['go']['main']['App']['NCReorderQueue'](arg1, arg2);
+}
+
+export function NCResumeCircuitBreaker() {
+  return window['go']['main']['App']['NCResumeCircuitBreaker']();
+}
+
 export function NCResumeTransfer() {
   return window['go']['main']['App']['NCResumeTransfer']();
+}
+
+export function NCResumeUnfinishedJobs() {
+  return window['go']['main']['App']['NCResumeUnfinishedJobs']();
+}
+
+export function NCRetryFailedItems(arg1) {
+  return window['go']['main']['App']['NCRetryFailedItems'](arg1);
 }
 
 export function NCSaveContent(arg1, arg2, arg3) {

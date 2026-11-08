@@ -930,6 +930,82 @@ export namespace ncommander {
 		    return a;
 		}
 	}
+	export class QueueItemRecord {
+	    id: number;
+	    job_id: string;
+	    src_path: string;
+	    tgt_dir: string;
+	    size: number;
+	    status: string;
+	    error_msg: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new QueueItemRecord(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.job_id = source["job_id"];
+	        this.src_path = source["src_path"];
+	        this.tgt_dir = source["tgt_dir"];
+	        this.size = source["size"];
+	        this.status = source["status"];
+	        this.error_msg = source["error_msg"];
+	    }
+	}
+	export class TransferJobRecord {
+	    id: string;
+	    op_type: string;
+	    src_kind: string;
+	    tgt_kind: string;
+	    items_json: string;
+	    target_dir: string;
+	    conflict_policy: string;
+	    status: string;
+	    // Go type: time
+	    created_at: any;
+	    // Go type: time
+	    updated_at: any;
+	    priority: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new TransferJobRecord(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.op_type = source["op_type"];
+	        this.src_kind = source["src_kind"];
+	        this.tgt_kind = source["tgt_kind"];
+	        this.items_json = source["items_json"];
+	        this.target_dir = source["target_dir"];
+	        this.conflict_policy = source["conflict_policy"];
+	        this.status = source["status"];
+	        this.created_at = this.convertValues(source["created_at"], null);
+	        this.updated_at = this.convertValues(source["updated_at"], null);
+	        this.priority = source["priority"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class TransferStatusSummary {
 	    is_running: boolean;
 	    is_paused: boolean;
@@ -941,6 +1017,7 @@ export namespace ncommander {
 	    current_file: string;
 	    op_type: string;
 	    queued_jobs: number;
+	    active_job_id: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new TransferStatusSummary(source);
@@ -958,6 +1035,7 @@ export namespace ncommander {
 	        this.current_file = source["current_file"];
 	        this.op_type = source["op_type"];
 	        this.queued_jobs = source["queued_jobs"];
+	        this.active_job_id = source["active_job_id"];
 	    }
 	}
 

@@ -58,7 +58,15 @@ export function NCCalculateFileHash(arg1:string,arg2:string,arg3:string):Promise
 
 export function NCCalculateFolderStats(arg1:string,arg2:string):Promise<Record<string, any>>;
 
+export function NCCancelActiveJob():Promise<void>;
+
+export function NCCancelAllJobs():Promise<void>;
+
 export function NCCancelOperation():Promise<void>;
+
+export function NCCancelQueueJob(arg1:string):Promise<void>;
+
+export function NCClearUnfinishedJobs():Promise<void>;
 
 export function NCCompare(arg1:Array<ncommander.FileEntry>,arg2:Array<ncommander.FileEntry>):Promise<Record<string, Array<ncommander.FileEntry>>>;
 
@@ -80,7 +88,11 @@ export function NCGetContent(arg1:string,arg2:string):Promise<string>;
 
 export function NCGetDrives():Promise<Array<ncommander.FileEntry>>;
 
+export function NCGetFailedItems(arg1:string):Promise<Array<ncommander.QueueItemRecord>>;
+
 export function NCGetItemProperties(arg1:string,arg2:Array<string>):Promise<ncommander.ItemProperties>;
+
+export function NCGetPendingJobs():Promise<Array<ncommander.TransferJobRecord>>;
 
 export function NCGetPreview(arg1:string,arg2:string):Promise<ncommander.FilePreview>;
 
@@ -100,7 +112,15 @@ export function NCPauseTransfer():Promise<void>;
 
 export function NCRename(arg1:string,arg2:string,arg3:string):Promise<void>;
 
+export function NCReorderQueue(arg1:string,arg2:number):Promise<void>;
+
+export function NCResumeCircuitBreaker():Promise<void>;
+
 export function NCResumeTransfer():Promise<void>;
+
+export function NCResumeUnfinishedJobs():Promise<void>;
+
+export function NCRetryFailedItems(arg1:string):Promise<void>;
 
 export function NCSaveContent(arg1:string,arg2:string,arg3:string):Promise<void>;
 
