@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"path"
 	"path/filepath"
@@ -231,6 +232,103 @@ func (m *Manager) Stop() {
 
 func (m *Manager) Cancel() {
 	m.transferEngine.Stop()
+}
+
+// CancelActiveJob cancels only the currently running active transfer job, moving to the next queued job
+func (m *Manager) CancelActiveJob() {
+	if m.transferEngine != nil {
+		m.transferEngine.CancelActiveJob()
+	}
+}
+
+// CancelAllJobs cancels the active transfer job and clears all queued transfers
+func (m *Manager) CancelAllJobs() {
+	if m.transferEngine != nil {
+		m.transferEngine.CancelAllJobs()
+	}
+}
+
+// InitQueueDB initializes the persistent SQLite WAL queue database and attaches it to the transfer engine
+func (m *Manager) InitQueueDB(dbPath string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	qdb, err := NewQueueDB(dbPath)
+	if err != nil {
+		return err
+	}
+	m.transferEngine.SetQueueDB(qdb)
+	return nil
+}
+
+// GetQueueDB returns the persistent SQLite queue database
+func (m *Manager) GetQueueDB() *QueueDB {
+	if m == nil || m.transferEngine == nil {
+		return nil
+	}
+	return m.transferEngine.GetQueueDB()
+}
+
+// GetUnfinishedJobs returns pending or running jobs from previous sessions
+func (m *Manager) GetUnfinishedJobs() ([]TransferJobRecord, error) {
+	qdb := m.GetQueueDB()
+	if qdb == nil {
+		return nil, nil
+	}
+	return qdb.GetUnfinishedJobs()
+}
+
+// ClearUnfinishedJobs clears all jobs from the persistent SQLite queue database
+func (m *Manager) ClearUnfinishedJobs() error {
+	qdb := m.GetQueueDB()
+	if qdb == nil {
+		return nil
+	}
+	return qdb.ClearAllJobs()
+}
+
+// ResumeUnfinishedJobs iterates through unfinished jobs from SQLite and enqueues them for execution
+func (m *Manager) ResumeUnfinishedJobs(ctx context.Context) error {
+	qdb := m.GetQueueDB()
+	if qdb == nil {
+		return fmt.Errorf("kuyruk veritabanı başlatılmamış")
+	}
+
+	jobs, err := qdb.GetUnfinishedJobs()
+	if err != nil {
+		return err
+	}
+
+	for _, j := range jobs {
+		var items []string
+		if err := json.Unmarshal([]byte(j.ItemsJSON), &items); err != nil {
+			if m.logger != nil {
+				m.logger("ERROR", fmt.Sprintf("NCommander: Kurtarılan iş JSON ayrıştırılamadı (İş ID: %s): %v", j.ID, err))
+			}
+			continue
+		}
+
+		// Delete old record so StartTransfer creates a clean new record
+		_ = qdb.DeleteJob(j.ID)
+
+		op := OpCopy
+		if strings.EqualFold(j.OpType, string(OpMove)) {
+			op = OpMove
+		}
+
+		conflict := ConflictAction(j.ConflictPolicy)
+		if conflict == "" {
+			conflict = ConflictSmartSkip
+		}
+
+		err = m.StartTransfer(ctx, op, j.SrcKind, items, j.TgtKind, j.TargetDir, conflict, 4, 0)
+		if err != nil {
+			if m.logger != nil {
+				m.logger("ERROR", fmt.Sprintf("NCommander: Kurtarılan iş başlatılamadı (İş ID: %s): %v", j.ID, err))
+			}
+		}
+	}
+	return nil
 }
 
 func (m *Manager) GetTransferStatus() TransferStatusSummary {

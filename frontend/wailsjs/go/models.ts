@@ -940,6 +940,7 @@ export namespace ncommander {
 	    speed_str: string;
 	    current_file: string;
 	    op_type: string;
+	    queued_jobs: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new TransferStatusSummary(source);
@@ -956,6 +957,7 @@ export namespace ncommander {
 	        this.speed_str = source["speed_str"];
 	        this.current_file = source["current_file"];
 	        this.op_type = source["op_type"];
+	        this.queued_jobs = source["queued_jobs"];
 	    }
 	}
 

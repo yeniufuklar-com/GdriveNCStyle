@@ -330,6 +330,23 @@ func (a *App) startup(ctx context.Context) {
 				}(acc)
 			}
 		}
+
+		// Initialize SQLite persistent queue
+		exe, err := os.Executable()
+		baseDir := "."
+		if err == nil {
+			baseDir = filepath.Dir(exe)
+		}
+		dbPath := filepath.Join(baseDir, "queue.db")
+		if initErr := a.ncManager.InitQueueDB(dbPath); initErr != nil {
+			a.LogToUI("ERROR", fmt.Sprintf("NCommander SQLite veritabanı başlatılamadı: %v", initErr))
+		} else {
+			// Check for unfinished (PENDING or RUNNING) jobs from previous sessions
+			if unrecovered, qErr := a.ncManager.GetUnfinishedJobs(); qErr == nil && len(unrecovered) > 0 {
+				a.LogToUI("WARNING", fmt.Sprintf("NCommander: Önceki oturumdan kalan %d tamamlanmamış aktarım işi tespit edildi.", len(unrecovered)))
+				runtime.EventsEmit(ctx, "nc:unrecovered_jobs", unrecovered)
+			}
+		}
 	}
 
 	// Initialize and start Windows System Tray Manager
@@ -374,6 +391,12 @@ func (a *App) startup(ctx context.Context) {
 // shutdown is called when the app closes
 func (a *App) shutdown(ctx context.Context) {
 	a.StopAllOperations()
+	if a.ncManager != nil {
+		if qdb := a.ncManager.GetQueueDB(); qdb != nil {
+			_ = qdb.Checkpoint()
+			_ = qdb.Close()
+		}
+	}
 	if a.trayManager != nil {
 		a.trayManager.Stop()
 	}
@@ -427,7 +450,19 @@ func (a *App) beforeClose(ctx context.Context) (prevent bool) {
 			return true // Do not close window
 		}
 		a.StopAllOperations()
+		if a.ncManager != nil {
+			if qdb := a.ncManager.GetQueueDB(); qdb != nil {
+				_ = qdb.Checkpoint()
+				_ = qdb.Close()
+			}
+		}
 		return false
+	}
+	if a.ncManager != nil {
+		if qdb := a.ncManager.GetQueueDB(); qdb != nil {
+			_ = qdb.Checkpoint()
+			_ = qdb.Close()
+		}
 	}
 	return false
 }
@@ -1720,6 +1755,36 @@ func (a *App) NCStopTransfer() {
 	if a.ncManager != nil {
 		a.ncManager.Stop()
 	}
+}
+
+// NCCancelActiveJob cancels only the currently running transfer job, advancing to the next queued job
+func (a *App) NCCancelActiveJob() {
+	if a.ncManager != nil {
+		a.ncManager.CancelActiveJob()
+	}
+}
+
+// NCCancelAllJobs cancels all running and queued jobs
+func (a *App) NCCancelAllJobs() {
+	if a.ncManager != nil {
+		a.ncManager.CancelAllJobs()
+	}
+}
+
+// NCResumeUnfinishedJobs resumes unfinished jobs recovered from SQLite
+func (a *App) NCResumeUnfinishedJobs() error {
+	if a.ncManager == nil {
+		return nil
+	}
+	return a.ncManager.ResumeUnfinishedJobs(a.ctx)
+}
+
+// NCClearUnfinishedJobs clears all unfinished jobs from SQLite
+func (a *App) NCClearUnfinishedJobs() error {
+	if a.ncManager == nil {
+		return nil
+	}
+	return a.ncManager.ClearUnfinishedJobs()
 }
 
 // NCGetTransferStatus returns summary of NCommander transfer

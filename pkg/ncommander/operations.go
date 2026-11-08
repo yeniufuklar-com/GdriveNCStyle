@@ -2,6 +2,7 @@ package ncommander
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,15 +21,17 @@ import (
 
 // TransferJob represents a single queued or active batch transfer operation
 type TransferJob struct {
-	Ctx          context.Context
-	Op           OperationType
-	SrcFs        FileSource
-	Items        []string
-	TgtFs        FileSource
-	TargetDir    string
-	Conflict     ConflictAction
-	WorkerCount  int
-	MaxSpeedMBps int
+	ID             string
+	Ctx            context.Context
+	Op             OperationType
+	SrcFs          FileSource
+	Items          []string
+	TgtFs          FileSource
+	TargetDir      string
+	Conflict       ConflictAction
+	ConflictPolicy string
+	WorkerCount    int
+	MaxSpeedMBps   int
 }
 
 // TransferEngine manages multi-worker concurrent file transfers between any FileSource backends (Local, GDrive, FTP, SFTP)
@@ -48,6 +51,8 @@ type TransferEngine struct {
 	RateLimiter *gdrive.RateLimiter
 
 	activeCancel context.CancelFunc
+	activeJobID  string
+	queueDB      *QueueDB
 	jobQueue     []TransferJob
 	currentFiles sync.Map // map[int]string -> workerId: filename
 	taintedDirs  sync.Map // map[string]bool -> source directory paths that must NOT be removed in OpMove
@@ -117,16 +122,60 @@ func (e *TransferEngine) GetQueuedJobCount() int {
 	return len(e.jobQueue)
 }
 
-func (e *TransferEngine) Stop() {
+// SetQueueDB attaches a persistent SQLite queue database to the transfer engine
+func (e *TransferEngine) SetQueueDB(q *QueueDB) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.queueDB = q
+}
+
+// GetQueueDB returns the attached persistent SQLite queue database
+func (e *TransferEngine) GetQueueDB() *QueueDB {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.queueDB
+}
+
+// CancelActiveJob cancels only the currently running active transfer job, leaving queued jobs intact to run next
+func (e *TransferEngine) CancelActiveJob() {
+	if !e.isRunning.Load() {
+		return
+	}
+	e.mu.Lock()
+	cancelFn := e.activeCancel
+	activeID := e.activeJobID
+	e.mu.Unlock()
+
+	e.log("INFO", fmt.Sprintf("NCommander: Aktif aktarım işi iptal ediliyor (İş ID: %s)... Bekleyen sıradaki işe geçilecek.", activeID))
+	if cancelFn != nil {
+		cancelFn()
+	}
+}
+
+// CancelAllJobs stops the active job and cancels/clears all waiting jobs in the queue
+func (e *TransferEngine) CancelAllJobs() {
 	if e.isRunning.Load() {
 		e.stopRequested.Store(true)
 		e.isPaused.Store(false)
 		e.mu.Lock()
+		remaining := e.jobQueue
 		e.jobQueue = nil
-		if e.activeCancel != nil {
-			e.activeCancel()
-		}
+		cancelFn := e.activeCancel
+		activeID := e.activeJobID
 		e.mu.Unlock()
+
+		if e.queueDB != nil {
+			if activeID != "" {
+				_ = e.queueDB.UpdateJobStatus(activeID, "CANCELLED")
+			}
+			for _, j := range remaining {
+				_ = e.queueDB.UpdateJobStatus(j.ID, "CANCELLED")
+			}
+		}
+
+		if cancelFn != nil {
+			cancelFn()
+		}
 
 		var activeList []string
 		e.currentFiles.Range(func(k, v interface{}) bool {
@@ -139,9 +188,25 @@ func (e *TransferEngine) Stop() {
 		if len(activeList) > 0 {
 			e.log("WARNING", fmt.Sprintf("NCommander: Durdurma isteği: Kalan aktif iş parçacıkları sonlandırılıyor: %s", strings.Join(activeList, ", ")))
 		} else {
-			e.log("INFO", "NCommander: Durdurma isteği gönderildi. İş parçacıkları sonlandırılıyor...")
+			e.log("INFO", "NCommander: Tüm aktarım işleri durduruldu ve bekleyen kuyruk temizlendi.")
+		}
+	} else {
+		e.mu.Lock()
+		remaining := e.jobQueue
+		e.jobQueue = nil
+		e.mu.Unlock()
+
+		if e.queueDB != nil {
+			for _, j := range remaining {
+				_ = e.queueDB.UpdateJobStatus(j.ID, "CANCELLED")
+			}
 		}
 	}
+}
+
+// Stop stops the active transfer and clears all queued transfers
+func (e *TransferEngine) Stop() {
+	e.CancelAllJobs()
 }
 
 // SetMaxSpeedMBps dynamically updates the transfer rate limiter (0 = unlimited)
@@ -374,16 +439,39 @@ func (e *TransferEngine) StartTransfer(
 	itemsCopy := make([]string, len(items))
 	copy(itemsCopy, items)
 
+	jobID := fmt.Sprintf("job_%d_%d", time.Now().UnixNano(), os.Getpid())
+	itemsBytes, _ := json.Marshal(itemsCopy)
+	srcLabel := getSourceKindLabel(srcFs)
+	tgtLabel := getSourceKindLabel(tgtFs)
+
+	rec := TransferJobRecord{
+		ID:             jobID,
+		OpType:         string(op),
+		SrcKind:        srcLabel,
+		TgtKind:        tgtLabel,
+		ItemsJSON:      string(itemsBytes),
+		TargetDir:      targetDir,
+		ConflictPolicy: string(conflict),
+		Status:         "PENDING",
+		Priority:       0,
+	}
+
+	if e.queueDB != nil {
+		_ = e.queueDB.EnqueueJob(rec)
+	}
+
 	job := TransferJob{
-		Ctx:          ctx,
-		Op:           op,
-		SrcFs:        srcFs,
-		Items:        itemsCopy,
-		TgtFs:        tgtFs,
-		TargetDir:    targetDir,
-		Conflict:     conflict,
-		WorkerCount:  workerCount,
-		MaxSpeedMBps: maxSpeedMBps,
+		ID:             jobID,
+		Ctx:            ctx,
+		Op:             op,
+		SrcFs:          srcFs,
+		Items:          itemsCopy,
+		TgtFs:          tgtFs,
+		TargetDir:      targetDir,
+		Conflict:       conflict,
+		ConflictPolicy: string(conflict),
+		WorkerCount:    workerCount,
+		MaxSpeedMBps:   maxSpeedMBps,
 	}
 
 	opTitle := "Kopyalama"
@@ -397,8 +485,9 @@ func (e *TransferEngine) StartTransfer(
 		qLen := len(e.jobQueue)
 		e.mu.Unlock()
 
-		e.log("INFO", fmt.Sprintf("NCommander: Aktif işlem devam ediyor. Yeni %s işlemi sıraya alındı (Sırada bekleyen: %d işlem).", opTitle, qLen))
+		e.log("INFO", fmt.Sprintf("NCommander: Aktif işlem devam ediyor. Yeni %s işlemi sıraya alındı (İş ID: %s, Sırada bekleyen: %d işlem).", opTitle, jobID, qLen))
 		e.emit("nc:queued", map[string]interface{}{
+			"job_id":      jobID,
 			"queued_jobs": qLen,
 			"op_type":     string(op),
 			"item_count":  len(itemsCopy),
@@ -409,7 +498,12 @@ func (e *TransferEngine) StartTransfer(
 	}
 	e.isPaused.Store(false)
 	e.stopRequested.Store(false)
+	e.activeJobID = jobID
 	e.mu.Unlock()
+
+	if e.queueDB != nil {
+		_ = e.queueDB.UpdateJobStatus(jobID, "RUNNING")
+	}
 
 	currentJob, srcLabel, tgtLabel := e.prepareJobState(job)
 
@@ -421,7 +515,7 @@ func (e *TransferEngine) StartTransfer(
 			e.stopRequested.Store(false)
 			e.scanningDone.Store(true)
 			e.activeCancel = nil
-			e.jobQueue = nil
+			e.activeJobID = ""
 			e.mu.Unlock()
 		}()
 
@@ -433,10 +527,57 @@ func (e *TransferEngine) StartTransfer(
 				cumulativeErrors = append(cumulativeErrors, jobErrors...)
 			}
 
+			var jobFinalStatus string
+			if stopped {
+				jobFinalStatus = "CANCELLED"
+			} else if len(jobErrors) > 0 {
+				jobFinalStatus = "FAILED"
+			} else {
+				jobFinalStatus = "COMPLETED"
+			}
+			if e.queueDB != nil && currentJob.ID != "" {
+				_ = e.queueDB.UpdateJobStatus(currentJob.ID, jobFinalStatus)
+			}
+
 			e.mu.Lock()
-			if stopped || e.stopRequested.Load() || len(e.jobQueue) == 0 {
+			if e.stopRequested.Load() {
+				remaining := e.jobQueue
 				e.jobQueue = nil
 				e.activeCancel = nil
+				e.activeJobID = ""
+				e.isRunning.Store(false)
+				e.isPaused.Store(false)
+				e.stopRequested.Store(false)
+				e.scanningDone.Store(true)
+				e.mu.Unlock()
+
+				if e.queueDB != nil {
+					for _, j := range remaining {
+						_ = e.queueDB.UpdateJobStatus(j.ID, "CANCELLED")
+					}
+				}
+
+				finalProcessed := e.processedCount.Load()
+				finalTotal := e.totalTasks.Load()
+				finalBytes := e.processedBytes.Load()
+				totalBytes := e.totalBytes.Load()
+
+				e.emit("nc:finished", TransferFinishEvent{
+					Processed:      finalProcessed,
+					Total:          finalTotal,
+					ProcessedBytes: finalBytes,
+					TotalBytes:     totalBytes,
+					Stopped:        true,
+					OpType:         string(currentJob.Op),
+					Errors:         cumulativeErrors,
+					QueuedJobs:     0,
+				})
+				return
+			}
+
+			if len(e.jobQueue) == 0 {
+				e.activeCancel = nil
+				e.activeJobID = ""
 				e.isRunning.Store(false)
 				e.isPaused.Store(false)
 				e.stopRequested.Store(false)
@@ -465,6 +606,7 @@ func (e *TransferEngine) StartTransfer(
 			e.jobQueue = e.jobQueue[1:]
 			remainingQueue := len(e.jobQueue)
 			e.activeCancel = nil
+			e.activeJobID = nextJob.ID
 			e.mu.Unlock()
 
 			e.emit("nc:job_completed", TransferFinishEvent{
@@ -472,13 +614,16 @@ func (e *TransferEngine) StartTransfer(
 				Total:          e.totalTasks.Load(),
 				ProcessedBytes: e.processedBytes.Load(),
 				TotalBytes:     e.totalBytes.Load(),
-				Stopped:        false,
+				Stopped:        stopped,
 				OpType:         string(currentJob.Op),
 				Errors:         jobErrors,
 				QueuedJobs:     remainingQueue,
 			})
 
 			currentJob, srcLabel, tgtLabel = e.prepareJobState(nextJob)
+			if e.queueDB != nil && currentJob.ID != "" {
+				_ = e.queueDB.UpdateJobStatus(currentJob.ID, "RUNNING")
+			}
 		}
 	}()
 }
@@ -592,6 +737,14 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 					transferErrors = append(transferErrors, errMsg)
 					errorsMu.Unlock()
 					e.log("ERROR", fmt.Sprintf("NCommander aktarım hatası (%s): %v", task.SourceName, err))
+
+					if e.queueDB != nil && job.ID != "" {
+						_ = e.queueDB.RecordItem(job.ID, task.SourcePath, task.TargetDir, task.Size, "FAILED", errMsg)
+					}
+				} else {
+					if e.queueDB != nil && job.ID != "" {
+						_ = e.queueDB.RecordItem(job.ID, task.SourcePath, task.TargetDir, task.Size, "COMPLETED", "")
+					}
 				}
 
 				e.processedCount.Add(1)

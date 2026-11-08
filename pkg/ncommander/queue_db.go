@@ -1,0 +1,393 @@
+package ncommander
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+// TransferJobRecord represents a queued or processed transfer job in SQLite
+type TransferJobRecord struct {
+	ID             string    `json:"id"`
+	OpType         string    `json:"op_type"`
+	SrcKind        string    `json:"src_kind"`
+	TgtKind        string    `json:"tgt_kind"`
+	ItemsJSON      string    `json:"items_json"`
+	TargetDir      string    `json:"target_dir"`
+	ConflictPolicy string    `json:"conflict_policy"`
+	Status         string    `json:"status"` // PENDING, RUNNING, COMPLETED, FAILED, CANCELLED
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+	Priority       int       `json:"priority"`
+}
+
+// QueueItemRecord represents an individual file or directory item processed within a transfer job
+type QueueItemRecord struct {
+	ID       int64  `json:"id"`
+	JobID    string `json:"job_id"`
+	SrcPath  string `json:"src_path"`
+	TgtDir   string `json:"tgt_dir"`
+	Size     int64  `json:"size"`
+	Status   string `json:"status"` // PENDING, COMPLETED, FAILED, CANCELLED
+	ErrorMsg string `json:"error_msg"`
+}
+
+// QueueDB manages persistent queue storage and crash recovery using pure-Go SQLite WAL mode
+type QueueDB struct {
+	db     *sql.DB
+	dbPath string
+	mu     sync.Mutex
+}
+
+// NewQueueDB creates or opens the SQLite database at dbPath with WAL mode and anti-deadlock single connection limit
+func NewQueueDB(dbPath string) (*QueueDB, error) {
+	if dir := filepath.Dir(dbPath); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return nil, fmt.Errorf("veritabanı dizini oluşturulamadı (%s): %w", dir, err)
+		}
+	}
+
+	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)", filepath.ToSlash(dbPath))
+
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("sqlite açılamadı: %w", err)
+	}
+
+	// KİLİTLENME ÖNLEYİCİ: Single connection serialization to prevent lock contention
+	db.SetMaxOpenConns(1)
+
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("sqlite bağlantı testi başarısız: %w", err)
+	}
+
+	q := &QueueDB{
+		db:     db,
+		dbPath: dbPath,
+	}
+
+	if err := q.initSchema(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("sqlite şeması oluşturulamadı: %w", err)
+	}
+
+	return q, nil
+}
+
+func (q *QueueDB) initSchema() error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	schema := `
+	CREATE TABLE IF NOT EXISTS queue_jobs (
+		id TEXT PRIMARY KEY,
+		op_type TEXT NOT NULL,
+		src_kind TEXT NOT NULL,
+		tgt_kind TEXT NOT NULL,
+		items_json TEXT NOT NULL,
+		target_dir TEXT NOT NULL,
+		conflict_policy TEXT NOT NULL,
+		status TEXT NOT NULL,
+		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+		updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+		priority INTEGER DEFAULT 0
+	);
+
+	CREATE TABLE IF NOT EXISTS queue_items (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		job_id TEXT NOT NULL,
+		src_path TEXT NOT NULL,
+		tgt_dir TEXT NOT NULL,
+		size INTEGER DEFAULT 0,
+		status TEXT DEFAULT 'PENDING',
+		error_msg TEXT,
+		FOREIGN KEY(job_id) REFERENCES queue_jobs(id) ON DELETE CASCADE
+	);
+
+	CREATE INDEX IF NOT EXISTS idx_queue_jobs_status ON queue_jobs(status, priority DESC, created_at ASC);
+	CREATE INDEX IF NOT EXISTS idx_queue_items_job_id ON queue_items(job_id);
+	`
+	_, err := q.db.Exec(schema)
+	return err
+}
+
+func parseSQLiteTime(val interface{}) time.Time {
+	switch v := val.(type) {
+	case time.Time:
+		return v
+	case string:
+		for _, layout := range []string{
+			time.RFC3339Nano,
+			time.RFC3339,
+			"2006-01-02 15:04:05.999999999-07:00",
+			"2006-01-02 15:04:05.999999999",
+			"2006-01-02 15:04:05",
+			"2006-01-02T15:04:05Z",
+			"2006-01-02T15:04:05",
+		} {
+			if t, err := time.Parse(layout, v); err == nil {
+				return t
+			}
+		}
+	}
+	return time.Now()
+}
+
+// EnqueueJob inserts a new transfer job record into queue_jobs
+func (q *QueueDB) EnqueueJob(job TransferJobRecord) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if job.Status == "" {
+		job.Status = "PENDING"
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+
+	query := `
+	INSERT INTO queue_jobs (id, op_type, src_kind, tgt_kind, items_json, target_dir, conflict_policy, status, created_at, updated_at, priority)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+	`
+	_, err := q.db.Exec(query,
+		job.ID,
+		job.OpType,
+		job.SrcKind,
+		job.TgtKind,
+		job.ItemsJSON,
+		job.TargetDir,
+		job.ConflictPolicy,
+		job.Status,
+		nowStr,
+		nowStr,
+		job.Priority,
+	)
+	return err
+}
+
+// GetPendingJobs returns all jobs currently marked as PENDING ordered by priority (DESC) then created_at (ASC)
+func (q *QueueDB) GetPendingJobs() ([]TransferJobRecord, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	query := `
+	SELECT id, op_type, src_kind, tgt_kind, items_json, target_dir, conflict_policy, status, created_at, updated_at, priority
+	FROM queue_jobs
+	WHERE status = 'PENDING'
+	ORDER BY priority DESC, created_at ASC;
+	`
+	rows, err := q.db.Query(query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var jobs []TransferJobRecord
+	for rows.Next() {
+		var j TransferJobRecord
+		var rawCreated, rawUpdated interface{}
+		err := rows.Scan(
+			&j.ID,
+			&j.OpType,
+			&j.SrcKind,
+			&j.TgtKind,
+			&j.ItemsJSON,
+			&j.TargetDir,
+			&j.ConflictPolicy,
+			&j.Status,
+			&rawCreated,
+			&rawUpdated,
+			&j.Priority,
+		)
+		if err != nil {
+			return nil, err
+		}
+		j.CreatedAt = parseSQLiteTime(rawCreated)
+		j.UpdatedAt = parseSQLiteTime(rawUpdated)
+		jobs = append(jobs, j)
+	}
+	return jobs, rows.Err()
+}
+
+// GetUnfinishedJobs returns all jobs marked as PENDING or RUNNING for crash recovery
+func (q *QueueDB) GetUnfinishedJobs() ([]TransferJobRecord, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	query := `
+	SELECT id, op_type, src_kind, tgt_kind, items_json, target_dir, conflict_policy, status, created_at, updated_at, priority
+	FROM queue_jobs
+	WHERE status IN ('PENDING', 'RUNNING')
+	ORDER BY priority DESC, created_at ASC;
+	`
+	rows, err := q.db.Query(query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var jobs []TransferJobRecord
+	for rows.Next() {
+		var j TransferJobRecord
+		var rawCreated, rawUpdated interface{}
+		err := rows.Scan(
+			&j.ID,
+			&j.OpType,
+			&j.SrcKind,
+			&j.TgtKind,
+			&j.ItemsJSON,
+			&j.TargetDir,
+			&j.ConflictPolicy,
+			&j.Status,
+			&rawCreated,
+			&rawUpdated,
+			&j.Priority,
+		)
+		if err != nil {
+			return nil, err
+		}
+		j.CreatedAt = parseSQLiteTime(rawCreated)
+		j.UpdatedAt = parseSQLiteTime(rawUpdated)
+		jobs = append(jobs, j)
+	}
+	return jobs, rows.Err()
+}
+
+// UpdateJobStatus updates the status and updated_at timestamp of a job
+func (q *QueueDB) UpdateJobStatus(jobID string, status string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	query := `UPDATE queue_jobs SET status = ?, updated_at = ? WHERE id = ?;`
+	_, err := q.db.Exec(query, status, nowStr, jobID)
+	return err
+}
+
+// UpdateJobPriority updates the priority and updated_at timestamp of a job
+func (q *QueueDB) UpdateJobPriority(jobID string, priority int) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	query := `UPDATE queue_jobs SET priority = ?, updated_at = ? WHERE id = ?;`
+	_, err := q.db.Exec(query, priority, nowStr, jobID)
+	return err
+}
+
+// DeleteJob removes a job from queue_jobs (and cascades to queue_items)
+func (q *QueueDB) DeleteJob(jobID string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	query := `DELETE FROM queue_jobs WHERE id = ?;`
+	_, err := q.db.Exec(query, jobID)
+	return err
+}
+
+// ClearAllJobs clears all jobs and items from the database
+func (q *QueueDB) ClearAllJobs() error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if _, err := q.db.Exec(`DELETE FROM queue_items;`); err != nil {
+		return err
+	}
+	_, err := q.db.Exec(`DELETE FROM queue_jobs;`)
+	return err
+}
+
+// RecordItem logs an individual file transfer item and its status/error
+func (q *QueueDB) RecordItem(jobID string, srcPath, tgtDir string, size int64, status string, errMsg string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if status == "" {
+		status = "PENDING"
+	}
+
+	query := `
+	INSERT INTO queue_items (job_id, src_path, tgt_dir, size, status, error_msg)
+	VALUES (?, ?, ?, ?, ?, ?);
+	`
+	_, err := q.db.Exec(query, jobID, srcPath, tgtDir, size, status, errMsg)
+	return err
+}
+
+// GetFailedItems returns all failed items for a specific job, or all failed items if jobID is empty
+func (q *QueueDB) GetFailedItems(jobID string) ([]QueueItemRecord, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	var rows *sql.Rows
+	var err error
+	if jobID != "" {
+		query := `
+		SELECT id, job_id, src_path, tgt_dir, size, status, COALESCE(error_msg, '')
+		FROM queue_items
+		WHERE job_id = ? AND status = 'FAILED'
+		ORDER BY id ASC;
+		`
+		rows, err = q.db.Query(query, jobID)
+	} else {
+		query := `
+		SELECT id, job_id, src_path, tgt_dir, size, status, COALESCE(error_msg, '')
+		FROM queue_items
+		WHERE status = 'FAILED'
+		ORDER BY id ASC;
+		`
+		rows, err = q.db.Query(query)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var items []QueueItemRecord
+	for rows.Next() {
+		var it QueueItemRecord
+		err := rows.Scan(
+			&it.ID,
+			&it.JobID,
+			&it.SrcPath,
+			&it.TgtDir,
+			&it.Size,
+			&it.Status,
+			&it.ErrorMsg,
+		)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, it)
+	}
+	return items, rows.Err()
+}
+
+// Checkpoint executes PRAGMA wal_checkpoint(TRUNCATE) to commit WAL to the database file
+func (q *QueueDB) Checkpoint() error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if q.db == nil {
+		return nil
+	}
+	_, err := q.db.Exec("PRAGMA wal_checkpoint(TRUNCATE);")
+	return err
+}
+
+// Close closes the underlying SQLite database connection
+func (q *QueueDB) Close() error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if q.db != nil {
+		err := q.db.Close()
+		q.db = nil
+		return err
+	}
+	return nil
+}
