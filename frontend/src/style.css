@@ -1948,7 +1948,17 @@ kbd {
     gap: 5px;
 }
 
-.nc-header-row-1,
+.nc-header-row-1 {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    min-height: 32px;
+    max-height: 32px;
+    box-sizing: border-box;
+    overflow: hidden;
+}
+
 .nc-header-row-2,
 .nc-header-row-3 {
     display: flex;
@@ -1965,12 +1975,30 @@ kbd {
     background: #ffffff;
     color: #0f172a;
     outline: none;
+    max-width: 140px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    overflow: hidden;
+    flex-shrink: 0;
+    height: 26px;
+    box-sizing: border-box;
 }
 
 .nc-drive-buttons {
     display: flex;
     gap: 3px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+    flex: 1;
+    min-width: 0;
+    align-items: center;
+}
+
+.nc-drive-buttons::-webkit-scrollbar {
+    display: none;
 }
 
 .nc-btn-drive {
@@ -1982,12 +2010,24 @@ kbd {
     color: #334155;
     border: 1px solid #cbd5e1;
     cursor: pointer;
+    max-width: 80px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    overflow: hidden;
+    flex-shrink: 0;
+    line-height: 20px;
+    height: 24px;
+    box-sizing: border-box;
 }
 
 .nc-btn-drive:hover {
     background: #2563eb;
     color: #ffffff;
     border-color: #2563eb;
+}
+
+.nc-header-row-1 > button {
+    flex-shrink: 0;
 }
 
 .nc-path-container {
@@ -3284,6 +3324,12 @@ kbd {
     box-shadow: 0 2px 4px rgba(0, 0, 0, 0.12);
 }
 
+@media (max-width: 1024px) {
+    .nc-source-select {
+        max-width: 110px;
+    }
+}
+
 @media (max-width: 768px) {
     /* Container & Layout */
     .app-container {
@@ -3816,14 +3862,22 @@ kbd {
 /* Pending Queue Item Card */
 .nc-queue-item-card {
     display: flex;
-    align-items: center;
-    gap: 8px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
     padding: 6px 10px;
     background: rgba(255, 255, 255, 0.04);
     border: 1px solid var(--nc-inactive-border, rgba(255, 255, 255, 0.1));
     border-radius: 6px;
     user-select: none;
     transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.nc-queue-item-main {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
 }
 
 .nc-queue-item-card:hover {
@@ -3912,6 +3966,100 @@ kbd {
 
 .nc-queue-item-count {
     font-weight: 600;
+}
+
+.nc-queue-btn-preview {
+    font-size: 0.68rem;
+    padding: 1px 6px;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    color: var(--nc-panel-fg, #f8fafc);
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.nc-queue-btn-preview:hover,
+.nc-queue-btn-preview.active {
+    background: #3b82f6;
+    color: #ffffff;
+    border-color: #3b82f6;
+}
+
+/* Accordion Panel */
+.nc-queue-preview-panel {
+    margin-top: 4px;
+    padding: 6px 8px;
+    background: rgba(0, 0, 0, 0.25);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 4px;
+    font-size: 0.72rem;
+    max-height: 180px;
+    overflow-y: auto;
+}
+
+.nc-preview-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.nc-preview-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 4px;
+    border-radius: 3px;
+    font-family: system-ui, -apple-system, sans-serif;
+}
+
+.nc-preview-item:hover {
+    background: rgba(255, 255, 255, 0.05);
+}
+
+.nc-preview-icon {
+    flex-shrink: 0;
+    font-size: 0.75rem;
+}
+
+.nc-preview-name {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--nc-panel-fg, #e2e8f0);
+}
+
+.nc-preview-size {
+    flex-shrink: 0;
+    font-family: 'Consolas', monospace;
+    font-size: 0.68rem;
+    color: var(--nc-inactive-border, #94a3b8);
+}
+
+.nc-preview-more {
+    margin-top: 4px;
+    padding: 3px 6px;
+    color: #38bdf8;
+    font-style: italic;
+    font-size: 0.7rem;
+    border-top: 1px dashed rgba(255, 255, 255, 0.1);
+}
+
+.nc-preview-loading,
+.nc-preview-empty,
+.nc-preview-error {
+    padding: 8px;
+    text-align: center;
+    color: var(--nc-inactive-border, #94a3b8);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+}
+
+.nc-preview-error {
+    color: #ef4444;
 }
 
 .nc-queue-conflict-badge {

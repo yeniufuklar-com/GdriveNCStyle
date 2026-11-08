@@ -1798,6 +1798,14 @@ func (a *App) NCGetPendingJobs() []ncommander.TransferJobRecord {
 	return []ncommander.TransferJobRecord{}
 }
 
+// NCGetJobPreview returns an ephemeral shallow preview of items for a pending or running transfer job
+func (a *App) NCGetJobPreview(jobID string) (*ncommander.QueuePreviewResult, error) {
+	if a.ncManager == nil {
+		return nil, fmt.Errorf("NCommander yöneticisi başlatılmamış")
+	}
+	return a.ncManager.GetJobPreview(jobID)
+}
+
 // NCCancelQueueJob cancels a specific job by ID (either active or waiting in queue)
 func (a *App) NCCancelQueueJob(jobID string) error {
 	if a.ncManager == nil {

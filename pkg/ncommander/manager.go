@@ -311,6 +311,14 @@ func (m *Manager) GetPendingJobs() ([]TransferJobRecord, error) {
 	return qdb.GetPendingJobs()
 }
 
+// GetJobPreview retrieves an ephemeral shallow preview of items for a pending or running transfer job
+func (m *Manager) GetJobPreview(jobID string) (*QueuePreviewResult, error) {
+	if m == nil || m.transferEngine == nil {
+		return nil, fmt.Errorf("transfer motoru başlatılmamış")
+	}
+	return m.transferEngine.GetJobPreview(jobID)
+}
+
 // GetFailedItems returns all failed items for a specific job or all failed items from SQLite
 func (m *Manager) GetFailedItems(jobID string) ([]QueueItemRecord, error) {
 	qdb := m.GetQueueDB()
@@ -351,10 +359,10 @@ func (m *Manager) ResumeUnfinishedJobs(ctx context.Context) error {
 	}
 
 	for _, j := range jobs {
-		var items []string
-		if err := json.Unmarshal([]byte(j.ItemsJSON), &items); err != nil {
+		details, items := ParseQueueItemsJSON(j.ItemsJSON)
+		if len(items) == 0 {
 			if m.logger != nil {
-				m.logger("ERROR", fmt.Sprintf("NCommander: Kurtarılan iş JSON ayrıştırılamadı (İş ID: %s): %v", j.ID, err))
+				m.logger("ERROR", fmt.Sprintf("NCommander: Kurtarılan iş JSON ayrıştırılamadı (İş ID: %s)", j.ID))
 			}
 			continue
 		}
@@ -372,7 +380,13 @@ func (m *Manager) ResumeUnfinishedJobs(ctx context.Context) error {
 			conflict = ConflictSmartSkip
 		}
 
-		err = m.StartTransfer(ctx, op, j.SrcKind, items, j.TgtKind, j.TargetDir, conflict, 4, 0)
+		itemsPayload := make([]string, len(details))
+		for idx, d := range details {
+			b, _ := json.Marshal(d)
+			itemsPayload[idx] = string(b)
+		}
+
+		err = m.StartTransfer(ctx, op, j.SrcKind, itemsPayload, j.TgtKind, j.TargetDir, conflict, 4, 0)
 		if err != nil {
 			if m.logger != nil {
 				m.logger("ERROR", fmt.Sprintf("NCommander: Kurtarılan iş başlatılamadı (İş ID: %s): %v", j.ID, err))

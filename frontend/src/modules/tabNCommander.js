@@ -682,33 +682,45 @@ async function loadDrives() {
     }
 }
 
+/**
+ * Format drive entry into micro-label and informative tooltip
+ * @param {Object} drv - FileEntry from NCGetDrives
+ * @returns {{ btnText: string, btnTitle: string }}
+ */
+export function formatDriveButton(drv) {
+    const fullPath = drv?.full_path || '';
+    if (!fullPath) return { btnText: '', btnTitle: '' };
+    let btnText = '';
+    let btnTitle = '';
+
+    if (/^[A-Za-z]:/.test(fullPath)) {
+        const letter = fullPath.substring(0, 2);
+        btnText = letter;
+        btnTitle = `${drv.name || letter} (${fullPath})`;
+    } else if (fullPath === '/') {
+        btnText = '/';
+        btnTitle = `${drv.name || 'Kök Dizin'} (/)`;
+    } else if (fullPath.startsWith('/home/') || drv.type_label === 'Kullanıcı Alanı') {
+        btnText = '~';
+        btnTitle = `${drv.name || 'Ev Dizini'} (${fullPath})`;
+    } else {
+        const base = fullPath.split('/').filter(Boolean).pop() || fullPath;
+        // Truncate to max 8 chars (7 chars + ellipsis) if longer than 8 chars
+        const truncated = base.length > 8 ? base.slice(0, 7) + '…' : base;
+        btnText = truncated;
+        btnTitle = `${drv.name || base} (${fullPath})`;
+    }
+    return { btnText, btnTitle };
+}
+
 function renderDriveButtons(panelId) {
     const container = document.getElementById(`nc-${panelId}-drive-btns`);
     if (!container) return;
     container.innerHTML = '';
 
     ncState.drives.forEach(drv => {
-        const fullPath = drv.full_path || '';
-        if (!fullPath) return;
-        let btnText = '';
-        let btnTitle = '';
-
-        if (/^[A-Za-z]:/.test(fullPath)) {
-            const letter = fullPath.substring(0, 2);
-            btnText = letter;
-            btnTitle = `${drv.name || letter} (${fullPath})`;
-        } else if (fullPath === '/') {
-            btnText = '/ (Kök)';
-            btnTitle = `${drv.name || 'Kök Dizin'} (/)`;
-        } else if (fullPath.startsWith('/home/') || drv.type_label === 'Kullanıcı Alanı') {
-            const base = fullPath.split('/').filter(Boolean).pop() || 'Ev';
-            btnText = `🏠 ${base}`;
-            btnTitle = `${drv.name || 'Ev Dizini'} (${fullPath})`;
-        } else {
-            const base = fullPath.split('/').filter(Boolean).pop() || fullPath;
-            btnText = `💾 ${base}`;
-            btnTitle = `${drv.name || base} (${fullPath})`;
-        }
+        const { btnText, btnTitle } = formatDriveButton(drv);
+        if (!btnText) return;
 
         const btn = document.createElement('button');
         btn.className = 'btn btn-sm nc-btn-drive';
@@ -1977,6 +1989,40 @@ function getEffectiveSelection(panelId) {
     return [];
 }
 
+/**
+ * Extract selected entries with O(1) top-level is_dir tagging from panel.filteredEntries
+ */
+export function getEffectiveSelectedEntries(panelId) {
+    const panel = ncState.panels[panelId];
+    if (!panel) return [];
+
+    if (panel.selectedItems && panel.selectedItems.size > 0) {
+        const results = [];
+        panel.filteredEntries.forEach(entry => {
+            if (panel.selectedItems.has(getEntryKey(entry))) {
+                results.push({
+                    path: entry.full_path,
+                    name: entry.name,
+                    is_dir: Boolean(entry.is_dir)
+                });
+            }
+        });
+        if (results.length > 0) {
+            return results;
+        }
+    }
+
+    const current = panel.filteredEntries[panel.selectedIndex];
+    if (current) {
+        return [{
+            path: current.full_path,
+            name: current.name,
+            is_dir: Boolean(current.is_dir)
+        }];
+    }
+    return [];
+}
+
 function getWorkerCount() {
     const slider = document.getElementById('concurrent-workers-slider');
     if (slider && slider.value) {
@@ -2008,11 +2054,12 @@ export async function performCopy() {
     const tgtPanelId = ncState.activePanelId === 'left' ? 'right' : 'left';
     const tgtPanel = ncState.panels[tgtPanelId];
 
-    const items = getEffectiveSelection(ncState.activePanelId);
-    if (items.length === 0) {
+    const selectedEntries = getEffectiveSelectedEntries(ncState.activePanelId);
+    if (selectedEntries.length === 0) {
         showAppAlert(t('msg_select_at_least_one_folder', 'Seçim yapılmadı.'), 'Bilgi');
         return;
     }
+    const items = selectedEntries.map(e => JSON.stringify(e));
 
     const srcLabel = getSourceLabel(srcPanel.source);
     const tgtLabel = getSourceLabel(tgtPanel.source);
@@ -2050,11 +2097,12 @@ export async function performMove() {
     const tgtPanelId = ncState.activePanelId === 'left' ? 'right' : 'left';
     const tgtPanel = ncState.panels[tgtPanelId];
 
-    const items = getEffectiveSelection(ncState.activePanelId);
-    if (items.length === 0) {
+    const selectedEntries = getEffectiveSelectedEntries(ncState.activePanelId);
+    if (selectedEntries.length === 0) {
         showAppAlert(t('msg_select_at_least_one_folder', 'Seçim yapılmadı.'), 'Bilgi');
         return;
     }
+    const items = selectedEntries.map(e => JSON.stringify(e));
 
     const srcLabel = getSourceLabel(srcPanel.source);
     const tgtLabel = getSourceLabel(tgtPanel.source);
@@ -3424,6 +3472,346 @@ export function renderActiveJobCard(status) {
         fileEl.textContent = curFile;
         fileEl.title = curFile;
     }
+
+    // Live in-memory stream preview UI wiring for RUNNING job
+    ensureActiveCardLiveStreamUI(activeCard);
+}
+
+// In-memory buffer of running transfer items (capped at 50, zero disk/remote scan)
+const activeStreamBuffer = [];
+let activeStreamTotalFiles = 0;
+
+function ensureActiveCardLiveStreamUI(activeCard) {
+    if (!activeCard) return;
+    let streamToggle = document.getElementById('nc-queue-active-stream-toggle');
+    if (!streamToggle) {
+        const metaContainer = activeCard.querySelector('.nc-active-card-meta');
+        if (metaContainer) {
+            streamToggle = document.createElement('button');
+            streamToggle.type = 'button';
+            streamToggle.id = 'nc-queue-active-stream-toggle';
+            streamToggle.className = 'btn btn-secondary btn-compact nc-queue-btn-preview';
+            streamToggle.title = 'Aktif aktarım akışına göz at';
+            streamToggle.textContent = '🔍 Göz At';
+            streamToggle.style.marginRight = '6px';
+            metaContainer.insertBefore(streamToggle, metaContainer.firstChild);
+
+            streamToggle.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const panel = document.getElementById('nc-queue-active-live-stream');
+                if (!panel) return;
+                if (panel.style.display !== 'none') {
+                    panel.style.display = 'none';
+                    streamToggle.classList.remove('active');
+                } else {
+                    panel.style.display = 'block';
+                    streamToggle.classList.add('active');
+                    updateActiveLiveStreamView();
+                }
+            });
+        }
+    }
+
+    let streamPanel = document.getElementById('nc-queue-active-live-stream');
+    if (!streamPanel) {
+        streamPanel = document.createElement('div');
+        streamPanel.id = 'nc-queue-active-live-stream';
+        streamPanel.className = 'nc-queue-preview-panel';
+        streamPanel.style.display = 'none';
+        activeCard.appendChild(streamPanel);
+    }
+}
+
+export function updateActiveLiveStreamView() {
+    const streamPanel = document.getElementById('nc-queue-active-live-stream');
+    if (!streamPanel || streamPanel.style.display === 'none') return;
+
+    if (activeStreamBuffer.length === 0) {
+        streamPanel.innerHTML = `<div class="nc-preview-empty">Aktarım akışı bekleniyor...</div>`;
+        return;
+    }
+
+    let itemsHtml = activeStreamBuffer.map(item => `
+        <div class="nc-preview-item">
+            <span class="nc-preview-icon">${item.is_dir ? '📁' : '📄'}</span>
+            <span class="nc-preview-name" title="${escapeHtml(item.path)}">${escapeHtml(item.name)}</span>
+        </div>
+    `).join('');
+
+    if (activeStreamTotalFiles > 50) {
+        const remaining = Math.max(0, activeStreamTotalFiles - activeStreamBuffer.length);
+        if (remaining > 0) {
+            itemsHtml += `
+                <div class="nc-preview-more">
+                    ... ve ${remaining} dosya daha (aktarımda taranacak)
+                </div>
+            `;
+        }
+    }
+
+    streamPanel.innerHTML = `<div class="nc-preview-list">${itemsHtml}</div>`;
+}
+
+export function parseQueueJobItems(itemsJson) {
+    if (!itemsJson) return [];
+    let raw = [];
+    if (typeof itemsJson === 'string') {
+        const trimmed = itemsJson.trim();
+        if (!trimmed) return [];
+        try {
+            raw = JSON.parse(trimmed);
+        } catch (_) {
+            return [];
+        }
+    } else if (Array.isArray(itemsJson)) {
+        raw = itemsJson;
+    }
+    if (!Array.isArray(raw)) return [];
+
+    return raw.map(item => {
+        if (typeof item === 'string') {
+            const str = item.trim();
+            if (str.startsWith('{') && str.endsWith('}')) {
+                try {
+                    const parsedObj = JSON.parse(str);
+                    if (parsedObj && typeof parsedObj === 'object') {
+                        const p = parsedObj.path || parsedObj.full_path || str;
+                        let n = parsedObj.name;
+                        if (!n) {
+                            const parts = String(p).replace(/\\/g, '/').split('/').filter(Boolean);
+                            n = parts.length > 0 ? parts[parts.length - 1] : String(p);
+                        }
+                        return {
+                            path: String(p),
+                            name: String(n),
+                            is_dir: typeof parsedObj.is_dir === 'boolean' ? parsedObj.is_dir : undefined
+                        };
+                    }
+                } catch (_) {}
+            }
+            const normalized = str.replace(/\\/g, '/');
+            const parts = normalized.split('/').filter(Boolean);
+            const name = parts.length > 0 ? parts[parts.length - 1] : str;
+            return {
+                path: str,
+                name: name,
+                is_dir: undefined
+            };
+        } else if (item && typeof item === 'object') {
+            const p = item.path || item.full_path || '';
+            let n = item.name;
+            if (!n) {
+                const parts = String(p).replace(/\\/g, '/').split('/').filter(Boolean);
+                n = parts.length > 0 ? parts[parts.length - 1] : String(p);
+            }
+            return {
+                path: String(p),
+                name: String(n),
+                is_dir: typeof item.is_dir === 'boolean' ? item.is_dir : undefined
+            };
+        }
+        const s = String(item ?? '');
+        return { path: s, name: s, is_dir: undefined };
+    });
+}
+
+export function formatQueueItemSummary(parsedItems, translate) {
+    const _t = (k, def) => {
+        if (typeof translate === 'function') return translate(k, def);
+        try {
+            if (typeof t === 'function') return t(k, def);
+        } catch (_) {}
+        return def;
+    };
+
+    if (typeof parsedItems === 'string') {
+        parsedItems = parseQueueJobItems(parsedItems);
+    }
+
+    if (!parsedItems || !Array.isArray(parsedItems) || parsedItems.length === 0) {
+        return {
+            text: '📦 0 ' + _t('nc_op_file', 'öğe'),
+            tooltip: '',
+            hasFolder: false,
+            canPreview: false,
+            folderCount: 0,
+            fileCount: 0,
+            unknownCount: 0,
+            toString() { return this.text; }
+        };
+    }
+
+    if (parsedItems.length === 1) {
+        const item = parsedItems[0];
+        const name = item.name || item.path || '';
+        if (item.is_dir === true) {
+            return {
+                text: `📁 ${_t('nc_type_folder', 'Klasör')}: ${name}`,
+                tooltip: `📁 ${item.path || name}`,
+                hasFolder: true,
+                canPreview: true,
+                folderCount: 1,
+                fileCount: 0,
+                unknownCount: 0,
+                toString() { return this.text; }
+            };
+        } else if (item.is_dir === false) {
+            return {
+                text: `📄 ${_t('nc_op_file', 'Dosya').replace(':', '')}: ${name}`,
+                tooltip: `📄 ${item.path || name}`,
+                hasFolder: false,
+                canPreview: false,
+                folderCount: 0,
+                fileCount: 1,
+                unknownCount: 0,
+                toString() { return this.text; }
+            };
+        } else {
+            return {
+                text: `📦 ${_t('nc_op_item', 'Öğe')}: ${name}`,
+                tooltip: `📦 ${item.path || name}`,
+                hasFolder: true,
+                canPreview: true,
+                folderCount: 0,
+                fileCount: 0,
+                unknownCount: 1,
+                toString() { return this.text; }
+            };
+        }
+    }
+
+    const folderCount = parsedItems.filter(i => i && i.is_dir === true).length;
+    const fileCount = parsedItems.filter(i => i && i.is_dir === false).length;
+    const unknownCount = parsedItems.filter(i => i && i.is_dir === undefined).length;
+
+    let text = '';
+    if (unknownCount === 0) {
+        if (folderCount > 0 && fileCount > 0) {
+            text = `📁 ${folderCount} ${_t('nc_folders', 'klasör')}, 📄 ${fileCount} ${_t('nc_files', 'dosya')}`;
+        } else if (folderCount > 0) {
+            text = `📁 ${folderCount} ${_t('nc_folders', 'klasör')}`;
+        } else {
+            text = `📄 ${fileCount} ${_t('nc_files', 'dosya')}`;
+        }
+    } else {
+        text = `📦 ${parsedItems.length} ${_t('nc_op_file', 'öğe')}`;
+    }
+
+    const tooltip = parsedItems.map(i => `${i.is_dir === true ? '📁' : (i.is_dir === false ? '📄' : '📦')} ${i.path || i.name}`).join('\n');
+
+    return {
+        text,
+        tooltip,
+        hasFolder: folderCount > 0 || unknownCount > 0,
+        canPreview: folderCount > 0 || unknownCount > 0 || parsedItems.length > 1,
+        folderCount,
+        fileCount,
+        unknownCount,
+        toString() { return this.text; }
+    };
+}
+
+const previewCache = new Map(); // jobId -> previewData
+
+export function clearPreviewCache(jobId) {
+    if (jobId) {
+        previewCache.delete(jobId);
+    } else {
+        previewCache.clear();
+    }
+}
+
+export async function toggleJobPreview(jobId, cardElement) {
+    const panel = cardElement.querySelector(`#nc-preview-${jobId}`) || cardElement.querySelector('.nc-queue-preview-panel');
+    const btn = cardElement.querySelector('.nc-queue-btn-preview');
+    if (!panel) return;
+
+    if (panel.style.display !== 'none') {
+        panel.style.display = 'none';
+        if (btn) btn.classList.remove('active');
+        return;
+    }
+
+    panel.style.display = 'block';
+    if (btn) btn.classList.add('active');
+
+    // Return cached preview if available
+    if (previewCache.has(jobId)) {
+        renderPreviewContent(panel, previewCache.get(jobId));
+        return;
+    }
+
+    panel.innerHTML = `<div class="nc-preview-loading"><span class="nc-preview-spinner">⏳</span> ${t('nc_preview_loading', 'Klasör içeriği taranıyor...')}</div>`;
+
+    try {
+        const timeoutPromise = new Promise((_, reject) => {
+            setTimeout(() => reject(new Error('TIMEOUT')), 3000);
+        });
+
+        const data = await Promise.race([
+            callApp('NCGetJobPreview', jobId),
+            timeoutPromise
+        ]);
+
+        previewCache.set(jobId, data);
+        renderPreviewContent(panel, data);
+    } catch (err) {
+        const isTimeout = err && (err.message === 'TIMEOUT' || String(err).includes('TIMEOUT'));
+        const errorMsg = isTimeout
+            ? 'İçerik taraması 3 saniyelik zaman aşımına uğradı.'
+            : (err?.message || String(err || 'Bilinmeyen hata'));
+        panel.innerHTML = `
+            <div class="nc-preview-error">
+                <span>⚠️ ${escapeHtml(errorMsg)}</span>
+                <button type="button" class="btn btn-secondary btn-compact nc-preview-retry-btn">Yeniden Dene</button>
+            </div>
+        `;
+        const retryBtn = panel.querySelector('.nc-preview-retry-btn');
+        if (retryBtn) {
+            retryBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                previewCache.delete(jobId);
+                panel.style.display = 'none';
+                toggleJobPreview(jobId, cardElement);
+            });
+        }
+    }
+}
+
+export function renderPreviewContent(panel, data) {
+    if (!panel) return;
+    if (!data || !data.items || data.items.length === 0) {
+        panel.innerHTML = `<div class="nc-preview-empty">Klasör boş veya taranabilir öğe bulunamadı.</div>`;
+        return;
+    }
+
+    const items = data.items.slice(0, 50);
+    let itemsHtml = items.map(item => `
+        <div class="nc-preview-item">
+            <span class="nc-preview-icon">${item.is_dir ? '📁' : '📄'}</span>
+            <span class="nc-preview-name" title="${escapeHtml(item.path || item.name)}">${escapeHtml(item.name || item.path)}</span>
+            <span class="nc-preview-size">${escapeHtml(item.size_display || (item.is_dir ? '<DIR>' : (typeof formatFileSize === 'function' ? formatFileSize(item.size) : formatBytes(item.size))))}</span>
+        </div>
+    `).join('');
+
+    const truncated = Boolean(data.has_more || (data.total_count && data.total_count > 50) || (data.truncated_count && data.truncated_count > 0));
+    const remainingCount = data.truncated_count || (data.total_count > 50 ? data.total_count - 50 : 0);
+
+    if (truncated && remainingCount > 0) {
+        itemsHtml += `
+            <div class="nc-preview-more">
+                ... ve ${remainingCount} dosya daha (aktarımda taranacak)
+            </div>
+        `;
+    } else if (truncated) {
+        itemsHtml += `
+            <div class="nc-preview-more">
+                ... ve daha fazla öğe (aktarımda taranacak)
+            </div>
+        `;
+    }
+
+    panel.innerHTML = `<div class="nc-preview-list">${itemsHtml}</div>`;
 }
 
 export function formatConflictPolicy(policy) {
@@ -3457,11 +3845,8 @@ export function renderPendingQueue(jobs = []) {
     if (emptyMsg) emptyMsg.style.display = 'none';
 
     jobs.forEach((job, index) => {
-        let itemCount = 1;
-        try {
-            const parsed = JSON.parse(job.items_json || '[]');
-            if (Array.isArray(parsed)) itemCount = parsed.length;
-        } catch (_) {}
+        const parsedItems = parseQueueJobItems(job.items_json);
+        const summary = formatQueueItemSummary(parsedItems);
 
         const card = document.createElement('div');
         card.className = 'nc-queue-item-card';
@@ -3470,7 +3855,7 @@ export function renderPendingQueue(jobs = []) {
         card.dataset.index = String(index);
 
         const opType = job.op_type || 'copy';
-        const opLabel = opType === 'move' ? 'Taşı' : 'Kopyala';
+        const opLabel = opType === 'move' ? t('nc_op_move', 'Taşı') : t('nc_op_copy', 'Kopyala');
         const srcLabel = getSourceLabel(job.src_kind);
         const tgtLabel = getSourceLabel(job.tgt_kind);
         const conflictLabel = formatConflictPolicy(job.conflict_policy);
@@ -3484,22 +3869,36 @@ export function renderPendingQueue(jobs = []) {
         }
 
         card.innerHTML = `
-            <span class="nc-drag-handle" title="Sıralamak için sürükleyin">≡</span>
-            <div class="nc-queue-item-info">
-                <div class="nc-queue-item-route">
-                    <span class="nc-queue-op-pill ${opType}">${opLabel}</span>
-                    <span class="nc-queue-source">${srcLabel}</span>
-                    <span class="nc-queue-arrow">➔</span>
-                    <span class="nc-queue-target">${tgtLabel} (${job.target_dir || '/'})</span>
+            <div class="nc-queue-item-main">
+                <span class="nc-drag-handle" title="Sıralamak için sürükleyin">≡</span>
+                <div class="nc-queue-item-info">
+                    <div class="nc-queue-item-route">
+                        <span class="nc-queue-op-pill ${opType}">${opLabel}</span>
+                        <span class="nc-queue-source">${srcLabel}</span>
+                        <span class="nc-queue-arrow">➔</span>
+                        <span class="nc-queue-target">${tgtLabel} (${escapeHtml(job.target_dir || '/')})</span>
+                    </div>
+                    <div class="nc-queue-item-meta">
+                        <span class="nc-queue-item-count" title="${escapeHtml(summary.tooltip || summary.text)}">${escapeHtml(summary.text)}</span>
+                        ${summary.canPreview ? `
+                            <button type="button" class="btn btn-secondary btn-compact nc-queue-btn-preview" data-job-id="${job.id}" title="İçeriğe göz at (İlk 50 öğe)">🔍 Göz At</button>
+                        ` : ''}
+                        <span class="nc-queue-conflict-badge">${conflictLabel}</span>
+                        ${timeStr ? `<span class="nc-queue-item-time">🕒 ${timeStr}</span>` : ''}
+                    </div>
                 </div>
-                <div class="nc-queue-item-meta">
-                    <span class="nc-queue-item-count">📦 ${itemCount} ${t('nc_op_file', 'öğe')}</span>
-                    <span class="nc-queue-conflict-badge">${conflictLabel}</span>
-                    ${timeStr ? `<span class="nc-queue-item-time">🕒 ${timeStr}</span>` : ''}
-                </div>
+                <button type="button" class="btn-cancel-single nc-cancel-job-btn" data-job-id="${job.id}" title="Bu işlemi iptal et">✕</button>
             </div>
-            <button type="button" class="btn-cancel-single nc-cancel-job-btn" data-job-id="${job.id}" title="Bu işlemi iptal et">✕</button>
+            <div class="nc-queue-preview-panel" id="nc-preview-${job.id}" style="display: none;"></div>
         `;
+
+        const previewBtn = card.querySelector('.nc-queue-btn-preview');
+        if (previewBtn) {
+            previewBtn.addEventListener('click', async (e) => {
+                e.stopPropagation();
+                await toggleJobPreview(job.id, card);
+            });
+        }
 
         const cancelBtn = card.querySelector('.nc-cancel-job-btn');
         if (cancelBtn) {
@@ -3572,6 +3971,7 @@ export async function reorderQueue(jobId, newIndex) {
 
 export async function cancelQueueJob(jobId) {
     try {
+        clearPreviewCache(jobId);
         const card = document.querySelector(`.nc-queue-item-card[data-job-id="${jobId}"]`);
         if (card) card.remove();
 
@@ -4917,6 +5317,9 @@ function setupWailsEventListeners() {
 
     EventsOn('nc:job_completed', () => {
         activeTransferFile = '';
+        activeStreamBuffer.length = 0;
+        activeStreamTotalFiles = 0;
+        updateActiveLiveStreamView();
         ['left', 'right'].forEach(pId => {
             loadPanel(pId, ncState.panels[pId].currentPath, true);
         });
@@ -4925,9 +5328,12 @@ function setupWailsEventListeners() {
 
     EventsOn('nc:start', (data) => {
         activeTransferFile = '';
+        activeStreamBuffer.length = 0;
+        activeStreamTotalFiles = (data && data.total_files) || 0;
         if (data) {
             if (data.job_id) {
                 ncState.activeJobId = data.job_id;
+                clearPreviewCache(data.job_id);
             }
             chainJobStartedCount++;
             showOperationProgress(
@@ -4941,6 +5347,7 @@ function setupWailsEventListeners() {
             if (data.queued_jobs !== undefined) {
                 updateQueueBadges(data.queued_jobs);
             }
+            updateActiveLiveStreamView();
             refreshQueueDrawer();
             if (chainJobStartedCount > 1) {
                 ['left', 'right'].forEach(pId => {
@@ -4951,6 +5358,18 @@ function setupWailsEventListeners() {
     });
 
     EventsOn('nc:scan_progress', (data) => {
+        if (data && data.current_folder) {
+            const folderName = data.current_folder.replace(/\\/g, '/').split('/').filter(Boolean).pop() || data.current_folder;
+            const exists = activeStreamBuffer.some(it => it.path === data.current_folder);
+            if (!exists && activeStreamBuffer.length < 50) {
+                activeStreamBuffer.push({
+                    path: data.current_folder,
+                    name: folderName,
+                    is_dir: true
+                });
+                updateActiveLiveStreamView();
+            }
+        }
         const fEl = document.getElementById('nc-op-current-filename');
         if (fEl && data) {
             // Avoid flickering: only show scanning folder if no file is currently transferring
@@ -4969,6 +5388,20 @@ function setupWailsEventListeners() {
             if (p.active_job_id) {
                 ncState.activeJobId = p.active_job_id;
             }
+            if (p.total_files) activeStreamTotalFiles = p.total_files;
+            if (p.total && !activeStreamTotalFiles) activeStreamTotalFiles = p.total;
+            if (p.current_file) {
+                const fileName = p.current_file.replace(/\\/g, '/').split('/').filter(Boolean).pop() || p.current_file;
+                const exists = activeStreamBuffer.some(it => it.path === p.current_file);
+                if (!exists && activeStreamBuffer.length < 50) {
+                    activeStreamBuffer.push({
+                        path: p.current_file,
+                        name: fileName,
+                        is_dir: false
+                    });
+                    updateActiveLiveStreamView();
+                }
+            }
             activeTransferFile = p.current_file || '';
             updateOperationProgress(p);
         }
@@ -4978,6 +5411,20 @@ function setupWailsEventListeners() {
         if (p) {
             if (p.active_job_id) {
                 ncState.activeJobId = p.active_job_id;
+            }
+            if (p.total_files) activeStreamTotalFiles = p.total_files;
+            if (p.total && !activeStreamTotalFiles) activeStreamTotalFiles = p.total;
+            if (p.current_file) {
+                const fileName = p.current_file.replace(/\\/g, '/').split('/').filter(Boolean).pop() || p.current_file;
+                const exists = activeStreamBuffer.some(it => it.path === p.current_file);
+                if (!exists && activeStreamBuffer.length < 50) {
+                    activeStreamBuffer.push({
+                        path: p.current_file,
+                        name: fileName,
+                        is_dir: false
+                    });
+                    updateActiveLiveStreamView();
+                }
             }
             activeTransferFile = p.current_file || '';
             updateOperationProgress(p);
@@ -5002,6 +5449,9 @@ function setupWailsEventListeners() {
     EventsOn('nc:finished', (finishData) => {
         activeTransferFile = '';
         chainJobStartedCount = 0;
+        activeStreamBuffer.length = 0;
+        activeStreamTotalFiles = 0;
+        updateActiveLiveStreamView();
         handleCircuitBreakerEvent({ state: 'CLOSED' });
         onTransferFinished(finishData);
         refreshQueueDrawer();
@@ -5010,6 +5460,9 @@ function setupWailsEventListeners() {
     EventsOn('nc:completed', (d) => {
         activeTransferFile = '';
         chainJobStartedCount = 0;
+        activeStreamBuffer.length = 0;
+        activeStreamTotalFiles = 0;
+        updateActiveLiveStreamView();
         handleCircuitBreakerEvent({ state: 'CLOSED' });
         onTransferFinished(d);
         refreshQueueDrawer();

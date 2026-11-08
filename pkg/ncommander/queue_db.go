@@ -2,15 +2,102 @@ package ncommander
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
+
+// QueueItemDetail represents an individual item in a transfer job with path, display name, and folder indicator
+type QueueItemDetail struct {
+	Path  string `json:"path"`
+	Name  string `json:"name"`
+	IsDir bool   `json:"is_dir"`
+}
+
+func extractBaseName(p string) string {
+	p = strings.TrimRight(p, "/\\")
+	if p == "" {
+		return ""
+	}
+	idx := strings.LastIndexAny(p, "/\\")
+	if idx >= 0 && idx < len(p)-1 {
+		return p[idx+1:]
+	}
+	return p
+}
+
+// ParseQueueItemsJSON parses items_json supporting BOTH legacy []string and new []QueueItemDetail formats.
+// It handles empty strings, whitespace, null, single items, and malformed inputs robustly.
+func ParseQueueItemsJSON(rawJSON string) ([]QueueItemDetail, []string) {
+	trimmed := strings.TrimSpace(rawJSON)
+	if trimmed == "" || trimmed == "null" {
+		return nil, nil
+	}
+	if trimmed == "[]" {
+		return []QueueItemDetail{}, []string{}
+	}
+
+	// 1. Try new format: []QueueItemDetail
+	var details []QueueItemDetail
+	if err := json.Unmarshal([]byte(trimmed), &details); err == nil {
+		valid := false
+		paths := make([]string, 0, len(details))
+		for i := range details {
+			if details[i].Path != "" {
+				valid = true
+			}
+			if details[i].Name == "" && details[i].Path != "" {
+				details[i].Name = extractBaseName(details[i].Path)
+			}
+			paths = append(paths, details[i].Path)
+		}
+		if valid || len(details) == 0 {
+			return details, paths
+		}
+	}
+
+	// 2. Try legacy format: []string
+	var legacyPaths []string
+	if err := json.Unmarshal([]byte(trimmed), &legacyPaths); err == nil {
+		details = make([]QueueItemDetail, len(legacyPaths))
+		for i, p := range legacyPaths {
+			details[i] = QueueItemDetail{
+				Path:  p,
+				Name:  extractBaseName(p),
+				IsDir: false,
+			}
+		}
+		return details, legacyPaths
+	}
+
+	// 3. Try single QueueItemDetail object
+	var singleDetail QueueItemDetail
+	if err := json.Unmarshal([]byte(trimmed), &singleDetail); err == nil && singleDetail.Path != "" {
+		if singleDetail.Name == "" {
+			singleDetail.Name = extractBaseName(singleDetail.Path)
+		}
+		return []QueueItemDetail{singleDetail}, []string{singleDetail.Path}
+	}
+
+	// 4. Try single quoted string
+	var singleStr string
+	if err := json.Unmarshal([]byte(trimmed), &singleStr); err == nil && singleStr != "" {
+		return []QueueItemDetail{{
+			Path:  singleStr,
+			Name:  extractBaseName(singleStr),
+			IsDir: false,
+		}}, []string{singleStr}
+	}
+
+	return nil, nil
+}
 
 // TransferJobRecord represents a queued or processed transfer job in SQLite
 type TransferJobRecord struct {

@@ -457,49 +457,41 @@ console.log('✅ Suite 11 passed: NCommander single unified favorites & frecency
 // =========================================================================
 console.log('\n--- Suite 12: Drive Buttons Formatting & Source Display Names ---');
 
-function formatDriveButton(drv) {
-    const fullPath = drv.full_path || '';
-    let btnText = '';
-    let btnTitle = '';
+const tabNCJsPath = path.join(__dirname, 'src', 'modules', 'tabNCommander.js');
+assert.ok(fs.existsSync(tabNCJsPath), 'tabNCommander.js must exist');
+const tabNCCode = fs.readFileSync(tabNCJsPath, 'utf8');
 
-    if (/^[A-Za-z]:/.test(fullPath)) {
-        const letter = fullPath.substring(0, 2);
-        btnText = letter;
-        btnTitle = `${drv.name || letter} (${fullPath})`;
-    } else if (fullPath === '/') {
-        btnText = '/ (Kök)';
-        btnTitle = `${drv.name || 'Kök Dizin'} (/)`;
-    } else if (fullPath.startsWith('/home/') || drv.type_label === 'Kullanıcı Alanı') {
-        const base = fullPath.split('/').filter(Boolean).pop() || 'Ev';
-        btnText = `🏠 ${base}`;
-        btnTitle = `${drv.name || 'Ev Dizini'} (${fullPath})`;
-    } else {
-        const base = fullPath.split('/').filter(Boolean).pop() || fullPath;
-        btnText = `💾 ${base}`;
-        btnTitle = `${drv.name || base} (${fullPath})`;
-    }
-    return { btnText, btnTitle };
-}
+const formatDriveButtonMatch = tabNCCode.match(/export function formatDriveButton\(drv\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(formatDriveButtonMatch, 'formatDriveButton function must be defined and exported in tabNCommander.js');
+const formatDriveButton = new Function('drv', formatDriveButtonMatch[1]);
 
 // 1. Windows drive
 const winDrive = formatDriveButton({ full_path: 'C:\\Users\\test', name: 'C:\\' });
 assert.equal(winDrive.btnText, 'C:', 'Windows drive letter must be 2 chars like C:');
 assert.equal(winDrive.btnTitle, 'C:\\ (C:\\Users\\test)');
 
-// 2. Linux root
+// 2. Linux root micro-label
 const rootDrive = formatDriveButton({ full_path: '/', name: 'Kök Dizin (/)' });
-assert.equal(rootDrive.btnText, '/ (Kök)', 'Linux root must display / (Kök)');
+assert.equal(rootDrive.btnText, '/', 'Linux root must display micro-label /');
+assert.ok(rootDrive.btnTitle.includes('Kök Dizin'), 'Linux root tooltip must contain full name');
 
-// 3. Linux home
+// 3. Linux home micro-label
 const homeDrive = formatDriveButton({ full_path: '/home/user', name: 'Ev Dizini (user)', type_label: 'Kullanıcı Alanı' });
-assert.equal(homeDrive.btnText, '🏠 user', 'Linux home must display 🏠 username');
+assert.equal(homeDrive.btnText, '~', 'Linux home must display micro-label ~');
+assert.ok(homeDrive.btnTitle.includes('Ev Dizini') && homeDrive.btnTitle.includes('/home/user'), 'Linux home tooltip must contain full name and path');
 
-// 4. Linux media / mnt
+// 4. Linux media / mnt (short, <= 8 chars)
 const mediaDrive = formatDriveButton({ full_path: '/media/user/DATA', name: 'DATA (Bağlı Disk)' });
-assert.equal(mediaDrive.btnText, '💾 DATA', 'Linux media drive must display 💾 foldername');
+assert.equal(mediaDrive.btnText, 'DATA', 'Linux media drive short name must be kept as-is');
 
 const mntDrive = formatDriveButton({ full_path: '/mnt/backup', name: 'backup (Bağlı Disk)' });
-assert.equal(mntDrive.btnText, '💾 backup', 'Linux mnt drive must display 💾 foldername');
+assert.equal(mntDrive.btnText, 'backup', 'Linux mnt drive short name must be kept as-is');
+
+// 5. Linux media long name (> 8 chars) truncation to max 8 chars
+const longMediaDrive = formatDriveButton({ full_path: '/media/user/MyPassportUltra', name: 'MyPassportUltra (Bağlı Disk)' });
+assert.equal(longMediaDrive.btnText, 'MyPassp…', 'Linux media drive with > 8 chars must be truncated to max 8 chars with ellipsis');
+assert.equal(longMediaDrive.btnText.length, 8, 'Truncated label must be exactly 8 chars');
+assert.ok(longMediaDrive.btnTitle.includes('MyPassportUltra (Bağlı Disk)'), 'Tooltip must preserve full disk name');
 
 // 5. Test Source Display Name logic
 function testGetSourceDisplayName(sourceKey, gdriveAccounts = [], remoteProfiles = []) {
@@ -551,6 +543,18 @@ staleStatuses.forEach(st => {
     const shouldReset = txt.includes('durduruldu') || txt.includes('tamamlandı') || txt.includes('tamamlandi') || txt.includes('stopped') || txt.includes('completed');
     assert.ok(shouldReset, `Stale status '${st}' must be recognized as reset-eligible`);
 });
+
+// 7. Verify CSS Compactness & Header Rules
+const currentStyleCss = fs.readFileSync(styleCssPath, 'utf8');
+
+assert.ok(/\.nc-header-row-1\s*\{[^}]*height:\s*32px;/s.test(currentStyleCss), '.nc-header-row-1 must have fixed height: 32px');
+assert.ok(/\.nc-header-row-1\s*\{[^}]*overflow:\s*hidden;/s.test(currentStyleCss), '.nc-header-row-1 must have overflow: hidden');
+assert.ok(/\.nc-drive-buttons\s*\{[^}]*flex-wrap:\s*nowrap;/s.test(currentStyleCss), '.nc-drive-buttons must have flex-wrap: nowrap');
+assert.ok(/\.nc-drive-buttons\s*\{[^}]*scrollbar-width:\s*none;/s.test(currentStyleCss), '.nc-drive-buttons must have scrollbar-width: none');
+assert.ok(/\.nc-btn-drive\s*\{[^}]*max-width:\s*80px;/s.test(currentStyleCss), '.nc-btn-drive must have max-width: 80px');
+assert.ok(/\.nc-source-select\s*\{[^}]*max-width:\s*140px;/s.test(currentStyleCss), '.nc-source-select must have max-width: 140px');
+assert.ok(/\.nc-header-row-1\s*>\s*button\s*\{[^}]*flex-shrink:\s*0;/s.test(currentStyleCss), '.nc-header-row-1 > button must have flex-shrink: 0');
+assert.ok(/@media\s*\(max-width:\s*1024px\)\s*\{[^}]*\.nc-source-select\s*\{[^}]*max-width:\s*110px;/s.test(currentStyleCss), '@media (max-width: 1024px) must limit .nc-source-select to max-width: 110px');
 
 console.log('✅ Suite 12 passed: Drive buttons formatting and source display name contract verified.');
 
@@ -733,6 +737,7 @@ const appGo = fs.readFileSync(appGoPath, 'utf8');
 
 const requiredQueueApis = [
     'NCGetPendingJobs',
+    'NCGetJobPreview',
     'NCCancelQueueJob',
     'NCCancelActiveJob',
     'NCCancelAllJobs',
@@ -801,6 +806,84 @@ assert.ok(
     transferJobRecordMatch[1].includes('ConflictPolicy'),
     'TransferJobRecord in queue_db.go must retain ConflictPolicy field'
 );
+
+// 6. Dual-Format Item Parsing & Summary Formatting Contract (parseQueueJobItems & formatQueueItemSummary)
+const parseQueueJobItemsMatch = tabNCommanderJs.match(/export function parseQueueJobItems\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(parseQueueJobItemsMatch, 'parseQueueJobItems must be exported from tabNCommander.js');
+const parseQueueJobItems = new Function(parseQueueJobItemsMatch[1], parseQueueJobItemsMatch[2]);
+
+const formatQueueItemSummaryMatch = tabNCommanderJs.match(/export function formatQueueItemSummary\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(formatQueueItemSummaryMatch, 'formatQueueItemSummary must be exported from tabNCommander.js');
+const formatQueueItemSummary = new Function(formatQueueItemSummaryMatch[1], formatQueueItemSummaryMatch[2]);
+
+// A. Dual-format parsing assertions
+const legacyParsed = parseQueueJobItems(JSON.stringify(['/home/user/document.pdf', '/home/user/pics/']));
+assert.equal(legacyParsed.length, 2, 'Legacy string array must parse 2 items');
+assert.equal(legacyParsed[0].name, 'document.pdf', 'Legacy item 0 must extract filename');
+assert.equal(legacyParsed[0].is_dir, undefined, 'Legacy item 0 is_dir must be undefined');
+assert.equal(legacyParsed[1].name, 'pics', 'Legacy item 1 must extract dirname');
+
+const modernParsed = parseQueueJobItems(JSON.stringify([
+    { path: '/home/user/document.pdf', name: 'document.pdf', is_dir: false },
+    { path: '/home/user/photos', name: 'photos', is_dir: true }
+]));
+assert.equal(modernParsed.length, 2, 'Modern object array must parse 2 items');
+assert.equal(modernParsed[0].is_dir, false, 'Modern file item must retain is_dir: false');
+assert.equal(modernParsed[1].is_dir, true, 'Modern folder item must retain is_dir: true');
+
+const stringifiedItemParsed = parseQueueJobItems(JSON.stringify([
+    JSON.stringify({ path: '/remote/file.zip', name: 'file.zip', is_dir: false })
+]));
+assert.equal(stringifiedItemParsed.length, 1, 'Array of stringified JSON objects must parse properly');
+assert.equal(stringifiedItemParsed[0].name, 'file.zip');
+assert.equal(stringifiedItemParsed[0].is_dir, false);
+
+assert.deepEqual(parseQueueJobItems(''), [], 'Empty string must return empty array');
+assert.deepEqual(parseQueueJobItems(null), [], 'Null input must return empty array');
+
+// B. Summary formatting assertions
+// Single folder
+const singleFolder = formatQueueItemSummary([{ path: '/data/my_dir', name: 'my_dir', is_dir: true }]);
+assert.ok(singleFolder.text.includes('📁 Klasör: my_dir'), `Single folder must format as 📁 Klasör: my_dir, got: ${singleFolder.text}`);
+assert.equal(singleFolder.canPreview, true, 'Single folder must allow preview');
+assert.equal(singleFolder.hasFolder, true);
+
+// Single file
+const singleFile = formatQueueItemSummary([{ path: '/data/file.txt', name: 'file.txt', is_dir: false }]);
+assert.ok(singleFile.text.includes('📄 Dosya: file.txt'), `Single file must format as 📄 Dosya: file.txt, got: ${singleFile.text}`);
+assert.equal(singleFile.canPreview, false, 'Single file must not show preview toggle');
+assert.equal(singleFile.hasFolder, false);
+
+// Legacy single item
+const singleLegacy = formatQueueItemSummary([{ path: '/data/unknown_item', name: 'unknown_item', is_dir: undefined }]);
+assert.ok(singleLegacy.text.includes('📦 Öğe: unknown_item'), `Legacy item without is_dir must format with fallback 📦 Öğe:, got: ${singleLegacy.text}`);
+assert.equal(singleLegacy.canPreview, true, 'Legacy unknown item must allow preview fallback');
+
+// Multi-item with folders and files
+const mixedMulti = formatQueueItemSummary([
+    { path: '/d/f1', name: 'f1', is_dir: true },
+    { path: '/d/f2', name: 'f2', is_dir: true },
+    { path: '/d/doc.pdf', name: 'doc.pdf', is_dir: false }
+]);
+assert.ok(mixedMulti.text.includes('📁 2 klasör, 📄 1 dosya'), `Mixed multi-item must format as '📁 2 klasör, 📄 1 dosya', got: ${mixedMulti.text}`);
+assert.equal(mixedMulti.canPreview, true);
+
+// Multi-item with only files
+const filesOnlyMulti = formatQueueItemSummary([
+    { path: '/d/a.txt', name: 'a.txt', is_dir: false },
+    { path: '/d/b.txt', name: 'b.txt', is_dir: false }
+]);
+assert.ok(filesOnlyMulti.text.includes('📄 2 dosya'), `Files only must format as '📄 2 dosya', got: ${filesOnlyMulti.text}`);
+
+// Multi-item with legacy fallback
+const legacyMulti = formatQueueItemSummary([
+    { path: '/d/a', name: 'a', is_dir: undefined },
+    { path: '/d/b', name: 'b', is_dir: undefined }
+]);
+assert.ok(legacyMulti.text.includes('📦 2 öğe'), `Legacy multi-item must fallback to '📦 2 öğe', got: ${legacyMulti.text}`);
+
+// Selection stamping export contract
+assert.ok(tabNCommanderJs.includes('getEffectiveSelectedEntries'), 'tabNCommander.js must export getEffectiveSelectedEntries');
 
 console.log('✅ Suite 14 passed: NCommander Persistent Queue Drawer, Circuit Breaker & Recovery Contract verified.');
 

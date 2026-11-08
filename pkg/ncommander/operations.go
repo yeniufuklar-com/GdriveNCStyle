@@ -19,6 +19,25 @@ import (
 	"gdrive_mirror_wails/pkg/gdrive"
 )
 
+// QueuePreviewItem represents an individual file or directory in a job preview
+type QueuePreviewItem struct {
+	Name        string `json:"name"`
+	Path        string `json:"path"`
+	IsDir       bool   `json:"is_dir"`
+	Size        int64  `json:"size"`
+	SizeDisplay string `json:"size_display"`
+}
+
+// QueuePreviewResult holds the shallow ephemeral preview result for a queue job
+type QueuePreviewResult struct {
+	JobID          string             `json:"job_id"`
+	Items          []QueuePreviewItem `json:"items"`
+	TotalCount     int                `json:"total_count"`
+	HasMore        bool               `json:"has_more"`
+	TruncatedCount int                `json:"truncated_count"`
+	TruncatedText  string             `json:"truncated_text"`
+}
+
 // TransferJob represents a single queued or active batch transfer operation
 type TransferJob struct {
 	ID             string
@@ -26,6 +45,7 @@ type TransferJob struct {
 	Op             OperationType
 	SrcFs          FileSource
 	Items          []string
+	ItemsDetail    []QueueItemDetail
 	TgtFs          FileSource
 	TargetDir      string
 	Conflict       ConflictAction
@@ -56,6 +76,10 @@ type TransferEngine struct {
 	jobQueue     []TransferJob
 	currentFiles sync.Map // map[int]string -> workerId: filename
 	taintedDirs  sync.Map // map[string]bool -> source directory paths that must NOT be removed in OpMove
+
+	streamPreviewMu    sync.RWMutex
+	streamPreviewJobID string
+	streamPreviewItems []QueuePreviewItem
 
 	taskQueueSize int // queue capacity for taskChan (default: 131072)
 
@@ -314,6 +338,240 @@ func (e *TransferEngine) ReorderQueue(jobID string, newIndex int) error {
 
 	e.log("INFO", fmt.Sprintf("NCommander: Kuyruk yeniden sıralandı (İş ID: %s, Yeni sıra: %d)", jobID, newIndex))
 	return nil
+}
+
+func (e *TransferEngine) recordStreamPreviewItem(jobID string, item QueuePreviewItem) {
+	e.streamPreviewMu.Lock()
+	defer e.streamPreviewMu.Unlock()
+	if jobID == "" {
+		return
+	}
+	if e.streamPreviewJobID != jobID && e.activeJobID != jobID {
+		return
+	}
+	if len(e.streamPreviewItems) >= 100 {
+		return
+	}
+	for _, existing := range e.streamPreviewItems {
+		if existing.Path == item.Path {
+			return
+		}
+	}
+	e.streamPreviewItems = append(e.streamPreviewItems, item)
+}
+
+// GetJobPreview returns an ephemeral shallow preview of items for a pending or running transfer job.
+// It never writes preview data to SQLite database.
+func (e *TransferEngine) GetJobPreview(jobID string) (*QueuePreviewResult, error) {
+	if jobID == "" {
+		return nil, fmt.Errorf("jobID boş olamaz")
+	}
+
+	// 1. Check if the job is actively running
+	e.mu.Lock()
+	isRunning := e.isRunning.Load()
+	activeID := e.activeJobID
+	e.mu.Unlock()
+
+	if isRunning && activeID == jobID {
+		return e.getRunningJobPreview(jobID)
+	}
+
+	// 2. Check if the job is pending in memory (e.jobQueue)
+	var pendingJob *TransferJob
+	e.mu.Lock()
+	for i := range e.jobQueue {
+		if e.jobQueue[i].ID == jobID {
+			j := e.jobQueue[i]
+			pendingJob = &j
+			break
+		}
+	}
+	e.mu.Unlock()
+
+	var srcFs FileSource
+	var details []QueueItemDetail
+
+	if pendingJob != nil {
+		srcFs = pendingJob.SrcFs
+		details = pendingJob.ItemsDetail
+		if len(details) == 0 && len(pendingJob.Items) > 0 {
+			for _, p := range pendingJob.Items {
+				details = append(details, QueueItemDetail{
+					Path:  p,
+					Name:  extractBaseName(p),
+					IsDir: false,
+				})
+			}
+		}
+	} else if e.queueDB != nil {
+		rec, err := e.queueDB.GetJob(jobID)
+		if err != nil {
+			return nil, fmt.Errorf("kuyruk veritabanından iş okunamadı (%s): %w", jobID, err)
+		}
+		if rec == nil {
+			return nil, fmt.Errorf("iş bulunamadı: %s", jobID)
+		}
+
+		if isRunning && rec.Status == "RUNNING" && activeID == jobID {
+			return e.getRunningJobPreview(jobID)
+		}
+
+		parsedDetails, _ := ParseQueueItemsJSON(rec.ItemsJSON)
+		details = parsedDetails
+
+		if e.SourceResolver != nil {
+			resolved, err := e.SourceResolver(rec.SrcKind)
+			if err == nil {
+				srcFs = resolved
+			}
+		}
+	} else {
+		return nil, fmt.Errorf("iş bulunamadı: %s", jobID)
+	}
+
+	if len(details) == 0 {
+		return &QueuePreviewResult{
+			JobID:          jobID,
+			Items:          []QueuePreviewItem{},
+			TotalCount:     0,
+			HasMore:        false,
+			TruncatedCount: 0,
+			TruncatedText:  "",
+		}, nil
+	}
+
+	// 3. For PENDING jobs: shallow list with 3s timeout
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	return e.buildPendingPreview(ctx, jobID, srcFs, details)
+}
+
+func (e *TransferEngine) getRunningJobPreview(jobID string) (*QueuePreviewResult, error) {
+	e.streamPreviewMu.RLock()
+	previewCopy := make([]QueuePreviewItem, len(e.streamPreviewItems))
+	copy(previewCopy, e.streamPreviewItems)
+	e.streamPreviewMu.RUnlock()
+
+	var activeItems []QueuePreviewItem
+	e.currentFiles.Range(func(key, value interface{}) bool {
+		fileName, ok := value.(string)
+		if ok && fileName != "" {
+			alreadyPresent := false
+			for _, it := range previewCopy {
+				if it.Name == fileName {
+					alreadyPresent = true
+					break
+				}
+			}
+			if !alreadyPresent {
+				activeItems = append(activeItems, QueuePreviewItem{
+					Name:        fileName,
+					Path:        fileName,
+					IsDir:       false,
+					Size:        0,
+					SizeDisplay: "Aktarılıyor...",
+				})
+			}
+		}
+		return true
+	})
+
+	combined := append(activeItems, previewCopy...)
+	totalCount := len(combined)
+	scannedTasks := int(e.totalTasks.Load())
+	if scannedTasks > totalCount {
+		totalCount = scannedTasks
+	}
+
+	hasMore := false
+	truncatedCount := 0
+	truncatedText := ""
+	if totalCount > 50 {
+		hasMore = true
+		truncatedCount = totalCount - 50
+		truncatedText = fmt.Sprintf("... ve %d dosya daha (aktarımda taranacak)", truncatedCount)
+	}
+
+	if len(combined) > 50 {
+		combined = combined[:50]
+	}
+
+	return &QueuePreviewResult{
+		JobID:          jobID,
+		Items:          combined,
+		TotalCount:     totalCount,
+		HasMore:        hasMore,
+		TruncatedCount: truncatedCount,
+		TruncatedText:  truncatedText,
+	}, nil
+}
+
+func (e *TransferEngine) buildPendingPreview(ctx context.Context, jobID string, srcFs FileSource, details []QueueItemDetail) (*QueuePreviewResult, error) {
+	var previewItems []QueuePreviewItem
+	totalCount := 0
+
+	for _, d := range details {
+		if ctx.Err() != nil {
+			break
+		}
+
+		isDir := d.IsDir
+		if !isDir && len(details) == 1 && srcFs != nil {
+			if st, err := srcFs.Stat(ctx, d.Path); err == nil && st != nil {
+				isDir = st.IsDir
+			}
+		}
+
+		if isDir && srcFs != nil {
+			entries, err := srcFs.List(ctx, d.Path)
+			if err != nil {
+				return nil, fmt.Errorf("klasör listelenemedi (%s): %w", d.Path, err)
+			}
+			totalCount += len(entries)
+			for _, entry := range entries {
+				if len(previewItems) < 50 {
+					previewItems = append(previewItems, QueuePreviewItem{
+						Name:        entry.Name,
+						Path:        entry.FullPath,
+						IsDir:       entry.IsDir,
+						Size:        entry.Size,
+						SizeDisplay: FormatSizeDisplay(entry.Size, entry.IsDir),
+					})
+				}
+			}
+		} else {
+			totalCount++
+			if len(previewItems) < 50 {
+				previewItems = append(previewItems, QueuePreviewItem{
+					Name:        d.Name,
+					Path:        d.Path,
+					IsDir:       false,
+					Size:        0,
+					SizeDisplay: "",
+				})
+			}
+		}
+	}
+
+	hasMore := false
+	truncatedCount := 0
+	truncatedText := ""
+	if totalCount > 50 {
+		hasMore = true
+		truncatedCount = totalCount - 50
+		truncatedText = fmt.Sprintf("... ve %d dosya daha (aktarımda taranacak)", truncatedCount)
+	}
+
+	return &QueuePreviewResult{
+		JobID:          jobID,
+		Items:          previewItems,
+		TotalCount:     totalCount,
+		HasMore:        hasMore,
+		TruncatedCount: truncatedCount,
+		TruncatedText:  truncatedText,
+	}, nil
 }
 
 // Stop stops the active transfer and clears all queued transfers
@@ -628,6 +886,24 @@ func (e *TransferEngine) prepareJobState(job TransferJob) (TransferJob, string, 
 		e.RateLimiter.SetBytesPerSec(0)
 	}
 
+	e.streamPreviewMu.Lock()
+	e.streamPreviewJobID = job.ID
+	e.streamPreviewItems = make([]QueuePreviewItem, 0, 50)
+	if len(job.ItemsDetail) > 0 {
+		for _, d := range job.ItemsDetail {
+			if len(e.streamPreviewItems) < 50 {
+				e.streamPreviewItems = append(e.streamPreviewItems, QueuePreviewItem{
+					Name:        d.Name,
+					Path:        d.Path,
+					IsDir:       d.IsDir,
+					Size:        0,
+					SizeDisplay: FormatSizeDisplay(0, d.IsDir),
+				})
+			}
+		}
+	}
+	e.streamPreviewMu.Unlock()
+
 	return job, srcLabel, tgtLabel
 }
 
@@ -643,11 +919,74 @@ func (e *TransferEngine) StartTransfer(
 	workerCount int,
 	maxSpeedMBps int,
 ) {
-	itemsCopy := make([]string, len(items))
-	copy(itemsCopy, items)
+	var details []QueueItemDetail
+	var cleanPaths []string
+
+	if len(items) == 1 && strings.HasPrefix(strings.TrimSpace(items[0]), "[") {
+		if parsedDetails, parsedPaths := ParseQueueItemsJSON(items[0]); len(parsedPaths) > 0 {
+			details = parsedDetails
+			cleanPaths = parsedPaths
+		}
+	}
+
+	if len(details) == 0 {
+		details = make([]QueueItemDetail, 0, len(items))
+		cleanPaths = make([]string, 0, len(items))
+
+		for _, rawItem := range items {
+			trimmed := strings.TrimSpace(rawItem)
+			if trimmed == "" {
+				continue
+			}
+
+			var detail QueueItemDetail
+			isDetailJSON := false
+			if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
+				if err := json.Unmarshal([]byte(trimmed), &detail); err == nil && detail.Path != "" {
+					isDetailJSON = true
+					if detail.Name == "" {
+						detail.Name = extractBaseName(detail.Path)
+					}
+				}
+			}
+
+			if isDetailJSON {
+				cleanPaths = append(cleanPaths, detail.Path)
+				details = append(details, detail)
+			} else {
+				itemPath := trimmed
+				baseName := extractBaseName(itemPath)
+				isDir := false
+
+				if srcFs != nil {
+					if srcFs.Kind() == SourceLocal {
+						if fi, err := os.Lstat(itemPath); err == nil {
+							isDir = fi.IsDir()
+						}
+					} else {
+						statCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+						if entry, err := srcFs.Stat(statCtx, itemPath); err == nil && entry != nil {
+							isDir = entry.IsDir
+							if entry.Name != "" {
+								baseName = entry.Name
+							}
+						}
+						cancel()
+					}
+				}
+
+				cleanPaths = append(cleanPaths, itemPath)
+				details = append(details, QueueItemDetail{
+					Path:  itemPath,
+					Name:  baseName,
+					IsDir: isDir,
+				})
+			}
+		}
+	}
 
 	jobID := fmt.Sprintf("job_%d_%d", time.Now().UnixNano(), os.Getpid())
-	itemsBytes, _ := json.Marshal(itemsCopy)
+	itemsBytes, _ := json.Marshal(details)
 	srcLabel := getSourceKindLabel(srcFs)
 	tgtLabel := getSourceKindLabel(tgtFs)
 
@@ -672,7 +1011,8 @@ func (e *TransferEngine) StartTransfer(
 		Ctx:            ctx,
 		Op:             op,
 		SrcFs:          srcFs,
-		Items:          itemsCopy,
+		Items:          cleanPaths,
+		ItemsDetail:    details,
 		TgtFs:          tgtFs,
 		TargetDir:      targetDir,
 		Conflict:       conflict,
@@ -697,7 +1037,7 @@ func (e *TransferEngine) StartTransfer(
 			"job_id":      jobID,
 			"queued_jobs": qLen,
 			"op_type":     string(op),
-			"item_count":  len(itemsCopy),
+			"item_count":  len(cleanPaths),
 			"target_dir":  targetDir,
 		})
 		e.emitProgressThrottled(true)
@@ -724,6 +1064,11 @@ func (e *TransferEngine) StartTransfer(
 			e.activeCancel = nil
 			e.activeJobID = ""
 			e.mu.Unlock()
+
+			e.streamPreviewMu.Lock()
+			e.streamPreviewJobID = ""
+			e.streamPreviewItems = nil
+			e.streamPreviewMu.Unlock()
 		}()
 
 		var cumulativeErrors []string
@@ -898,7 +1243,7 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 			e.emitProgressThrottled(true)
 			close(taskChan)
 		}()
-		err := e.streamScanAndEnqueue(transferCtx, op, srcFs, items, tgtFs, targetDir, taskChan, &sourceFolders, &sourceFoldersMu)
+		err := e.streamScanAndEnqueue(transferCtx, job.ID, op, srcFs, items, tgtFs, targetDir, taskChan, &sourceFolders, &sourceFoldersMu)
 		if err != nil {
 			scanErrMu.Lock()
 			scanErr = err
@@ -1072,6 +1417,7 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 // streamScanAndEnqueue scans source items and enqueues TransferTasks into taskChan in streaming fashion
 func (e *TransferEngine) streamScanAndEnqueue(
 	ctx context.Context,
+	jobID string,
 	op OperationType,
 	srcFs FileSource,
 	items []string,
@@ -1175,11 +1521,19 @@ func (e *TransferEngine) streamScanAndEnqueue(
 				ancestors = append(ancestors, localFi)
 			}
 
-			err := e.streamScanDirRecursive(ctx, op, srcFs, matched.FullPath, tgtFs, targetPath, taskChan, sourceFolders, sourceFoldersMu, ancestors)
+			err := e.streamScanDirRecursive(ctx, jobID, op, srcFs, matched.FullPath, tgtFs, targetPath, taskChan, sourceFolders, sourceFoldersMu, ancestors)
 			if err != nil {
 				return err
 			}
 		} else {
+			e.recordStreamPreviewItem(jobID, QueuePreviewItem{
+				Name:        matched.Name,
+				Path:        matched.FullPath,
+				IsDir:       false,
+				Size:        matched.Size,
+				SizeDisplay: FormatSizeDisplay(matched.Size, false),
+			})
+
 			task := TransferTask{
 				SourceFs:     srcFs,
 				SourcePath:   matched.FullPath,
@@ -1208,6 +1562,7 @@ func (e *TransferEngine) streamScanAndEnqueue(
 
 func (e *TransferEngine) streamScanDirRecursive(
 	ctx context.Context,
+	jobID string,
 	op OperationType,
 	srcFs FileSource,
 	currentSrcDir string,
@@ -1286,6 +1641,14 @@ func (e *TransferEngine) streamScanDirRecursive(
 			*sourceFolders = append(*sourceFolders, child.FullPath)
 			sourceFoldersMu.Unlock()
 
+			e.recordStreamPreviewItem(jobID, QueuePreviewItem{
+				Name:        child.Name,
+				Path:        child.FullPath,
+				IsDir:       true,
+				Size:        0,
+				SizeDisplay: "",
+			})
+
 			childAncestors := ancestors
 			if srcFs.Kind() == SourceLocal {
 				childFi, statErr := os.Stat(child.FullPath)
@@ -1305,11 +1668,19 @@ func (e *TransferEngine) streamScanDirRecursive(
 				}
 			}
 
-			err := e.streamScanDirRecursive(ctx, op, srcFs, child.FullPath, tgtFs, childTgtPath, taskChan, sourceFolders, sourceFoldersMu, childAncestors)
+			err := e.streamScanDirRecursive(ctx, jobID, op, srcFs, child.FullPath, tgtFs, childTgtPath, taskChan, sourceFolders, sourceFoldersMu, childAncestors)
 			if err != nil {
 				return err
 			}
 		} else {
+			e.recordStreamPreviewItem(jobID, QueuePreviewItem{
+				Name:        child.Name,
+				Path:        child.FullPath,
+				IsDir:       false,
+				Size:        child.Size,
+				SizeDisplay: FormatSizeDisplay(child.Size, false),
+			})
+
 			fileTask := TransferTask{
 				SourceFs:     srcFs,
 				SourcePath:   child.FullPath,
