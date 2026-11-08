@@ -204,6 +204,107 @@ func (e *TransferEngine) CancelAllJobs() {
 	}
 }
 
+// CancelQueueJob cancels a specific job by ID, whether it is currently running or waiting in the queue
+func (e *TransferEngine) CancelQueueJob(jobID string) error {
+	if jobID == "" {
+		return fmt.Errorf("jobID boş olamaz")
+	}
+
+	e.mu.Lock()
+	if e.activeJobID == jobID {
+		cancelFn := e.activeCancel
+		e.mu.Unlock()
+		if e.queueDB != nil {
+			_ = e.queueDB.UpdateJobStatus(jobID, "CANCELLED")
+		}
+		if cancelFn != nil {
+			cancelFn()
+		}
+		e.log("INFO", fmt.Sprintf("NCommander: Aktif aktarım işi iptal edildi (İş ID: %s)", jobID))
+		return nil
+	}
+
+	// Check in queued jobs
+	foundIdx := -1
+	for i, j := range e.jobQueue {
+		if j.ID == jobID {
+			foundIdx = i
+			break
+		}
+	}
+
+	if foundIdx >= 0 {
+		e.jobQueue = append(e.jobQueue[:foundIdx], e.jobQueue[foundIdx+1:]...)
+		e.mu.Unlock()
+		if e.queueDB != nil {
+			_ = e.queueDB.UpdateJobStatus(jobID, "CANCELLED")
+		}
+		e.log("INFO", fmt.Sprintf("NCommander: Kuyruktaki bekleyen iş iptal edildi ve çıkarıldı (İş ID: %s)", jobID))
+		return nil
+	}
+	e.mu.Unlock()
+
+	// If not in active or memory queue, update in SQLite
+	if e.queueDB != nil {
+		_ = e.queueDB.UpdateJobStatus(jobID, "CANCELLED")
+	}
+	return nil
+}
+
+// ReorderQueue moves a waiting queued job to newIndex and updates priorities in SQLite
+func (e *TransferEngine) ReorderQueue(jobID string, newIndex int) error {
+	if jobID == "" {
+		return fmt.Errorf("jobID boş olamaz")
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	qLen := len(e.jobQueue)
+	if qLen <= 1 {
+		return nil
+	}
+
+	curIdx := -1
+	for i, j := range e.jobQueue {
+		if j.ID == jobID {
+			curIdx = i
+			break
+		}
+	}
+
+	if curIdx == -1 {
+		return fmt.Errorf("iş kuyrukta bulunamadı: %s", jobID)
+	}
+
+	if newIndex < 0 {
+		newIndex = 0
+	}
+	if newIndex >= qLen {
+		newIndex = qLen - 1
+	}
+
+	if curIdx == newIndex {
+		return nil
+	}
+
+	// Move item from curIdx to newIndex
+	job := e.jobQueue[curIdx]
+	e.jobQueue = append(e.jobQueue[:curIdx], e.jobQueue[curIdx+1:]...)
+	e.jobQueue = append(e.jobQueue[:newIndex], append([]TransferJob{job}, e.jobQueue[newIndex:]...)...)
+
+	// Update priorities in SQLite: higher position gets higher priority
+	if e.queueDB != nil {
+		for i := range e.jobQueue {
+			prio := (qLen - i) * 10
+			_ = e.queueDB.UpdateJobPriority(e.jobQueue[i].ID, prio)
+		}
+	}
+
+	e.log("INFO", fmt.Sprintf("NCommander: Kuyruk yeniden sıralandı (İş ID: %s, Yeni sıra: %d)", jobID, newIndex))
+	return nil
+}
+
 // Stop stops the active transfer and clears all queued transfers
 func (e *TransferEngine) Stop() {
 	e.CancelAllJobs()

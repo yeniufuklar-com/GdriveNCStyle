@@ -384,3 +384,73 @@ func TestManager_CrashRecovery(t *testing.T) {
 		t.Errorf("expected 0 jobs remaining after clear, got %d", len(remaining))
 	}
 }
+
+func TestTransferEngine_CancelQueueJob_And_Reorder(t *testing.T) {
+	tempDir := t.TempDir()
+	dbPath := filepath.Join(tempDir, "reorder_test.db")
+
+	qdb, err := NewQueueDB(dbPath)
+	if err != nil {
+		t.Fatalf("NewQueueDB failed: %v", err)
+	}
+	defer qdb.Close()
+
+	engine := NewTransferEngine(nil, nil)
+	engine.SetQueueDB(qdb)
+
+	localFs := NewLocalFileSource()
+	ctx := context.Background()
+
+	file1 := filepath.Join(tempDir, "f1.txt")
+	file2 := filepath.Join(tempDir, "f2.txt")
+	file3 := filepath.Join(tempDir, "f3.txt")
+	_ = os.WriteFile(file1, []byte("1"), 0644)
+	_ = os.WriteFile(file2, []byte("2"), 0644)
+	_ = os.WriteFile(file3, []byte("3"), 0644)
+
+	// Artificially pause so jobs remain queued in engine.jobQueue
+	engine.Pause()
+
+	engine.StartTransfer(ctx, OpCopy, localFs, []string{file1}, localFs, tempDir, ConflictOverwrite, 1, 0)
+	engine.StartTransfer(ctx, OpCopy, localFs, []string{file2}, localFs, tempDir, ConflictOverwrite, 1, 0)
+	engine.StartTransfer(ctx, OpCopy, localFs, []string{file3}, localFs, tempDir, ConflictOverwrite, 1, 0)
+
+	// Verify we have 2 jobs waiting in engine.jobQueue
+	if engine.GetQueuedJobCount() != 2 {
+		t.Fatalf("expected 2 queued jobs, got %d", engine.GetQueuedJobCount())
+	}
+
+	engine.mu.Lock()
+	queuedID1 := engine.jobQueue[0].ID
+	queuedID2 := engine.jobQueue[1].ID
+	engine.mu.Unlock()
+
+	// Test ReorderQueue: swap job 1 and 2
+	if err := engine.ReorderQueue(queuedID2, 0); err != nil {
+		t.Fatalf("ReorderQueue failed: %v", err)
+	}
+
+	engine.mu.Lock()
+	if engine.jobQueue[0].ID != queuedID2 || engine.jobQueue[1].ID != queuedID1 {
+		t.Errorf("ReorderQueue did not place queuedID2 first: got [%s, %s]", engine.jobQueue[0].ID, engine.jobQueue[1].ID)
+	}
+	engine.mu.Unlock()
+
+	// Test CancelQueueJob on queued job
+	if err := engine.CancelQueueJob(queuedID1); err != nil {
+		t.Fatalf("CancelQueueJob failed: %v", err)
+	}
+
+	if engine.GetQueuedJobCount() != 1 {
+		t.Errorf("expected 1 queued job after cancel, got %d", engine.GetQueuedJobCount())
+	}
+
+	// Clean up
+	engine.CancelAllJobs()
+	for i := 0; i < 50; i++ {
+		if !engine.IsRunning() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

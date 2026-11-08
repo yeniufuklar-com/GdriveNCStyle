@@ -1787,6 +1787,44 @@ func (a *App) NCClearUnfinishedJobs() error {
 	return a.ncManager.ClearUnfinishedJobs()
 }
 
+// NCGetPendingJobs returns all pending transfer jobs from SQLite
+func (a *App) NCGetPendingJobs() []ncommander.TransferJobRecord {
+	if a.ncManager != nil {
+		jobs, err := a.ncManager.GetPendingJobs()
+		if err == nil && jobs != nil {
+			return jobs
+		}
+	}
+	return []ncommander.TransferJobRecord{}
+}
+
+// NCCancelQueueJob cancels a specific job by ID (either active or waiting in queue)
+func (a *App) NCCancelQueueJob(jobID string) error {
+	if a.ncManager == nil {
+		return nil
+	}
+	return a.ncManager.CancelQueueJob(jobID)
+}
+
+// NCReorderQueue updates the order of waiting jobs in the transfer queue
+func (a *App) NCReorderQueue(jobID string, newIndex int) error {
+	if a.ncManager == nil {
+		return nil
+	}
+	return a.ncManager.ReorderQueue(jobID, newIndex)
+}
+
+// NCGetFailedItems returns failed item records for a given job or all failed items
+func (a *App) NCGetFailedItems(jobID string) []ncommander.QueueItemRecord {
+	if a.ncManager != nil {
+		items, err := a.ncManager.GetFailedItems(jobID)
+		if err == nil && items != nil {
+			return items
+		}
+	}
+	return []ncommander.QueueItemRecord{}
+}
+
 // NCGetTransferStatus returns summary of NCommander transfer
 func (a *App) NCGetTransferStatus() ncommander.TransferStatusSummary {
 	if a.ncManager != nil {

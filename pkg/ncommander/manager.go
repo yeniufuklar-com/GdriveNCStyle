@@ -248,6 +248,22 @@ func (m *Manager) CancelAllJobs() {
 	}
 }
 
+// CancelQueueJob cancels a specific job by ID (either active or waiting in queue)
+func (m *Manager) CancelQueueJob(jobID string) error {
+	if m.transferEngine != nil {
+		return m.transferEngine.CancelQueueJob(jobID)
+	}
+	return nil
+}
+
+// ReorderQueue moves a waiting queued job to newIndex and updates priorities
+func (m *Manager) ReorderQueue(jobID string, newIndex int) error {
+	if m.transferEngine != nil {
+		return m.transferEngine.ReorderQueue(jobID, newIndex)
+	}
+	return nil
+}
+
 // InitQueueDB initializes the persistent SQLite WAL queue database and attaches it to the transfer engine
 func (m *Manager) InitQueueDB(dbPath string) error {
 	m.mu.Lock()
@@ -267,6 +283,24 @@ func (m *Manager) GetQueueDB() *QueueDB {
 		return nil
 	}
 	return m.transferEngine.GetQueueDB()
+}
+
+// GetPendingJobs returns all jobs currently marked as PENDING in SQLite
+func (m *Manager) GetPendingJobs() ([]TransferJobRecord, error) {
+	qdb := m.GetQueueDB()
+	if qdb == nil {
+		return nil, nil
+	}
+	return qdb.GetPendingJobs()
+}
+
+// GetFailedItems returns all failed items for a specific job or all failed items from SQLite
+func (m *Manager) GetFailedItems(jobID string) ([]QueueItemRecord, error) {
+	qdb := m.GetQueueDB()
+	if qdb == nil {
+		return nil, nil
+	}
+	return qdb.GetFailedItems(jobID)
 }
 
 // GetUnfinishedJobs returns pending or running jobs from previous sessions

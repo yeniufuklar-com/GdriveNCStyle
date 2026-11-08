@@ -84,6 +84,10 @@ func (q *QueueDB) initSchema() error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
+	if q.db == nil {
+		return nil
+	}
+
 	schema := `
 	CREATE TABLE IF NOT EXISTS queue_jobs (
 		id TEXT PRIMARY KEY,
@@ -141,8 +145,15 @@ func parseSQLiteTime(val interface{}) time.Time {
 
 // EnqueueJob inserts a new transfer job record into queue_jobs
 func (q *QueueDB) EnqueueJob(job TransferJobRecord) error {
+	if q == nil {
+		return nil
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
+
+	if q.db == nil {
+		return nil
+	}
 
 	if job.Status == "" {
 		job.Status = "PENDING"
@@ -171,8 +182,15 @@ func (q *QueueDB) EnqueueJob(job TransferJobRecord) error {
 
 // GetPendingJobs returns all jobs currently marked as PENDING ordered by priority (DESC) then created_at (ASC)
 func (q *QueueDB) GetPendingJobs() ([]TransferJobRecord, error) {
+	if q == nil {
+		return nil, nil
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
+
+	if q.db == nil {
+		return nil, nil
+	}
 
 	query := `
 	SELECT id, op_type, src_kind, tgt_kind, items_json, target_dir, conflict_policy, status, created_at, updated_at, priority
@@ -215,8 +233,15 @@ func (q *QueueDB) GetPendingJobs() ([]TransferJobRecord, error) {
 
 // GetUnfinishedJobs returns all jobs marked as PENDING or RUNNING for crash recovery
 func (q *QueueDB) GetUnfinishedJobs() ([]TransferJobRecord, error) {
+	if q == nil {
+		return nil, nil
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
+
+	if q.db == nil {
+		return nil, nil
+	}
 
 	query := `
 	SELECT id, op_type, src_kind, tgt_kind, items_json, target_dir, conflict_policy, status, created_at, updated_at, priority
@@ -259,8 +284,15 @@ func (q *QueueDB) GetUnfinishedJobs() ([]TransferJobRecord, error) {
 
 // UpdateJobStatus updates the status and updated_at timestamp of a job
 func (q *QueueDB) UpdateJobStatus(jobID string, status string) error {
+	if q == nil {
+		return nil
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
+
+	if q.db == nil {
+		return nil
+	}
 
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 	query := `UPDATE queue_jobs SET status = ?, updated_at = ? WHERE id = ?;`
@@ -270,8 +302,15 @@ func (q *QueueDB) UpdateJobStatus(jobID string, status string) error {
 
 // UpdateJobPriority updates the priority and updated_at timestamp of a job
 func (q *QueueDB) UpdateJobPriority(jobID string, priority int) error {
+	if q == nil {
+		return nil
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
+
+	if q.db == nil {
+		return nil
+	}
 
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 	query := `UPDATE queue_jobs SET priority = ?, updated_at = ? WHERE id = ?;`
@@ -281,8 +320,15 @@ func (q *QueueDB) UpdateJobPriority(jobID string, priority int) error {
 
 // DeleteJob removes a job from queue_jobs (and cascades to queue_items)
 func (q *QueueDB) DeleteJob(jobID string) error {
+	if q == nil {
+		return nil
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
+
+	if q.db == nil {
+		return nil
+	}
 
 	query := `DELETE FROM queue_jobs WHERE id = ?;`
 	_, err := q.db.Exec(query, jobID)
@@ -291,8 +337,15 @@ func (q *QueueDB) DeleteJob(jobID string) error {
 
 // ClearAllJobs clears all jobs and items from the database
 func (q *QueueDB) ClearAllJobs() error {
+	if q == nil {
+		return nil
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
+
+	if q.db == nil {
+		return nil
+	}
 
 	if _, err := q.db.Exec(`DELETE FROM queue_items;`); err != nil {
 		return err
@@ -303,8 +356,15 @@ func (q *QueueDB) ClearAllJobs() error {
 
 // RecordItem logs an individual file transfer item and its status/error
 func (q *QueueDB) RecordItem(jobID string, srcPath, tgtDir string, size int64, status string, errMsg string) error {
+	if q == nil {
+		return nil
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
+
+	if q.db == nil {
+		return nil
+	}
 
 	if status == "" {
 		status = "PENDING"
@@ -320,8 +380,15 @@ func (q *QueueDB) RecordItem(jobID string, srcPath, tgtDir string, size int64, s
 
 // GetFailedItems returns all failed items for a specific job, or all failed items if jobID is empty
 func (q *QueueDB) GetFailedItems(jobID string) ([]QueueItemRecord, error) {
+	if q == nil {
+		return nil, nil
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
+
+	if q.db == nil {
+		return nil, nil
+	}
 
 	var rows *sql.Rows
 	var err error
@@ -369,6 +436,9 @@ func (q *QueueDB) GetFailedItems(jobID string) ([]QueueItemRecord, error) {
 
 // Checkpoint executes PRAGMA wal_checkpoint(TRUNCATE) to commit WAL to the database file
 func (q *QueueDB) Checkpoint() error {
+	if q == nil {
+		return nil
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
@@ -381,6 +451,9 @@ func (q *QueueDB) Checkpoint() error {
 
 // Close closes the underlying SQLite database connection
 func (q *QueueDB) Close() error {
+	if q == nil {
+		return nil
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
