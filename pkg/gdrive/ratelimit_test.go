@@ -551,8 +551,11 @@ func TestRateLimitedReaderAndWriter_LiveTransitionFromZeroToLimitedAndBack(t *te
 		for i, tr := range transitions {
 			currentState.Store(int32(i + 1))
 			rl.SetBytesPerSec(tr.rate)
-			// Ensure transfer streams data in this state
-			time.Sleep(15 * time.Millisecond)
+			// Wait until at least one chunk is transferred in this state or short deadline
+			deadline := time.Now().Add(100 * time.Millisecond)
+			for time.Now().Before(deadline) && bytesInState[i+1].Load() == 0 {
+				time.Sleep(500 * time.Microsecond)
+			}
 		}
 	}()
 

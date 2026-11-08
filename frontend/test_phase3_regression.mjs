@@ -693,8 +693,119 @@ assert.equal(getEffectiveMaxSpeedMBps(docFallback, sliderPosToSpeedMBps), 100, '
 
 console.log('✅ Suite 13 passed: High-bandwidth piecewise sliders, formatting (1GB/s & 10GB/s) and 32-worker cap verified.');
 
+// =========================================================================
+// TEST SUITE 14: NCommander Persistent Queue Drawer, Circuit Breaker & Recovery Contract
+// =========================================================================
+console.log('\n--- Suite 14: NCommander Persistent Queue Drawer, Circuit Breaker & Recovery Contract ---');
+
+// 1. DOM Elements Verification in frontend/index.html
+const requiredDrawerElements = [
+    'id="nc-queue-drawer"',
+    'id="nc-queue-drawer-toggle"',
+    'id="nc-queue-counter"',
+    'id="nc-recovery-card"',
+    'id="nc-circuit-breaker-banner"',
+    'id="nc-circuit-breaker-resume-btn"',
+    'id="nc-retry-failed-btn"'
+];
+
+for (const elId of requiredDrawerElements) {
+    assert.ok(indexHtml.includes(elId), `frontend/index.html must contain element ${elId}`);
+}
+
+// 2. Keyboard Shortcut Contract
+// Ctrl+J and Alt+Q must be mapped to queue drawer toggle
+const hasCtrlJ = tabNCommanderJs.includes("e.key === 'j'") || tabNCommanderJs.includes("e.key === 'J'");
+const hasAltQ = tabNCommanderJs.includes("e.key === 'q'") || tabNCommanderJs.includes("e.key === 'Q'");
+assert.ok(hasCtrlJ && hasAltQ, 'tabNCommander.js must recognize Ctrl+J and Alt+Q for queue drawer');
+assert.ok(tabNCommanderJs.includes('toggleQueueDrawer()'), 'tabNCommander.js must call toggleQueueDrawer on Ctrl+J / Alt+Q');
+
+// F10 must strictly belong to theme modal, never drawer
+const f10Case = tabNCommanderJs.match(/case\s+['"]F10['"]:[\s\S]*?break;/);
+assert.ok(f10Case, 'F10 case block must exist in key handler');
+assert.ok(f10Case[0].includes('openThemeModal'), 'F10 must open theme modal');
+assert.ok(!f10Case[0].includes('toggleQueueDrawer'), 'F10 must NOT toggle queue drawer (reserved for theme switcher)');
+
+// 3. Wails IPC Contract between tabNCommander.js and app.go
+const appGoPath = path.join(rootDir, 'app.go');
+assert.ok(fs.existsSync(appGoPath), 'app.go must exist at root directory');
+const appGo = fs.readFileSync(appGoPath, 'utf8');
+
+const requiredQueueApis = [
+    'NCGetPendingJobs',
+    'NCCancelQueueJob',
+    'NCCancelActiveJob',
+    'NCCancelAllJobs',
+    'NCReorderQueue',
+    'NCClearUnfinishedJobs',
+    'NCResumeUnfinishedJobs',
+    'NCResumeCircuitBreaker',
+    'NCGetFailedItems',
+    'NCRetryFailedItems'
+];
+
+for (const api of requiredQueueApis) {
+    assert.ok(
+        appGo.includes(`func (a *App) ${api}`),
+        `app.go must implement Wails IPC method func (a *App) ${api}`
+    );
+    assert.ok(
+        tabNCommanderJs.includes(api),
+        `tabNCommander.js must connect to and invoke IPC method ${api}`
+    );
+}
+
+// 4. Conflict Policy Label Contract (formatConflictPolicy)
+const formatConflictPolicyMatch = tabNCommanderJs.match(/export function formatConflictPolicy\(policy\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(formatConflictPolicyMatch, 'formatConflictPolicy must be exported from tabNCommander.js');
+const formatConflictPolicy = new Function('policy', formatConflictPolicyMatch[1]);
+
+// Test required values: 'smart_skip', 'overwrite', 'newer_only', 'resume', 'rename', 'cancel', 'skip'
+const expectedPolicyMappings = [
+    { key: 'smart_skip', match: 'Akıllı Atla' },
+    { key: 'overwrite', match: 'Üzerine Yaz' },
+    { key: 'newer_only', match: 'Yalnızca Yeni' },
+    { key: 'resume', match: 'Devam Et' },
+    { key: 'rename', match: 'İkisini Sakla' },
+    { key: 'cancel', match: 'İptal' },
+    { key: 'skip', match: 'Atla' }
+];
+
+for (const p of expectedPolicyMappings) {
+    const formatted = formatConflictPolicy(p.key);
+    assert.ok(
+        formatted && formatted.includes(p.match),
+        `formatConflictPolicy('${p.key}') must include '${p.match}', got: '${formatted}'`
+    );
+}
+
+// 5. Per-Job Conflict Rule Contract
+const operationsGoPath = path.join(rootDir, 'pkg', 'ncommander', 'operations.go');
+assert.ok(fs.existsSync(operationsGoPath), 'operations.go must exist');
+const operationsGo = fs.readFileSync(operationsGoPath, 'utf8');
+
+const transferJobMatch = operationsGo.match(/type\s+TransferJob\s+struct\s*\{([\s\S]*?)\}/);
+assert.ok(transferJobMatch, 'TransferJob struct must exist in operations.go');
+assert.ok(
+    transferJobMatch[1].includes('ConflictPolicy'),
+    'TransferJob in operations.go must retain ConflictPolicy field'
+);
+
+const queueDbGoPath = path.join(rootDir, 'pkg', 'ncommander', 'queue_db.go');
+assert.ok(fs.existsSync(queueDbGoPath), 'queue_db.go must exist');
+const queueDbGo = fs.readFileSync(queueDbGoPath, 'utf8');
+
+const transferJobRecordMatch = queueDbGo.match(/type\s+TransferJobRecord\s+struct\s*\{([\s\S]*?)\}/);
+assert.ok(transferJobRecordMatch, 'TransferJobRecord struct must exist in queue_db.go');
+assert.ok(
+    transferJobRecordMatch[1].includes('ConflictPolicy'),
+    'TransferJobRecord in queue_db.go must retain ConflictPolicy field'
+);
+
+console.log('✅ Suite 14 passed: NCommander Persistent Queue Drawer, Circuit Breaker & Recovery Contract verified.');
+
 console.log('\n=======================================================');
-console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED!');
+console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED (14/14)!');
 console.log('=======================================================\n');
 
 

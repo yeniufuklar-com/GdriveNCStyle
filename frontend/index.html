@@ -576,7 +576,7 @@
                         <span class="nc-cb-icon">⚠️</span>
                         <span id="nc-cb-message" class="nc-cb-text">Google Drive kota aşımı (veya ağ hatası). 15 sn sonra yeniden denenecek...</span>
                     </div>
-                    <button type="button" id="nc-cb-resume-btn" class="btn btn-warning btn-compact nc-cb-btn">⚡ Şimdi Dene</button>
+                    <button type="button" id="nc-circuit-breaker-resume-btn" class="btn btn-warning btn-compact nc-cb-btn">⚡ Şimdi Dene</button>
                 </div>
 
                 <!-- Active Batch Progress Bar Card (Multi-Worker Transfer) -->
@@ -871,8 +871,8 @@
                         <span data-i18n="panel_header_log_console">İşlem Günlüğü (Live Console)</span>
                     </div>
                     <div class="log-header-right">
-                        <button type="button" id="nc-queue-counter" class="nc-queue-counter-badge" title="Aktarım Kuyruğunu Aç/Kapat (Ctrl+J / Alt+Q)" style="cursor: pointer;">
-                            📋 Kuyruk: <span id="nc-queue-counter-val">0</span>
+                        <button type="button" id="nc-queue-drawer-toggle" class="nc-queue-drawer-toggle-btn" title="Aktarım Kuyruğunu Aç/Kapat (Ctrl+J / Alt+Q)" style="background: none; border: none; padding: 0; cursor: pointer;">
+                            <span id="nc-queue-counter" class="nc-queue-counter-badge">📋 Kuyruk: <span id="nc-queue-counter-val">0</span></span>
                         </button>
                         <span id="sync-status" class="sync-status-badge" data-i18n="status_idle">Durum: Beklemede</span>
                         <div class="log-size-btn-group">

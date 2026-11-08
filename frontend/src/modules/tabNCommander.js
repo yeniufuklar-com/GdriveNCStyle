@@ -3430,9 +3430,14 @@ export function formatConflictPolicy(policy) {
     switch (policy) {
         case 'smart_skip': return '🧠 Akıllı Atla';
         case 'newer_only': return '📅 Yalnızca Yeni';
-        case 'always_overwrite': return '🔄 Üzerine Yaz';
-        case 'keep_both': return '📑 İkisini Sakla';
+        case 'always_overwrite':
+        case 'overwrite': return '🔄 Üzerine Yaz';
+        case 'keep_both':
+        case 'rename': return '📑 İkisini Sakla';
         case 'md5_verify': return '🔒 MD5 Doğrula';
+        case 'resume': return '⏯️ Devam Et';
+        case 'skip': return '⏭️ Atla';
+        case 'cancel': return '❌ İptal';
         default: return policy || 'Akıllı Atla';
     }
 }
@@ -3907,6 +3912,10 @@ function setupDOMListeners() {
         e.preventDefault();
         toggleQueueDrawer();
     });
+    document.getElementById('nc-queue-drawer-toggle')?.addEventListener('click', (e) => {
+        e.preventDefault();
+        toggleQueueDrawer();
+    });
     document.getElementById('nc-queue-badge')?.addEventListener('click', (e) => {
         e.preventDefault();
         toggleQueueDrawer();
@@ -3946,7 +3955,7 @@ function setupDOMListeners() {
     });
 
     // Circuit Breaker Resume Buttons ([⚡ Şimdi Dene])
-    ['nc-cb-resume-btn', 'nc-drawer-cb-resume-btn'].forEach(id => {
+    ['nc-cb-resume-btn', 'nc-circuit-breaker-resume-btn', 'nc-drawer-cb-resume-btn'].forEach(id => {
         document.getElementById(id)?.addEventListener('click', async () => {
             try {
                 await callApp('NCResumeCircuitBreaker');
