@@ -174,6 +174,10 @@ export function NCGetItemProperties(arg1, arg2) {
   return window['go']['main']['App']['NCGetItemProperties'](arg1, arg2);
 }
 
+export function NCGetJobPreview(arg1) {
+  return window['go']['main']['App']['NCGetJobPreview'](arg1);
+}
+
 export function NCGetPendingJobs() {
   return window['go']['main']['App']['NCGetPendingJobs']();
 }

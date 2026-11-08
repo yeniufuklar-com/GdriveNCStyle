@@ -92,6 +92,8 @@ export function NCGetFailedItems(arg1:string):Promise<Array<ncommander.QueueItem
 
 export function NCGetItemProperties(arg1:string,arg2:Array<string>):Promise<ncommander.ItemProperties>;
 
+export function NCGetJobPreview(arg1:string):Promise<ncommander.QueuePreviewResult>;
+
 export function NCGetPendingJobs():Promise<Array<ncommander.TransferJobRecord>>;
 
 export function NCGetPreview(arg1:string,arg2:string):Promise<ncommander.FilePreview>;

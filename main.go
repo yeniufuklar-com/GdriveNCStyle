@@ -17,7 +17,7 @@ func main() {
 
 	// Create application with options
 	err := wails.Run(&options.App{
-		Title:  "GDrive Araçları v2.4.0",
+		Title:  "GDrive Araçları v2.4.1",
 		Width:     980,
 		Height:    760,
 		MinWidth:  840,
