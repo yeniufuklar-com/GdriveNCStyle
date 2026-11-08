@@ -421,6 +421,7 @@
 
             <!-- TAB 5: NCommander (Dual-Panel File Manager) -->
             <div id="tab-panel-ncommander" class="tab-panel">
+                <div id="tab-ncommander" style="display: contents;">
                 <!-- NCommander Top Toolbar -->
                 <div class="nc-top-toolbar">
                     <div class="nc-toolbar-left">
@@ -429,8 +430,23 @@
                         <button id="btn-nc-compare" class="btn btn-sm btn-outline" data-i18n="nc_compare_btn" data-i18n-title="nc_compare_btn" title="İki Paneli Karşılaştır ve Farkları Seç (F9)">🔍 Karşılaştır (F9)</button>
                     </div>
                     <div class="nc-toolbar-right">
+                        <button type="button" id="nc-queue-badge" class="nc-queue-badge-btn" title="Aktarım Kuyruğunu Aç/Kapat (Ctrl+J / Alt+Q)" style="cursor: pointer;">
+                            📋 Kuyruk: <span id="nc-queue-badge-val">0</span>
+                        </button>
                         <span id="nc-active-panel-indicator" class="nc-indicator-badge" data-i18n="nc_active_left">Aktif: Sol Panel</span>
                         <span class="nc-hint-pill"><kbd>TAB</kbd> <span data-i18n="nc_hint_switch">Geçiş</span> | <kbd>F5</kbd> <span data-i18n="nc_f5">Kopyala</span> | <kbd>F6</kbd> <span data-i18n="nc_f6">Taşı</span> | <kbd>F8</kbd> <span data-i18n="nc_f8">Sil</span></span>
+                    </div>
+                </div>
+
+                <!-- NCommander Crash Recovery Alert Banner -->
+                <div id="nc-recovery-card" class="nc-recovery-card" style="display: none;">
+                    <div class="nc-recovery-content">
+                        <span class="nc-recovery-icon">⚠️</span>
+                        <span id="nc-recovery-msg" class="nc-recovery-text">Önceki oturumdan kalan <strong id="nc-recovery-count">0</strong> aktarım tespit edildi. Kaldığı yerden devam edilsin mi?</span>
+                    </div>
+                    <div class="nc-recovery-actions">
+                        <button type="button" id="nc-recovery-resume-btn" class="btn btn-primary btn-sm">▶️ Kaldığı Yerden Devam Et</button>
+                        <button type="button" id="nc-recovery-clear-btn" class="btn btn-secondary btn-sm">🗑️ Kuyruğu Temizle</button>
                     </div>
                 </div>
 
@@ -581,6 +597,67 @@
                     </div>
                 </div>
 
+                <!-- NCommander Collapsible Transfer Queue Drawer -->
+                <div id="nc-queue-drawer" class="nc-queue-drawer">
+                    <div class="nc-queue-header">
+                        <div class="nc-queue-header-left">
+                            <span class="nc-queue-title">📋 Aktarım Kuyruğu</span>
+                            <div class="nc-queue-tabs">
+                                <button type="button" id="nc-tab-queue-active" class="nc-queue-tab-btn active">📋 Aktif &amp; Bekleyenler</button>
+                                <button type="button" id="nc-tab-queue-failed" class="nc-queue-tab-btn">⚠️ Hatalı Aktarımlar</button>
+                            </div>
+                        </div>
+                        <div class="nc-queue-header-right">
+                            <button type="button" id="nc-queue-cancel-all-btn" class="btn btn-danger btn-compact nc-queue-btn">✕ Tümünü İptal Et</button>
+                            <button type="button" id="nc-queue-close-btn" class="btn-close-drawer" title="Kapat (Ctrl+J / Alt+Q)">✕</button>
+                        </div>
+                    </div>
+                    <div class="nc-queue-body">
+                        <!-- Active & Pending Jobs Tab View -->
+                        <div id="nc-queue-view-active" class="nc-queue-tab-content active">
+                            <!-- Active Job Card -->
+                            <div id="nc-queue-active-card" class="nc-queue-active-card" style="display: none;">
+                                <div class="nc-active-card-header">
+                                    <div class="nc-active-card-title">
+                                        <span class="nc-badge-active">AKTİF İŞLEM</span>
+                                        <span id="nc-queue-active-op-badge" class="nc-queue-op-badge">Kopyala</span>
+                                        <span id="nc-queue-active-route" class="nc-queue-route">-</span>
+                                    </div>
+                                    <div class="nc-active-card-meta">
+                                        <span id="nc-queue-active-speed" class="nc-queue-speed">⚡ 0 KB/s</span>
+                                        <button type="button" id="nc-queue-active-cancel-btn" class="btn-cancel-single" title="Bu işlemi iptal et">✕</button>
+                                    </div>
+                                </div>
+                                <div class="nc-active-card-progress">
+                                    <div class="progress-bar-container">
+                                        <div id="nc-queue-active-progress-fill" class="progress-bar-fill nc-bar-fill" style="width: 0%;"></div>
+                                    </div>
+                                    <div class="nc-active-card-details">
+                                        <span id="nc-queue-active-file" class="nc-queue-current-file">-</span>
+                                        <span id="nc-queue-active-percent" class="nc-queue-percent">0%</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Pending Jobs Section -->
+                            <div class="nc-queue-pending-section">
+                                <div class="nc-pending-section-header">
+                                    <span class="nc-pending-title">⏳ Bekleyen İşler (<span id="nc-queue-pending-count">0</span>)</span>
+                                    <span class="nc-pending-hint">💡 Yeniden sıralamak için kartları sürükleyin (Drag &amp; Drop)</span>
+                                </div>
+                                <div id="nc-queue-empty-msg" class="nc-queue-empty">Kuyrukta bekleyen işlem yok.</div>
+                                <div id="nc-queue-pending-list" class="nc-queue-pending-list"></div>
+                            </div>
+                        </div>
+
+                        <!-- Failed Transfers Tab View -->
+                        <div id="nc-queue-view-failed" class="nc-queue-tab-content" style="display: none;">
+                            <div id="nc-queue-failed-empty-msg" class="nc-queue-empty">Hatalı aktarım bulunmuyor.</div>
+                            <div id="nc-queue-failed-list" class="nc-queue-failed-list"></div>
+                        </div>
+                    </div>
+                </div>
+
                 <!-- Bottom Function Keys Bar (F1 - F10) -->
                 <div class="nc-fkey-bar">
                     <button id="btn-nc-f1" class="nc-fkey-btn"><span class="fkey-num">F1</span> <span class="fkey-label" data-i18n="nc_f1">Yardım</span></button>
@@ -610,6 +687,7 @@
                             <option value="md5_verify" data-i18n="opt_conflict_md5_verify">🔒 MD5 Hash Doğrulaması Yap (En Güvenli)</option>
                         </select>
                     </div>
+                </div>
                 </div>
             </div>
 
@@ -773,6 +851,9 @@
                         <span data-i18n="panel_header_log_console">İşlem Günlüğü (Live Console)</span>
                     </div>
                     <div class="log-header-right">
+                        <button type="button" id="nc-queue-counter" class="nc-queue-counter-badge" title="Aktarım Kuyruğunu Aç/Kapat (Ctrl+J / Alt+Q)" style="cursor: pointer;">
+                            📋 Kuyruk: <span id="nc-queue-counter-val">0</span>
+                        </button>
                         <span id="sync-status" class="sync-status-badge" data-i18n="status_idle">Durum: Beklemede</span>
                         <div class="log-size-btn-group">
                             <button id="btn-copy-logs" class="btn-log-size" title="Tüm Logları Panoya Kopyala" style="width: auto; padding: 0 6px; font-size: 11px;">📋 <span data-i18n="btn_copy_logs">Kopyala</span></button>

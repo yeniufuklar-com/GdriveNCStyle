@@ -226,6 +226,7 @@ export function setupNCommanderTab(switchTabCallback) {
     try { setupHeaderContextMenu(); } catch (err) { console.error('[NCommander] setupHeaderContextMenu error:', err); }
     try { setupWailsEventListeners(); } catch (err) { console.error('[NCommander] setupWailsEventListeners error:', err); }
     try { setActivePanel('left'); } catch (err) { console.error('[NCommander] setActivePanel error:', err); }
+    try { refreshQueueDrawer(); } catch (err) { console.error('[NCommander] refreshQueueDrawer error:', err); }
 
     // Initial load for both panels
     try {
@@ -250,6 +251,7 @@ export function onNCommanderTabActivated() {
         setupColumnResizers();
         setupHeaderContextMenu();
         setActivePanel(ncState.activePanelId || 'left');
+        refreshQueueDrawer();
 
         if (!ncState.panels.left.entries || ncState.panels.left.entries.length === 0) {
             loadPanel('left', ncState.panels.left.currentPath || '');
@@ -3187,6 +3189,8 @@ export function updateOperationProgress(p) {
         sBadge.style.display = 'inline-block';
         sBadge.textContent = qCount > 0 ? `⚡ ${p.speed_str} | 📋 Kuyrukta: +${qCount}` : `⚡ ${p.speed_str}`;
     }
+    renderActiveJobCard(p);
+    updateQueueBadges(qCount);
 }
 
 export function onTransferFinished(finishData) {
@@ -3251,6 +3255,9 @@ export function onTransferFinished(finishData) {
         loadPanel(pId, ncState.panels[pId].currentPath, true);
     });
 
+    renderActiveJobCard(null);
+    refreshQueueDrawer();
+
     if (finishData?.errors && finishData.errors.length > 0) {
         showAppAlert(`${t('nc_op_completed_with_errors', 'İşlem tamamlandı ancak bazı hatalar oluştu')}:\n\n${finishData.errors.slice(0, 5).join('\n')}`, 'Aktarım Uyarısı');
     }
@@ -3260,6 +3267,405 @@ export function hideOperationProgress() {
     ncState.isBusy = false;
     const card = document.getElementById('nc-operation-progress-card');
     if (card) card.style.display = 'none';
+}
+
+// =========================================================================
+// NCOMMANDER COLLAPSIBLE QUEUE DRAWER & CRASH RECOVERY (Phase 2)
+// =========================================================================
+
+export function isQueueDrawerOpen() {
+    const drawer = document.getElementById('nc-queue-drawer');
+    return drawer ? drawer.classList.contains('open') : false;
+}
+
+export function openQueueDrawer() {
+    const drawer = document.getElementById('nc-queue-drawer');
+    if (drawer) {
+        drawer.classList.add('open');
+        refreshQueueDrawer();
+    }
+}
+
+export function closeQueueDrawer() {
+    const drawer = document.getElementById('nc-queue-drawer');
+    if (drawer) {
+        drawer.classList.remove('open');
+    }
+}
+
+export function toggleQueueDrawer() {
+    if (isQueueDrawerOpen()) {
+        closeQueueDrawer();
+    } else {
+        openQueueDrawer();
+    }
+}
+
+export function updateQueueBadges(count = 0) {
+    const qCount = Math.max(0, Number(count) || 0);
+    const counterBadge = document.getElementById('nc-queue-counter');
+    const counterVal = document.getElementById('nc-queue-counter-val');
+    const toolbarBadge = document.getElementById('nc-queue-badge');
+    const toolbarVal = document.getElementById('nc-queue-badge-val');
+
+    if (counterVal) counterVal.textContent = qCount;
+    if (toolbarVal) toolbarVal.textContent = qCount;
+
+    if (counterBadge) {
+        if (qCount > 0) {
+            counterBadge.classList.add('nc-queue-has-items');
+        } else {
+            counterBadge.classList.remove('nc-queue-has-items');
+        }
+    }
+    if (toolbarBadge) {
+        if (qCount > 0) {
+            toolbarBadge.classList.add('nc-queue-has-items');
+        } else {
+            toolbarBadge.classList.remove('nc-queue-has-items');
+        }
+    }
+
+    const pendingCount = document.getElementById('nc-queue-pending-count');
+    if (pendingCount) pendingCount.textContent = qCount;
+}
+
+export async function refreshQueueDrawer() {
+    try {
+        let pendingJobs = [];
+        try {
+            pendingJobs = (await callApp('NCGetPendingJobs')) || [];
+        } catch (e) {
+            pendingJobs = [];
+        }
+
+        updateQueueBadges(pendingJobs.length);
+        renderPendingQueue(pendingJobs);
+
+        try {
+            const status = await callApp('NCGetTransferStatus');
+            renderActiveJobCard(status);
+        } catch (_) {
+            if (ncState.activeOpMeta) {
+                renderActiveJobCard(ncState.activeOpMeta);
+            } else {
+                renderActiveJobCard(null);
+            }
+        }
+
+        const failedView = document.getElementById('nc-queue-view-failed');
+        if (failedView && failedView.style.display !== 'none') {
+            await refreshFailedItems();
+        }
+    } catch (err) {
+        console.error('[QueueDrawer] refreshQueueDrawer failed:', err);
+    }
+}
+
+export function renderActiveJobCard(status) {
+    const activeCard = document.getElementById('nc-queue-active-card');
+    if (!activeCard) return;
+
+    const isRunning = Boolean(
+        status && (
+            status.is_running ||
+            (status.total && !status.stopped && (status.processed < status.total || status.processed_bytes < status.total_bytes)) ||
+            (status.opType && !status.isFinished)
+        )
+    );
+
+    if (!isRunning) {
+        activeCard.style.display = 'none';
+        return;
+    }
+
+    activeCard.style.display = 'flex';
+    const opBadge = document.getElementById('nc-queue-active-op-badge');
+    const routeEl = document.getElementById('nc-queue-active-route');
+    const speedEl = document.getElementById('nc-queue-active-speed');
+    const fillEl = document.getElementById('nc-queue-active-progress-fill');
+    const fileEl = document.getElementById('nc-queue-active-file');
+    const percentEl = document.getElementById('nc-queue-active-percent');
+
+    const opType = status.op_type || status.opType || 'copy';
+    const opLabel = opType === 'move' ? t('nc_op_move', 'Taşı') : t('nc_op_copy', 'Kopyala');
+
+    if (opBadge) {
+        opBadge.textContent = opLabel;
+        opBadge.className = `nc-queue-op-badge ${opType}`;
+    }
+
+    if (routeEl) {
+        const src = getSourceLabel(status.src_kind || status.srcKind || ncState.panels.left.source);
+        const tgt = getSourceLabel(status.tgt_kind || status.tgtKind || ncState.panels.right.source);
+        routeEl.textContent = `${src} ➔ ${tgt}`;
+    }
+
+    if (speedEl) {
+        speedEl.textContent = status.speed_str || status.speedStr || '⚡ 0 KB/s';
+    }
+
+    let pct = 0;
+    if (typeof status.percent === 'number') {
+        pct = Math.round(status.percent);
+    } else if (status.total > 0 && status.processed >= 0) {
+        pct = Math.round((status.processed / status.total) * 100);
+    } else if (status.total_bytes > 0 && status.processed_bytes >= 0) {
+        pct = Math.round((status.processed_bytes / status.total_bytes) * 100);
+    }
+    pct = Math.min(100, Math.max(0, pct));
+
+    if (fillEl) fillEl.style.width = `${pct}%`;
+    if (percentEl) percentEl.textContent = `${pct}%`;
+
+    if (fileEl) {
+        const curFile = status.current_file || status.currentFile || '-';
+        fileEl.textContent = curFile;
+        fileEl.title = curFile;
+    }
+}
+
+export function formatConflictPolicy(policy) {
+    switch (policy) {
+        case 'smart_skip': return '🧠 Akıllı Atla';
+        case 'newer_only': return '📅 Yalnızca Yeni';
+        case 'always_overwrite': return '🔄 Üzerine Yaz';
+        case 'keep_both': return '📑 İkisini Sakla';
+        case 'md5_verify': return '🔒 MD5 Doğrula';
+        default: return policy || 'Akıllı Atla';
+    }
+}
+
+export function renderPendingQueue(jobs = []) {
+    const listEl = document.getElementById('nc-queue-pending-list');
+    const emptyMsg = document.getElementById('nc-queue-empty-msg');
+    if (!listEl) return;
+
+    listEl.innerHTML = '';
+
+    if (!jobs || jobs.length === 0) {
+        if (emptyMsg) emptyMsg.style.display = 'block';
+        return;
+    }
+
+    if (emptyMsg) emptyMsg.style.display = 'none';
+
+    jobs.forEach((job, index) => {
+        let itemCount = 1;
+        try {
+            const parsed = JSON.parse(job.items_json || '[]');
+            if (Array.isArray(parsed)) itemCount = parsed.length;
+        } catch (_) {}
+
+        const card = document.createElement('div');
+        card.className = 'nc-queue-item-card';
+        card.draggable = true;
+        card.dataset.jobId = job.id;
+        card.dataset.index = String(index);
+
+        const opType = job.op_type || 'copy';
+        const opLabel = opType === 'move' ? 'Taşı' : 'Kopyala';
+        const srcLabel = getSourceLabel(job.src_kind);
+        const tgtLabel = getSourceLabel(job.tgt_kind);
+        const conflictLabel = formatConflictPolicy(job.conflict_policy);
+
+        let timeStr = '';
+        if (job.created_at) {
+            try {
+                const d = new Date(job.created_at);
+                timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            } catch (_) {}
+        }
+
+        card.innerHTML = `
+            <span class="nc-drag-handle" title="Sıralamak için sürükleyin">≡</span>
+            <div class="nc-queue-item-info">
+                <div class="nc-queue-item-route">
+                    <span class="nc-queue-op-pill ${opType}">${opLabel}</span>
+                    <span class="nc-queue-source">${srcLabel}</span>
+                    <span class="nc-queue-arrow">➔</span>
+                    <span class="nc-queue-target">${tgtLabel} (${job.target_dir || '/'})</span>
+                </div>
+                <div class="nc-queue-item-meta">
+                    <span class="nc-queue-item-count">📦 ${itemCount} ${t('nc_op_file', 'öğe')}</span>
+                    <span class="nc-queue-conflict-badge">${conflictLabel}</span>
+                    ${timeStr ? `<span class="nc-queue-item-time">🕒 ${timeStr}</span>` : ''}
+                </div>
+            </div>
+            <button type="button" class="btn-cancel-single nc-cancel-job-btn" data-job-id="${job.id}" title="Bu işlemi iptal et">✕</button>
+        `;
+
+        const cancelBtn = card.querySelector('.nc-cancel-job-btn');
+        if (cancelBtn) {
+            cancelBtn.addEventListener('click', async (e) => {
+                e.stopPropagation();
+                await cancelQueueJob(job.id);
+            });
+        }
+
+        setupCardDragAndDrop(card, listEl);
+        listEl.appendChild(card);
+    });
+}
+
+let activeDraggedCard = null;
+
+function setupCardDragAndDrop(card, container) {
+    card.addEventListener('dragstart', (e) => {
+        activeDraggedCard = card;
+        card.classList.add('is-dragging');
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', card.dataset.jobId || '');
+    });
+
+    card.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+
+        if (!activeDraggedCard || activeDraggedCard === card) return;
+
+        const rect = card.getBoundingClientRect();
+        const midY = rect.top + rect.height / 2;
+        if (e.clientY < midY) {
+            container.insertBefore(activeDraggedCard, card);
+        } else {
+            container.insertBefore(activeDraggedCard, card.nextSibling);
+        }
+    });
+
+    card.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        if (!activeDraggedCard) return;
+
+        const jobId = activeDraggedCard.dataset.jobId;
+        const cards = [...container.querySelectorAll('.nc-queue-item-card')];
+        const newIndex = cards.indexOf(activeDraggedCard);
+
+        activeDraggedCard.classList.remove('is-dragging');
+        activeDraggedCard = null;
+
+        if (jobId && newIndex >= 0) {
+            await reorderQueue(jobId, newIndex);
+        }
+    });
+
+    card.addEventListener('dragend', () => {
+        card.classList.remove('is-dragging');
+        activeDraggedCard = null;
+    });
+}
+
+export async function reorderQueue(jobId, newIndex) {
+    try {
+        await callApp('NCReorderQueue', jobId, newIndex);
+    } catch (err) {
+        console.error('[QueueDrawer] NCReorderQueue failed, refreshing queue:', err);
+        await refreshQueueDrawer();
+    }
+}
+
+export async function cancelQueueJob(jobId) {
+    try {
+        const card = document.querySelector(`.nc-queue-item-card[data-job-id="${jobId}"]`);
+        if (card) card.remove();
+
+        const remainingCards = document.querySelectorAll('.nc-queue-item-card');
+        updateQueueBadges(remainingCards.length);
+        if (remainingCards.length === 0) {
+            const emptyMsg = document.getElementById('nc-queue-empty-msg');
+            if (emptyMsg) emptyMsg.style.display = 'block';
+        }
+
+        await callApp('NCCancelQueueJob', jobId);
+        await refreshQueueDrawer();
+    } catch (err) {
+        console.error('[QueueDrawer] NCCancelQueueJob error:', err);
+        await refreshQueueDrawer();
+    }
+}
+
+export async function cancelActiveJob() {
+    try {
+        await callApp('NCCancelActiveJob');
+        const activeCard = document.getElementById('nc-queue-active-card');
+        if (activeCard) activeCard.style.display = 'none';
+        await refreshQueueDrawer();
+    } catch (err) {
+        console.error('[QueueDrawer] NCCancelActiveJob error:', err);
+    }
+}
+
+export async function cancelAllQueueJobs() {
+    try {
+        await callApp('NCCancelAllJobs');
+        const activeCard = document.getElementById('nc-queue-active-card');
+        if (activeCard) activeCard.style.display = 'none';
+        const listEl = document.getElementById('nc-queue-pending-list');
+        if (listEl) listEl.innerHTML = '';
+        const emptyMsg = document.getElementById('nc-queue-empty-msg');
+        if (emptyMsg) emptyMsg.style.display = 'block';
+        updateQueueBadges(0);
+        await refreshQueueDrawer();
+    } catch (err) {
+        console.error('[QueueDrawer] NCCancelAllJobs error:', err);
+    }
+}
+
+export async function refreshFailedItems() {
+    const listEl = document.getElementById('nc-queue-failed-list');
+    const emptyMsg = document.getElementById('nc-queue-failed-empty-msg');
+    if (!listEl) return;
+
+    listEl.innerHTML = '';
+    let items = [];
+    try {
+        items = (await callApp('NCGetFailedItems', '')) || [];
+    } catch (err) {
+        items = [];
+    }
+
+    if (!items || items.length === 0) {
+        if (emptyMsg) emptyMsg.style.display = 'block';
+        return;
+    }
+
+    if (emptyMsg) emptyMsg.style.display = 'none';
+
+    items.forEach(item => {
+        const card = document.createElement('div');
+        card.className = 'nc-queue-failed-card';
+        card.innerHTML = `
+            <div class="nc-failed-info">
+                <span class="nc-failed-path" title="${item.src_path || ''}">${item.src_path || '-'}</span>
+                <span class="nc-failed-error" title="${item.error_msg || ''}">⚠️ ${item.error_msg || 'Bilinmeyen hata'}</span>
+            </div>
+            <span style="font-size: 0.72rem; color: #ef4444; font-weight: 700;">HATA</span>
+        `;
+        listEl.appendChild(card);
+    });
+}
+
+export async function resumeUnfinishedJobs() {
+    try {
+        const recoveryCard = document.getElementById('nc-recovery-card');
+        if (recoveryCard) recoveryCard.style.display = 'none';
+        await callApp('NCResumeUnfinishedJobs');
+        await refreshQueueDrawer();
+    } catch (err) {
+        console.error('[CrashRecovery] NCResumeUnfinishedJobs error:', err);
+    }
+}
+
+export async function clearUnfinishedJobs() {
+    try {
+        const recoveryCard = document.getElementById('nc-recovery-card');
+        if (recoveryCard) recoveryCard.style.display = 'none';
+        await callApp('NCClearUnfinishedJobs');
+        updateQueueBadges(0);
+        await refreshQueueDrawer();
+    } catch (err) {
+        console.error('[CrashRecovery] NCClearUnfinishedJobs error:', err);
+    }
 }
 
 /**
@@ -3438,6 +3844,57 @@ function setupDOMListeners() {
 
     document.getElementById('btn-nc-close-op')?.addEventListener('click', () => {
         hideOperationProgress();
+    });
+
+    // Queue Drawer & Badge Listeners (Phase 2)
+    document.getElementById('nc-queue-counter')?.addEventListener('click', (e) => {
+        e.preventDefault();
+        toggleQueueDrawer();
+    });
+    document.getElementById('nc-queue-badge')?.addEventListener('click', (e) => {
+        e.preventDefault();
+        toggleQueueDrawer();
+    });
+    document.getElementById('nc-queue-close-btn')?.addEventListener('click', (e) => {
+        e.preventDefault();
+        closeQueueDrawer();
+    });
+    document.getElementById('nc-queue-cancel-all-btn')?.addEventListener('click', async (e) => {
+        e.preventDefault();
+        await cancelAllQueueJobs();
+    });
+    document.getElementById('nc-queue-active-cancel-btn')?.addEventListener('click', async (e) => {
+        e.preventDefault();
+        await cancelActiveJob();
+    });
+
+    // Queue Drawer Tabs (Active vs Failed)
+    const tabQueueActive = document.getElementById('nc-tab-queue-active');
+    const tabQueueFailed = document.getElementById('nc-tab-queue-failed');
+    const viewQueueActive = document.getElementById('nc-queue-view-active');
+    const viewQueueFailed = document.getElementById('nc-queue-view-failed');
+
+    tabQueueActive?.addEventListener('click', () => {
+        tabQueueActive.classList.add('active');
+        tabQueueFailed?.classList.remove('active');
+        if (viewQueueActive) viewQueueActive.style.display = 'block';
+        if (viewQueueFailed) viewQueueFailed.style.display = 'none';
+    });
+
+    tabQueueFailed?.addEventListener('click', async () => {
+        tabQueueFailed.classList.add('active');
+        tabQueueActive?.classList.remove('active');
+        if (viewQueueFailed) viewQueueFailed.style.display = 'block';
+        if (viewQueueActive) viewQueueActive.style.display = 'none';
+        await refreshFailedItems();
+    });
+
+    // Crash Recovery Banner Actions
+    document.getElementById('nc-recovery-resume-btn')?.addEventListener('click', async () => {
+        await resumeUnfinishedJobs();
+    });
+    document.getElementById('nc-recovery-clear-btn')?.addEventListener('click', async () => {
+        await clearUnfinishedJobs();
     });
 
     // Conflict mode selector initialization and persistence
@@ -4116,6 +4573,9 @@ function handleGlobalKeydown(e) {
     if (e.key === 'Escape') {
         hideContextMenu();
         hideHeaderContextMenu();
+        if (isQueueDrawerOpen()) {
+            closeQueueDrawer();
+        }
         const modals = ['nc-help-modal', 'nc-view-modal', 'nc-edit-modal', 'nc-rename-modal', 'nc-mkdir-modal', 'nc-theme-modal', 'nc-remote-modal', 'nc-properties-modal'];
         modals.forEach(mId => {
             const m = document.getElementById(mId);
@@ -4123,6 +4583,15 @@ function handleGlobalKeydown(e) {
                 m.style.display = 'none';
             }
         });
+        return;
+    }
+
+    // Ctrl + J or Alt + Q: Toggle Queue Drawer
+    if (((e.ctrlKey || e.metaKey) && (e.key === 'j' || e.key === 'J' || e.code === 'KeyJ')) ||
+        (e.altKey && (e.key === 'q' || e.key === 'Q' || e.code === 'KeyQ'))) {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleQueueDrawer();
         return;
     }
 
@@ -4360,6 +4829,8 @@ function setupWailsEventListeners() {
             if (tEl) {
                 tEl.textContent = formatNCOperationTitle(ncState.activeOpMeta);
             }
+            updateQueueBadges(qCount);
+            refreshQueueDrawer();
         }
     });
 
@@ -4368,6 +4839,7 @@ function setupWailsEventListeners() {
         ['left', 'right'].forEach(pId => {
             loadPanel(pId, ncState.panels[pId].currentPath, true);
         });
+        refreshQueueDrawer();
     });
 
     EventsOn('nc:start', (data) => {
@@ -4382,6 +4854,10 @@ function setupWailsEventListeners() {
                 data.total_files,
                 data.queued_jobs || 0
             );
+            if (data.queued_jobs !== undefined) {
+                updateQueueBadges(data.queued_jobs);
+            }
+            refreshQueueDrawer();
             if (chainJobStartedCount > 1) {
                 ['left', 'right'].forEach(pId => {
                     loadPanel(pId, ncState.panels[pId].currentPath, true);
@@ -4411,16 +4887,36 @@ function setupWailsEventListeners() {
         }
     });
 
+    EventsOn('nc:transfer_progress', (p) => {
+        if (p) {
+            activeTransferFile = p.current_file || '';
+            updateOperationProgress(p);
+        }
+    });
+
+    EventsOn('nc:unrecovered_jobs', (jobs) => {
+        if (Array.isArray(jobs) && jobs.length > 0) {
+            const recoveryCard = document.getElementById('nc-recovery-card');
+            const recoveryCount = document.getElementById('nc-recovery-count');
+            if (recoveryCount) recoveryCount.textContent = jobs.length;
+            if (recoveryCard) recoveryCard.style.display = 'flex';
+            updateQueueBadges(jobs.length);
+            refreshQueueDrawer();
+        }
+    });
+
     EventsOn('nc:finished', (finishData) => {
         activeTransferFile = '';
         chainJobStartedCount = 0;
         onTransferFinished(finishData);
+        refreshQueueDrawer();
     });
 
     EventsOn('nc:completed', (d) => {
         activeTransferFile = '';
         chainJobStartedCount = 0;
         onTransferFinished(d);
+        refreshQueueDrawer();
     });
 }
 

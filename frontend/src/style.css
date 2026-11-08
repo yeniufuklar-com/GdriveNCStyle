@@ -3468,6 +3468,504 @@ kbd {
     }
 }
 
+/* ==========================================================================
+   NCOMMANDER COLLAPSIBLE QUEUE DRAWER & CRASH RECOVERY UI (Phase 2)
+   ========================================================================== */
+
+/* Crash Recovery Card */
+.nc-recovery-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 14px;
+    margin: 6px 8px 4px 8px;
+    background: rgba(245, 158, 11, 0.15);
+    border: 1px solid rgba(245, 158, 11, 0.5);
+    border-radius: 8px;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+    animation: fadeInSlideDown 0.25s ease-out;
+    flex-shrink: 0;
+}
+
+@keyframes fadeInSlideDown {
+    from { opacity: 0; transform: translateY(-8px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
+.nc-recovery-content {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.85rem;
+    color: #f59e0b;
+}
+
+.nc-recovery-icon {
+    font-size: 1.1rem;
+}
+
+.nc-recovery-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+/* Queue Counter / Badge in Toolbar and Status Bar */
+.nc-queue-counter-badge,
+.nc-queue-badge-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 10px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    border-radius: 12px;
+    border: 1px solid rgba(59, 130, 246, 0.4);
+    background: rgba(59, 130, 246, 0.12);
+    color: #60a5fa;
+    cursor: pointer;
+    user-select: none;
+    transition: all 0.2s ease;
+    line-height: 1.2;
+}
+
+.nc-queue-counter-badge:hover,
+.nc-queue-badge-btn:hover {
+    background: rgba(59, 130, 246, 0.25);
+    border-color: #3b82f6;
+    color: #93c5fd;
+    transform: translateY(-1px);
+}
+
+.nc-queue-has-items {
+    background: rgba(16, 185, 129, 0.18) !important;
+    border-color: rgba(16, 185, 129, 0.6) !important;
+    color: #34d399 !important;
+    box-shadow: 0 0 8px rgba(16, 185, 129, 0.3);
+}
+
+/* Collapsible Queue Drawer */
+.nc-queue-drawer {
+    display: flex;
+    flex-direction: column;
+    max-height: 0;
+    opacity: 0;
+    overflow: hidden;
+    margin: 0 4px;
+    background: var(--nc-window-bg, #0f172a);
+    border: 1px solid var(--nc-inactive-border, #334155);
+    border-radius: 8px;
+    transition: max-height 0.3s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.25s ease, margin 0.25s ease;
+    flex-shrink: 0;
+}
+
+.nc-queue-drawer.open {
+    max-height: 360px;
+    opacity: 1;
+    margin: 6px 4px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.nc-queue-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 6px 12px;
+    background: rgba(0, 0, 0, 0.25);
+    border-bottom: 1px solid var(--nc-inactive-border, #334155);
+    user-select: none;
+    flex-shrink: 0;
+}
+
+.nc-queue-header-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.nc-queue-title {
+    font-weight: 700;
+    font-size: 0.85rem;
+    color: var(--nc-selected-bg, #38bdf8);
+}
+
+.nc-queue-tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.nc-queue-tab-btn {
+    padding: 3px 10px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    color: var(--nc-window-fg, #94a3b8);
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.nc-queue-tab-btn:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--nc-panel-fg, #f8fafc);
+}
+
+.nc-queue-tab-btn.active {
+    background: rgba(59, 130, 246, 0.2);
+    border-color: rgba(59, 130, 246, 0.5);
+    color: #60a5fa;
+}
+
+.nc-queue-header-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.nc-queue-btn {
+    font-size: 0.75rem;
+    padding: 3px 8px;
+    border-radius: 4px;
+}
+
+.btn-close-drawer {
+    background: transparent;
+    border: none;
+    color: var(--nc-window-fg, #94a3b8);
+    font-size: 1rem;
+    font-weight: 700;
+    cursor: pointer;
+    padding: 2px 6px;
+    border-radius: 4px;
+    line-height: 1;
+    transition: all 0.15s ease;
+}
+
+.btn-close-drawer:hover {
+    background: rgba(239, 68, 68, 0.2);
+    color: #ef4444;
+}
+
+/* Drawer Body */
+.nc-queue-body {
+    flex: 1;
+    min-height: 0;
+    padding: 8px 10px;
+    overflow-y: auto;
+    font-size: 0.82rem;
+}
+
+.nc-queue-tab-content {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+/* Active Card in Drawer */
+.nc-queue-active-card {
+    background: rgba(59, 130, 246, 0.12);
+    border: 1px solid rgba(59, 130, 246, 0.35);
+    border-left: 4px solid #3b82f6;
+    border-radius: 6px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.nc-active-card-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.nc-active-card-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.82rem;
+}
+
+.nc-badge-active {
+    font-size: 0.65rem;
+    font-weight: 800;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: #2563eb;
+    color: #ffffff;
+    letter-spacing: 0.5px;
+}
+
+.nc-queue-op-badge {
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--nc-window-fg, #e2e8f0);
+}
+
+.nc-queue-route {
+    font-weight: 600;
+    color: var(--nc-selected-bg, #38bdf8);
+}
+
+.nc-active-card-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.nc-queue-speed {
+    font-family: 'Consolas', monospace;
+    font-size: 0.75rem;
+    font-weight: 700;
+    color: #10b981;
+}
+
+.btn-cancel-single {
+    background: transparent;
+    border: 1px solid rgba(239, 68, 68, 0.3);
+    color: #ef4444;
+    font-size: 0.75rem;
+    padding: 1px 6px;
+    border-radius: 4px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    line-height: 1.2;
+}
+
+.btn-cancel-single:hover {
+    background: #ef4444;
+    color: #ffffff;
+}
+
+.nc-active-card-progress {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.nc-active-card-details {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 0.75rem;
+    color: var(--nc-window-fg, #94a3b8);
+}
+
+.nc-queue-current-file {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 80%;
+}
+
+.nc-queue-percent {
+    font-family: 'Consolas', monospace;
+    font-weight: 700;
+    color: var(--nc-selected-bg, #38bdf8);
+}
+
+/* Pending Section */
+.nc-queue-pending-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.nc-pending-section-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 2px 2px;
+}
+
+.nc-pending-title {
+    font-weight: 700;
+    font-size: 0.8rem;
+    color: var(--nc-window-fg, #cbd5e1);
+}
+
+.nc-pending-hint {
+    font-size: 0.72rem;
+    color: var(--nc-inactive-border, #64748b);
+}
+
+.nc-queue-empty {
+    text-align: center;
+    padding: 16px;
+    color: var(--nc-inactive-border, #64748b);
+    font-style: italic;
+    font-size: 0.82rem;
+}
+
+.nc-queue-pending-list,
+.nc-queue-failed-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    max-height: 200px;
+    overflow-y: auto;
+}
+
+/* Pending Queue Item Card */
+.nc-queue-item-card {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--nc-inactive-border, rgba(255, 255, 255, 0.1));
+    border-radius: 6px;
+    user-select: none;
+    transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.nc-queue-item-card:hover {
+    background: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.2);
+}
+
+.nc-queue-item-card.is-dragging {
+    opacity: 0.4;
+    border: 2px dashed #38bdf8;
+    background: rgba(56, 189, 248, 0.1);
+    transform: scale(0.98);
+}
+
+.nc-queue-item-card.drag-over-item {
+    border-top: 2px solid #38bdf8;
+}
+
+.nc-drag-handle {
+    cursor: grab;
+    font-size: 1.1rem;
+    color: var(--nc-inactive-border, #94a3b8);
+    padding: 0 4px;
+    line-height: 1;
+    user-select: none;
+}
+
+.nc-drag-handle:active {
+    cursor: grabbing;
+}
+
+.nc-queue-item-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.nc-queue-item-route {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.8rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.nc-queue-op-pill {
+    font-size: 0.68rem;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 3px;
+    background: #3b82f6;
+    color: #ffffff;
+    flex-shrink: 0;
+}
+
+.nc-queue-op-pill.move {
+    background: #f97316;
+}
+
+.nc-queue-source {
+    font-weight: 600;
+    color: var(--nc-panel-fg, #f8fafc);
+}
+
+.nc-queue-arrow {
+    color: var(--nc-selected-bg, #38bdf8);
+}
+
+.nc-queue-target {
+    color: var(--nc-window-fg, #cbd5e1);
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.nc-queue-item-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.72rem;
+    color: var(--nc-inactive-border, #94a3b8);
+}
+
+.nc-queue-item-count {
+    font-weight: 600;
+}
+
+.nc-queue-conflict-badge {
+    background: rgba(255, 255, 255, 0.08);
+    padding: 1px 5px;
+    border-radius: 3px;
+    font-size: 0.7rem;
+}
+
+.nc-queue-item-time {
+    margin-left: auto;
+    font-family: 'Consolas', monospace;
+    font-size: 0.7rem;
+}
+
+/* Failed Item Card */
+.nc-queue-failed-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    background: rgba(239, 68, 68, 0.08);
+    border: 1px solid rgba(239, 68, 68, 0.3);
+    border-left: 3px solid #ef4444;
+    border-radius: 6px;
+}
+
+.nc-failed-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.nc-failed-path {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: #fca5a5;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.nc-failed-error {
+    font-size: 0.72rem;
+    color: #ef4444;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+
 
 
 
