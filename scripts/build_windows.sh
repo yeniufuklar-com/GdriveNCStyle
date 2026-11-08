@@ -46,13 +46,15 @@ else
     echo "Setup Installer üretmek için: sudo apt install nsis"
 fi
 
+export PATH="$HOME/go/bin:$PATH"
+
 if command -v wails >/dev/null 2>&1; then
     wails build -platform windows/amd64 ${NSIS_FLAG}
 elif [ -f "$HOME/go/bin/wails" ]; then
     "$HOME/go/bin/wails" build -platform windows/amd64 ${NSIS_FLAG}
 else
     echo "Wails CLI doğrudan bulunamadı, standart Go GUI derleyicisi kullanılıyor..."
-    GOOS=windows go build -tags desktop,native_webview2loader,wv2runtime.download,production -ldflags "-H windowsgui -s -w" -o build/bin/GDriveTools.exe .
+    GOOS=windows go build -tags desktop,wv2runtime.download,production -ldflags "-H windowsgui -s -w" -o build/bin/GDriveTools.exe .
 fi
 
 if [ -f "build/bin/GDriveTools-amd64-installer.exe" ]; then
@@ -61,12 +63,12 @@ fi
 
 if [ ! -f "build/bin/GDriveTools-x64-setup.exe" ] && command -v makensis >/dev/null 2>&1; then
     echo "NSIS Setup doğrudan derleniyor..."
-    (cd build/windows/installer && makensis -DARG_WAILS_AMD64_BINARY="../../bin/GDriveTools.exe" project.nsi)
+    (cd build/windows/installer && makensis -INPUTCHARSET UTF8 -DARG_WAILS_AMD64_BINARY="../../bin/GDriveTools.exe" project.nsi)
 fi
 
 if command -v makensis >/dev/null 2>&1; then
     echo "Bağımsız Uninstall.exe derleniyor..."
-    (cd build/windows/installer && makensis build_uninstaller.nsi)
+    (cd build/windows/installer && makensis -INPUTCHARSET UTF8 build_uninstaller.nsi)
 fi
 
 # Samba / Ağ paylaşımında Windows'un .exe'yi çalıştırabilmesi için çalıştırma yetkisi ver

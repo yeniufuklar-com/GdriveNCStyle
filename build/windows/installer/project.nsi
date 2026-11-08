@@ -1,4 +1,4 @@
-Unicode true
+﻿Unicode true
 
 ####
 ## GDrive Araçları - Windows NSIS Setup Script

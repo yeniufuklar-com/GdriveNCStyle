@@ -29,13 +29,18 @@ cd ..
 # Wails binary derlemesi (clean bayrağı olmadan, mevcut dosyaları ezmeden)
 echo "2. Linux binary derleniyor..."
 
+export PATH="$HOME/go/bin:$PATH"
+if [ -d "/home/antigravity/local_root/usr/lib/x86_64-linux-gnu/pkgconfig" ]; then
+    export PKG_CONFIG_PATH="/home/antigravity/local_root/usr/lib/x86_64-linux-gnu/pkgconfig:$PKG_CONFIG_PATH"
+fi
+
 if command -v wails >/dev/null 2>&1; then
-    wails build -platform linux/amd64 -tags webkit2_41
+    wails build -platform linux/amd64 -tags webkit2_41 -ldflags "-extldflags '-Wl,--allow-shlib-undefined'"
 elif [ -f "$HOME/go/bin/wails" ]; then
-    "$HOME/go/bin/wails" build -platform linux/amd64 -tags webkit2_41
+    "$HOME/go/bin/wails" build -platform linux/amd64 -tags webkit2_41 -ldflags "-extldflags '-Wl,--allow-shlib-undefined'"
 else
     echo "Wails CLI doğrudan bulunamadı, standart Go derleyicisi deneniyor..."
-    go build -tags desktop,production,webkit2_41 -o build/bin/GDriveTools .
+    go build -tags desktop,production,webkit2_41 -ldflags "-extldflags '-Wl,--allow-shlib-undefined'" -o build/bin/GDriveTools .
 fi
 
 # Dil dosyalarını ve korunan JSON yapılandırmalarını geri yükle
