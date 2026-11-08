@@ -17,8 +17,8 @@ if ! command -v "$WIXL_BIN" >/dev/null 2>&1; then
     if command -v wixl >/dev/null 2>&1; then
         WIXL_BIN="wixl"
     else
-        echo "Hata: wixl aracı bulunamadı! Lütfen build/tools/wixl dizinini kontrol edin." >&2
-        exit 1
+        echo "Bilgi: 'wixl' aracı bulunamadı, MSI paketleme adımı atlanıyor."
+        exit 0
     fi
 fi
 

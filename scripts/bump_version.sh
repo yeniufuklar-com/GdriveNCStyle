@@ -113,6 +113,14 @@ if [ -f "$WAILS_JSON" ]; then
     echo -e "  \e[32m[OK] wails.json -> productVersion = \"$NEW_VERSION\"\e[0m"
 fi
 
+# B2) build/windows/installer/wails_tools.nsh
+WAILS_NSH="$ROOT_DIR/build/windows/installer/wails_tools.nsh"
+if [ -f "$WAILS_NSH" ]; then
+    sed -i -E "s/!define INFO_PRODUCTVERSION \"[^\"]+\"/!define INFO_PRODUCTVERSION \"$NEW_VERSION\"/" "$WAILS_NSH"
+    sed -i -E "s/!define INFO_PRODUCTNAME \"[^\"]+\"/!define INFO_PRODUCTNAME \"$TR_TITLE\"/" "$WAILS_NSH"
+    echo -e "  \e[32m[OK] wails_tools.nsh -> INFO_PRODUCTVERSION = \"$NEW_VERSION\"\e[0m"
+fi
+
 # C) frontend/package.json
 PKG_JSON="$ROOT_DIR/frontend/package.json"
 if [ -f "$PKG_JSON" ]; then
