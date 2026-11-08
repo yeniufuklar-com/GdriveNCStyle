@@ -93,20 +93,36 @@ if (-not $SkipFrontend) {
     Write-Host "[3/5] Frontend derleniyor (Vite Production Build)..." -ForegroundColor Yellow
     Set-Location (Join-Path $ProjectRoot "frontend")
 
-    # Windows Rollup binary kutuphanesi eksikse package-lock temizlenip Windows icin sifirdan kurulur
-    $rollupWin = Join-Path "node_modules" "@rollup\rollup-win32-x64-msvc"
-    if ((-not (Test-Path "node_modules")) -or (-not (Test-Path $rollupWin))) {
-        Write-Host "Windows bagimliliklari kuruluyor (npm install)..." -ForegroundColor Cyan
-        Remove-Item -Force -ErrorAction SilentlyContinue "package-lock.json"
+    # node_modules yoksa standart kurulum yap
+    if (-not (Test-Path "node_modules")) {
+        Write-Host "Bagimliliklar kuruluyor (npm install)..." -ForegroundColor Cyan
         npm install
     }
 
+    # Windows Rollup binary eksikse (npm #4828 bugi), kurulu Rollup surumune uygun Windows binarysini dogrudan yukle
+    $rollupWin = Join-Path "node_modules" "@rollup\rollup-win32-x64-msvc"
+    if (-not (Test-Path $rollupWin)) {
+        Write-Host "Windows Rollup yerel ikili modulu dogrudan yukleniyor..." -ForegroundColor Cyan
+        $targetVer = "4.62.4"
+        $rollupPkg = Join-Path "node_modules" "rollup\package.json"
+        if (Test-Path $rollupPkg) {
+            try {
+                $pkg = Get-Content $rollupPkg -Raw | ConvertFrom-Json
+                if ($pkg.version) { $targetVer = $pkg.version }
+            } catch {}
+        }
+        npm install --no-save "@rollup/rollup-win32-x64-msvc@$targetVer"
+    }
+
+    # Vite build calistir
     npm run build
     if ($LASTEXITCODE -ne 0) {
         Write-Host "Vite derlemesi basarisiz oldu, node_modules temizlenip sifirdan kuruluyor..." -ForegroundColor Yellow
-        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "node_modules"
-        Remove-Item -Force -ErrorAction SilentlyContinue "package-lock.json"
-        npm install
+        # Windows dosya kilitleme ve MAX_PATH engellerine karsi native cmd rd kullanimi
+        cmd.exe /c "if exist node_modules rd /s /q node_modules"
+        cmd.exe /c "if exist package-lock.json del /f /q package-lock.json"
+        npm install --include=optional
+        npm install --no-save "@rollup/rollup-win32-x64-msvc@4.62.4"
         npm run build
         if ($LASTEXITCODE -ne 0) {
             throw "Frontend derlemesi basarisiz oldu! Lutfen onceki hatalari kontrol edin."
@@ -115,7 +131,7 @@ if (-not $SkipFrontend) {
     Set-Location $ProjectRoot
 }
 
-# 4. Wails Derlemesi
+# 4. Wails Derlemesi (Frontend zaten derlendi, cift derlemeyi onlemek icin -s eklenir)
 Write-Host ""
 Write-Host "[4/5] Windows Binary derleniyor..." -ForegroundColor Yellow
 $exePath = "build\bin\GDriveTools.exe"
@@ -126,9 +142,9 @@ if (Test-Path $exePath) {
 }
 
 if ($hasNSIS) {
-    wails build -platform windows/amd64 -nsis
+    wails build -platform windows/amd64 -nsis -s
 } else {
-    wails build -platform windows/amd64
+    wails build -platform windows/amd64 -s
 }
 
 # Setup adlandirma duzeltmesi
