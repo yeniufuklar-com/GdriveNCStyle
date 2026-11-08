@@ -17,8 +17,7 @@
     "@capacitor/cli": "^6.2.0",
     "@capacitor/core": "^6.2.0"
   },
-  "optionalDependencies": {
-    "@rollup/rollup-win32-x64-msvc": "4.62.4",
-    "@rollup/rollup-linux-x64-gnu": "4.62.4"
+  "overrides": {
+    "rollup": "npm:@rollup/wasm-node"
   }
 }

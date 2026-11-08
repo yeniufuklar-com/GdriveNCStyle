@@ -90,7 +90,7 @@ foreach ($f in $configFiles) {
 # 3. Frontend Derlemesi
 if (-not $SkipFrontend) {
     Write-Host ""
-    Write-Host "[3/5] Frontend derleniyor (Vite Production Build)..." -ForegroundColor Yellow
+    Write-Host "[3/5] Frontend derleniyor (Vite Production Build - WASM Rollup)..." -ForegroundColor Yellow
     Set-Location (Join-Path $ProjectRoot "frontend")
 
     # node_modules yoksa standart kurulum yap
@@ -99,30 +99,13 @@ if (-not $SkipFrontend) {
         npm install
     }
 
-    # Windows Rollup binary eksikse (npm #4828 bugi), kurulu Rollup surumune uygun Windows binarysini dogrudan yukle
-    $rollupWin = Join-Path "node_modules" "@rollup\rollup-win32-x64-msvc"
-    if (-not (Test-Path $rollupWin)) {
-        Write-Host "Windows Rollup yerel ikili modulu dogrudan yukleniyor..." -ForegroundColor Cyan
-        $targetVer = "4.62.4"
-        $rollupPkg = Join-Path "node_modules" "rollup\package.json"
-        if (Test-Path $rollupPkg) {
-            try {
-                $pkg = Get-Content $rollupPkg -Raw | ConvertFrom-Json
-                if ($pkg.version) { $targetVer = $pkg.version }
-            } catch {}
-        }
-        npm install --no-save "@rollup/rollup-win32-x64-msvc@$targetVer"
-    }
-
     # Vite build calistir
     npm run build
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "Vite derlemesi basarisiz oldu, node_modules temizlenip sifirdan kuruluyor..." -ForegroundColor Yellow
-        # Windows dosya kilitleme ve MAX_PATH engellerine karsi native cmd rd kullanimi
+        Write-Host "Vite derlemesi basarisiz oldu, bagimliliklar yenilenerek tekrar deneniyor..." -ForegroundColor Yellow
         cmd.exe /c "if exist node_modules rd /s /q node_modules"
         cmd.exe /c "if exist package-lock.json del /f /q package-lock.json"
-        npm install --include=optional
-        npm install --no-save "@rollup/rollup-win32-x64-msvc@4.62.4"
+        npm install
         npm run build
         if ($LASTEXITCODE -ne 0) {
             throw "Frontend derlemesi basarisiz oldu! Lutfen onceki hatalari kontrol edin."
