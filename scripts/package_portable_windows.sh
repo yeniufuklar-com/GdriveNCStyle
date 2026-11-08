@@ -30,7 +30,10 @@ if [ -d "lang" ]; then
     cp -r lang/* "$PORTABLE_DIR/lang/"
 fi
 
-# 3. Örnek yapılandırma ve dokümantasyon
+# 3. Örnek yapılandırma, ikon ve dokümantasyon
+if [ -f "build/windows/icon.ico" ]; then
+    cp "build/windows/icon.ico" "$PORTABLE_DIR/icon.ico"
+fi
 if [ -f "credentials.json.example" ]; then
     cp "credentials.json.example" "$PORTABLE_DIR/credentials.json.example"
 fi
