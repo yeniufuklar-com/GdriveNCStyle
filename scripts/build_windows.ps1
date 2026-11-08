@@ -92,19 +92,21 @@ if (-not $SkipFrontend) {
     Write-Host ""
     Write-Host "[3/5] Frontend derleniyor (Vite Production Build)..." -ForegroundColor Yellow
     Set-Location (Join-Path $ProjectRoot "frontend")
-    if (-not (Test-Path "node_modules")) {
-        Write-Host "node_modules bulunamadi, bagimliliklar yukleniyor (npm install)..." -ForegroundColor Cyan
+
+    # Windows Rollup binary kutuphanesi eksikse package-lock temizlenip Windows icin sifirdan kurulur
+    $rollupWin = Join-Path "node_modules" "@rollup\rollup-win32-x64-msvc"
+    if ((-not (Test-Path "node_modules")) -or (-not (Test-Path $rollupWin))) {
+        Write-Host "Windows bagimliliklari kuruluyor (npm install)..." -ForegroundColor Cyan
+        Remove-Item -Force -ErrorAction SilentlyContinue "package-lock.json"
         npm install
     }
-    # Windows Rollup binary kutuphanesi eksikse otomatik yukle (npm bug #4828 cozum)
-    if (-not (Test-Path "node_modules\\@rollup\\rollup-win32-x64-msvc")) {
-        Write-Host "Windows Rollup kutuphanesi yukleniyor (--force @rollup/rollup-win32-x64-msvc)..." -ForegroundColor Cyan
-        npm install --force @rollup/rollup-win32-x64-msvc
-    }
+
     npm run build
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "Vite derlemesi basarisiz oldu, Rollup kutuphanesi yeniden zorlanarak deneniyor..." -ForegroundColor Yellow
-        npm install --force @rollup/rollup-win32-x64-msvc
+        Write-Host "Vite derlemesi basarisiz oldu, node_modules temizlenip sifirdan kuruluyor..." -ForegroundColor Yellow
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "node_modules"
+        Remove-Item -Force -ErrorAction SilentlyContinue "package-lock.json"
+        npm install
         npm run build
         if ($LASTEXITCODE -ne 0) {
             throw "Frontend derlemesi basarisiz oldu! Lutfen onceki hatalari kontrol edin."
