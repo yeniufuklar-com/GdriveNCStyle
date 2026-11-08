@@ -96,6 +96,11 @@ rm -rf "$BACKUP_DIR"
 chmod a+rx build/bin/*.exe build/bin/GDriveTools build/bin/*.AppImage 2>/dev/null || true
 chmod a+r build/bin/*.msi build/bin/*.deb build/bin/*.zip 2>/dev/null || true
 
+# 10. Derleme Çıktılarını Google Drive'a Kopyala / Senkronize Et
+echo ""
+echo "[+] Derleme çıktıları Google Drive'a (GDriveTools/build/bin/) senkronize ediliyor..."
+bash "$ROOT_DIR/scripts/sync_build_to_drive.sh" || echo "[UYARI] Drive senkronizasyonu tamamlanamadı."
+
 echo ""
 echo "====================================================================="
 echo "🎉 TEBRİKLER! TÜM 6 DAĞITIM PAKETİ BAŞARIYLA DERLENDİ VE HAZIRLANDI"

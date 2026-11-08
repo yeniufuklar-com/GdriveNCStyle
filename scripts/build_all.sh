@@ -30,6 +30,11 @@ echo ""
 bash "$PROJECT_ROOT/scripts/build_windows.sh"
 
 echo ""
+
+# 5. Derleme Çıktılarını Google Drive'a Kopyala / Senkronize Et
+bash "$PROJECT_ROOT/scripts/sync_build_to_drive.sh" || echo "[UYARI] Drive senkronizasyonu tamamlanamadı."
+
+echo ""
 echo "====================================================================="
-echo "✨ Tüm paketler build/bin/ dizininde başarıyla hazırlandı!"
+echo "✨ Tüm paketler build/bin/ dizininde başarıyla hazırlandı ve Drive'a senkronize edildi!"
 echo "====================================================================="

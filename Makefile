@@ -1,4 +1,4 @@
-.PHONY: help setup-linux test test-backend test-frontend test-simulation build-frontend build build-linux build-windows build-android build-all bump-auto bump-patch bump-minor bump-major bump-version clean
+.PHONY: help setup-linux test test-backend test-frontend test-simulation build-frontend build build-linux build-windows build-android build-all bump-auto bump-patch bump-minor bump-major bump-version sync-drive clean
 
 ifeq ($(OS),Windows_NT)
 	BUMP_CMD = powershell -ExecutionPolicy Bypass -File ./scripts/bump_version.ps1
@@ -29,6 +29,7 @@ help:
 	@echo "  make bump-minor     - Minör sürümü artırır (1.0.0 -> 1.1.0)"
 	@echo "  make bump-major     - Majör sürümü artırır (1.0.0 -> 2.0.0)"
 	@echo "  make bump-version   - Manuel sürüm belirler (Örn: make bump-version V=1.2.0)"
+	@echo "  make sync-drive     - Derleme çıktılarını Google Drive'a (GDriveTools/build/bin/) senkronize eder"
 	@echo "  make clean          - Derleme çıktılarını ve geçici dosyaları temizler"
 
 setup-linux:
@@ -78,6 +79,9 @@ bump-major:
 
 bump-version:
 	$(BUMP_CMD) $(V)
+
+sync-drive:
+	bash ./scripts/sync_build_to_drive.sh
 
 clean:
 	rm -rf build/bin/ frontend/dist/

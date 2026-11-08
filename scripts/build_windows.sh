@@ -87,4 +87,7 @@ done
 rm -rf "$BACKUP_DIR"
 
 echo "=== Windows Derlemesi Tamamlandı: build/bin/GDriveTools.exe ==="
+echo ""
+echo "Derlenen Windows programları Google Drive'a kopyalanıyor..."
+bash "$PROJECT_ROOT/scripts/sync_build_to_drive.sh" || echo "[UYARI] Drive senkronizasyonu tamamlanamadı."
 

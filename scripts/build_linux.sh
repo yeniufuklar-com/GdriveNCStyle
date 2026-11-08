@@ -53,3 +53,6 @@ done
 rm -rf "$BACKUP_DIR"
 
 echo "=== Linux Derlemesi Tamamlandı: build/bin/GDriveTools ==="
+echo ""
+echo "Derlenen Linux programı Google Drive'a kopyalanıyor..."
+bash "$PROJECT_ROOT/scripts/sync_build_to_drive.sh" --file GDriveTools || echo "[UYARI] Drive senkronizasyonu tamamlanamadı."
