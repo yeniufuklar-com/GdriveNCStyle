@@ -16,3 +16,8 @@
     - **Drive Klasör ID:** `<DRIVE_BUILD_FOLDER_ID>`
   - Bu işlem için `scripts/sync_build_to_drive.sh` (veya `make sync-drive`) kullanılmalıdır.
 
+## 📌 Full Derleme ve Kaynak Kod Drive Senkronizasyon Onayı Kuralı (Zorunlu / Kalıcı)
+- **Full derleme ve kaynak kodların Google Drive'a yedeklenmesi işlemini kullanıcıya sormadan KESİNLİKLE yapma:**
+  - `build_full_distribution.sh`, `build_all.sh` veya `sync_source_to_drive.py` komutları kullanıcıdan açık onay alınmadan otomatik olarak çalıştırılamaz.
+  - Sürüm yükseltme işlemlerinde veya kod tamamlamalarında önce kullanıcıya sorulmalı, onay verilirse bu işlemler yürütülmelidir.
+
