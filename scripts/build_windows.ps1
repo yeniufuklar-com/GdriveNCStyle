@@ -96,7 +96,15 @@ if (-not $SkipFrontend) {
         Write-Host "node_modules bulunamadi, bagimliliklar yukleniyor (npm install)..." -ForegroundColor Cyan
         npm install
     }
+    # Windows Rollup binary kutuphanesi eksikse otomatik yukle (npm bug #4828 cozum)
+    if (-not (Test-Path "node_modules\\@rollup\\rollup-win32-x64-msvc")) {
+        Write-Host "Windows Rollup kutuphanesi ekleniyor (@rollup/rollup-win32-x64-msvc)..." -ForegroundColor Cyan
+        npm install --save-optional @rollup/rollup-win32-x64-msvc
+    }
     npm run build
+    if ($LASTEXITCODE -ne 0) {
+        throw "Frontend derlemesi basarisiz oldu! Lutfen onceki hatalari kontrol edin."
+    }
     Set-Location $ProjectRoot
 }
 

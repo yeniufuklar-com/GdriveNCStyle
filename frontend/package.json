@@ -16,5 +16,9 @@
     "@capacitor/android": "^6.2.0",
     "@capacitor/cli": "^6.2.0",
     "@capacitor/core": "^6.2.0"
+  },
+  "optionalDependencies": {
+    "@rollup/rollup-win32-x64-msvc": "^4.24.0",
+    "@rollup/rollup-linux-x64-gnu": "^4.24.0"
   }
 }
