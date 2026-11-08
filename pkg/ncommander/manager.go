@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"gdrive_mirror_wails/pkg/config"
+	"gdrive_mirror_wails/pkg/gdrive"
 	"google.golang.org/api/drive/v3"
 )
 
@@ -54,6 +55,20 @@ func (m *Manager) UnregisterGDriveAccount(accountID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.gdriveSources, accountID)
+}
+
+// InvalidateAllGDriveCaches clears folder ID and index caches for all registered Google Drive sources
+func (m *Manager) InvalidateAllGDriveCaches() {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.gdriveSource != nil {
+		m.gdriveSource.InvalidateCache()
+	}
+	for _, src := range m.gdriveSources {
+		if src != nil {
+			src.InvalidateCache()
+		}
+	}
 }
 
 func (m *Manager) SetCallbacks(logger func(string, string), eventEmitter func(string, interface{})) {
@@ -222,12 +237,27 @@ func (m *Manager) GetTransferStatus() TransferStatusSummary {
 	return m.transferEngine.GetStatus()
 }
 
+func (m *Manager) GetQueuedJobCount() int {
+	if m.transferEngine != nil {
+		return m.transferEngine.GetQueuedJobCount()
+	}
+	return 0
+}
+
 // SetMaxSpeedMBps dynamically updates the transfer rate limiter (0 = unlimited)
 func (m *Manager) SetMaxSpeedMBps(maxSpeedMBps int) {
 	if m == nil || m.transferEngine == nil {
 		return
 	}
 	m.transferEngine.SetMaxSpeedMBps(maxSpeedMBps)
+}
+
+// SetRateLimiter sets the shared rate limiter across the manager's transfer engine
+func (m *Manager) SetRateLimiter(limiter *gdrive.RateLimiter) {
+	if m == nil || m.transferEngine == nil {
+		return
+	}
+	m.transferEngine.SetRateLimiter(limiter)
 }
 
 func (m *Manager) Delete(ctx context.Context, sourceKind string, itemPaths []string) error {

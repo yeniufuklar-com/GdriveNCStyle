@@ -2028,11 +2028,16 @@ export async function performCopy() {
     const maxSpeed = getMaxSpeedMBps();
     const conflict = getConflictMode();
 
-    showOperationProgress('copy', srcPanel.source, tgtPanel.source, workers, items.length);
+    const wasBusy = ncState.isBusy;
+    if (!ncState.isBusy) {
+        showOperationProgress('copy', srcPanel.source, tgtPanel.source, workers, items.length, 0);
+    }
     try {
         await callApp('NCStartCopy', srcPanel.source, items, tgtPanel.source, tgtPanel.currentPath, conflict, workers, maxSpeed);
     } catch (err) {
-        hideOperationProgress();
+        if (!wasBusy) {
+            hideOperationProgress();
+        }
         showAppAlert(`Kopyalama başlatılamadı: ${err.message || String(err)}`, 'Hata');
     }
 }
@@ -2065,11 +2070,16 @@ export async function performMove() {
     const maxSpeed = getMaxSpeedMBps();
     const conflict = getConflictMode();
 
-    showOperationProgress('move', srcPanel.source, tgtPanel.source, workers, items.length);
+    const wasBusy = ncState.isBusy;
+    if (!ncState.isBusy) {
+        showOperationProgress('move', srcPanel.source, tgtPanel.source, workers, items.length, 0);
+    }
     try {
         await callApp('NCStartMove', srcPanel.source, items, tgtPanel.source, tgtPanel.currentPath, conflict, workers, maxSpeed);
     } catch (err) {
-        hideOperationProgress();
+        if (!wasBusy) {
+            hideOperationProgress();
+        }
         showAppAlert(`Taşıma başlatılamadı: ${err.message || String(err)}`, 'Hata');
     }
 }
@@ -3066,8 +3076,26 @@ export function executeNCFunction(fKey) {
  */
 let ncSyncStatusTimeout = null;
 
-export function showOperationProgress(opType, srcKind, tgtKind, workers, totalFiles) {
+function formatNCOperationTitle(meta) {
+    if (!meta) return `📁 NCommander`;
+    const opLabel = meta.opType === 'move' ? t('nc_f6', 'Taşı') : t('nc_f5', 'Kopyala');
+    const srcName = getSourceDisplayName(meta.srcKind);
+    const tgtName = getSourceDisplayName(meta.tgtKind);
+    const workers = meta.workers || getWorkerCount();
+    const qCount = Number(meta.queuedJobs) || 0;
+    const queueSuffix = qCount > 0 ? ` [📋 Kuyrukta: +${qCount}]` : '';
+    return `📁 NCommander: ${opLabel} (${srcName} ➔ ${tgtName}) [${workers} ${t('label_concurrent_workers', 'İş Parçacığı').replace(':', '')}]${queueSuffix}`;
+}
+
+export function showOperationProgress(opType, srcKind, tgtKind, workers, totalFiles, queuedJobs = 0) {
     ncState.isBusy = true;
+    ncState.activeOpMeta = {
+        opType: opType || 'copy',
+        srcKind: srcKind || 'local',
+        tgtKind: tgtKind || 'local',
+        workers: workers || getWorkerCount(),
+        queuedJobs: Number(queuedJobs) || 0
+    };
     if (ncSyncStatusTimeout) {
         clearTimeout(ncSyncStatusTimeout);
         ncSyncStatusTimeout = null;
@@ -3084,21 +3112,21 @@ export function showOperationProgress(opType, srcKind, tgtKind, workers, totalFi
     const btnClose = document.getElementById('btn-nc-close-op');
 
     const opLabel = opType === 'move' ? t('nc_f6', 'Taşı') : t('nc_f5', 'Kopyala');
-    const srcName = getSourceDisplayName(srcKind);
-    const tgtName = getSourceDisplayName(tgtKind);
+    const qCount = Number(queuedJobs) || 0;
+    const queueSuffix = qCount > 0 ? ` [📋 Kuyrukta: +${qCount}]` : '';
 
     const syncStatus = document.getElementById('sync-status');
     if (syncStatus) {
-        syncStatus.textContent = `Durum: NCommander ${opLabel} işlemi çalışıyor...`;
+        syncStatus.textContent = `Durum: NCommander ${opLabel} işlemi çalışıyor...${queueSuffix}`;
     }
 
-    if (tEl) tEl.textContent = `📁 NCommander: ${opLabel} (${srcName} ➔ ${tgtName}) [${workers} ${t('label_concurrent_workers', 'İş Parçacığı').replace(':', '')}]`;
+    if (tEl) tEl.textContent = formatNCOperationTitle(ncState.activeOpMeta);
     if (fEl) setProgressFileText(fEl, t('nc_status_loading', 'Taranıyor ve hazırlanıyor...'));
     if (pEl) pEl.textContent = `0% (0 / ${totalFiles || 0})`;
     if (bEl) bEl.style.width = '0%';
     if (sBadge) {
         sBadge.style.display = 'inline-block';
-        sBadge.textContent = '⚡ 0 KB/s';
+        sBadge.textContent = qCount > 0 ? `⚡ 0 KB/s | 📋 Kuyrukta: +${qCount}` : '⚡ 0 KB/s';
     }
     if (btnPause) {
         btnPause.style.display = 'inline-flex';
@@ -3115,6 +3143,7 @@ export function showOperationProgress(opType, srcKind, tgtKind, workers, totalFi
 
 export function updateOperationProgress(p) {
     if (!p) return;
+    const tEl = document.getElementById('nc-op-title');
     const fEl = document.getElementById('nc-op-current-filename');
     const pEl = document.getElementById('nc-op-percent');
     const bEl = document.getElementById('nc-op-progress-bar-fill');
@@ -3122,10 +3151,31 @@ export function updateOperationProgress(p) {
 
     const percent = Math.min(100, Math.max(0, p.percent || 0)).toFixed(0);
     const bytesFormatted = formatBytesProgress(p.bytes_transferred, p.total_bytes);
+    const qCount = Number(p.queued_jobs) || 0;
 
+    if (!ncState.activeOpMeta) {
+        ncState.activeOpMeta = {
+            opType: p.op_type || 'copy',
+            srcKind: p.src_kind || ncState.panels.left.source,
+            tgtKind: p.tgt_kind || ncState.panels.right.source,
+            workers: getWorkerCount(),
+            queuedJobs: qCount
+        };
+    } else {
+        if (p.op_type) ncState.activeOpMeta.opType = p.op_type;
+        if (p.src_kind) ncState.activeOpMeta.srcKind = p.src_kind;
+        if (p.tgt_kind) ncState.activeOpMeta.tgtKind = p.tgt_kind;
+        ncState.activeOpMeta.queuedJobs = qCount;
+    }
+
+    if (tEl) {
+        tEl.textContent = formatNCOperationTitle(ncState.activeOpMeta);
+    }
+
+    const queueSuffix = qCount > 0 ? ` [📋 Kuyrukta: +${qCount}]` : '';
     const syncStatus = document.getElementById('sync-status');
     if (syncStatus) {
-        syncStatus.textContent = `Durum: NCommander Aktarılıyor... %${percent} (${p.current_index || 0}/${p.total_files || 0})`;
+        syncStatus.textContent = `Durum: NCommander Aktarılıyor... %${percent} (${p.current_index || 0}/${p.total_files || 0})${queueSuffix}`;
     }
 
     if (pEl) pEl.textContent = `${percent}% (${p.current_index || 0} / ${p.total_files || 0})${bytesFormatted}`;
@@ -3135,12 +3185,17 @@ export function updateOperationProgress(p) {
     }
     if (sBadge && p.speed_str) {
         sBadge.style.display = 'inline-block';
-        sBadge.textContent = `⚡ ${p.speed_str}`;
+        sBadge.textContent = qCount > 0 ? `⚡ ${p.speed_str} | 📋 Kuyrukta: +${qCount}` : `⚡ ${p.speed_str}`;
     }
 }
 
 export function onTransferFinished(finishData) {
     ncState.isBusy = false;
+    if (ncState.activeOpMeta) {
+        ncState.activeOpMeta.queuedJobs = 0;
+        const tEl = document.getElementById('nc-op-title');
+        if (tEl) tEl.textContent = formatNCOperationTitle(ncState.activeOpMeta);
+    }
     const fEl = document.getElementById('nc-op-current-filename');
     const pEl = document.getElementById('nc-op-percent');
     const bEl = document.getElementById('nc-op-progress-bar-fill');
@@ -3167,7 +3222,10 @@ export function onTransferFinished(finishData) {
 
     const syncStatus = document.getElementById('sync-status');
     if (syncStatus) {
-        syncStatus.textContent = stopped ? 'Durum: NCommander işlemi durduruldu' : 'Durum: NCommander aktarımı tamamlandı';
+        const hasOtherRunningOp = !!(state.isDownloadRunning || state.isUploadRunning || state.isGmailRunning);
+        if (!hasOtherRunningOp) {
+            syncStatus.textContent = stopped ? 'Durum: NCommander işlemi durduruldu' : 'Durum: NCommander aktarımı tamamlandı';
+        }
         if (ncSyncStatusTimeout) {
             clearTimeout(ncSyncStatusTimeout);
             ncSyncStatusTimeout = null;
@@ -3175,7 +3233,8 @@ export function onTransferFinished(finishData) {
         ncSyncStatusTimeout = setTimeout(() => {
             if (!ncState.isBusy) {
                 const cur = document.getElementById('sync-status');
-                if (cur && (cur.textContent.includes('NCommander işlemi durduruldu') || cur.textContent.includes('NCommander aktarımı tamamlandı'))) {
+                const hasOtherOp = !!(state.isDownloadRunning || state.isUploadRunning || state.isGmailRunning);
+                if (!hasOtherOp && cur && (cur.textContent.includes('NCommander işlemi durduruldu') || cur.textContent.includes('NCommander aktarımı tamamlandı'))) {
                     cur.textContent = t('status_idle', 'Durum: Beklemede');
                 }
             }
@@ -4281,13 +4340,52 @@ function handleGlobalKeydown(e) {
  */
 function setupWailsEventListeners() {
     let activeTransferFile = '';
+    let chainJobStartedCount = 0;
+
+    EventsOn('nc:queued', (data) => {
+        if (data) {
+            const qCount = Number(data.queued_jobs) || 0;
+            if (!ncState.activeOpMeta) {
+                ncState.activeOpMeta = {
+                    opType: data.op_type || 'copy',
+                    srcKind: ncState.panels.left.source,
+                    tgtKind: ncState.panels.right.source,
+                    workers: getWorkerCount(),
+                    queuedJobs: qCount
+                };
+            } else {
+                ncState.activeOpMeta.queuedJobs = qCount;
+            }
+            const tEl = document.getElementById('nc-op-title');
+            if (tEl) {
+                tEl.textContent = formatNCOperationTitle(ncState.activeOpMeta);
+            }
+        }
+    });
+
+    EventsOn('nc:job_completed', () => {
+        activeTransferFile = '';
+        ['left', 'right'].forEach(pId => {
+            loadPanel(pId, ncState.panels[pId].currentPath, true);
+        });
+    });
 
     EventsOn('nc:start', (data) => {
         activeTransferFile = '';
         if (data) {
-            const card = document.getElementById('nc-operation-progress-card');
-            if (!card || card.style.display === 'none') {
-                showOperationProgress(data.op_type, data.src_kind, data.tgt_kind, data.worker_count, data.total_files);
+            chainJobStartedCount++;
+            showOperationProgress(
+                data.op_type,
+                data.src_kind,
+                data.tgt_kind,
+                data.worker_count,
+                data.total_files,
+                data.queued_jobs || 0
+            );
+            if (chainJobStartedCount > 1) {
+                ['left', 'right'].forEach(pId => {
+                    loadPanel(pId, ncState.panels[pId].currentPath, true);
+                });
             }
         }
     });
@@ -4315,11 +4413,13 @@ function setupWailsEventListeners() {
 
     EventsOn('nc:finished', (finishData) => {
         activeTransferFile = '';
+        chainJobStartedCount = 0;
         onTransferFinished(finishData);
     });
 
     EventsOn('nc:completed', (d) => {
         activeTransferFile = '';
+        chainJobStartedCount = 0;
         onTransferFinished(d);
     });
 }

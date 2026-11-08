@@ -106,7 +106,7 @@ export function switchTab(tabName, skipSave = false) {
         }
     });
 
-    if (!state.isDownloadRunning && !state.isUploadRunning && !ncState?.isBusy) {
+    if (!state.isDownloadRunning && !state.isUploadRunning && !state.isGmailRunning && !ncState?.isBusy) {
         const syncStatus = document.getElementById('sync-status');
         if (syncStatus) {
             const txt = (syncStatus.textContent || '').toLowerCase();

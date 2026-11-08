@@ -29,7 +29,7 @@ import (
 //go:embed lang/*.json
 var langFS embed.FS
 
-const AppVersion = "2.2.2"
+const AppVersion = "2.3.0"
 
 func (a *App) GetAppVersion() string {
 	return AppVersion
@@ -65,6 +65,7 @@ type App struct {
 	trayManager         *tray.TrayManager
 	ncManager           *ncommander.Manager
 	accountManager      *gdrive.AccountManager
+	globalRateLimiter   *gdrive.RateLimiter
 	isAppMinimized      atomic.Bool
 	minimizeToTray      atomic.Bool
 	enableNotifications atomic.Bool
@@ -254,14 +255,19 @@ func NewApp() *App {
 	enabled := true
 	minToTray := false
 	enableNotif := true
+	var initialBps int64
 	if cfg != nil {
 		enabled = cfg.EnableFileLogging
 		minToTray = cfg.MinimizeToTray
 		enableNotif = cfg.EnableNotifications
+		if cfg.MaxSpeedMBps > 0 {
+			initialBps = int64(cfg.MaxSpeedMBps) * 1024 * 1024
+		}
 	}
 
 	app := &App{
-		fileLogger: logger.NewFileLogger(enabled),
+		fileLogger:        logger.NewFileLogger(enabled),
+		globalRateLimiter: gdrive.NewRateLimiter(initialBps),
 	}
 	logLvl := "normal"
 	if cfg != nil && cfg.LogLevel != "" {
@@ -284,6 +290,9 @@ func NewApp() *App {
 			runtime.EventsEmit(app.ctx, event, data)
 		}
 	})
+	if app.ncManager != nil {
+		app.ncManager.SetRateLimiter(app.globalRateLimiter)
+	}
 	app.minimizeToTray.Store(minToTray)
 	app.enableNotifications.Store(enableNotif)
 	return app
@@ -753,6 +762,9 @@ func (a *App) EnsureDriveAuthenticated() bool {
 			a.uploadEngine = gdrive.NewUploadEngine(a.srv, a.LogToUI, func(event string, data interface{}) {
 				runtime.EventsEmit(a.ctx, event, data)
 				if event == "upload:finished" {
+					if a.ncManager != nil {
+						a.ncManager.InvalidateAllGDriveCaches()
+					}
 					a.ShowNotification("GDrive Araçları", "Yerel -> Google Drive Yükleme işlemi başarıyla tamamlandı.")
 				}
 			})
@@ -760,7 +772,18 @@ func (a *App) EnsureDriveAuthenticated() bool {
 		if a.dedupEngine == nil {
 			a.dedupEngine = gdrive.NewDedupEngine(a.srv, a.LogToUI, func(event string, data interface{}) {
 				runtime.EventsEmit(a.ctx, event, data)
+				if event == "dedup:finished" {
+					if a.ncManager != nil {
+						a.ncManager.InvalidateAllGDriveCaches()
+					}
+				}
 			})
+		}
+		if a.syncEngine != nil {
+			a.syncEngine.RateLimiter = a.globalRateLimiter
+		}
+		if a.uploadEngine != nil {
+			a.uploadEngine.RateLimiter = a.globalRateLimiter
 		}
 		return true
 	}
@@ -794,18 +817,38 @@ func (a *App) EnsureDriveAuthenticated() bool {
 	a.uploadEngine = gdrive.NewUploadEngine(a.srv, a.LogToUI, func(event string, data interface{}) {
 		runtime.EventsEmit(a.ctx, event, data)
 		if event == "upload:finished" {
+			if a.ncManager != nil {
+				a.ncManager.InvalidateAllGDriveCaches()
+			}
 			a.ShowNotification("GDrive Araçları", "Yerel -> Google Drive Yükleme işlemi başarıyla tamamlandı.")
 		}
 	})
 	a.dedupEngine = gdrive.NewDedupEngine(a.srv, a.LogToUI, func(event string, data interface{}) {
 		runtime.EventsEmit(a.ctx, event, data)
+		if event == "dedup:finished" {
+			if a.ncManager != nil {
+				a.ncManager.InvalidateAllGDriveCaches()
+			}
+		}
 	})
+	if a.syncEngine != nil {
+		a.syncEngine.RateLimiter = a.globalRateLimiter
+	}
+	if a.uploadEngine != nil {
+		a.uploadEngine.RateLimiter = a.globalRateLimiter
+	}
 	return true
 }
 
 // EnsureAuthenticated initializes Drive & Gmail services if not done already
 func (a *App) EnsureAuthenticated() bool {
 	if a.srv != nil && a.gmailSrv != nil {
+		if a.syncEngine != nil {
+			a.syncEngine.RateLimiter = a.globalRateLimiter
+		}
+		if a.uploadEngine != nil {
+			a.uploadEngine.RateLimiter = a.globalRateLimiter
+		}
 		return true
 	}
 
@@ -844,6 +887,9 @@ func (a *App) EnsureAuthenticated() bool {
 	a.uploadEngine = gdrive.NewUploadEngine(a.srv, a.LogToUI, func(event string, data interface{}) {
 		runtime.EventsEmit(a.ctx, event, data)
 		if event == "upload:finished" {
+			if a.ncManager != nil {
+				a.ncManager.InvalidateAllGDriveCaches()
+			}
 			a.ShowNotification("GDrive Araçları", "Yerel -> Google Drive Yükleme işlemi başarıyla tamamlandı.")
 		}
 	})
@@ -851,12 +897,26 @@ func (a *App) EnsureAuthenticated() bool {
 	a.gmailEngine = gmail.NewGmailAttachmentEngine(a.gmailSrv, a.srv, a.LogToUI, func(event string, data interface{}) {
 		runtime.EventsEmit(a.ctx, event, data)
 		if event == "gmail:finished" {
+			if a.ncManager != nil {
+				a.ncManager.InvalidateAllGDriveCaches()
+			}
 			a.ShowNotification("GDrive Araçları", "Gmail eklerini kaydetme işlemi başarıyla tamamlandı.")
 		}
 	})
 	a.dedupEngine = gdrive.NewDedupEngine(a.srv, a.LogToUI, func(event string, data interface{}) {
 		runtime.EventsEmit(a.ctx, event, data)
+		if event == "dedup:finished" {
+			if a.ncManager != nil {
+				a.ncManager.InvalidateAllGDriveCaches()
+			}
+		}
 	})
+	if a.syncEngine != nil {
+		a.syncEngine.RateLimiter = a.globalRateLimiter
+	}
+	if a.uploadEngine != nil {
+		a.uploadEngine.RateLimiter = a.globalRateLimiter
+	}
 	return true
 }
 
@@ -1066,6 +1126,11 @@ func (a *App) StartDeduplicateDriveFolders(driveFolderID string) string {
 	if a.dedupEngine == nil {
 		a.dedupEngine = gdrive.NewDedupEngine(a.srv, a.LogToUI, func(event string, data interface{}) {
 			runtime.EventsEmit(a.ctx, event, data)
+			if event == "dedup:finished" {
+				if a.ncManager != nil {
+					a.ncManager.InvalidateAllGDriveCaches()
+				}
+			}
 		})
 	} else {
 		a.dedupEngine.UpdateService(a.srv)
@@ -1357,6 +1422,9 @@ func (a *App) SetMaxSpeedMBps(maxSpeedMBps int) {
 		maxSpeedMBps = 10000
 	}
 	bps := int64(maxSpeedMBps) * 1024 * 1024
+	if a.globalRateLimiter != nil {
+		a.globalRateLimiter.SetBytesPerSec(bps)
+	}
 	if a.syncEngine != nil && a.syncEngine.RateLimiter != nil {
 		a.syncEngine.RateLimiter.SetBytesPerSec(bps)
 	}
@@ -1553,6 +1621,9 @@ func (a *App) RemoveGDriveAccount(accountID string) error {
 
 // SetDefaultGDriveAccount sets which account is primary
 func (a *App) SetDefaultGDriveAccount(accountID string) error {
+	if a.IsAnyOperationRunning() {
+		return fmt.Errorf("aktif bir işlem devam ederken varsayılan Google Drive hesabı değiştirilemez")
+	}
 	if a.accountManager == nil {
 		return nil
 	}

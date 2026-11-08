@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v2.2.2**
+- **Güncel Sürüm:** **v2.3.0**
 - **Sürümleme Kuralı:** `2.0.XX` biçiminde 2 haneli patch sürümleme; her derlemede +1 artar (örn. `2.0.15` -> `2.0.16`). Yeni özellik eklenmesi durumunda derleme öncesi kullanıcıya hatırlatılır.
 - **Çalışma Alanı:** `/media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama`
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,18 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 28. NCommander FIFO İş Kuyruğu, Çapraz Sekme Koordinasyonu ve Veri Güvenliği Sertleştirme (v2.3.0)
+- **NCommander FIFO Job Queue (İş Kuyruğu):** TransferEngine içine sıralı FIFO iş kuyruğu mimarisi eklendi; kullanıcı arka arkaya F5/F6 tetiklediğinde işlem reddedilmez, sıraya alınır ve önceki iş bitince sıradaki işlem otomatik olarak yürütülür.
+- **İlerleme Kartı ve Kuyruk Rozeti:** `tabNCommander.js` üzerinde yeni transferler kartı sıfırlamaz, sırada bekleyen işlem sayısı (`[📋 Kuyrukta: +N]`) kart ve durum rozetlerinde dinamik olarak yansıtılır.
+- **Paylaşımlı Global RateLimiter:** `App` seviyesinde tekil `globalRateLimiter` oluşturularak `SyncEngine`, `UploadEngine` ve `TransferEngine` ile paylaşıldı. Hız kuralı tüm sekmelerde merkezi ve kilitlenmesiz olarak yürütülür.
+- **Çapraz Sekme Drive Önbellek İptali:** `uploadEngine`, `dedupEngine` veya `gmailEngine` tamamlandığında `NCommander` Drive önbellekleri (`InvalidateAllGDriveCaches`) otomatik geçersiz kılınır.
+- **Veri Güvenliği ve Atomik İndirme:**
+  - `Remote ➔ Local` akışlarında `.gdrivetools-tmp-*` geçici dosyası ve atomik `os.Rename` kullanılarak hedef dosya ezilmeleri önlendi.
+  - `MergeDuplicateFolders` ve `DeduplicateFilesInDirectory` meşguliyet kontrolleri `CompareAndSwap` atomik korumasına alındı.
+  - MD5 hesaplama hatasında dosya silme kusuru giderildi; dosya korunarak işlem atlandı.
+  - Aktif işlem varken Google Drive varsayılan hesap değişimine karşı atomik koruma (`IsAnyOperationRunning`) eklendi.
+- **Google Drive Derleme Aynalama Entegrasyonu:** Derleme sonrasında `build/bin/` içeriklerinin otomatik Google Drive (`GDriveTools/build/bin/` ID: `<DRIVE_BUILD_FOLDER_ID>`) klasörüne senkronize edilmesi için `scripts/sync_build_to_drive.py` geliştirildi ve derleme betiklerine bağlandı.
 
 ### 27. 10 Gbps Hız Desteği, Dinamik Bellek Havuzları ve 32 Worker Ölçekleme (v2.2.2)
 - **Kilit-Serbest (Lock-Free) Sınırsız Hız:** `pkg/gdrive/ratelimit.go` içerisinde `MaxSpeedMBps == 0` durumunda mutex ve atomic sayıcıları devre dışı bırakan sıfır ek yüklü doğrudan akış.

@@ -1944,5 +1944,282 @@ func TestTransferEngine_LiveSpeedLimitAndDownloadThrottling(t *testing.T) {
 	}
 }
 
+type gatedUploadTargetSource struct {
+	*LocalFileSource
+	gateSubstr  string
+	enteredGate chan struct{}
+	enteredOnce sync.Once
+	releaseGate chan struct{}
+	uploadOrder *[]string
+	orderMu     *sync.Mutex
+}
+
+func (g *gatedUploadTargetSource) Upload(ctx context.Context, source io.Reader, remotePath string, totalBytes int64, modTime *time.Time, progress func(transferred int64, total int64)) error {
+	if g.gateSubstr != "" && strings.Contains(remotePath, g.gateSubstr) {
+		g.enteredOnce.Do(func() {
+			close(g.enteredGate)
+		})
+		select {
+		case <-g.releaseGate:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	err := g.LocalFileSource.Upload(ctx, source, remotePath, totalBytes, modTime, progress)
+	if err == nil && g.uploadOrder != nil && g.orderMu != nil {
+		g.orderMu.Lock()
+		*g.uploadOrder = append(*g.uploadOrder, filepath.Base(remotePath))
+		g.orderMu.Unlock()
+	}
+	return err
+}
+
+func TestTransferEngine_FIFOJobQueue(t *testing.T) {
+	tempDir := t.TempDir()
+
+	src1 := filepath.Join(tempDir, "src1")
+	tgt1 := filepath.Join(tempDir, "tgt1")
+	src2 := filepath.Join(tempDir, "src2")
+	tgt2 := filepath.Join(tempDir, "tgt2")
+	src3 := filepath.Join(tempDir, "src3")
+	tgt3 := filepath.Join(tempDir, "tgt3")
+
+	for _, d := range []string{src1, tgt1, src2, tgt2, src3, tgt3} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatalf("Failed to create dir %s: %v", d, err)
+		}
+	}
+
+	file1 := filepath.Join(src1, "job1_file.txt")
+	file2 := filepath.Join(src2, "job2_file.txt")
+	src3Sub := filepath.Join(src3, "job3_folder")
+	_ = os.MkdirAll(src3Sub, 0755)
+	file3 := filepath.Join(src3Sub, "job3_file.txt")
+
+	_ = os.WriteFile(file1, []byte("Job 1 payload"), 0644)
+	_ = os.WriteFile(file2, []byte("Job 2 payload"), 0644)
+	_ = os.WriteFile(file3, []byte("Job 3 payload"), 0644)
+
+	enteredGate := make(chan struct{})
+	releaseGate := make(chan struct{})
+	var uploadOrder []string
+	var orderMu sync.Mutex
+
+	localFs := NewLocalFileSource()
+	gatedTgtFs := &gatedUploadTargetSource{
+		LocalFileSource: localFs,
+		gateSubstr:      "job1_file.txt",
+		enteredGate:     enteredGate,
+		releaseGate:     releaseGate,
+		uploadOrder:     &uploadOrder,
+		orderMu:         &orderMu,
+	}
+
+	var eventMu sync.Mutex
+	var queuedEvents []int
+	var startTargetDirs []string
+	var jobCompletedCount int
+	finishedChan := make(chan TransferFinishEvent, 1)
+
+	engine := NewTransferEngine(func(level, msg string) {
+		t.Logf("[%s] %s", level, msg)
+	}, func(event string, data interface{}) {
+		eventMu.Lock()
+		defer eventMu.Unlock()
+		switch event {
+		case "nc:queued":
+			if m, ok := data.(map[string]interface{}); ok {
+				if q, ok := m["queued_jobs"].(int); ok {
+					queuedEvents = append(queuedEvents, q)
+				}
+			}
+		case "nc:start":
+			if m, ok := data.(map[string]interface{}); ok {
+				if td, ok := m["target_dir"].(string); ok {
+					startTargetDirs = append(startTargetDirs, td)
+				}
+			}
+		case "nc:job_completed":
+			jobCompletedCount++
+		case "nc:finished":
+			if fin, ok := data.(TransferFinishEvent); ok {
+				finishedChan <- fin
+			}
+		}
+	})
+
+	ctx := context.Background()
+
+	// 1. Start Job 1 (Copy src1/job1_file.txt -> tgt1)
+	engine.StartTransfer(ctx, OpCopy, localFs, []string{file1}, gatedTgtFs, tgt1, ConflictOverwrite, 2, 0)
+
+	// Wait until Job 1 is actively blocked inside Upload
+	select {
+	case <-enteredGate:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Timeout waiting for Job 1 to enter upload gate")
+	}
+
+	// 2. While Job 1 is running, queue Job 2 (Copy src2/job2_file.txt -> tgt2) and Job 3 (Move src3/job3_folder -> tgt3)
+	engine.StartTransfer(ctx, OpCopy, localFs, []string{file2}, gatedTgtFs, tgt2, ConflictOverwrite, 2, 0)
+	engine.StartTransfer(ctx, OpMove, localFs, []string{src3Sub}, gatedTgtFs, tgt3, ConflictOverwrite, 2, 0)
+
+	// Verify queue status while Job 1 is still running
+	st := engine.GetStatus()
+	if !st.IsRunning {
+		t.Error("Expected engine to be running")
+	}
+	if st.QueuedJobs != 2 {
+		t.Fatalf("Expected engine.GetStatus().QueuedJobs == 2, got %d", st.QueuedJobs)
+	}
+	if engine.GetQueuedJobCount() != 2 {
+		t.Fatalf("Expected engine.GetQueuedJobCount() == 2, got %d", engine.GetQueuedJobCount())
+	}
+
+	eventMu.Lock()
+	if len(queuedEvents) != 2 || queuedEvents[0] != 1 || queuedEvents[1] != 2 {
+		t.Errorf("Expected nc:queued events [1, 2], got %v", queuedEvents)
+	}
+	eventMu.Unlock()
+
+	// 3. Unblock Job 1 and wait for the entire FIFO queue to drain
+	close(releaseGate)
+
+	var finEvent TransferFinishEvent
+	select {
+	case finEvent = <-finishedChan:
+	case <-time.After(8 * time.Second):
+		t.Fatal("Timeout waiting for queued jobs to finish")
+	}
+
+	if finEvent.Stopped {
+		t.Error("Expected transfer chain to complete without being stopped")
+	}
+	if finEvent.QueuedJobs != 0 {
+		t.Errorf("Expected QueuedJobs == 0 on finish, got %d", finEvent.QueuedJobs)
+	}
+	if engine.GetStatus().QueuedJobs != 0 {
+		t.Errorf("Expected GetStatus().QueuedJobs == 0 after drain, got %d", engine.GetStatus().QueuedJobs)
+	}
+
+	// Verify exact FIFO execution order across all 3 jobs
+	orderMu.Lock()
+	expectedFiles := []string{"job1_file.txt", "job2_file.txt", "job3_file.txt"}
+	if len(uploadOrder) != 3 {
+		t.Fatalf("Expected 3 files uploaded in sequence, got %v", uploadOrder)
+	}
+	for i, want := range expectedFiles {
+		if uploadOrder[i] != want {
+			t.Errorf("FIFO order mismatch at index %d: got %s, want %s", i, uploadOrder[i], want)
+		}
+	}
+	orderMu.Unlock()
+
+	eventMu.Lock()
+	expectedDirs := []string{tgt1, tgt2, tgt3}
+	if len(startTargetDirs) != 3 {
+		t.Fatalf("Expected 3 nc:start events, got %v", startTargetDirs)
+	}
+	for i, wantDir := range expectedDirs {
+		if startTargetDirs[i] != wantDir {
+			t.Errorf("nc:start target_dir order mismatch at %d: got %s, want %s", i, startTargetDirs[i], wantDir)
+		}
+	}
+	if jobCompletedCount != 2 {
+		t.Errorf("Expected 2 nc:job_completed events for intermediate jobs, got %d", jobCompletedCount)
+	}
+	eventMu.Unlock()
+
+	// Verify files on disk
+	if data, err := os.ReadFile(filepath.Join(tgt1, "job1_file.txt")); err != nil || string(data) != "Job 1 payload" {
+		t.Errorf("Job 1 target file missing or invalid: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(tgt2, "job2_file.txt")); err != nil || string(data) != "Job 2 payload" {
+		t.Errorf("Job 2 target file missing or invalid: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(tgt3, "job3_folder", "job3_file.txt")); err != nil || string(data) != "Job 3 payload" {
+		t.Errorf("Job 3 target file missing or invalid: %v", err)
+	}
+	// Verify src3Sub was removed by OpMove
+	if _, err := os.Stat(src3Sub); !os.IsNotExist(err) {
+		t.Errorf("Expected Job 3 source folder %s to be deleted after OpMove, err: %v", src3Sub, err)
+	}
+}
+
+func TestTransferEngine_StopClearsQueuedJobs(t *testing.T) {
+	tempDir := t.TempDir()
+
+	src1 := filepath.Join(tempDir, "src1")
+	tgt1 := filepath.Join(tempDir, "tgt1")
+	src2 := filepath.Join(tempDir, "src2")
+	tgt2 := filepath.Join(tempDir, "tgt2")
+
+	for _, d := range []string{src1, tgt1, src2, tgt2} {
+		_ = os.MkdirAll(d, 0755)
+	}
+
+	file1 := filepath.Join(src1, "job1_block.txt")
+	file2 := filepath.Join(src2, "job2_should_not_run.txt")
+	_ = os.WriteFile(file1, []byte("Job 1"), 0644)
+	_ = os.WriteFile(file2, []byte("Job 2"), 0644)
+
+	enteredGate := make(chan struct{})
+	releaseGate := make(chan struct{})
+
+	localFs := NewLocalFileSource()
+	gatedTgtFs := &gatedUploadTargetSource{
+		LocalFileSource: localFs,
+		gateSubstr:      "job1_block.txt",
+		enteredGate:     enteredGate,
+		releaseGate:     releaseGate,
+	}
+
+	finishedChan := make(chan TransferFinishEvent, 1)
+	engine := NewTransferEngine(nil, func(event string, data interface{}) {
+		if event == "nc:finished" {
+			if fin, ok := data.(TransferFinishEvent); ok {
+				finishedChan <- fin
+			}
+		}
+	})
+
+	ctx := context.Background()
+
+	// Start Job 1 and wait until it blocks in Upload
+	engine.StartTransfer(ctx, OpCopy, localFs, []string{file1}, gatedTgtFs, tgt1, ConflictOverwrite, 1, 0)
+	select {
+	case <-enteredGate:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Timeout waiting for Job 1 to enter gate")
+	}
+
+	// Queue Job 2
+	engine.StartTransfer(ctx, OpCopy, localFs, []string{file2}, gatedTgtFs, tgt2, ConflictOverwrite, 1, 0)
+	if engine.GetStatus().QueuedJobs != 1 {
+		t.Fatalf("Expected QueuedJobs == 1 before Stop(), got %d", engine.GetStatus().QueuedJobs)
+	}
+
+	// Stop the engine
+	engine.Stop()
+
+	if engine.GetStatus().QueuedJobs != 0 {
+		t.Errorf("Expected Stop() to immediately clear QueuedJobs to 0, got %d", engine.GetStatus().QueuedJobs)
+	}
+
+	select {
+	case fin := <-finishedChan:
+		if !fin.Stopped {
+			t.Error("Expected Stopped == true on nc:finished after Stop()")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Timeout waiting for engine to finish after Stop()")
+	}
+
+	// Verify Job 2 never executed
+	if _, err := os.Stat(filepath.Join(tgt2, "job2_should_not_run.txt")); !os.IsNotExist(err) {
+		t.Errorf("Expected Job 2 file not to exist after Stop(), but found it or err: %v", err)
+	}
+}
+
 
 

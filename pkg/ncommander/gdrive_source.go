@@ -403,6 +403,10 @@ func (s *GDriveFileSource) ClearFolderCache() {
 	s.folderIndices = make(map[string]*folderIndexEntry)
 }
 
+func (s *GDriveFileSource) InvalidateCache() {
+	s.ClearFolderCache()
+}
+
 func normalizeVirtualPath(p string) string {
 	cleaned := strings.ReplaceAll(p, "\\", "/")
 	cleaned = path.Clean(cleaned)
@@ -1490,7 +1494,11 @@ func (s *GDriveFileSource) ServerSideCopy(ctx context.Context, sourceVirtualPath
 		Parents: []string{targetParentID},
 	}
 
-	return s.srv.Files.Copy(fileID, copiedFile).Context(ctx).Fields("id, name, size, mimeType, modifiedTime").Do()
+	copiedRes, err := s.srv.Files.Copy(fileID, copiedFile).Context(ctx).Fields("id, name, size, mimeType, modifiedTime, md5Checksum").Do()
+	if err == nil && copiedRes != nil {
+		s.commitFileInIndex(targetVirtualDir, copiedRes)
+	}
+	return copiedRes, err
 }
 
 // ServerSideMove moves a file on Google Drive cloud servers by updating its parent folders without byte transfer.

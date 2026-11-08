@@ -3,8 +3,22 @@
 Bu projedeki tüm önemli değişiklikler bu dosyada belgelenecektir.
 Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve [SemVer](https://semver.org/lang/tr/) sürümleme modeline dayanır.
 
-## [Unreleased]
-n## [2.2.2] - 2026-11-07
+## [2.3.0] - 2026-11-08
+
+### Added
+- **NCommander FIFO Job Queue (İş Kuyruğu)**: Aktif bir F5 (Kopyala) veya F6 (Taşı) işlemi devam ederken yeni bir aktarım tetiklendiğinde işlemi reddetmek yerine kuyruğa alma ve sırayla (`FIFO`) otomatik çalıştırma mimarisi.
+- **Kuyruk Göstergesi & UI İlerlemesi**: NCommander ilerleme kartı, hız rozeti ve durum çubuğunda anlık kuyruk sayısının (`[📋 Kuyrukta: +N]`) gösterilmesi, sekmeler arası panel yenilenmesi (`nc:job_completed`).
+- **Paylaşımlı Global RateLimiter**: `App` seviyesinde merkezi `globalRateLimiter` oluşturularak `SyncEngine`, `UploadEngine` ve `TransferEngine` ile paylaşıldı; dinamik hız limiti değişiklikleri tüm sekmelerde anında ve tek elden geçerli hale getirildi.
+- **Sekmeler Arası Önbellek İptali**: Diğer sekmelerdeki yükleme (`upload:finished`), mükerrer temizleme (`dedup:finished`) ve Gmail ekleri kaydetme (`gmail:finished`) tamamlandığında `NCommander` Drive önbelleklerinin otomatik temizlenmesi (`InvalidateAllGDriveCaches`).
+
+### Fixed & Hardened
+- **Merge & Deduplicate Güvenliği**: `MergeDuplicateFolders` ve `DeduplicateFilesInDirectory` işlemlerine `CompareAndSwap` atomik meşguliyet kilidi eklendi.
+- **MD5 Hata Yönetimi**: Mükerrer temizliğinde MD5 hesaplama hatası oluştuğunda dosyanın silinmesi engellendi (dosya güvenliği sağlandı).
+- **Atomik İndirme (Remote ➔ Local)**: `operations.go` indirme akışında `.gdrivetools-tmp-*` geçici dosyası ve atomik `os.Rename` kullanılarak hedef dosyanın erken ezilmesi ve veri kaybı önlendi.
+- **Hesap Değişimi Koruması**: Arka planda herhangi bir işlem sürerken varsayılan Google Drive hesabının değiştirilmesi engellendi (`IsAnyOperationRunning` guard).
+- **Alt Durum Çubuğu (#sync-status)**: Sekmeler arası işlemler bittiğinde durum çubuğunun diğer aktif sekmelerin durumunu ezmesi önlendi.
+
+## [2.2.2] - 2026-11-07
 
 ### Changed
 - Release v2.2.2.

@@ -163,10 +163,14 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 		rootTargetDriveFolderID = "root"
 	}
 
+	var targetBps int64
 	if maxSpeedMBps > 0 {
-		u.RateLimiter = NewRateLimiter(int64(maxSpeedMBps) * 1024 * 1024)
+		targetBps = int64(maxSpeedMBps) * 1024 * 1024
+	}
+	if u.RateLimiter == nil {
+		u.RateLimiter = NewRateLimiter(targetBps)
 	} else {
-		u.RateLimiter = NewRateLimiter(0)
+		u.RateLimiter.SetBytesPerSec(targetBps)
 	}
 
 	cancelCtx, cancel := context.WithCancel(ctx)
@@ -283,10 +287,14 @@ func (u *UploadEngine) StartUploadExplicitTasks(ctx context.Context, tasks []Upl
 		rootTargetDriveFolderID = "root"
 	}
 
+	var targetBps int64
 	if maxSpeedMBps > 0 {
-		u.RateLimiter = NewRateLimiter(int64(maxSpeedMBps) * 1024 * 1024)
+		targetBps = int64(maxSpeedMBps) * 1024 * 1024
+	}
+	if u.RateLimiter == nil {
+		u.RateLimiter = NewRateLimiter(targetBps)
 	} else {
-		u.RateLimiter = NewRateLimiter(0)
+		u.RateLimiter.SetBytesPerSec(targetBps)
 	}
 
 	cancelCtx, cancel := context.WithCancel(ctx)

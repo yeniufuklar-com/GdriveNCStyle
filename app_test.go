@@ -252,5 +252,76 @@ func TestBootstrapEnvironmentAndSetupStatus(t *testing.T) {
 	}
 }
 
+func TestPhase3_GlobalRateLimiterAndSpeedControl(t *testing.T) {
+	app := NewApp()
+	if app.globalRateLimiter == nil {
+		t.Fatalf("expected globalRateLimiter to be initialized in NewApp()")
+	}
+
+	// Update speed to 15 MB/s
+	app.SetMaxSpeedMBps(15)
+	expectedBps := int64(15 * 1024 * 1024)
+	if app.globalRateLimiter.GetBytesPerSec() != expectedBps {
+		t.Errorf("expected globalRateLimiter bps %d, got %d", expectedBps, app.globalRateLimiter.GetBytesPerSec())
+	}
+
+	// Verify engines adopt globalRateLimiter
+	if app.EnsureDriveAuthenticated() {
+		if app.syncEngine.RateLimiter != app.globalRateLimiter {
+			t.Errorf("expected syncEngine to share app.globalRateLimiter")
+		}
+		if app.uploadEngine.RateLimiter != app.globalRateLimiter {
+			t.Errorf("expected uploadEngine to share app.globalRateLimiter")
+		}
+	}
+}
+
+func TestPhase3_SetDefaultGDriveAccount_LockedDuringOperation(t *testing.T) {
+	app := NewApp()
+
+	// Create a local transfer to simulate an active operation
+	tempDir, err := os.MkdirTemp("", "gdrive_lock_test_*")
+	if err != nil {
+		t.Fatalf("MkdirTemp failed: %v", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	srcDir := filepath.Join(tempDir, "src")
+	tgtDir := filepath.Join(tempDir, "tgt")
+	_ = os.MkdirAll(srcDir, 0755)
+	_ = os.MkdirAll(tgtDir, 0755)
+
+	f := filepath.Join(srcDir, "large_file.dat")
+	// write 2MB to keep transfer busy
+	_ = os.WriteFile(f, make([]byte, 2*1024*1024), 0644)
+
+	// Start NC transfer with 1MB/s throttle to keep it busy
+	err = app.NCStartCopy("local", []string{f}, "local", tgtDir, "smart_skip", 1, 1)
+	if err != nil {
+		t.Fatalf("NCStartCopy failed: %v", err)
+	}
+
+	// Wait up to 500ms for operation to be running
+	running := false
+	for i := 0; i < 20; i++ {
+		if app.IsAnyOperationRunning() {
+			running = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if running {
+		accErr := app.SetDefaultGDriveAccount("new_account")
+		if accErr == nil {
+			t.Errorf("expected error when setting default GDrive account during active operation")
+		} else if accErr.Error() != "aktif bir işlem devam ederken varsayılan Google Drive hesabı değiştirilemez" {
+			t.Errorf("unexpected error message: %v", accErr)
+		}
+	}
+
+	app.StopAllOperations()
+}
+
 
 

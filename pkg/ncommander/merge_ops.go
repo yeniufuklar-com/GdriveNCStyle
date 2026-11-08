@@ -8,7 +8,6 @@ import (
 	"runtime"
 	"sort"
 	"strings"
-	"sync"
 )
 
 // MergeFoldersResult contains summary information for a folder merge operation
@@ -44,12 +43,19 @@ func (e *TransferEngine) MergeDuplicateFolders(
 	if fs == nil {
 		return nil, fmt.Errorf("geçersiz dosya kaynağı")
 	}
+	if !e.isRunning.CompareAndSwap(false, true) {
+		return nil, fmt.Errorf("devam eden bir aktarım işlemi varken bu işlem başlatılamaz, lütfen mevcut işlemin bitmesini bekleyin")
+	}
+	defer e.isRunning.Store(false)
 
 	result := &MergeFoldersResult{
 		DeletedFolders: make([]string, 0),
 		Errors:         make([]string, 0),
 	}
-	e.taintedDirs = sync.Map{}
+	e.taintedDirs.Range(func(k, _ interface{}) bool {
+		e.taintedDirs.Delete(k)
+		return true
+	})
 
 	// 1. Gather folder entries to evaluate
 	var folderEntries []FileEntry
@@ -232,6 +238,10 @@ func (e *TransferEngine) DeduplicateFilesInDirectory(
 	if fs == nil {
 		return nil, fmt.Errorf("geçersiz dosya kaynağı")
 	}
+	if !e.isRunning.CompareAndSwap(false, true) {
+		return nil, fmt.Errorf("devam eden bir aktarım işlemi varken bu işlem başlatılamaz, lütfen mevcut işlemin bitmesini bekleyin")
+	}
+	defer e.isRunning.Store(false)
 
 	result := &DeduplicateFilesResult{
 		DeletedFiles: make([]string, 0),
@@ -376,11 +386,11 @@ func (e *TransferEngine) DeduplicateFilesInDirectory(
 							}
 						}
 					} else {
-						// Fallback if MD5 is unavailable or timestamps are equal: treat as duplicate and keep newer
-						if delErr := fs.Delete(ctx, deleteTarget); delErr == nil {
-							result.DeletedFiles = append(result.DeletedFiles, dupFile.FullPath)
-							result.DeletedFilesCount++
-						}
+						// MD5 could not be verified: do NOT delete the file to prevent unverified data loss
+						warnMsg := fmt.Sprintf("NCommander [Mükerrer Dosya]: '%s' için MD5 doğrulanamadı (masterErr=%v, dupErr=%v), veri kaybını önlemek için silme atlandı.",
+							dupFile.FullPath, mErr, dErr)
+						e.log("WARNING", warnMsg)
+						result.SkippedFilesCount++
 					}
 				}
 			}

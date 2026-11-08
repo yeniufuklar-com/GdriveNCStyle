@@ -1,12 +1,13 @@
 // Global Shared Application State & Utility Functions
 
-export const APP_VERSION = '2.2.2';
+export const APP_VERSION = '2.3.0';
 
 export const state = {
     configuredRootID: 'root',
     downloadSelectedTargets: {}, // id -> { id, name, is_folder, size, mime_type }
     isDownloadRunning: false,
     isUploadRunning: false,
+    isGmailRunning: false,
     isDownloadPausedLocally: false,
     isUploadPausedLocally: false,
     isGmailPausedLocally: false,

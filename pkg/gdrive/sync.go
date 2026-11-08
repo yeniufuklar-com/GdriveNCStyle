@@ -151,10 +151,14 @@ func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, loca
 	s.processedBytes.Store(0)
 	s.totalBytes.Store(0)
 
+	var targetBps int64
 	if maxSpeedMBps > 0 {
-		s.RateLimiter = NewRateLimiter(int64(maxSpeedMBps) * 1024 * 1024)
+		targetBps = int64(maxSpeedMBps) * 1024 * 1024
+	}
+	if s.RateLimiter == nil {
+		s.RateLimiter = NewRateLimiter(targetBps)
 	} else {
-		s.RateLimiter = NewRateLimiter(0)
+		s.RateLimiter.SetBytesPerSec(targetBps)
 	}
 
 	cancelCtx, cancel := context.WithCancel(ctx)
@@ -314,10 +318,14 @@ func (s *SyncEngine) StartDownloadExplicitTasks(ctx context.Context, tasks []Dow
 	}
 	s.totalBytes.Store(totalBytes)
 
+	var targetBps int64
 	if maxSpeedMBps > 0 {
-		s.RateLimiter = NewRateLimiter(int64(maxSpeedMBps) * 1024 * 1024)
+		targetBps = int64(maxSpeedMBps) * 1024 * 1024
+	}
+	if s.RateLimiter == nil {
+		s.RateLimiter = NewRateLimiter(targetBps)
 	} else {
-		s.RateLimiter = NewRateLimiter(0)
+		s.RateLimiter.SetBytesPerSec(targetBps)
 	}
 
 	cancelCtx, cancel := context.WithCancel(ctx)

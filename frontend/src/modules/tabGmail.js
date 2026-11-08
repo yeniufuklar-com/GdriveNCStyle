@@ -45,6 +45,7 @@ export function resetGmailProgressBar() {
 }
 
 export function updateGmailButtonStates(isRunning, isPaused) {
+    state.isGmailRunning = isRunning;
     state.isGmailPausedLocally = isPaused;
     const btnStartGmailSave = document.getElementById('btn-start-gmail-save');
     const btnPauseGmail = document.getElementById('btn-pause-gmail');

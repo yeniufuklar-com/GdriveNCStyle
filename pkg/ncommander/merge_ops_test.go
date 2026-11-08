@@ -422,3 +422,88 @@ func TestDeduplicateFiles_DifferentSizes_Numbered(t *testing.T) {
 		t.Errorf("Expected 2 renamed files (video (1).mp4 and video (2).mp4), got %d", res.RenamedFilesCount)
 	}
 }
+
+func TestDeduplicateFiles_MissingMD5_DoesNotDelete(t *testing.T) {
+	now := time.Now()
+	mockSrc := &mockFileSource{
+		kind:    SourceGDrive,
+		entries: make(map[string][]FileEntry),
+		files:   make(map[string][]byte),
+		stats:   make(map[string]FileEntry),
+	}
+
+	// Two files with identical name, size, and timestamp, but empty Md5Checksum (unavailable MD5)
+	file1 := FileEntry{
+		Name:        "doc.pdf",
+		FullPath:    "/doc_1.pdf",
+		IsDir:       false,
+		Size:        4096,
+		DriveID:     "id_doc_1",
+		Md5Checksum: "",
+		ModifiedUtc: &now,
+	}
+	file2 := FileEntry{
+		Name:        "doc.pdf",
+		FullPath:    "/doc_2.pdf",
+		IsDir:       false,
+		Size:        4096,
+		DriveID:     "id_doc_2",
+		Md5Checksum: "",
+		ModifiedUtc: &now,
+	}
+
+	mockSrc.entries["/"] = []FileEntry{file1, file2}
+	mockSrc.stats[file1.FullPath] = file1
+	mockSrc.stats[file2.FullPath] = file2
+
+	engine := NewTransferEngine(func(level, msg string) {
+		t.Logf("[%s] %s", level, msg)
+	}, nil)
+
+	res, err := engine.DeduplicateFilesInDirectory(context.Background(), mockSrc, "/", nil)
+	if err != nil {
+		t.Fatalf("DeduplicateFilesInDirectory failed: %v", err)
+	}
+	if res.DeletedFilesCount != 0 {
+		t.Errorf("Expected 0 deleted files when MD5 cannot be verified, got %d", res.DeletedFilesCount)
+	}
+	if res.SkippedFilesCount != 1 {
+		t.Errorf("Expected 1 skipped file when MD5 cannot be verified, got %d", res.SkippedFilesCount)
+	}
+}
+
+func TestMergeAndDedup_BusyGuard(t *testing.T) {
+	mockSrc := &mockFileSource{
+		kind:    SourceLocal,
+		entries: make(map[string][]FileEntry),
+		files:   make(map[string][]byte),
+		stats:   make(map[string]FileEntry),
+	}
+	engine := NewTransferEngine(nil, nil)
+	engine.isRunning.Store(true)
+	defer engine.isRunning.Store(false)
+
+	if _, err := engine.MergeDuplicateFolders(context.Background(), mockSrc, "/", nil); err == nil {
+		t.Errorf("Expected MergeDuplicateFolders to return busy error when transfer is running")
+	}
+	if _, err := engine.DeduplicateFilesInDirectory(context.Background(), mockSrc, "/", nil); err == nil {
+		t.Errorf("Expected DeduplicateFilesInDirectory to return busy error when transfer is running")
+	}
+}
+
+func TestManager_InvalidateAllGDriveCaches(t *testing.T) {
+	mgr := NewManager(nil, nil, nil)
+	mgr.gdriveSource.SetFolderCache("/RootFolder", "id_root_1", 10*time.Minute)
+	accSrc := mgr.RegisterGDriveAccount("acc2", "user2@example.com", nil)
+	accSrc.SetFolderCache("/Acc2Folder", "id_acc2_1", 10*time.Minute)
+
+	mgr.InvalidateAllGDriveCaches()
+
+	if _, ok := mgr.gdriveSource.GetFolderCache("/RootFolder"); ok {
+		t.Errorf("Expected default GDrive cache to be invalidated")
+	}
+	if _, ok := accSrc.GetFolderCache("/Acc2Folder"); ok {
+		t.Errorf("Expected secondary GDrive account cache to be invalidated")
+	}
+}
+

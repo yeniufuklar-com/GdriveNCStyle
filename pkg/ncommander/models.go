@@ -192,6 +192,7 @@ type TransferProgress struct {
 	OpType           string  `json:"op_type"`
 	SrcKind          string  `json:"src_kind"`
 	TgtKind          string  `json:"tgt_kind"`
+	QueuedJobs       int     `json:"queued_jobs"`
 }
 
 // TransferFinishEvent represents the final summary event of a transfer operation
@@ -203,6 +204,7 @@ type TransferFinishEvent struct {
 	Stopped        bool     `json:"stopped"`
 	OpType         string   `json:"op_type"`
 	Errors         []string `json:"errors,omitempty"`
+	QueuedJobs     int      `json:"queued_jobs"`
 }
 
 // TransferStatusSummary represents active state for polling/status inspection
@@ -216,6 +218,7 @@ type TransferStatusSummary struct {
 	SpeedStr       string `json:"speed_str"`
 	CurrentFile    string `json:"current_file"`
 	OpType         string `json:"op_type"`
+	QueuedJobs     int    `json:"queued_jobs"`
 }
 
 // CompareDiffItem represents an item differing in a panel comparison
