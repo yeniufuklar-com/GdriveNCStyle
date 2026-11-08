@@ -59,6 +59,9 @@ type TransferEngine struct {
 
 	taskQueueSize int // queue capacity for taskChan (default: 131072)
 
+	circuitBreaker *CircuitBreaker
+	SourceResolver func(kind string) (FileSource, error)
+
 	lastEmitTime    time.Time
 	lastBytes       int64
 	currentSpeedStr string
@@ -73,12 +76,16 @@ type TransferEngine struct {
 
 // NewTransferEngine creates a new TransferEngine
 func NewTransferEngine(logger func(string, string), eventEmitter func(string, interface{})) *TransferEngine {
-	return &TransferEngine{
+	e := &TransferEngine{
 		Logger:        logger,
 		EventEmitter:  eventEmitter,
 		RateLimiter:   gdrive.NewRateLimiter(0),
 		taskQueueSize: 131072,
 	}
+	e.circuitBreaker = NewCircuitBreaker(func(evt CircuitBreakerEvent) {
+		e.emit("nc:circuit_breaker", evt)
+	})
+	return e
 }
 
 func (e *TransferEngine) log(level string, msg string) {
@@ -201,6 +208,10 @@ func (e *TransferEngine) CancelAllJobs() {
 				_ = e.queueDB.UpdateJobStatus(j.ID, "CANCELLED")
 			}
 		}
+	}
+
+	if e.circuitBreaker != nil {
+		e.circuitBreaker.Reset()
 	}
 }
 
@@ -355,6 +366,7 @@ func (e *TransferEngine) GetStatus() TransferStatusSummary {
 	speed := e.currentSpeedStr
 	op := e.opType
 	qJobs := len(e.jobQueue)
+	activeID := e.activeJobID
 	e.mu.Unlock()
 
 	return TransferStatusSummary{
@@ -368,7 +380,101 @@ func (e *TransferEngine) GetStatus() TransferStatusSummary {
 		CurrentFile:    curFile,
 		OpType:         op,
 		QueuedJobs:     qJobs,
+		ActiveJobID:    activeID,
 	}
+}
+
+// GetCircuitBreaker returns the active CircuitBreaker instance
+func (e *TransferEngine) GetCircuitBreaker() *CircuitBreaker {
+	return e.circuitBreaker
+}
+
+// SetCircuitBreaker overrides the circuit breaker (e.g. for testing)
+func (e *TransferEngine) SetCircuitBreaker(cb *CircuitBreaker) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.circuitBreaker = cb
+}
+
+// ResumeCircuitBreaker manually skips remaining cooldown and immediately enters HALF_OPEN Canary mode
+func (e *TransferEngine) ResumeCircuitBreaker() {
+	if e.circuitBreaker != nil {
+		e.circuitBreaker.ResumeCircuitBreaker()
+	}
+}
+
+// RetryFailedItems retrieves all failed items for jobID (or all failed items if jobID is empty)
+// and enqueues them as a new TransferJob with status PENDING.
+func (e *TransferEngine) RetryFailedItems(jobID string) error {
+	if e.queueDB == nil {
+		return fmt.Errorf("kuyruk veritabanı başlatılmamış")
+	}
+
+	failedItems, err := e.queueDB.GetFailedItems(jobID)
+	if err != nil {
+		return fmt.Errorf("hatalı aktarım kayıtları sorgulanamadı: %w", err)
+	}
+	if len(failedItems) == 0 {
+		return fmt.Errorf("bu işlem için (%s) yeniden denenecek hatalı dosya bulunamadı", jobID)
+	}
+
+	// Determine operation details from the original job if available
+	var op OperationType = OpCopy
+	var srcKind, tgtKind, targetDir, conflictPolicy string
+	conflict := ConflictSmartSkip
+
+	if jobID != "" {
+		origJob, err := e.queueDB.GetJob(jobID)
+		if err == nil && origJob != nil {
+			if strings.EqualFold(origJob.OpType, string(OpMove)) {
+				op = OpMove
+			}
+			srcKind = origJob.SrcKind
+			tgtKind = origJob.TgtKind
+			targetDir = origJob.TargetDir
+			conflictPolicy = origJob.ConflictPolicy
+			if conflictPolicy != "" {
+				conflict = ConflictAction(conflictPolicy)
+			}
+		}
+	}
+
+	if targetDir == "" && len(failedItems) > 0 {
+		targetDir = failedItems[0].TgtDir
+	}
+
+	// Collect unique failed file paths
+	var items []string
+	seen := make(map[string]bool)
+	for _, it := range failedItems {
+		if !seen[it.SrcPath] {
+			seen[it.SrcPath] = true
+			items = append(items, it.SrcPath)
+		}
+	}
+
+	if len(items) == 0 {
+		return fmt.Errorf("yeniden denenecek geçerli dosya yolu bulunamadı")
+	}
+
+	if e.SourceResolver == nil {
+		return fmt.Errorf("dosya kaynak çözümleyicisi tanımlanmamış")
+	}
+
+	srcFs, err := e.SourceResolver(srcKind)
+	if err != nil {
+		return fmt.Errorf("kaynak dosya sistemi çözümlenemedi (%s): %w", srcKind, err)
+	}
+
+	tgtFs, err := e.SourceResolver(tgtKind)
+	if err != nil {
+		return fmt.Errorf("hedef dosya sistemi çözümlenemedi (%s): %w", tgtKind, err)
+	}
+
+	e.log("INFO", fmt.Sprintf("NCommander: %d adet başarısız dosya yeniden kuyruğa ekleniyor (Orijinal İş: %s)...", len(items), jobID))
+
+	e.StartTransfer(context.Background(), op, srcFs, items, tgtFs, targetDir, conflict, 4, 0)
+	return nil
 }
 
 // taintDirAndAncestors marks dirPath and all its ancestor directories as tainted so they are not deleted during OpMove cleanup
@@ -760,6 +866,7 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 	e.log("INFO", fmt.Sprintf("NCommander: %s başlatılıyor (%s ➔ %s, %d iş parçacığı)...", opTitle, srcFs.Kind(), tgtFs.Kind(), workerCount))
 
 	e.emit("nc:start", map[string]interface{}{
+		"job_id":       job.ID,
 		"total_files":  int64(0),
 		"total_bytes":  int64(0),
 		"worker_count": workerCount,
@@ -822,10 +929,19 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 					return
 				}
 
+				if e.circuitBreaker != nil {
+					if err := e.circuitBreaker.BeforeTransfer(transferCtx); err != nil {
+						return
+					}
+				}
+
 				e.currentFiles.Store(workerID, task.SourceName)
 
 				err := e.executeTask(transferCtx, workerID, task, conflict)
 				if err != nil {
+					if e.circuitBreaker != nil {
+						e.circuitBreaker.OnTransferError(err)
+					}
 					if task.Op == OpMove {
 						if task.IsDir {
 							e.taintDirAndAncestors(task.SourceFs.Kind(), task.SourcePath)
@@ -843,6 +959,9 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 						_ = e.queueDB.RecordItem(job.ID, task.SourcePath, task.TargetDir, task.Size, "FAILED", errMsg)
 					}
 				} else {
+					if e.circuitBreaker != nil {
+						e.circuitBreaker.OnTransferSuccess()
+					}
 					if e.queueDB != nil && job.ID != "" {
 						_ = e.queueDB.RecordItem(job.ID, task.SourcePath, task.TargetDir, task.Size, "COMPLETED", "")
 					}

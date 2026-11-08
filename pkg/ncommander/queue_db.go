@@ -2,6 +2,7 @@ package ncommander
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -280,6 +281,50 @@ func (q *QueueDB) GetUnfinishedJobs() ([]TransferJobRecord, error) {
 		jobs = append(jobs, j)
 	}
 	return jobs, rows.Err()
+}
+
+// GetJob retrieves a specific job record by its ID
+func (q *QueueDB) GetJob(jobID string) (*TransferJobRecord, error) {
+	if q == nil {
+		return nil, nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if q.db == nil {
+		return nil, nil
+	}
+
+	query := `
+	SELECT id, op_type, src_kind, tgt_kind, items_json, target_dir, conflict_policy, status, created_at, updated_at, priority
+	FROM queue_jobs
+	WHERE id = ?;
+	`
+	row := q.db.QueryRow(query, jobID)
+	var j TransferJobRecord
+	var rawCreated, rawUpdated interface{}
+	err := row.Scan(
+		&j.ID,
+		&j.OpType,
+		&j.SrcKind,
+		&j.TgtKind,
+		&j.ItemsJSON,
+		&j.TargetDir,
+		&j.ConflictPolicy,
+		&j.Status,
+		&rawCreated,
+		&rawUpdated,
+		&j.Priority,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	j.CreatedAt = parseSQLiteTime(rawCreated)
+	j.UpdatedAt = parseSQLiteTime(rawUpdated)
+	return &j, nil
 }
 
 // UpdateJobStatus updates the status and updated_at timestamp of a job

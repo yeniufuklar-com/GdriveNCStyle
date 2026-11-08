@@ -28,7 +28,7 @@ type Manager struct {
 }
 
 func NewManager(driveSrv *drive.Service, logger func(string, string), eventEmitter func(string, interface{})) *Manager {
-	return &Manager{
+	m := &Manager{
 		localSource:    NewLocalFileSource(),
 		gdriveSource:   NewGDriveFileSource(driveSrv),
 		gdriveSources:  make(map[string]*GDriveFileSource),
@@ -36,6 +36,8 @@ func NewManager(driveSrv *drive.Service, logger func(string, string), eventEmitt
 		transferEngine: NewTransferEngine(logger, eventEmitter),
 		logger:         logger,
 	}
+	m.transferEngine.SourceResolver = m.GetSource
+	return m
 }
 
 func (m *Manager) SetDriveService(srv *drive.Service) {
@@ -246,6 +248,21 @@ func (m *Manager) CancelAllJobs() {
 	if m.transferEngine != nil {
 		m.transferEngine.CancelAllJobs()
 	}
+}
+
+// ResumeCircuitBreaker manually skips remaining cooldown and immediately enters HALF_OPEN Canary mode
+func (m *Manager) ResumeCircuitBreaker() {
+	if m.transferEngine != nil {
+		m.transferEngine.ResumeCircuitBreaker()
+	}
+}
+
+// RetryFailedItems retrieves all failed items for jobID and enqueues them as a new transfer job
+func (m *Manager) RetryFailedItems(jobID string) error {
+	if m.transferEngine == nil {
+		return fmt.Errorf("aktarım motoru başlatılmamış")
+	}
+	return m.transferEngine.RetryFailedItems(jobID)
 }
 
 // CancelQueueJob cancels a specific job by ID (either active or waiting in queue)

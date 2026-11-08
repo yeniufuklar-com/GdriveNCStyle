@@ -219,6 +219,7 @@ type TransferStatusSummary struct {
 	CurrentFile    string `json:"current_file"`
 	OpType         string `json:"op_type"`
 	QueuedJobs     int    `json:"queued_jobs"`
+	ActiveJobID    string `json:"active_job_id"`
 }
 
 // CompareDiffItem represents an item differing in a panel comparison

@@ -32,6 +32,7 @@ export const ncState = {
     currentTheme: null,
     themeSlots: [null, null, null, null, null],
     remoteProfiles: [],
+    activeJobId: '',
     isBusy: false,
     isComparing: false,
     drives: [],
@@ -3611,38 +3612,93 @@ export async function cancelAllQueueJobs() {
     }
 }
 
-export async function refreshFailedItems() {
+export async function refreshFailedItems(activeJobId) {
     const listEl = document.getElementById('nc-queue-failed-list');
     const emptyMsg = document.getElementById('nc-queue-failed-empty-msg');
+    const actionsEl = document.getElementById('nc-queue-failed-actions');
     if (!listEl) return;
 
     listEl.innerHTML = '';
+    const targetJobId = activeJobId || ncState.activeJobId || '';
     let items = [];
     try {
-        items = (await callApp('NCGetFailedItems', '')) || [];
+        items = (await callApp('NCGetFailedItems', targetJobId)) || [];
     } catch (err) {
         items = [];
     }
 
     if (!items || items.length === 0) {
         if (emptyMsg) emptyMsg.style.display = 'block';
+        if (actionsEl) actionsEl.style.display = 'none';
         return;
     }
 
     if (emptyMsg) emptyMsg.style.display = 'none';
+    if (actionsEl) actionsEl.style.display = 'flex';
 
     items.forEach(item => {
         const card = document.createElement('div');
         card.className = 'nc-queue-failed-card';
+        const itemJobId = item.job_id || targetJobId;
         card.innerHTML = `
             <div class="nc-failed-info">
                 <span class="nc-failed-path" title="${item.src_path || ''}">${item.src_path || '-'}</span>
                 <span class="nc-failed-error" title="${item.error_msg || ''}">⚠️ ${item.error_msg || 'Bilinmeyen hata'}</span>
             </div>
-            <span style="font-size: 0.72rem; color: #ef4444; font-weight: 700;">HATA</span>
+            <div style="display: flex; align-items: center; gap: 8px;">
+                <span style="font-size: 0.72rem; color: #ef4444; font-weight: 700;">HATA</span>
+                <button type="button" class="btn btn-warning btn-compact nc-card-retry-btn" data-job-id="${itemJobId}" title="Bu işlemi tekrar sıraya al" style="padding: 2px 8px; font-size: 0.7rem; font-weight: 700;">Tekrar Sıraya Al</button>
+            </div>
         `;
+
+        const cardRetryBtn = card.querySelector('.nc-card-retry-btn');
+        if (cardRetryBtn) {
+            cardRetryBtn.addEventListener('click', async (e) => {
+                e.stopPropagation();
+                await retryFailedItems(itemJobId);
+            });
+        }
         listEl.appendChild(card);
     });
+}
+
+export async function retryFailedItems(jobId) {
+    try {
+        const targetId = jobId || ncState.activeJobId || '';
+        await callApp('NCRetryFailedItems', targetId);
+        showToast(t('nc_retry_success', 'Başarısız dosyalar yeniden aktarım kuyruğuna alındı.'), 'info');
+        await refreshQueueDrawer();
+        await refreshFailedItems(targetId);
+    } catch (err) {
+        console.error('[FailedTransfers] NCRetryFailedItems error:', err);
+        showToast(t('nc_retry_error', 'Hatalı dosyalar sıraya alınamadı: ' + err), 'error');
+    }
+}
+
+export function handleCircuitBreakerEvent(data) {
+    if (!data) return;
+    const banners = [
+        document.getElementById('nc-circuit-breaker-banner'),
+        document.getElementById('nc-drawer-cb-banner')
+    ];
+    const msgEls = [
+        document.getElementById('nc-cb-message'),
+        document.getElementById('nc-drawer-cb-message')
+    ];
+
+    if (data.state === 'OPEN') {
+        const remaining = data.remaining_seconds != null ? data.remaining_seconds : 0;
+        const reason = data.reason || 'Google Drive kota aşımı (veya ağ hatası)';
+        const text = `⚠️ ${reason}. ${remaining} sn sonra yeniden denenecek...`;
+        msgEls.forEach(el => { if (el) el.textContent = text; });
+        banners.forEach(b => { if (b) b.style.display = 'flex'; });
+    } else if (data.state === 'HALF_OPEN') {
+        const text = `🔍 Canary (sonda) aktarımı deneniyor... Lütfen bekleyin.`;
+        msgEls.forEach(el => { if (el) el.textContent = text; });
+        banners.forEach(b => { if (b) b.style.display = 'flex'; });
+    } else if (data.state === 'CLOSED') {
+        banners.forEach(b => { if (b) b.style.display = 'none'; });
+    }
 }
 
 export async function resumeUnfinishedJobs() {
@@ -3886,7 +3942,23 @@ function setupDOMListeners() {
         tabQueueActive?.classList.remove('active');
         if (viewQueueFailed) viewQueueFailed.style.display = 'block';
         if (viewQueueActive) viewQueueActive.style.display = 'none';
-        await refreshFailedItems();
+        await refreshFailedItems(ncState.activeJobId || '');
+    });
+
+    // Circuit Breaker Resume Buttons ([⚡ Şimdi Dene])
+    ['nc-cb-resume-btn', 'nc-drawer-cb-resume-btn'].forEach(id => {
+        document.getElementById(id)?.addEventListener('click', async () => {
+            try {
+                await callApp('NCResumeCircuitBreaker');
+            } catch (err) {
+                console.error('[CircuitBreaker] NCResumeCircuitBreaker error:', err);
+            }
+        });
+    });
+
+    // Retry Failed Items Action Button
+    document.getElementById('nc-retry-failed-btn')?.addEventListener('click', async () => {
+        await retryFailedItems(ncState.activeJobId || '');
     });
 
     // Crash Recovery Banner Actions
@@ -4845,6 +4917,9 @@ function setupWailsEventListeners() {
     EventsOn('nc:start', (data) => {
         activeTransferFile = '';
         if (data) {
+            if (data.job_id) {
+                ncState.activeJobId = data.job_id;
+            }
             chainJobStartedCount++;
             showOperationProgress(
                 data.op_type,
@@ -4882,6 +4957,9 @@ function setupWailsEventListeners() {
 
     EventsOn('nc:progress', (p) => {
         if (p) {
+            if (p.active_job_id) {
+                ncState.activeJobId = p.active_job_id;
+            }
             activeTransferFile = p.current_file || '';
             updateOperationProgress(p);
         }
@@ -4889,9 +4967,16 @@ function setupWailsEventListeners() {
 
     EventsOn('nc:transfer_progress', (p) => {
         if (p) {
+            if (p.active_job_id) {
+                ncState.activeJobId = p.active_job_id;
+            }
             activeTransferFile = p.current_file || '';
             updateOperationProgress(p);
         }
+    });
+
+    EventsOn('nc:circuit_breaker', (cbData) => {
+        handleCircuitBreakerEvent(cbData);
     });
 
     EventsOn('nc:unrecovered_jobs', (jobs) => {
@@ -4908,6 +4993,7 @@ function setupWailsEventListeners() {
     EventsOn('nc:finished', (finishData) => {
         activeTransferFile = '';
         chainJobStartedCount = 0;
+        handleCircuitBreakerEvent({ state: 'CLOSED' });
         onTransferFinished(finishData);
         refreshQueueDrawer();
     });
@@ -4915,6 +5001,7 @@ function setupWailsEventListeners() {
     EventsOn('nc:completed', (d) => {
         activeTransferFile = '';
         chainJobStartedCount = 0;
+        handleCircuitBreakerEvent({ state: 'CLOSED' });
         onTransferFinished(d);
         refreshQueueDrawer();
     });

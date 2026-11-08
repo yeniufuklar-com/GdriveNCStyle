@@ -570,6 +570,15 @@
                     </div>
                 </div>
 
+                <!-- Circuit Breaker Warning & Cooldown Banner -->
+                <div id="nc-circuit-breaker-banner" class="nc-circuit-breaker-banner" style="display: none;">
+                    <div class="nc-cb-content">
+                        <span class="nc-cb-icon">⚠️</span>
+                        <span id="nc-cb-message" class="nc-cb-text">Google Drive kota aşımı (veya ağ hatası). 15 sn sonra yeniden denenecek...</span>
+                    </div>
+                    <button type="button" id="nc-cb-resume-btn" class="btn btn-warning btn-compact nc-cb-btn">⚡ Şimdi Dene</button>
+                </div>
+
                 <!-- Active Batch Progress Bar Card (Multi-Worker Transfer) -->
                 <div id="nc-operation-progress-card" class="nc-progress-card" style="display: none;">
                     <div class="nc-progress-row">
@@ -611,6 +620,14 @@
                             <button type="button" id="nc-queue-cancel-all-btn" class="btn btn-danger btn-compact nc-queue-btn">✕ Tümünü İptal Et</button>
                             <button type="button" id="nc-queue-close-btn" class="btn-close-drawer" title="Kapat (Ctrl+J / Alt+Q)">✕</button>
                         </div>
+                    </div>
+                    <!-- Drawer Circuit Breaker Warning & Cooldown Banner -->
+                    <div id="nc-drawer-cb-banner" class="nc-circuit-breaker-banner nc-drawer-cb-banner" style="display: none;">
+                        <div class="nc-cb-content">
+                            <span class="nc-cb-icon">⚠️</span>
+                            <span id="nc-drawer-cb-message" class="nc-cb-text">Google Drive kota aşımı (veya ağ hatası). 15 sn sonra yeniden denenecek...</span>
+                        </div>
+                        <button type="button" id="nc-drawer-cb-resume-btn" class="btn btn-warning btn-compact nc-cb-btn">⚡ Şimdi Dene</button>
                     </div>
                     <div class="nc-queue-body">
                         <!-- Active & Pending Jobs Tab View -->
@@ -654,6 +671,9 @@
                         <div id="nc-queue-view-failed" class="nc-queue-tab-content" style="display: none;">
                             <div id="nc-queue-failed-empty-msg" class="nc-queue-empty">Hatalı aktarım bulunmuyor.</div>
                             <div id="nc-queue-failed-list" class="nc-queue-failed-list"></div>
+                            <div id="nc-queue-failed-actions" class="nc-queue-failed-actions" style="display: none;">
+                                <button type="button" id="nc-retry-failed-btn" class="btn btn-warning btn-compact nc-retry-failed-btn">⚠️ Sadece Başarısız Olanları Tekrar Sıraya Al</button>
+                            </div>
                         </div>
                     </div>
                 </div>

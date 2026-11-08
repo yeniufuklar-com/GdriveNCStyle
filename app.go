@@ -1825,6 +1825,21 @@ func (a *App) NCGetFailedItems(jobID string) []ncommander.QueueItemRecord {
 	return []ncommander.QueueItemRecord{}
 }
 
+// NCRetryFailedItems enqueues failed transfer items as a new job in the queue
+func (a *App) NCRetryFailedItems(jobID string) error {
+	if a.ncManager == nil {
+		return fmt.Errorf("NCommander yöneticisi başlatılmamış")
+	}
+	return a.ncManager.RetryFailedItems(jobID)
+}
+
+// NCResumeCircuitBreaker manually skips remaining cooldown and immediately enters HALF_OPEN Canary mode
+func (a *App) NCResumeCircuitBreaker() {
+	if a.ncManager != nil {
+		a.ncManager.ResumeCircuitBreaker()
+	}
+}
+
 // NCGetTransferStatus returns summary of NCommander transfer
 func (a *App) NCGetTransferStatus() ncommander.TransferStatusSummary {
 	if a.ncManager != nil {
