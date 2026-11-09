@@ -3,6 +3,19 @@
 Bu projedeki tüm önemli değişiklikler bu dosyada belgelenecektir.
 Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve [SemVer](https://semver.org/lang/tr/) sürümleme modeline dayanır.
 
+## [2.4.2] - 2026-11-09
+
+### Fixed & Hardened (NCommander Architecture & Concurrency)
+- **LocalFileSource Güvenli Silme (Task 1)**: `LocalFileSource.Delete` içindeki `os.RemoveAll` kaldırılarak `isRootOrVolume` sınır koruması ve güvenli `os.Remove` mekanizmasına geçildi.
+- **Drive Sunucu Tarafı Kopya/Taşıma Mükerrer Önleme (Task 2)**: Overwrite durumlarında yanına dosya kopyalama engellendi; isim rezervasyonu ve `ErrSourceCleanupFailed` hata izolasyonu sağlandı.
+- **Google Native Dosyaları Çöp Kutusu Garantisi (Task 3)**: Google Docs, Sheets, Slides dosyaları taşınırken kalıcı silinmek yerine `Trashed: true` ile Drive çöp kutusuna taşınması sağlandı.
+- **StartTransfer Defer Yarış Durumunun Kapatılması (Task 4)**: Normal çıkışlarda durum temizliği `finishLocked()` ile atomik yapıldı; `defer` sadece panik kurtarma durumuna sınırlandı.
+- **Önizleme Akışı Senkronizasyonu (Task 5)**: `recordStreamPreviewItem` fonksiyonundaki kilitsiz okuma kaldırılarak tüm senkronizasyon `streamPreviewMu` altına alındı.
+- **Thread-Safe Servis Erişimi (Task 6)**: `gdrive_source.go` içerisindeki tüm `s.srv` doğrudan erişimleri thread-safe `s.Service()` snapshot metoduna geçirildi.
+- **Atomik Listeleme İndeksi (Task 7)**: Sayfalama tamamlanmadan indeks kaydedilmiyor; yarım kalan sayfalarda önbelleğin ezilmesi ve bekleyen rezervasyonların silinmesi önlendi.
+- **Case-Sensitive Drive İndeksi (Task 8)**: `strings.ToLower` kaldırılarak Drive standardına uygun tam harf duyarlı eşlemeye geçildi; belirsizliklerde `ErrAmbiguous` fırlatılıyor.
+- **Benzersiz İsim Rezervasyonu (Task 9)**: `NameReserver` arayüzü tanımlandı; `generateUniqueName` aday adları atomik rezerve ederek eşzamanlı worker çarpışmalarını sıfırladı.
+
 ## [2.3.0] - 2026-11-08
 
 ### Added

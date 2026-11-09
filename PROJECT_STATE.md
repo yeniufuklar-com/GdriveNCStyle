@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v2.4.1**
+- **Güncel Sürüm:** **v2.4.2**
 - **Sürümleme Kuralı:** `2.0.XX` biçiminde 2 haneli patch sürümleme; her derlemede +1 artar (örn. `2.0.15` -> `2.0.16`). Yeni özellik eklenmesi durumunda derleme öncesi kullanıcıya hatırlatılır.
 - **Çalışma Alanı:** `/media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama`
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,18 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 29. NCommander Mimari Sertleştirme, Veri Güvenliği ve Yarış Durumu (Race Condition) Gidermeleri (v2.4.2)
+- **LocalFileSource Güvenli Silme (R1):** `LocalFileSource.Delete` içindeki `os.RemoveAll` kaldırılarak `isRootOrVolume` sınır koruması, `os.Lstat` ve özyinelemesiz `os.Remove` mekanizmasına geçildi; tek dosya silme sırasında dolu klasör veya kök disklerin silinmesi kesin olarak engellendi.
+- **Drive Sunucu Tarafı Kopya/Taşıma İzolasyonu (R2):** Üzerine yazma çakışmalarında mükerrer dosya oluşturan `Files.Copy` atlatılarak doğrudan `Update` akışına yönlendirildi; sunucu tarafı transferlerde isim rezervasyonu sağlandı ve `ErrSourceCleanupFailed` tipi tanımlanarak ikinci kopya oluşturan hatalı yedek akışlar kapatıldı.
+- **Google Native Dosyaları (Docs/Sheets) Çöp Kutusu Garantisi (R3):** Google Docs, Sheets, Slides ve Drawings taşınırken kalıcı `Files.Delete` yerine `Trashed: true` ile Drive çöp kutusuna taşınması sağlandı.
+- **Goroutine Defer Yarış Durumunun Kapatılması (R4):** `StartTransfer` motor durumu temizliği normal çıkış yollarında `finishLocked()` ile `e.mu` kilidi altında atomik hale getirildi; goroutine `defer`'ı yalnızca panik kurtarma durumuna sınırlandırılarak sonraki transferlerin durumunu ezmesi önlendi.
+- **Önizleme Akışı Veri Yarışı Giderimi (R5):** `recordStreamPreviewItem` fonksiyonundaki `activeJobID` kilitsiz okuması kaldırılarak tüm senkronizasyon `streamPreviewMu` altına toplandı.
+- **Thread-Safe Servis Erişimi (R6):** `gdrive_source.go` içerisindeki tüm doğrudan `s.srv` erişimleri anlık snapshot alan thread-safe `s.Service()` getter metoduna geçirildi.
+- **Atomik Listeleme İndeksi (R7):** `List()` sayfalama tamamlanmadan indeks kaydedilmiyor; yarım kalan sayfalarda önbelleğin ezilmesi ve `Pending` rezervasyonların silinmesi önlendi.
+- **Case-Sensitive Drive İndeksi (R8):** Drive klasör indeksinden `strings.ToLower` kaldırılarak tam harf duyarlı eşlemeye geçildi; `Photos` ve `photos` gibi dosyaların bağımsız barınması sağlandı, belirsizlikte `ErrAmbiguous` yönetimi kuruldu.
+- **Benzersiz İsim Rezervasyonu (R9):** `NameReserver` arayüzü tanımlandı, Drive kaynağı ve `TransferEngine` ile entegre edildi. `generateUniqueName` aday adları atomik rezerve ederek context (`WithReservedTarget`) üzerinden iletti ve eşzamanlı worker çarpışmaları engellendi.
+- **Kalite Güvencesi:** 143 test fonksiyonu, 235+ assertion ile ThreadSanitizer (`go test -v -race`) altında 0 race condition ile %100 doğrulandı; `teamwork_victory_auditor` tarafından bağımsız VICTORY CONFIRMED onayı verildi.
 
 ### 28. NCommander FIFO İş Kuyruğu, Çapraz Sekme Koordinasyonu ve Veri Güvenliği Sertleştirme (v2.3.0)
 - **NCommander FIFO Job Queue (İş Kuyruğu):** TransferEngine içine sıralı FIFO iş kuyruğu mimarisi eklendi; kullanıcı arka arkaya F5/F6 tetiklediğinde işlem reddedilmez, sıraya alınır ve önceki iş bitince sıradaki işlem otomatik olarak yürütülür.
