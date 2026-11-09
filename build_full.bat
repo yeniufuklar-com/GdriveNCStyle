@@ -1,4 +1,4 @@
-@echo off
+﻿@echo off
 chcp 65001 >nul
 setlocal EnableDelayedExpansion
 
@@ -25,6 +25,9 @@ cd ..
 REM 2. Windows EXE ve NSIS Setup Derlemesi
 echo.
 echo [2/4] Windows Binary (GDriveTools.exe) ve Setup Derleniyor...
+REM NSIS makensis PATH tespiti
+if exist "%ProgramFiles(x86)%\NSIS\makensis.exe" set "PATH=%ProgramFiles(x86)%\NSIS;%PATH%"
+if exist "%ProgramFiles%\NSIS\makensis.exe" set "PATH=%ProgramFiles%\NSIS;%PATH%"
 where makensis >nul 2>&1
 if %ERRORLEVEL% equ 0 (
     wails build -platform windows/amd64 -tags native_webview2loader -nsis

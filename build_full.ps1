@@ -24,6 +24,13 @@ Set-Location $ScriptDir
 # 2. Windows EXE ve NSIS Setup Derlemesi
 Write-Host ""
 Write-Host "[2/4] Windows Binary (GDriveTools.exe) ve Setup Derleniyor..." -ForegroundColor Yellow
+# NSIS makensis PATH tespiti
+$pfX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+$pf = [Environment]::GetEnvironmentVariable("ProgramFiles")
+if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+    if ($pfX86 -and (Test-Path (Join-Path $pfX86 "NSIS\makensis.exe"))) { $env:PATH = "$pfX86\NSIS;$env:PATH" }
+    elseif ($pf -and (Test-Path (Join-Path $pf "NSIS\makensis.exe"))) { $env:PATH = "$pf\NSIS;$env:PATH" }
+}
 $hasMakensis = Get-Command makensis -ErrorAction SilentlyContinue
 if ($hasMakensis) {
     wails build -platform windows/amd64 -tags native_webview2loader -nsis
