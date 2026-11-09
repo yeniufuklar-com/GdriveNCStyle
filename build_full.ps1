@@ -1,4 +1,4 @@
-# GDrive Araçları - Full Dağıtım Derleme Betiği (Windows / PowerShell)
+﻿# GDrive Araçları - Full Dağıtım Derleme Betiği (Windows / PowerShell)
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
 Write-Host "=====================================================================" -ForegroundColor Cyan
