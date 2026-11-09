@@ -36,3 +36,4 @@ logs/
 /build/tools/
 /tools/
 
+.agents/teamwork/

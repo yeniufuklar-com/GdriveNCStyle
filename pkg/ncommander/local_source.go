@@ -248,13 +248,34 @@ func (s *LocalFileSource) Upload(ctx context.Context, source io.Reader, remotePa
 	return nil
 }
 
+func isRootOrVolume(clean string) bool {
+	if clean == "" || clean == "." || clean == "/" || clean == "\\" || clean == string(filepath.Separator) {
+		return true
+	}
+	vol := filepath.VolumeName(clean)
+	if vol != "" {
+		rest := strings.TrimPrefix(clean, vol)
+		if rest == "" || rest == "\\" || rest == "/" {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *LocalFileSource) Delete(ctx context.Context, path string) error {
-	return os.RemoveAll(path)
+	clean := filepath.Clean(path)
+	if isRootOrVolume(clean) {
+		return fmt.Errorf("kök dizin silinemez: %s", path)
+	}
+	if _, err := os.Lstat(clean); err != nil {
+		return err
+	}
+	return os.Remove(clean)
 }
 
 func (s *LocalFileSource) RemoveEmptyDirectory(ctx context.Context, path string) error {
 	clean := filepath.Clean(path)
-	if clean == "" || clean == "." || clean == "/" || clean == filepath.VolumeName(clean)+"\\" || clean == filepath.VolumeName(clean)+"/" {
+	if isRootOrVolume(clean) {
 		return fmt.Errorf("kök dizin silinemez: %s", path)
 	}
 	return os.Remove(clean)

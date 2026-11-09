@@ -83,6 +83,9 @@ type TransferEngine struct {
 
 	taskQueueSize int // queue capacity for taskChan (default: 131072)
 
+	inFlightMu    sync.Mutex
+	inFlightNames map[string]struct{}
+
 	circuitBreaker *CircuitBreaker
 	SourceResolver func(kind string) (FileSource, error)
 
@@ -105,6 +108,7 @@ func NewTransferEngine(logger func(string, string), eventEmitter func(string, in
 		EventEmitter:  eventEmitter,
 		RateLimiter:   gdrive.NewRateLimiter(0),
 		taskQueueSize: 131072,
+		inFlightNames: make(map[string]struct{}),
 	}
 	e.circuitBreaker = NewCircuitBreaker(func(evt CircuitBreakerEvent) {
 		e.emit("nc:circuit_breaker", evt)
@@ -346,7 +350,9 @@ func (e *TransferEngine) recordStreamPreviewItem(jobID string, item QueuePreview
 	if jobID == "" {
 		return
 	}
-	if e.streamPreviewJobID != jobID && e.activeJobID != jobID {
+	if e.streamPreviewJobID == "" {
+		e.streamPreviewJobID = jobID
+	} else if e.streamPreviewJobID != jobID {
 		return
 	}
 	if len(e.streamPreviewItems) >= 100 {
@@ -907,6 +913,17 @@ func (e *TransferEngine) prepareJobState(job TransferJob) (TransferJob, string, 
 	return job, srcLabel, tgtLabel
 }
 
+// finishLocked unifies resetting active transfer job state under e.mu.
+// Must be called while holding e.mu.
+func (e *TransferEngine) finishLocked() {
+	e.isRunning.Store(false)
+	e.isPaused.Store(false)
+	e.stopRequested.Store(false)
+	e.scanningDone.Store(true)
+	e.activeCancel = nil
+	e.activeJobID = ""
+}
+
 // StartTransfer starts concurrent transfer in a background goroutine, or queues it in FIFO order if a transfer is already running
 func (e *TransferEngine) StartTransfer(
 	ctx context.Context,
@@ -1056,19 +1073,22 @@ func (e *TransferEngine) StartTransfer(
 
 	go func() {
 		defer func() {
-			e.mu.Lock()
-			e.isRunning.Store(false)
-			e.isPaused.Store(false)
-			e.stopRequested.Store(false)
-			e.scanningDone.Store(true)
-			e.activeCancel = nil
-			e.activeJobID = ""
-			e.mu.Unlock()
+			if r := recover(); r != nil {
+				e.mu.Lock()
+				if e.activeJobID == currentJob.ID {
+					e.finishLocked()
+				}
+				e.mu.Unlock()
 
-			e.streamPreviewMu.Lock()
-			e.streamPreviewJobID = ""
-			e.streamPreviewItems = nil
-			e.streamPreviewMu.Unlock()
+				e.streamPreviewMu.Lock()
+				if e.streamPreviewJobID == currentJob.ID {
+					e.streamPreviewJobID = ""
+					e.streamPreviewItems = nil
+				}
+				e.streamPreviewMu.Unlock()
+
+				e.log("ERROR", fmt.Sprintf("[TransferEngine] PANIC in transfer goroutine: %v", r))
+			}
 		}()
 
 		var cumulativeErrors []string
@@ -1095,13 +1115,15 @@ func (e *TransferEngine) StartTransfer(
 			if e.stopRequested.Load() {
 				remaining := e.jobQueue
 				e.jobQueue = nil
-				e.activeCancel = nil
-				e.activeJobID = ""
-				e.isRunning.Store(false)
-				e.isPaused.Store(false)
-				e.stopRequested.Store(false)
-				e.scanningDone.Store(true)
+				e.finishLocked()
 				e.mu.Unlock()
+
+				e.streamPreviewMu.Lock()
+				if e.streamPreviewJobID == currentJob.ID {
+					e.streamPreviewJobID = ""
+					e.streamPreviewItems = nil
+				}
+				e.streamPreviewMu.Unlock()
 
 				if e.queueDB != nil {
 					for _, j := range remaining {
@@ -1128,13 +1150,15 @@ func (e *TransferEngine) StartTransfer(
 			}
 
 			if len(e.jobQueue) == 0 {
-				e.activeCancel = nil
-				e.activeJobID = ""
-				e.isRunning.Store(false)
-				e.isPaused.Store(false)
-				e.stopRequested.Store(false)
-				e.scanningDone.Store(true)
+				e.finishLocked()
 				e.mu.Unlock()
+
+				e.streamPreviewMu.Lock()
+				if e.streamPreviewJobID == currentJob.ID {
+					e.streamPreviewJobID = ""
+					e.streamPreviewItems = nil
+				}
+				e.streamPreviewMu.Unlock()
 
 				finalProcessed := e.processedCount.Load()
 				finalTotal := e.totalTasks.Load()
@@ -2061,9 +2085,13 @@ func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task Tra
 						return nil
 					} else {
 						// MD5 differs: Same name & size, but different contents! Number/rename to protect target
-						uniqueName := e.generateUniqueName(ctx, task.TargetFs, finalTargetDir, task.SourceName)
+						uniqueName, rel := e.generateUniqueName(ctx, task.TargetFs, finalTargetDir, task.SourceName)
+						if rel != nil {
+							defer rel()
+						}
 						finalTargetName = uniqueName
 						targetPath = joinPath(task.TargetFs.Kind(), finalTargetDir, finalTargetName)
+						ctx = WithReservedTarget(ctx, task.TargetFs.Kind(), targetPath)
 						e.log("WARNING", fmt.Sprintf("NCommander: '%s' hedefte mevcut ancak MD5 hash farklı! Güvenlik için numaralandırılıyor -> '%s'", task.SourceName, finalTargetName))
 					}
 				} else {
@@ -2078,9 +2106,13 @@ func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task Tra
 				}
 			} else {
 				// Different size: Auto-number to prevent collision and preserve both files on Windows/target
-				uniqueName := e.generateUniqueName(ctx, task.TargetFs, finalTargetDir, task.SourceName)
+				uniqueName, rel := e.generateUniqueName(ctx, task.TargetFs, finalTargetDir, task.SourceName)
+				if rel != nil {
+					defer rel()
+				}
 				finalTargetName = uniqueName
 				targetPath = joinPath(task.TargetFs.Kind(), finalTargetDir, finalTargetName)
+				ctx = WithReservedTarget(ctx, task.TargetFs.Kind(), targetPath)
 				e.log("WARNING", fmt.Sprintf("NCommander: '%s' hedefte farklı boyutta mevcut (%s vs %s). Windows ortamında çakışmaması için numaralandırılıyor -> '%s'",
 					task.SourceName, FormatSizeDisplay(task.Size, false), FormatSizeDisplay(targetEntry.Size, false), finalTargetName))
 			}
@@ -2114,9 +2146,13 @@ func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task Tra
 			}
 
 		case ConflictKeepBoth, ConflictRename:
-			uniqueName := e.generateUniqueName(ctx, task.TargetFs, finalTargetDir, task.SourceName)
+			uniqueName, rel := e.generateUniqueName(ctx, task.TargetFs, finalTargetDir, task.SourceName)
+			if rel != nil {
+				defer rel()
+			}
 			finalTargetName = uniqueName
 			targetPath = joinPath(task.TargetFs.Kind(), finalTargetDir, finalTargetName)
+			ctx = WithReservedTarget(ctx, task.TargetFs.Kind(), targetPath)
 			e.log("INFO", fmt.Sprintf("NCommander: '%s' hedefte mevcut. 'İki Dosyayı Sakla' uyarınca yeni isimle aktarılıyor -> '%s'", task.SourceName, finalTargetName))
 
 		case ConflictAlwaysOverwrite, ConflictOverwrite:
@@ -2132,8 +2168,10 @@ func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task Tra
 	e.log("INFO", fmt.Sprintf("[Worker #%d] 🚀 %s başladı: '%s' (%s)", workerID, opLabel, task.SourceName, sizeStr))
 	startTime := time.Now()
 
+	isOverwrite := targetEntry != nil && (conflict == ConflictOverwrite || conflict == ConflictAlwaysOverwrite)
+
 	// ⚡ HIGH PERFORMANCE: Google Drive ➔ Google Drive Server-Side Cloud Acceleration (0 KB Internet Usage)
-	if task.SourceFs.Kind() == SourceGDrive && task.TargetFs.Kind() == SourceGDrive {
+	if !isOverwrite && task.SourceFs.Kind() == SourceGDrive && task.TargetFs.Kind() == SourceGDrive {
 		srcGDrive, okSrc := task.SourceFs.(*GDriveFileSource)
 		tgtGDrive, okTgt := task.TargetFs.(*GDriveFileSource)
 		if okSrc && okTgt {
@@ -2170,6 +2208,13 @@ func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task Tra
 					workerID, opLabel, finalTargetName, sizeStr, duration))
 				return nil
 			}
+
+			if errors.Is(cloudErr, ErrSourceCleanupFailed) {
+				e.log("ERROR", fmt.Sprintf("[Worker #%d] ❌ Hedefe kopyalandı fakat kaynak silinemedi: %v. Mükerrer kopyayı engellemek için Yöntem B iptal edildi.", workerID, cloudErr))
+				e.taintPath(task.SourceFs.Kind(), task.SourcePath)
+				return cloudErr
+			}
+
 			e.log("WARNING", fmt.Sprintf("[Worker #%d] Bulut içi aktarım başarısız veya kısıtlı (%v). Yöntem B (RAM Streaming) akışına geçiliyor...", workerID, cloudErr))
 		}
 	}
@@ -2408,7 +2453,35 @@ func (e *TransferEngine) spoolCopyRemoteToRemote(
 	return nil
 }
 
-func (e *TransferEngine) generateUniqueName(ctx context.Context, targetFs FileSource, targetDir string, baseName string) string {
+func inFlightKey(kind FileSourceKind, dir, name string) string {
+	cleanDir := filepath.Clean(dir)
+	if kind == SourceLocal {
+		cleanDir = strings.ToLower(cleanDir)
+		name = strings.ToLower(name)
+	}
+	return fmt.Sprintf("%s:%s/%s", kind, cleanDir, name)
+}
+
+func (e *TransferEngine) reserveInFlight(kind FileSourceKind, dir, name string) (bool, func()) {
+	key := inFlightKey(kind, dir, name)
+	e.inFlightMu.Lock()
+	defer e.inFlightMu.Unlock()
+	if e.inFlightNames == nil {
+		e.inFlightNames = make(map[string]struct{})
+	}
+	if _, exists := e.inFlightNames[key]; exists {
+		return false, nil
+	}
+	e.inFlightNames[key] = struct{}{}
+	release := func() {
+		e.inFlightMu.Lock()
+		defer e.inFlightMu.Unlock()
+		delete(e.inFlightNames, key)
+	}
+	return true, release
+}
+
+func (e *TransferEngine) generateUniqueName(ctx context.Context, targetFs FileSource, targetDir string, baseName string) (string, func()) {
 	ext := filepath.Ext(baseName)
 	nameOnly := strings.TrimSuffix(baseName, ext)
 
@@ -2416,23 +2489,52 @@ func (e *TransferEngine) generateUniqueName(ctx context.Context, targetFs FileSo
 	errCount := 0
 	for {
 		if ctx != nil && ctx.Err() != nil {
-			return fmt.Sprintf("%s_%d%s", nameOnly, time.Now().Unix(), ext)
+			cand := fmt.Sprintf("%s_%d%s", nameOnly, time.Now().UnixNano(), ext)
+			return cand, func() {}
 		}
 		candidate := fmt.Sprintf("%s (%d)%s", nameOnly, counter, ext)
 		candPath := joinPath(targetFs.Kind(), targetDir, candidate)
+
+		var reserved bool
+		var release func()
+		if reserver, ok := targetFs.(NameReserver); ok {
+			reserved, release = reserver.ReserveName(targetDir, candidate)
+		} else {
+			reserved, release = e.reserveInFlight(targetFs.Kind(), targetDir, candidate)
+		}
+
+		if !reserved {
+			// Already reserved by another worker in-flight
+			counter++
+			if counter > 9999 {
+				cand := fmt.Sprintf("%s_%d%s", nameOnly, time.Now().UnixNano(), ext)
+				return cand, func() {}
+			}
+			continue
+		}
+
+		// Candidate reserved in-flight; check if it exists on target storage
 		exists, err := targetFs.Exists(ctx, candPath)
 		if err == nil && !exists {
-			return candidate
+			return candidate, release
 		}
+
+		// If candidate already exists on storage or checking failed, release reservation
+		if release != nil {
+			release()
+		}
+
 		if err != nil {
 			errCount++
 			if errCount >= 3 {
-				return fmt.Sprintf("%s_%d%s", nameOnly, time.Now().Unix(), ext)
+				cand := fmt.Sprintf("%s_%d%s", nameOnly, time.Now().UnixNano(), ext)
+				return cand, func() {}
 			}
 		}
 		counter++
 		if counter > 9999 {
-			return fmt.Sprintf("%s_%d%s", nameOnly, time.Now().Unix(), ext)
+			cand := fmt.Sprintf("%s_%d%s", nameOnly, time.Now().UnixNano(), ext)
+			return cand, func() {}
 		}
 	}
 }

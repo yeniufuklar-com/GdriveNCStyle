@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"google.golang.org/api/drive/v3"
+	"google.golang.org/api/option"
 )
 
 func TestTransferEngine_LocalToLocalCopy(t *testing.T) {
@@ -1555,7 +1559,10 @@ func TestTransferEngine_GenerateUniqueName(t *testing.T) {
 				return false, nil
 			},
 		}
-		cand := engine.generateUniqueName(context.Background(), mockFs, "/dir", "file.txt")
+		cand, rel := engine.generateUniqueName(context.Background(), mockFs, "/dir", "file.txt")
+		if rel != nil {
+			defer rel()
+		}
 		if cand != "file (1).txt" {
 			t.Errorf("Expected 'file (1).txt', got '%s'", cand)
 		}
@@ -1573,7 +1580,10 @@ func TestTransferEngine_GenerateUniqueName(t *testing.T) {
 				return false, nil
 			},
 		}
-		cand := engine.generateUniqueName(context.Background(), mockFs, "/dir", "file.txt")
+		cand, rel := engine.generateUniqueName(context.Background(), mockFs, "/dir", "file.txt")
+		if rel != nil {
+			defer rel()
+		}
 		if cand != "file (2).txt" {
 			t.Errorf("Expected 'file (2).txt', got '%s'", cand)
 		}
@@ -1589,7 +1599,10 @@ func TestTransferEngine_GenerateUniqueName(t *testing.T) {
 			},
 		}
 		start := time.Now()
-		cand := engine.generateUniqueName(context.Background(), mockFs, "/dir", "file.txt")
+		cand, rel := engine.generateUniqueName(context.Background(), mockFs, "/dir", "file.txt")
+		if rel != nil {
+			defer rel()
+		}
 		elapsed := time.Since(start)
 
 		if !strings.HasPrefix(cand, "file_") || !strings.HasSuffix(cand, ".txt") {
@@ -1613,7 +1626,10 @@ func TestTransferEngine_GenerateUniqueName(t *testing.T) {
 				return false, ctx.Err()
 			},
 		}
-		cand := engine.generateUniqueName(ctx, mockFs, "/dir", "file.txt")
+		cand, rel := engine.generateUniqueName(ctx, mockFs, "/dir", "file.txt")
+		if rel != nil {
+			defer rel()
+		}
 		if !strings.HasPrefix(cand, "file_") || !strings.HasSuffix(cand, ".txt") {
 			t.Errorf("Expected timestamped fallback name starting with 'file_', got '%s'", cand)
 		}
@@ -2220,6 +2236,224 @@ func TestTransferEngine_StopClearsQueuedJobs(t *testing.T) {
 		t.Errorf("Expected Job 2 file not to exist after Stop(), but found it or err: %v", err)
 	}
 }
+
+// ============================================================================
+// Milestone 3: Task 9 Unit Tests (NameReserver & In-Flight Unique Name Generation)
+// ============================================================================
+
+type mockReserverFileSource struct {
+	mockExistsFileSource
+	mu       sync.Mutex
+	reserved map[string]struct{}
+}
+
+func (m *mockReserverFileSource) Kind() FileSourceKind {
+	return SourceGDrive
+}
+
+func (m *mockReserverFileSource) ReserveName(dir, name string) (bool, func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.reserved == nil {
+		m.reserved = make(map[string]struct{})
+	}
+	key := dir + "/" + name
+	if _, exists := m.reserved[key]; exists {
+		return false, nil
+	}
+	m.reserved[key] = struct{}{}
+	release := func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		delete(m.reserved, key)
+	}
+	return true, release
+}
+
+func TestGenerateUniqueName_ConcurrentWorkersGetDistinctNames(t *testing.T) {
+	engine := NewTransferEngine(nil, nil)
+
+	// Test 1: Concurrency with NameReserver source (32 workers)
+	t.Run("WithNameReserverSource", func(t *testing.T) {
+		reserverFs := &mockReserverFileSource{
+			mockExistsFileSource: mockExistsFileSource{
+				existsFunc: func(ctx context.Context, p string) (bool, error) {
+					// Base file exists on filesystem, candidates (1)... do not
+					return !strings.Contains(p, "("), nil
+				},
+			},
+		}
+
+		const numWorkers = 32
+		results := make(chan string, numWorkers)
+		var releasesMu sync.Mutex
+		var releases []func()
+		var wg sync.WaitGroup
+
+		for i := 0; i < numWorkers; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				cand, release := engine.generateUniqueName(context.Background(), reserverFs, "/SharedDir", "document.pdf")
+				if release != nil {
+					releasesMu.Lock()
+					releases = append(releases, release)
+					releasesMu.Unlock()
+				}
+				results <- cand
+			}()
+		}
+
+		wg.Wait()
+		close(results)
+
+		// Clean up reservations after all workers have finished generating distinct names
+		for _, rel := range releases {
+			if rel != nil {
+				rel()
+			}
+		}
+
+		seen := make(map[string]bool)
+		for cand := range results {
+			if seen[cand] {
+				t.Fatalf("duplicate candidate name generated concurrently: %s", cand)
+			}
+			seen[cand] = true
+		}
+
+		if len(seen) != numWorkers {
+			t.Fatalf("expected %d distinct names, got %d", numWorkers, len(seen))
+		}
+	})
+
+	// Test 2: Concurrency with non-NameReserver (Local) source using engine in-flight tracking (32 workers)
+	t.Run("WithNonReserverLocalSource", func(t *testing.T) {
+		localMock := &mockExistsFileSource{
+			kind: SourceLocal,
+			existsFunc: func(ctx context.Context, p string) (bool, error) {
+				return !strings.Contains(p, "("), nil
+			},
+		}
+
+		const numWorkers = 32
+		results := make(chan string, numWorkers)
+		var releasesMu sync.Mutex
+		var releases []func()
+		var wg sync.WaitGroup
+
+		for i := 0; i < numWorkers; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				cand, release := engine.generateUniqueName(context.Background(), localMock, "/LocalDir", "photo.jpg")
+				if release != nil {
+					releasesMu.Lock()
+					releases = append(releases, release)
+					releasesMu.Unlock()
+				}
+				results <- cand
+			}()
+		}
+
+		wg.Wait()
+		close(results)
+
+		// Clean up reservations after all workers have finished generating distinct names
+		for _, rel := range releases {
+			if rel != nil {
+				rel()
+			}
+		}
+
+		seen := make(map[string]bool)
+		for cand := range results {
+			if seen[cand] {
+				t.Fatalf("duplicate local candidate name generated concurrently: %s", cand)
+			}
+			seen[cand] = true
+		}
+
+		if len(seen) != numWorkers {
+			t.Fatalf("expected %d distinct local names, got %d", numWorkers, len(seen))
+		}
+	})
+}
+
+func TestGenerateUniqueName_SeesPendingReservation(t *testing.T) {
+	engine := NewTransferEngine(nil, nil)
+
+	// Subtest 1: With GDriveFileSource (NameReserver)
+	t.Run("GDrivePendingReservationSkipped", func(t *testing.T) {
+		mockClient := &http.Client{
+			Transport: mockRoundTripper(func(req *http.Request) (*http.Response, error) {
+				if req.Method == http.MethodGet && strings.Contains(req.URL.Path, "/files") {
+					respBody := `{"files":[],"nextPageToken":""}`
+					resp := &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     make(http.Header),
+						Body:       io.NopCloser(strings.NewReader(respBody)),
+						Request:    req,
+					}
+					resp.Header.Set("Content-Type", "application/json")
+					return resp, nil
+				}
+				return nil, fmt.Errorf("unexpected request: %s", req.URL.String())
+			}),
+		}
+		srv, err := drive.NewService(context.Background(),
+			option.WithHTTPClient(mockClient),
+			option.WithoutAuthentication(),
+		)
+		if err != nil {
+			t.Fatalf("drive.NewService failed: %v", err)
+		}
+
+		gdriveSrc := NewGDriveFileSource(srv)
+		gdriveSrc.initAuthoritativeFolder("/TargetDir", "f_tgt")
+		gdriveSrc.SetFolderCache("/TargetDir", "f_tgt", 10*time.Minute)
+
+		// Pre-reserve "report (1).pdf"
+		reserved, cleanup := gdriveSrc.ReserveName("/TargetDir", "report (1).pdf")
+		if !reserved {
+			t.Fatalf("pre-reservation of report (1).pdf should succeed")
+		}
+		defer cleanup()
+
+		// generateUniqueName should see that report (1).pdf is reserved and generate report (2).pdf
+		cand, rel := engine.generateUniqueName(context.Background(), gdriveSrc, "/TargetDir", "report.pdf")
+		defer rel()
+
+		if cand != "report (2).pdf" {
+			t.Fatalf("expected candidate to skip reserved (1) and return 'report (2).pdf', got '%s'", cand)
+		}
+	})
+
+	// Subtest 2: With Engine InFlightNames for non-NameReserver source
+	t.Run("LocalInFlightReservationSkipped", func(t *testing.T) {
+		localFs := &mockExistsFileSource{
+			kind: SourceLocal,
+			existsFunc: func(ctx context.Context, p string) (bool, error) {
+				return false, nil
+			},
+		}
+
+		// Pre-reserve "archive (1).zip" in engine
+		reserved, cleanup := engine.reserveInFlight(SourceLocal, "/Backups", "archive (1).zip")
+		if !reserved {
+			t.Fatalf("pre-reservation of archive (1).zip in engine should succeed")
+		}
+		defer cleanup()
+
+		cand, rel := engine.generateUniqueName(context.Background(), localFs, "/Backups", "archive.zip")
+		defer rel()
+
+		if cand != "archive (2).zip" {
+			t.Fatalf("expected candidate to skip in-flight reserved (1) and return 'archive (2).zip', got '%s'", cand)
+		}
+	})
+}
+
 
 
 

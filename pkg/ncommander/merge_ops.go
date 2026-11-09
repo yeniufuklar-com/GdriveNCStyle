@@ -368,7 +368,10 @@ func (e *TransferEngine) DeduplicateFilesInDirectory(
 							if fs.Kind() == SourceGDrive {
 								targetDir = path.Dir(normalizeVirtualPath(dupFile.FullPath))
 							}
-							uniqueName := e.generateUniqueName(ctx, fs, targetDir, dupFile.Name)
+							uniqueName, rel := e.generateUniqueName(ctx, fs, targetDir, dupFile.Name)
+							if rel != nil {
+								defer rel()
+							}
 							e.log("WARNING", fmt.Sprintf("NCommander [Mükerrer Dosya]: '%s' MD5 hash farklı! Güvenlik için numaralandırılıyor -> '%s'",
 								dupFile.Name, uniqueName))
 
@@ -415,7 +418,10 @@ func (e *TransferEngine) DeduplicateFilesInDirectory(
 				if fs.Kind() == SourceGDrive {
 					targetDir = path.Dir(normalizeVirtualPath(diffFile.FullPath))
 				}
-				uniqueName := e.generateUniqueName(ctx, fs, targetDir, diffFile.Name)
+				uniqueName, rel := e.generateUniqueName(ctx, fs, targetDir, diffFile.Name)
+				if rel != nil {
+					defer rel()
+				}
 				e.log("WARNING", fmt.Sprintf("NCommander [Mükerrer Dosya]: '%s' farklı boyutta (%s). Windows ortamında çakışmaması için numaralandırılıyor -> '%s'",
 					diffFile.Name, FormatSizeDisplay(diffFile.Size, false), uniqueName))
 

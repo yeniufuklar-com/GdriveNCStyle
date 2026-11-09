@@ -9,6 +9,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -456,29 +457,31 @@ func TestAdversarial_GetJobPreview_EdgeCases(t *testing.T) {
 		t.Errorf("expected 0 items for empty job, got %+v", res)
 	}
 
-	// Case 4: Job whose directory has permission denied
-	unreadableDir := filepath.Join(tempDir, "unreadable_folder")
-	_ = os.MkdirAll(unreadableDir, 0755)
-	_ = os.Chmod(unreadableDir, 0000)
-	defer os.Chmod(unreadableDir, 0755)
+	// Case 4: Job whose directory has permission denied (POSIX only, Windows Chmod does not restrict directory read/traversal)
+	if runtime.GOOS != "windows" {
+		unreadableDir := filepath.Join(tempDir, "unreadable_folder")
+		_ = os.MkdirAll(unreadableDir, 0755)
+		_ = os.Chmod(unreadableDir, 0000)
+		defer os.Chmod(unreadableDir, 0755)
 
-	unreadableJobID := "job_unreadable_folder"
-	_ = qdb.EnqueueJob(TransferJobRecord{
-		ID:             unreadableJobID,
-		OpType:         "copy",
-		SrcKind:        "local",
-		TgtKind:        "local",
-		ItemsJSON:      fmt.Sprintf(`[{"path": %q, "name": "unreadable_folder", "is_dir": true}]`, unreadableDir),
-		TargetDir:      tempDir,
-		ConflictPolicy: "smart_skip",
-		Status:         "PENDING",
-	})
+		unreadableJobID := "job_unreadable_folder"
+		_ = qdb.EnqueueJob(TransferJobRecord{
+			ID:             unreadableJobID,
+			OpType:         "copy",
+			SrcKind:        "local",
+			TgtKind:        "local",
+			ItemsJSON:      fmt.Sprintf(`[{"path": %q, "name": "unreadable_folder", "is_dir": true}]`, unreadableDir),
+			TargetDir:      tempDir,
+			ConflictPolicy: "smart_skip",
+			Status:         "PENDING",
+		})
 
-	_, err = engine.GetJobPreview(unreadableJobID)
-	if err == nil {
-		t.Errorf("expected error when previewing unreadable folder, got nil")
-	} else if !strings.Contains(err.Error(), "klasör listelenemedi") {
-		t.Errorf("expected 'klasör listelenemedi' error, got: %v", err)
+		_, err = engine.GetJobPreview(unreadableJobID)
+		if err == nil {
+			t.Errorf("expected error when previewing unreadable folder, got nil")
+		} else if !strings.Contains(err.Error(), "klasör listelenemedi") {
+			t.Errorf("expected 'klasör listelenemedi' error, got: %v", err)
+		}
 	}
 }
 

@@ -176,10 +176,17 @@ func TestGDriveSource_AuthoritativeIndexAndReservation(t *testing.T) {
 		t.Fatalf("first reservation should succeed")
 	}
 
-	// 3. Second reservation for "report.pdf" (case-insensitive) should fail
-	reserved2, _ := src.reserveFileInIndex("/Docs", "REPORT.pdf")
-	if reserved2 {
-		t.Fatalf("second reservation should fail due to active reservation")
+	// 3. Second reservation for "REPORT.pdf" (case-sensitive) should succeed as distinct file
+	reserved2, cleanup2 := src.reserveFileInIndex("/Docs", "REPORT.pdf")
+	if !reserved2 {
+		t.Fatalf("reservation for REPORT.pdf should succeed as distinct case-sensitive file")
+	}
+	defer cleanup2()
+
+	// Duplicate reservation for the exact same name "report.pdf" should fail
+	reserved3, _ := src.reserveFileInIndex("/Docs", "report.pdf")
+	if reserved3 {
+		t.Fatalf("duplicate reservation for exact report.pdf should fail due to active reservation")
 	}
 
 	// 4. Commit file
@@ -1349,5 +1356,920 @@ func TestGDriveSource_AuthoritativeIndex_TTL(t *testing.T) {
 		t.Fatalf("expected Files.List to be called once after TTL expired, got %d", got)
 	}
 }
+
+func TestServerSideCopy_OverwriteUsesUpdateNotCopy(t *testing.T) {
+	var copyCalls atomic.Int32
+
+	mockClient := &http.Client{
+		Transport: mockRoundTripper(func(req *http.Request) (*http.Response, error) {
+			urlStr := req.URL.String()
+
+			// Check for Files.Copy
+			if strings.Contains(urlStr, "/copy") {
+				copyCalls.Add(1)
+				respBody := `{"id":"copy_id","name":"file.txt"}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(respBody)),
+					Request:    req,
+				}, nil
+			}
+
+			// Check for Files.Update / Patch / Upload
+			if req.Method == http.MethodPatch || (req.Method == http.MethodPut && strings.Contains(urlStr, "/upload/")) {
+				respBody := `{"id":"existing_target_id","name":"file.txt","size":"100","mimeType":"text/plain"}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(respBody)),
+					Request:    req,
+				}, nil
+			}
+
+			// Files.Get
+			if req.Method == http.MethodGet && strings.Contains(urlStr, "/files/") && !strings.Contains(urlStr, "?") {
+				respBody := `{"id":"source_id","name":"file.txt","size":"100","mimeType":"text/plain"}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(respBody)),
+					Request:    req,
+				}, nil
+			}
+
+			// Download media for source in spool
+			if req.Method == http.MethodGet && strings.Contains(urlStr, "alt=media") {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/octet-stream"}},
+					Body:       io.NopCloser(bytes.NewReader(make([]byte, 100))),
+					Request:    req,
+				}, nil
+			}
+
+			// Files.List or Folder check
+			if req.Method == http.MethodGet && strings.Contains(urlStr, "/files") {
+				respBody := `{"files":[{"id":"existing_target_id","name":"file.txt","size":"100","mimeType":"text/plain"}],"nextPageToken":""}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(respBody)),
+					Request:    req,
+				}, nil
+			}
+
+			// Resumable upload session start (POST to /upload/drive/v3/files)
+			if req.Method == http.MethodPost && strings.Contains(urlStr, "/upload/") {
+				header := make(http.Header)
+				header.Set("Location", "http://localhost/upload_location")
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     header,
+					Body:       io.NopCloser(strings.NewReader("")),
+					Request:    req,
+				}, nil
+			}
+
+			return nil, fmt.Errorf("unexpected request: %s %s", req.Method, urlStr)
+		}),
+	}
+
+	srv, err := drive.NewService(context.Background(),
+		option.WithHTTPClient(mockClient),
+		option.WithoutAuthentication(),
+	)
+	if err != nil {
+		t.Fatalf("drive.NewService failed: %v", err)
+	}
+
+	src := NewGDriveFileSource(srv)
+	src.SetFolderCache("/TargetDir", "target_folder_id", 10*time.Minute)
+	src.SetFolderCache("/SourceDir", "source_folder_id", 10*time.Minute)
+
+	// Pre-seed folder indices so Stat succeeds
+	src.initAuthoritativeFolder("/TargetDir", "target_folder_id")
+	src.commitFileInIndex("/TargetDir", &drive.File{
+		Id:       "existing_target_id",
+		Name:     "file.txt",
+		Size:     100,
+		MimeType: "text/plain",
+	})
+	src.initAuthoritativeFolder("/SourceDir", "source_folder_id")
+	src.commitFileInIndex("/SourceDir", &drive.File{
+		Id:       "source_id",
+		Name:     "file.txt",
+		Size:     100,
+		MimeType: "text/plain",
+	})
+
+	engine := NewTransferEngine(nil, nil)
+	task := TransferTask{
+		SourceFs:   src,
+		SourcePath: "/SourceDir/file.txt",
+		SourceName: "file.txt",
+		TargetFs:   src,
+		TargetDir:  "/TargetDir",
+		Size:       100,
+		Op:         OpCopy,
+	}
+
+	err = engine.executeTask(context.Background(), 1, task, ConflictOverwrite)
+	if err != nil {
+		t.Fatalf("executeTask failed: %v", err)
+	}
+
+	if got := copyCalls.Load(); got != 0 {
+		t.Errorf("expected 0 calls to Files.Copy during ConflictOverwrite, but got %d", got)
+	}
+}
+
+func TestServerSideCopy_ReservesName(t *testing.T) {
+	inFlight := make(chan struct{})
+	entered := make(chan struct{})
+
+	mockClient := &http.Client{
+		Transport: mockRoundTripper(func(req *http.Request) (*http.Response, error) {
+			urlStr := req.URL.String()
+			if strings.Contains(urlStr, "/copy") {
+				close(entered)
+				<-inFlight // block until test tells us to release
+				respBody := `{"id":"copy_id","name":"file.txt","size":"50"}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(respBody)),
+					Request:    req,
+				}, nil
+			}
+			return nil, fmt.Errorf("unexpected request: %s %s", req.Method, urlStr)
+		}),
+	}
+
+	srv, err := drive.NewService(context.Background(),
+		option.WithHTTPClient(mockClient),
+		option.WithoutAuthentication(),
+	)
+	if err != nil {
+		t.Fatalf("drive.NewService failed: %v", err)
+	}
+
+	src := NewGDriveFileSource(srv)
+	src.SetFolderCache("/TargetDir", "target_folder_id", 10*time.Minute)
+	src.initAuthoritativeFolder("/TargetDir", "target_folder_id")
+	src.SetFolderCache("/SourceDir", "source_folder_id", 10*time.Minute)
+	src.initAuthoritativeFolder("/SourceDir", "source_folder_id")
+	src.commitFileInIndex("/SourceDir", &drive.File{
+		Id:       "source_id",
+		Name:     "file.txt",
+		Size:     50,
+		MimeType: "text/plain",
+	})
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, _ = src.ServerSideCopy(context.Background(), "/SourceDir/file.txt", "/TargetDir", "file.txt")
+	}()
+
+	<-entered // First call is inside ServerSideCopy and has acquired reservation
+
+	// While first call is in flight, a second call trying to reserve the same name must fail
+	reserved, cleanup := src.reserveFileInIndex("/TargetDir", "file.txt")
+	if reserved {
+		if cleanup != nil {
+			cleanup()
+		}
+		close(inFlight)
+		wg.Wait()
+		t.Fatalf("expected second reservation for 'file.txt' to fail while first is in-flight, but got ok=true")
+	}
+
+	close(inFlight) // allow first call to finish
+	wg.Wait()
+
+	// After completion, the file is committed
+	item, ok := src.getFileFromIndex("/TargetDir", "file.txt")
+	if !ok || item == nil || item.state != ReservationCommitted {
+		t.Fatalf("expected 'file.txt' to be committed in target index after copy, got: %+v", item)
+	}
+}
+
+func TestCrossAccountMove_SourceDeleteFailureNotSwallowed(t *testing.T) {
+	mockClient := &http.Client{
+		Transport: mockRoundTripper(func(req *http.Request) (*http.Response, error) {
+			urlStr := req.URL.String()
+
+			// Target account About.Get
+			if strings.Contains(urlStr, "/about") {
+				respBody := `{"user":{"emailAddress":"target@example.com"}}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(respBody)),
+					Request:    req,
+				}, nil
+			}
+
+			// Permissions.Create
+			if req.Method == http.MethodPost && strings.Contains(urlStr, "/permissions") {
+				respBody := `{"id":"perm_id"}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(respBody)),
+					Request:    req,
+				}, nil
+			}
+
+			// Permissions.Delete
+			if req.Method == http.MethodDelete && strings.Contains(urlStr, "/permissions/") {
+				return &http.Response{
+					StatusCode: http.StatusNoContent,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader("")),
+					Request:    req,
+				}, nil
+			}
+
+			// Files.Copy on target
+			if strings.Contains(urlStr, "/copy") {
+				respBody := `{"id":"copied_target_id","name":"file.txt","size":"100"}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(respBody)),
+					Request:    req,
+				}, nil
+			}
+
+			// Source delete fails with HTTP 500
+			if req.Method == http.MethodDelete && strings.Contains(urlStr, "/files/") {
+				return &http.Response{
+					StatusCode: http.StatusInternalServerError,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"Internal deletion failure"}}`)),
+					Request:    req,
+				}, nil
+			}
+
+			// Files.Update (if useTrash was used) also fails
+			if req.Method == http.MethodPatch && strings.Contains(urlStr, "/files/") {
+				return &http.Response{
+					StatusCode: http.StatusInternalServerError,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"Internal trashing failure"}}`)),
+					Request:    req,
+				}, nil
+			}
+
+			// Folder lookup or query
+			if req.Method == http.MethodGet && strings.Contains(urlStr, "application%2Fvnd.google-apps.folder") {
+				respBody := `{"files":[{"id":"target_folder_id","name":"TargetDir","mimeType":"application/vnd.google-apps.folder"}],"nextPageToken":""}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(respBody)),
+					Request:    req,
+				}, nil
+			}
+
+			// Files.Get for source file resolution
+			if req.Method == http.MethodGet && strings.Contains(urlStr, "/files/src_file_id") {
+				respBody := `{"id":"src_file_id","name":"file.txt","size":"100","mimeType":"text/plain"}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(respBody)),
+					Request:    req,
+				}, nil
+			}
+
+			// Target folder files listing
+			if req.Method == http.MethodGet && strings.Contains(urlStr, "target_folder_id") {
+				respBody := `{"files":[],"nextPageToken":""}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(respBody)),
+					Request:    req,
+				}, nil
+			}
+
+			return nil, fmt.Errorf("unexpected request: %s %s", req.Method, urlStr)
+		}),
+	}
+
+	srv, err := drive.NewService(context.Background(),
+		option.WithHTTPClient(mockClient),
+		option.WithoutAuthentication(),
+	)
+	if err != nil {
+		t.Fatalf("drive.NewService failed: %v", err)
+	}
+
+	src := NewGDriveFileSource(srv)
+	src.SetAccountInfo("src_acc", "src@example.com")
+	src.SetFolderCache("/SourceDir", "source_folder_id", 10*time.Minute)
+	src.initAuthoritativeFolder("/SourceDir", "source_folder_id")
+	src.commitFileInIndex("/SourceDir", &drive.File{
+		Id:       "src_file_id",
+		Name:     "file.txt",
+		Size:     100,
+		MimeType: "text/plain",
+	})
+
+	tgt := NewGDriveFileSource(srv)
+	tgt.SetAccountInfo("tgt_acc", "target@example.com")
+	tgt.SetFolderCache("/TargetDir", "target_folder_id", 10*time.Minute)
+	tgt.initAuthoritativeFolder("/TargetDir", "target_folder_id")
+
+	// Call CrossAccountServerSideMove directly
+	_, moveErr := src.CrossAccountServerSideMove(context.Background(), tgt, "/SourceDir/file.txt", "/TargetDir", "file.txt", false)
+	if moveErr == nil {
+		t.Fatalf("expected CrossAccountServerSideMove to return error when source delete fails, but got nil")
+	}
+	if !errors.Is(moveErr, ErrSourceCleanupFailed) {
+		t.Fatalf("expected error to wrap ErrSourceCleanupFailed, got: %v", moveErr)
+	}
+
+	// Now verify executeTask with this condition does NOT fallback to Method B
+	engine := NewTransferEngine(nil, nil)
+	task := TransferTask{
+		SourceFs:   src,
+		SourcePath: "/SourceDir/file.txt",
+		SourceName: "file.txt",
+		TargetFs:   tgt,
+		TargetDir:  "/TargetDir",
+		Size:       100,
+		Op:         OpMove,
+	}
+
+	execErr := engine.executeTask(context.Background(), 1, task, ConflictOverwrite)
+	if execErr == nil {
+		t.Fatalf("expected executeTask to fail when source cleanup fails, but got nil")
+	}
+	if !errors.Is(execErr, ErrSourceCleanupFailed) {
+		t.Fatalf("expected executeTask error to wrap ErrSourceCleanupFailed, got: %v", execErr)
+	}
+}
+
+func TestDelete_GoogleNativeIsTrashed(t *testing.T) {
+	var deleteCalled atomic.Bool
+	var patchCalled atomic.Bool
+	var trashedValue atomic.Bool
+
+	mockClient := &http.Client{
+		Transport: mockRoundTripper(func(req *http.Request) (*http.Response, error) {
+			urlStr := req.URL.String()
+
+			if req.Method == http.MethodDelete {
+				deleteCalled.Store(true)
+				return &http.Response{
+					StatusCode: http.StatusNoContent,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader("")),
+					Request:    req,
+				}, nil
+			}
+
+			if req.Method == http.MethodPatch && strings.Contains(urlStr, "/files/doc_id") {
+				patchCalled.Store(true)
+				bodyBytes, _ := io.ReadAll(req.Body)
+				if strings.Contains(string(bodyBytes), `"trashed":true`) {
+					trashedValue.Store(true)
+				}
+				respBody := `{"id":"doc_id","name":"MyDoc","trashed":true}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(respBody)),
+					Request:    req,
+				}, nil
+			}
+
+			return nil, fmt.Errorf("unexpected request: %s %s", req.Method, urlStr)
+		}),
+	}
+
+	srv, err := drive.NewService(context.Background(),
+		option.WithHTTPClient(mockClient),
+		option.WithoutAuthentication(),
+	)
+	if err != nil {
+		t.Fatalf("drive.NewService failed: %v", err)
+	}
+
+	src := NewGDriveFileSource(srv)
+	src.SetFolderCache("/Work", "work_folder_id", 10*time.Minute)
+	src.initAuthoritativeFolder("/Work", "work_folder_id")
+	src.commitFileInIndex("/Work", &drive.File{
+		Id:       "doc_id",
+		Name:     "MyDoc",
+		MimeType: "application/vnd.google-apps.document", // Google Docs native
+	})
+
+	err = src.Delete(context.Background(), "/Work/MyDoc")
+	if err != nil {
+		t.Fatalf("Delete failed: %v", err)
+	}
+
+	if deleteCalled.Load() {
+		t.Errorf("expected Files.Delete NOT to be called for Google Native document, but it was")
+	}
+	if !patchCalled.Load() {
+		t.Errorf("expected Files.Update (PATCH) to be called for Google Native document")
+	}
+	if !trashedValue.Load() {
+		t.Errorf("expected Files.Update body to set trashed: true")
+	}
+
+	// Index and cache cleanup check
+	if _, ok := src.getFileFromIndex("/Work", "MyDoc"); ok {
+		t.Errorf("expected MyDoc to be removed from index after deletion")
+	}
+}
+
+func TestDelete_RegularFileIsDeleted(t *testing.T) {
+	var deleteCalled atomic.Bool
+	var patchCalled atomic.Bool
+
+	mockClient := &http.Client{
+		Transport: mockRoundTripper(func(req *http.Request) (*http.Response, error) {
+			urlStr := req.URL.String()
+
+			if req.Method == http.MethodDelete && strings.Contains(urlStr, "/files/bin_id") {
+				deleteCalled.Store(true)
+				return &http.Response{
+					StatusCode: http.StatusNoContent,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader("")),
+					Request:    req,
+				}, nil
+			}
+
+			if req.Method == http.MethodPatch {
+				patchCalled.Store(true)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader("{}")),
+					Request:    req,
+				}, nil
+			}
+
+			return nil, fmt.Errorf("unexpected request: %s %s", req.Method, urlStr)
+		}),
+	}
+
+	srv, err := drive.NewService(context.Background(),
+		option.WithHTTPClient(mockClient),
+		option.WithoutAuthentication(),
+	)
+	if err != nil {
+		t.Fatalf("drive.NewService failed: %v", err)
+	}
+
+	src := NewGDriveFileSource(srv)
+	src.SetFolderCache("/Work", "work_folder_id", 10*time.Minute)
+	src.initAuthoritativeFolder("/Work", "work_folder_id")
+	src.commitFileInIndex("/Work", &drive.File{
+		Id:       "bin_id",
+		Name:     "binary.pdf",
+		MimeType: "application/pdf", // Regular binary file
+	})
+
+	err = src.Delete(context.Background(), "/Work/binary.pdf")
+	if err != nil {
+		t.Fatalf("Delete failed: %v", err)
+	}
+
+	if !deleteCalled.Load() {
+		t.Errorf("expected Files.Delete to be called for regular file")
+	}
+	if patchCalled.Load() {
+		t.Errorf("expected Files.Update NOT to be called for regular file")
+	}
+
+	// Index and cache cleanup check
+	if _, ok := src.getFileFromIndex("/Work", "binary.pdf"); ok {
+		t.Errorf("expected binary.pdf to be removed from index after deletion")
+	}
+}
+
+// TestGDrive_SetServiceConcurrentWithList verifies thread safety when SetService is called
+// concurrently with List, Stat, and Exists under -race.
+func TestGDrive_SetServiceConcurrentWithList(t *testing.T) {
+	newMockService := func() *drive.Service {
+		mockClient := &http.Client{
+			Transport: mockRoundTripper(func(req *http.Request) (*http.Response, error) {
+				respBody := `{"files":[],"nextPageToken":""}`
+				resp := &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(respBody)),
+					Request:    req,
+				}
+				resp.Header.Set("Content-Type", "application/json")
+				return resp, nil
+			}),
+		}
+		srv, err := drive.NewService(context.Background(),
+			option.WithHTTPClient(mockClient),
+			option.WithoutAuthentication(),
+		)
+		if err != nil {
+			t.Fatalf("drive.NewService failed: %v", err)
+		}
+		return srv
+	}
+
+	srv1 := newMockService()
+	srv2 := newMockService()
+
+	src := NewGDriveFileSource(srv1)
+	src.SetFolderCache("/Existing", "existing_id", 10*time.Minute)
+
+	const (
+		numReaders = 8
+		numMutators = 4
+		iterations = 100
+	)
+
+	ctx := context.Background()
+	var wg sync.WaitGroup
+
+	// Readers calling List, Stat, and Exists concurrently
+	for r := 0; r < numReaders; r++ {
+		wg.Add(1)
+		go func(readerID int) {
+			defer wg.Done()
+			for i := 0; i < iterations; i++ {
+				_, _ = src.List(ctx, "/")
+				_, _ = src.Stat(ctx, "/Existing/item.txt")
+				_, _ = src.Exists(ctx, "/Existing/item.txt")
+			}
+		}(r)
+	}
+
+	// Mutators calling SetService and Service concurrently
+	for m := 0; m < numMutators; m++ {
+		wg.Add(1)
+		go func(mutatorID int) {
+			defer wg.Done()
+			for i := 0; i < iterations; i++ {
+				if (mutatorID+i)%2 == 0 {
+					src.SetService(srv2)
+				} else {
+					src.SetService(srv1)
+				}
+				_ = src.Service()
+			}
+		}(m)
+	}
+
+	wg.Wait()
+}
+
+// ============================================================================
+// Milestone 3: Task 7 Unit Tests (List Authoritative Index & Atomic Commit)
+// ============================================================================
+
+func TestList_IndexNotAuthoritativeUntilComplete(t *testing.T) {
+	var pageCount atomic.Int32
+	var inspectedDuringPage1 atomic.Bool
+	var wasAuthoritativeDuringPage1 atomic.Bool
+
+	var src *GDriveFileSource
+
+	mockClient := &http.Client{
+		Transport: mockRoundTripper(func(req *http.Request) (*http.Response, error) {
+			if req.Method == http.MethodGet && strings.Contains(req.URL.Path, "/files") {
+				p := pageCount.Add(1)
+				if p == 1 {
+					// Inspect folder index during page 1 fetch
+					idx, has := src.getFolderIndex("/Paginated")
+					inspectedDuringPage1.Store(true)
+					if has && idx != nil && idx.authoritative {
+						wasAuthoritativeDuringPage1.Store(true)
+					}
+
+					respBody := `{"files":[{"id":"f1","name":"page1.txt","size":"100","mimeType":"text/plain"}],"nextPageToken":"tok2"}`
+					resp := &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     make(http.Header),
+						Body:       io.NopCloser(strings.NewReader(respBody)),
+						Request:    req,
+					}
+					resp.Header.Set("Content-Type", "application/json")
+					return resp, nil
+				}
+				if p == 2 {
+					respBody := `{"files":[{"id":"f2","name":"page2.txt","size":"200","mimeType":"text/plain"}],"nextPageToken":""}`
+					resp := &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     make(http.Header),
+						Body:       io.NopCloser(strings.NewReader(respBody)),
+						Request:    req,
+					}
+					resp.Header.Set("Content-Type", "application/json")
+					return resp, nil
+				}
+			}
+			return nil, fmt.Errorf("unexpected request: %s %s", req.Method, req.URL.String())
+		}),
+	}
+
+	srv, err := drive.NewService(context.Background(),
+		option.WithHTTPClient(mockClient),
+		option.WithoutAuthentication(),
+	)
+	if err != nil {
+		t.Fatalf("drive.NewService failed: %v", err)
+	}
+
+	src = NewGDriveFileSource(srv)
+	src.SetFolderCache("/Paginated", "f_paginated_id", 10*time.Minute)
+
+	entries, err := src.List(context.Background(), "/Paginated")
+	if err != nil {
+		t.Fatalf("List failed: %v", err)
+	}
+
+	if !inspectedDuringPage1.Load() {
+		t.Fatalf("failed to inspect index during page 1")
+	}
+	if wasAuthoritativeDuringPage1.Load() {
+		t.Errorf("folder index must NOT be marked authoritative before all pages complete!")
+	}
+
+	if len(entries) != 2 {
+		t.Fatalf("expected 2 entries from both pages, got %d", len(entries))
+	}
+
+	idx, has := src.getFolderIndex("/Paginated")
+	if !has || idx == nil || !idx.authoritative {
+		t.Fatalf("folder index must be authoritative once List completes successfully")
+	}
+	if len(idx.files) != 2 {
+		t.Fatalf("expected 2 cached files, got %d", len(idx.files))
+	}
+}
+
+func TestList_PageErrorKeepsPreviousIndex(t *testing.T) {
+	var pageCount atomic.Int32
+	mockClient := &http.Client{
+		Transport: mockRoundTripper(func(req *http.Request) (*http.Response, error) {
+			if req.Method == http.MethodGet && strings.Contains(req.URL.Path, "/files") {
+				p := pageCount.Add(1)
+				if p == 1 {
+					respBody := `{"files":[{"id":"new1","name":"new1.txt","size":"10","mimeType":"text/plain"}],"nextPageToken":"tok2"}`
+					resp := &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     make(http.Header),
+						Body:       io.NopCloser(strings.NewReader(respBody)),
+						Request:    req,
+					}
+					resp.Header.Set("Content-Type", "application/json")
+					return resp, nil
+				}
+				// Page 2 fails with network error
+				return nil, errors.New("simulated network connection reset by peer on page 2")
+			}
+			return nil, fmt.Errorf("unexpected request: %s", req.URL.String())
+		}),
+	}
+
+	srv, err := drive.NewService(context.Background(),
+		option.WithHTTPClient(mockClient),
+		option.WithoutAuthentication(),
+	)
+	if err != nil {
+		t.Fatalf("drive.NewService failed: %v", err)
+	}
+
+	src := NewGDriveFileSource(srv)
+
+	// Pre-seed an existing valid authoritative index
+	src.initAuthoritativeFolder("/PrevFolder", "f_prev_id")
+	src.SetFolderCache("/PrevFolder", "f_prev_id", 10*time.Minute)
+	src.commitFileInIndex("/PrevFolder", &drive.File{
+		Id:          "prev-file-1",
+		Name:        "important_document.pdf",
+		Size:        5000,
+		MimeType:    "application/pdf",
+		Md5Checksum: "md5old",
+	})
+
+	// List should return error
+	_, listErr := src.List(context.Background(), "/PrevFolder")
+	if listErr == nil {
+		t.Fatalf("expected error from List when page 2 fails, got nil")
+	}
+
+	// Verify previous authoritative index was NOT wiped or invalidated
+	idx, has := src.getFolderIndex("/PrevFolder")
+	if !has || idx == nil || !idx.authoritative {
+		t.Fatalf("previous index must remain authoritative when List encounters mid-page error")
+	}
+	item, ok := idx.files["important_document.pdf"]
+	if !ok || item == nil || item.id != "prev-file-1" {
+		t.Fatalf("previous cached files must be preserved, found: %+v", item)
+	}
+}
+
+func TestList_PreservesPendingReservations(t *testing.T) {
+	var src *GDriveFileSource
+
+	mockClient := &http.Client{
+		Transport: mockRoundTripper(func(req *http.Request) (*http.Response, error) {
+			if req.Method == http.MethodGet && strings.Contains(req.URL.Path, "/files") {
+				respBody := `{"files":[{"id":"remote1","name":"remote.pdf","size":"1024","mimeType":"application/pdf"}],"nextPageToken":""}`
+				resp := &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(respBody)),
+					Request:    req,
+				}
+				resp.Header.Set("Content-Type", "application/json")
+				return resp, nil
+			}
+			return nil, fmt.Errorf("unexpected request: %s", req.URL.String())
+		}),
+	}
+
+	srv, err := drive.NewService(context.Background(),
+		option.WithHTTPClient(mockClient),
+		option.WithoutAuthentication(),
+	)
+	if err != nil {
+		t.Fatalf("drive.NewService failed: %v", err)
+	}
+
+	src = NewGDriveFileSource(srv)
+	src.SetFolderCache("/ReservedFolder", "f_res_id", 10*time.Minute)
+
+	// Pre-reserve a file in the folder before List runs
+	reserved, cleanup := src.reserveFileInIndex("/ReservedFolder", "in_flight_upload.dat")
+	if !reserved {
+		t.Fatalf("expected pre-reservation to succeed")
+	}
+
+	// Run List
+	entries, listErr := src.List(context.Background(), "/ReservedFolder")
+	if listErr != nil {
+		t.Fatalf("List failed: %v", listErr)
+	}
+	if len(entries) != 1 || entries[0].Name != "remote.pdf" {
+		t.Fatalf("expected 1 remote entry, got %+v", entries)
+	}
+
+	// Check that the in-flight reservation is STILL present in the authoritative index!
+	idx, has := src.getFolderIndex("/ReservedFolder")
+	if !has || idx == nil || !idx.authoritative {
+		t.Fatalf("expected authoritative index after List")
+	}
+	pendingItem, found := idx.files["in_flight_upload.dat"]
+	if !found || pendingItem == nil || pendingItem.state != ReservationPending {
+		t.Fatalf("pending reservation must be preserved after List commit, got: %+v", pendingItem)
+	}
+	remoteItem, foundRemote := idx.files["remote.pdf"]
+	if !foundRemote || remoteItem == nil || remoteItem.state != ReservationCommitted {
+		t.Fatalf("remote file must be committed in index, got: %+v", remoteItem)
+	}
+
+	// Cleanup should remove the pending reservation
+	cleanup()
+	if _, stillFound := idx.files["in_flight_upload.dat"]; stillFound {
+		t.Fatalf("cleanup should remove pending reservation")
+	}
+}
+
+// ============================================================================
+// Milestone 3: Task 8 Unit Tests (Case-Sensitive Matching & ErrAmbiguous)
+// ============================================================================
+
+func TestIndex_CaseDistinctFilesCoexist(t *testing.T) {
+	src := NewGDriveFileSource(nil)
+	src.initAuthoritativeFolder("/Media", "f_media")
+
+	src.commitFileInIndex("/Media", &drive.File{
+		Id:       "id-uppercase",
+		Name:     "Photos",
+		MimeType: FolderMimeType,
+	})
+	src.commitFileInIndex("/Media", &drive.File{
+		Id:       "id-lowercase",
+		Name:     "photos",
+		MimeType: FolderMimeType,
+	})
+
+	idx, ok := src.getFolderIndex("/Media")
+	if !ok || idx == nil {
+		t.Fatalf("expected index for /Media")
+	}
+
+	if idx.dirs["Photos"] == nil || idx.dirs["Photos"].id != "id-uppercase" {
+		t.Errorf("expected Photos to have id-uppercase, got %+v", idx.dirs["Photos"])
+	}
+	if idx.dirs["photos"] == nil || idx.dirs["photos"].id != "id-lowercase" {
+		t.Errorf("expected photos to have id-lowercase, got %+v", idx.dirs["photos"])
+	}
+
+	itemUpper, foundUpper := src.getFileFromIndex("/Media", "Photos")
+	if !foundUpper || itemUpper == nil || itemUpper.id != "id-uppercase" {
+		t.Errorf("getFileFromIndex Photos failed: %+v", itemUpper)
+	}
+	itemLower, foundLower := src.getFileFromIndex("/Media", "photos")
+	if !foundLower || itemLower == nil || itemLower.id != "id-lowercase" {
+		t.Errorf("getFileFromIndex photos failed: %+v", itemLower)
+	}
+}
+
+func TestResolveFileID_ExactAndCaseInsensitiveFallback(t *testing.T) {
+	src := NewGDriveFileSource(nil)
+
+	// Folder 1: Coexisting mixed case files
+	src.initAuthoritativeFolder("/Folder1", "f_id_1")
+	src.commitFileInIndex("/Folder1", &drive.File{
+		Id:          "id-exact-mixed",
+		Name:        "Readme.TXT",
+		Size:        100,
+		MimeType:    "text/plain",
+		Md5Checksum: "md5mixed",
+	})
+	src.commitFileInIndex("/Folder1", &drive.File{
+		Id:          "id-exact-lower",
+		Name:        "readme.txt",
+		Size:        200,
+		MimeType:    "text/plain",
+		Md5Checksum: "md5lower",
+	})
+
+	ctx := context.Background()
+
+	// 1. Exact match takes priority
+	id1, f1, err1 := src.resolveFileID(ctx, "/Folder1/Readme.TXT")
+	if err1 != nil || id1 != "id-exact-mixed" || f1.Name != "Readme.TXT" {
+		t.Errorf("expected exact match Readme.TXT -> id-exact-mixed, got id=%s, err=%v", id1, err1)
+	}
+	id2, f2, err2 := src.resolveFileID(ctx, "/Folder1/readme.txt")
+	if err2 != nil || id2 != "id-exact-lower" || f2.Name != "readme.txt" {
+		t.Errorf("expected exact match readme.txt -> id-exact-lower, got id=%s, err=%v", id2, err2)
+	}
+
+	// 2. Ambiguous query when multiple case variants exist and neither is exact match
+	_, _, errAmb := src.resolveFileID(ctx, "/Folder1/README.TXT")
+	if !errors.Is(errAmb, ErrAmbiguous) {
+		t.Errorf("expected ErrAmbiguous for README.TXT when both Readme.TXT and readme.txt exist, got: %v", errAmb)
+	}
+
+	// Folder 2: Unique case-insensitive fallback
+	src.initAuthoritativeFolder("/Folder2", "f_id_2")
+	src.commitFileInIndex("/Folder2", &drive.File{
+		Id:          "id-solo-doc",
+		Name:        "Document.PDF",
+		Size:        300,
+		MimeType:    "application/pdf",
+		Md5Checksum: "md5doc",
+	})
+
+	idSolo, fSolo, errSolo := src.resolveFileID(ctx, "/Folder2/document.pdf")
+	if errSolo != nil || idSolo != "id-solo-doc" || fSolo.Name != "Document.PDF" {
+		t.Errorf("expected unique case-insensitive fallback document.pdf -> Document.PDF, got id=%s, err=%v", idSolo, errSolo)
+	}
+}
+
+func TestReserve_DifferentCaseAllowed(t *testing.T) {
+	src := NewGDriveFileSource(nil)
+
+	ok1, clean1 := src.ReserveName("/TestReserve", "Invoice.pdf")
+	if !ok1 {
+		t.Fatalf("first reservation Invoice.pdf should succeed")
+	}
+	defer clean1()
+
+	// Different case: invoice.pdf should succeed independently
+	ok2, clean2 := src.ReserveName("/TestReserve", "invoice.pdf")
+	if !ok2 {
+		t.Fatalf("differing case invoice.pdf should succeed independently")
+	}
+	defer clean2()
+
+	// Different case: INVOICE.pdf should succeed independently
+	ok3, clean3 := src.ReserveName("/TestReserve", "INVOICE.pdf")
+	if !ok3 {
+		t.Fatalf("differing case INVOICE.pdf should succeed independently")
+	}
+	defer clean3()
+
+	// Exact duplicate: Invoice.pdf must fail!
+	okDup, _ := src.ReserveName("/TestReserve", "Invoice.pdf")
+	if okDup {
+		t.Fatalf("exact duplicate Invoice.pdf reservation should fail")
+	}
+}
+
 
 
