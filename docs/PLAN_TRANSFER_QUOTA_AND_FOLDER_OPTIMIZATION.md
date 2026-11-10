@@ -1,0 +1,352 @@
+# Kopyalama/Taşıma: Google Kota Dayanıklılığı ve Klasör Akışı Optimizasyonu — Uygulama Planı
+
+> **Durum:** PLAN — **kararlar alındı (§8); uygulamaya başlamak için açık başlatma onayı bekleniyor** (AGENTS.md: kod değişikliği, derleme ve sürüm için açık onay gerekir)
+> **Tarih:** 10 Kasım 2026 · **Taban:** `master` @ `6e0f38b` (v2.5.3) · **Dal:** `feature/transfer-quota-and-folder-optimization`
+> **Kaynak değerlendirmeler:**
+> 1. `docs/TRANSFER_HARDENING_AND_SAFETY_EXECUTIVE_SUMMARY.md` değerlendirmesi (kota/hata yönetimi)
+> 2. `docs/LAZY_FOLDER_CREATION_AND_STREAMING_PIPELINE_SUMMARY.md` değerlendirmesi (klasör akışı)
+>
+> Bu belge, iki değerlendirmenin bulgularını, doğrulama sonuçlarını ve uygulanacak işleri **testleriyle birlikte** tek yerde toplar. Kodda hiçbir değişiklik bu belge yazılırken yapılmamıştır.
+
+---
+
+## 1. Amaç ve kapsam
+
+**Amaç:** Google Drive'a/Drive'dan yapılan kopyalama ve taşıma işlemlerinin (a) Google kota/hız sınırına takılmadan veya takıldığında doğru davranarak, (b) daha hızlı ve daha az API isteğiyle, (c) veri ve klasör bütünlüğünü bozmadan yürütülmesi.
+
+**Kapsam içi:** `pkg/ncommander` (TransferEngine, GDrive/FTP/SFTP/Local kaynakları, devre kesici, kuyruk veritabanı), `pkg/gdrive` (BackoffTransport, yükleme/indirme motorları, hesap yöneticisi), ilgili Wails metotları (`app.go`), arayüz (`tabNCommander.js`, ayar paneli, 9 dil dosyası) ve testler.
+
+**Kapsam dışı (bilinçli):**
+- v2.5.x sertleştirmesinin semantiği değişmez: taşımada MD5 zorunluluğu, atomik yazım, TOFU, token güvenliği olduğu gibi kalır.
+- Bant genişliği sınırlayıcı (`ratelimit.go`) değişmez (yalnızca MB/s; API istek hızıyla ilgisi yok).
+- FXP, arşiv inceleme, Gmail ek kaydetme.
+
+---
+
+## 2. Mevcut durum: doğrulanmış bulgular
+
+Her bulgu kodla doğrulanmıştır (gerektiğinde geçici test katmanıyla; depo değiştirilmeden).
+
+### 2.1 Kota / hata yönetimi (Rapor 1)
+
+| ID | Bulgu | Kanıt (dosya:satır) | Etki |
+|---|---|---|---|
+| **K1** | `storageQuotaExceeded` (Drive dolu, kalıcı) devre kesiciyi "hız sınırı" olarak açıyor; kesici sonsuz 15→30→60 sn döngüsüne giriyor. `dailyLimitExceeded` kesiciyi açmıyor ama transport 5 kez yeniden deniyor, sonra her dosya tek tek başarısız oluyor | `circuit_breaker.go:396` (`isHTTP429Error`, ayrıca `"quotaexceeded"` alt dizgisi), `backoff.go:179` (403 gövde kontrolü) | Kullanıcıya "Drive dolu" denmez; iş saatlerce takılır veya yüzlerce başarısız dosya üretir |
+| **K2** | Yeniden denemede **POST** (dosya/klasör oluşturma, kopya) tekrar gönderiliyor; yanıt kaybolduysa ilk istek sunucuda tamamlanmış olabilir → aynı adlı çift dosya/klasör. Drive aynı ada izin verir; çift klasör sonradan `ErrAmbiguous` ile o klasöre yazmaları bozar | `backoff.go` `RoundTrip` (ağ hatası ve 5xx'te koşulsuz yeniden deneme) | Çift öğe, kullanıcı verisinde kirlilik |
+| **K3** | Devre kesici yalnızca NCommander'da; yükleme ve indirme sekmelerinde yok | `operations.go:1302` (yalnızca TransferEngine), `pkg/gdrive/*` içinde kesici yok | Kota hatasında kalan tüm dosyalar sırayla başarısız olur |
+| **K4** | Tek global kesici: bir hesabın 429'u diğer hesabı ve Google'la ilgisiz FTP/yerel aktarımları da durdurur. Kesici, transport 5 denemeyi bitirdikten **sonra** devreye girer; diğer işçiler o sırada aynı hatayı alır. `Retry-After` yalnızca isteği alan işçiyi bekletir | `circuit_breaker.go:217`, `operations.go:1302-1312`, `backoff.go:173` | Gereksiz duraklama + gereksiz hata + sürü etkisi |
+| **K5** | Sabit işçi sayısı (otomatik ayar yok). Limit tutarsızlıkları: yapılandırma yüklemede `>16 → 6`, yükleme motorunda `>16 → 6`, NCommander'da `>32 → 32`, arayüz kaydırıcısı 32'ye kadar. Yığın boyutu bütçesi işçi sayısını **8 sabit** varsayıyor (32 işçide ≥1 GB dosyalarda bellek ~2 GB'a çıkabilir) | `config.go:165`, `upload.go:236,360`, `operations.go:848`, `index.html:831-834`, `gdrive_source.go:1093` | Kullanıcı 20 seçer, 6 alır; bellek bütçesi aşılabilir |
+| **K6** | İş öncesi boş alan kontrolü yok; günlük yüklenen bayt takibi yok; günlük limitte "sonra devam et" durumu yok (kuyruk yalnızca PENDING/RUNNING) | `app.go:2240` (`NCStartCopy`), `queue_db.go:180,323` (şema ve `GetUnfinishedJobs`); kota sorgusu (`app.go:2223`) hazır ama işlerde kullanılmıyor | Sürpriz başarısızlık; günlük 750 GB benzeri sınırda iş ölür |
+| **K7** | Küçük: `Retry-After` yalnızca saniye biçiminde okunuyor (HTTP tarihi yok); yeniden deneme sayısı/süresi sabit (5, 32 sn); `MaxIdleConns` belgede 256/128, kodda 128/64 | `backoff.go:173-176`, `backoff.go:40`, `auth.go:252` | Düşük |
+
+### 2.2 Klasör akışı (Rapor 2)
+
+| ID | Bulgu | Kanıt | Etki |
+|---|---|---|---|
+| **F1** | Hedef klasör **her dosya görevinde** yeniden isteniyor. Drive'da önbellek bunu 0'a indiriyor; **FTP'de önbellek yok**: yolun her seviyesine ayrı `MKD` gidiyor ve tüm hatalar yutuluyor (`_ = c.MakeDir`). SFTP'de dosya başına bir `Stat`. | `operations.go:2034`, `ftp_source.go:453`, `sftp_source.go:448` | Örn. 6 seviye, 5.000 dosya ≈ 30.000 gidiş-geliş; yetki hatası sessizce yutulur |
+| **F2** | Drive klasör indeksi/önbelleği **10 dakikalık** süreye bağlı; işin kendi yarattığı klasörler bile süresi dolunca yeniden sorgulanır/listelenir | `gdrive_source.go:245` ve `EnsureDirectory` (`:1216`) içindeki `10*time.Minute` | Saatler süren işlerde periyodik yeniden listeleme (büyük klasörde çok sayfa) |
+| **F3** | Çift klasör "imkânsız" değil: yükleme sekmesinin ayrı klasör önbelleği (`upload.go:34`, `getOrCreateSubfolder` `:1030`) ve NCommander'ın önbelleği birbirini görmez; ayrıca K2 (yeniden denemede çift Create) | `upload.go:34,1030`, `gdrive_source.go:1216` | Aynı hedefe iki yerden yazınca/yeniden denemede çift klasör |
+| **F4** | Yetim klasör temizliği yok: klasör, dosya denenmeden önce yaratılır ve hata/iptal/kota sonrası geri alınmaz; çakışma kuralı "atla" olsa da klasör önce yaratılır | `operations.go:2034` (JIT yaratma), iş sonu temizliği yok | Boş klasör kirliliği (özellikle K1 senaryosunda) |
+| **F5** | "İlk dosya <50 ms", "%99,9 hızlanma", "403 riski sıfıra yakın" iddiaları **ölçülmemiş**; depoda hiç benchmark yok. Klasör sayısı aynı kalır; azalan şey "var mı?" sorgularıdır | depoda `func Benchmark` yok | Karar vermeyi zorlaştırır |
+| **F6** | Belge hataları: `executeTransferTask` adlı fonksiyon yok (gerçeği `executeTask`); `operations_race_test.go` klasör testi değil; satır numaraları kaymış | iki belge | Düşük |
+
+**Doğrulanan güçlü yönler (korunacak):** taramanın hedefe hiç dokunmaması (`streamScanAndEnqueue` `:1442`), boş klasör görevi (`validChildren==0`), Drive'da yolu başına tekil uçuş + yeni klasörün "yetkili ve boş" işaretlenmesi (klasör başına 2 yerine 1 çağrı), ardışık `BackoffTransport`/`pace`, devre kesici durum makinesi ve kanarya mantığı.
+
+---
+
+## 3. Tasarım ilkeleri
+
+1. **Veri güvenliği her şeyin önünde:** v2.5.x garantileri (MD5, atomiklik) bozulmaz. Şüphede *silme/üzerine yazma yok*.
+2. **Muhafazakâr varsayılanlar:** yeni davranışlar (otomatik eşzamanlılık, yetim temizliği) için varsayılan kararı §8'de kullanıcıya bırakılmıştır.
+3. **Önce kırmızı test:** her paket, hatayı/eksikliği yeniden üreten testle başlar; düzeltmeden sonra yeşile döndüğü kanıtlanır.
+4. **Geri uyumluluk:** `config.json` ve `queue.db` eski sürümlerle açılır (migration testli); Wails bağlı metot imzaları korunur, yeni metotlar eklenebilir.
+5. **Ölçerek ilerle:** hız/çağrı sayısı iddiaları ölçülür (WP0), sonuçlar belgeye yazılır.
+6. **Küçük, bağımsız commit'ler:** paket başına commit; sürüm yükseltme ve derleme ayrıca onaya tabi.
+
+---
+
+## 4. İş paketleri
+
+Boyut: S ≈ ≤1 gün, M ≈ 2-3 gün, L ≈ 4+ gün (ajan destekli, test ve inceleme dahil).
+
+### WP0 — Ölçüm altyapısı ve karakterizasyon testleri (S–M)
+**Amaç:** Bugünkü davranışı sayılarla sabitlemek; sonraki paketlerin kazancını kanıtlamak.
+**Yeni/değişen:**
+- `pkg/ncommander/countingsource_test.go`: `FileSource` sarmalayıcı (çağrı sayaçları: `CreateDirectory`, `Stat`, `List`, `Upload`…).
+- Mock Drive genişletmesi (`test/simulation` ve `pkg/ncommander` yardımcıları): uç nokta başına sayaç; hata enjeksiyonu (reason bazlı: `rateLimitExceeded`, `userRateLimitExceeded`, `dailyLimitExceeded`, `storageQuotaExceeded`, `forbidden`); "oluştur-sonra-bağlantıyı-kes" kipi; yapay gecikme; `about` (kota) ucu.
+- Sahte saat arayüzü (`clock`): TTL ve günlük sayaç testleri için.
+**Karakterizasyon testleri (bugünü belgeler; sonraki paketler bilerek değiştirir):**
+- `TestChar_EngineCallsCreateDirectoryPerFile` (N dosya, M klasör → N çağrı)
+- `TestChar_StorageQuotaTripsBreaker` (`isHTTP429Error` true)
+- `TestChar_BackoffRetriesPOSTOnServerError`
+- `TestChar_UploadAndNCCreateDuplicateFolders` (iki motor, aynı hedef)
+**Ölçümler:** `BenchmarkTransfer_FolderCreation_*` (mock + 100 ms gecikme): ilk dosya süresi, toplam süre, hedef API çağrı sayısı. Sonuçlar bu belgeye eklenir.
+**Kabul:** Temel sayılar kayıtlı; mevcut tüm testler yeşil.
+
+### WP1 — Hata sınıflandırma katmanı ve "kalıcı hatada dur" (M)
+**Amaç:** K1'i kapatmak; tüm katmanlar aynı sınıflandırmayı kullansın.
+**Yeni:** `pkg/gdrive/errclass.go`:
+`ErrorClass` ∈ {Transient, RateLimited, DailyLimit, StorageFull, PermissionDenied, NotFound, AuthInvalid, Network, Cancelled, Unknown} + `Classify(err)` ve `ClassifyResponse(status, body)` → `{Class, Retryable, RetryAfter, Reason, UserMessageKey}`. `googleapi.Error`, `url.Error`, `net.Error`, `oauth2.RetrieveError`, bağlam hatalarını işler.
+**Değişen:**
+- `backoff.go:179`: 403'te yalnızca Transient/RateLimited yeniden denenir; DailyLimit/StorageFull/Permission anında döner.
+- `circuit_breaker.go:396`: yalnızca RateLimited ve Network kesiciyi açar (`"quotaexceeded"` alt dizgisi kaldırılır).
+- `operations.go` işçi döngüsü: kalıcı sınıfta (StorageFull/Permission/AuthInvalid) iş durur; kalan görevler FAILED değil **PENDING** kalır, ilk başarısız dosyalar bildirilir. Yükleme/indirme motorları aynı mantıkla durur (dosya başına hata seli yok).
+- `app.go`: `nc:job_halted` olayı (neden kodu + mesaj anahtarı).
+- Arayüz: olay işleyicisi (`tabNCommander.js` `nc:circuit_breaker` yanında) + 9 dilde yeni anahtarlar (`nc_halt_storage_full`, `nc_halt_daily_limit`, `nc_halt_permission`, `nc_halt_auth`).
+**Testler:**
+- `errclass_test.go`: tablo güdümlü ≥25 durum, gerçek Google hata JSON örnekleriyle (403: `rateLimitExceeded`, `userRateLimitExceeded`, `dailyLimitExceeded`, `storageQuotaExceeded`, `forbidden`, `insufficientFilePermissions`, `sharingRateLimitExceeded`, `appNotAuthorizedToFile`; 401; 404; 400; 429; 500/502/503/504; bağlantı sıfırlama, DNS, TLS, zaman aşımı; `context.Canceled/DeadlineExceeded`).
+- `backoff_test.go` ekleri: `storageQuotaExceeded` → **1 istek**, yeniden deneme yok; `dailyLimitExceeded` → 1 istek; `userRateLimitExceeded` → yeniden denenir; `Retry-After` saniye ve HTTP-tarih biçimleri.
+- `circuit_breaker_test.go` ekleri: StorageFull kesiciyi açmaz; RateLimited açar (mevcut 6 test aynen yeşil).
+- Motor testi: `TestEngine_StorageFull_HaltsJobWithPendingRemainder` (50 görev, işçi=4 → en fazla 4 uçuştaki deneme; kalanlar PENDING; mesaj kodu doğru).
+- Simülasyon: `ChaosConfig.ForbiddenReason`; `TestSimulation_StorageFull_StopsCleanly`.
+- Frontend: Suite 15 (olay + 9 dilde anahtar varlığı).
+**Kabul:** "Drive dolu" senaryosu bir kesici döngüsünden uzun sürmeden durur; kullanıcı açık mesaj görür; sonsuz bekleme yok.
+
+### WP2 — Hesap bazlı koordinasyon ve ortak `Retry-After` (M–L)
+**Amaç:** K3, K4 ve K7'nin `Retry-After` kısmı.
+**Yeni:** `pkg/gdrive/throttle.go`: `AccountThrottle` (hesap kimliği başına; ortak `pausedUntil`, kesici, sayaçlar). `AccountManager` bunu hesap başına tutar.
+**Değişen:**
+- `BackoffTransport` (`auth.go:292` kurulumunda `AccountThrottle` bağlanır): her istek öncesi ortak duraklamayı bekler; 429/403-rate'te `Retry-After` (saniye **ve HTTP-tarih**) tüm işçiler için ortak duraklama olur; yeniden başlarken rastgele gecikme (sürü etkisi yok).
+- `TransferEngine`: kesici **hesap/kaynak anahtarıyla** (`gdrive:<hesapID>`); `BeforeTransfer` yalnızca görevin dokunduğu Google hesapları için; çapraz hesapta iki anahtar. Google dışı aktarımlar durmaz. Olay yüküne `account` alanı eklenir (arayüz geriye uyumlu).
+- `SyncEngine`/`UploadEngine`: aynı `AccountThrottle` (işçi döngüsünde ön kontrol).
+**Testler:**
+- `throttle_test.go`: ortak duraklama (N goroutine, 1'i `Retry-After: 2` alır → pencerede diğerleri **0** istek; httptest sayacı); hesaplar bağımsız; yeniden başlama gecikmesi sınırları; `-race`.
+- Motor: `TestEngine_RateLimitOnAccountA_DoesNotPauseAccountB`, `TestEngine_RateLimitOnDrive_DoesNotPauseLocalToLocal`.
+- Mevcut `circuit_breaker_test.go` (6 test) ve `backoff_test.go` (9 test) uyum katmanıyla yeşil kalır.
+- Yükleme/indirme: kota hatasında ortak duraklama + kalan görevlerin hata seli üretmemesi.
+**Kabul:** İki hesaplı karma işte bir hesabın 429'u diğerini ve yerel aktarımı durdurmaz; sürü etkisi testle kanıtlı.
+
+### WP3 — Uyarlanabilir eşzamanlılık (AIMD) (M–L)
+**Amaç:** K5'in "sabit işçi" kısmı: sınıra dayanmadan en yüksek hız.
+**Tasarım:** `ConcurrencyGate` (dinamik sınırlı semafor, L ∈ [1, Lmax]). RateLimited olayında `L = max(1, L/2)` (30 sn artış yasağı); art arda K=20 başarılı görevde `L+1`. Ayar: `concurrency_mode: "fixed" | "auto"` (**varsayılan karar §8-D1**); kaydırıcı `Lmax` olur; durum olayında geçerli L ("Otomatik: 5/12"). TransferEngine, SyncEngine, UploadEngine bu kapıyı kullanır (işçi başlatıp durdurmak yerine kapı).
+**Testler:**
+- `gate_test.go`: sınırlar, eşzamanlı Acquire/Release, küçülürken kilitlenme yok, bağlam iptali, `-race`.
+- AIMD simülasyonu (kaos 429 patlamaları): L yarıya iner, sonra yavaşça artar; hiçbir zaman <1 veya >Lmax.
+- Regresyon: `fixed` kipi mevcut davranışla aynı (`TestTransferEngine_StreamingParallelExecution` yeşil).
+- Frontend: Suite 16 (kontrol, kaydet/yükle, 9 dil).
+**Kabul:** Simüle edilmiş sınır altında, sabit 16 işçiye göre toplam 429 sayısı belirgin düşük; verim sabit-düşük (ör. 4) ayara göre yüksek (ölçülmüş).
+
+### WP4 — Kota ön kontrolü, günlük sayaç, "sonra devam et" (M–L)
+**Amaç:** K6.
+**Tasarım:**
+- **Ön kontrol:** Drive hedefli işte, seçili öğelerin boyutu ucuzca biliniyorsa `About.Get(storageQuota)` ile boş alan kıyaslanır; yetmiyorsa uyarı (devam/iptal). Toplam bilinmiyorsa (akışlı tarama) iş sırasında her ~5 GB'ta (60 sn önbellekli) kontrol; boş alan bitmeden **önce** StorageFull sınıfıyla durur.
+- **Günlük sayaç:** `queue.db`'de `quota_usage(account_id, day, bytes)`; başarılı Drive yükleme/kopyalamalarında artar; yumuşak limit (varsayılan 700 GB, ayarlanabilir); kayan 24 saat penceresi (Google'ın sıfırlama saati doğrulanana kadar).
+- **Duraklat ve devam et:** `queue_jobs.status` için `PAUSED_QUOTA` + `resume_after` sütunu (`PRAGMA user_version` ile migration); `GetUnfinishedJobs` kapsamına eklenir; uygulama açılışında/zamanı gelince "devam edilsin mi?" (**karar §8-D2**).
+**Testler:**
+- `queue_db_migration_test.go`: eski şema dosyası açılır, veri korunur, yeni sütun/durum çalışır.
+- Durum geçişleri; `resume_after` geçince devam; kapatıp açınca korunur.
+- Ön kontrol: `TestPreflight_FreeSpaceLessThanEstimate_Warns`, `_UnknownTotal_NoBlock`, `_ChecksEvery5GB`.
+- Sayaç: gün/pencere kayması (sahte saat), yumuşak limitte duraklama.
+- `app` testi: devam et olayı; frontend Suite 17.
+**Kabul:** Dolu hesaba/limite yaklaşınca iş başarısız dosya üretmeden duraklar veya baştan uyarır; uygulama yeniden açıldığında kaldığı yerden devam edilebilir.
+
+### WP5 — Klasör oluşturma: genel önbellek, FTP/SFTP düzeltmesi, iş ömürlü indeks (M)
+**Amaç:** F1, F2.
+**Değişen:**
+- `TransferEngine`: iş ömürlü `ensureTargetDir` (tekil uçuş + "yaratıldı" kümesi; kaynak türünden bağımsız). `operations.go:2034` doğrudan çağrı yerine bunu kullanır; `/a/b/c` garantilenince `/a`, `/a/b` de işaretlenir. Hata olursa "garanti edildi" işaretlenmez (yeniden deneme çalışır).
+- FTP: `createDirRecursive` (`ftp_source.go:453`) küçük bir arayüze (`MakeDir`, `ChangeDir/List`) ayrılır; "zaten var" ile "yetki yok/geçici hata" ayrılır, ikincisi **hata döner**. SFTP yalnızca klasör başına bir kez çağrılır.
+- Drive: iş sırasında kullanılan/yaratılan indeks girdileri **iş-kuşağına sabitlenir** (aktif iş boyunca süre dolmaz); boşta gezinmede 10 dk TTL korunur.
+**Testler:**
+- `TestEngine_EnsureTargetDir_CountsPerDir`: 5.000 dosya / 500 klasör (sahte kaynak) → `CreateDirectory` ≤ 500 (+ ata sayısı); derin yol, ata kaydı.
+- Eşzamanlılık: 16 işçi aynı klasör → 1 çağrı; `-race`.
+- Hata yolu: ensure başarısız → dosya başarısız, önbelleğe yazılmaz, yeniden denemede çalışır.
+- FTP: sahte `ftpDirClient` ile "var", "yetki yok", "geçici hata" ayrımı; hata yutulmaz.
+- Drive: sahte saat 10 dk+ ilerletilirken aktif iş → ek `List` çağrısı **0**; iş bitince TTL geri gelir.
+- WP0 benchmark'ı yeniden: önce/sonra tablo belgeye.
+**Kabul:** FTP/SFTP'de klasör başına çağrı sayısı klasör sayısıyla orantılı (dosya sayısıyla değil); uzun işte periyodik yeniden listeleme yok.
+
+### WP6 — Çift dosya/klasör önleme: idempotent oluşturma ve ortak çözümleyici (L)
+**Amaç:** K2, F3.
+**Önce spike (S6.1):** Gerçek Drive test hesabında `files.generateIds` + aynı kimlikle iki kez `Create` → beklenen 409; resumable yükleme + hazır kimlik. Sonuç bu belgeye yazılır. Spike olumsuzsa (b) yolu tek başına uygulanır.
+**Tasarım:**
+- (a) `BackoffTransport` isteği sınıflandırır: idempotent (GET/HEAD/PUT/DELETE, kimlikli PATCH/POST) tam yeniden denenir; **kimliksiz POST** (Create/Copy) yalnızca isteğin işlenmediği kesin olduğunda (429, 403-rate, istek yazılmadan oluşan bağlantı hatası) denenir; 5xx/belirsiz ağ hatasında `ErrOutcomeUnknown` döner.
+- (b) Çağıranlar (EnsureDirectory, yükleme Create, Copy) `ErrOutcomeUnknown`'da **önce doğrular** (`Files.List` ad+üst) ve mevcut olanı benimser, yoksa bir kez oluşturur.
+- (c) Spike olumluysa kimlikler önceden üretilir (hesap başına havuz, 100'lük), Create kimlikle yapılır; 409 → `Get` ile benimse.
+- (d) Ortak `DriveFolderResolver` (hesap başına, `AccountManager` sahibi): yükleme sekmesi (`upload.go:34,1030`), NCommander ve birleştirme aynı önbellek/tekil uçuşu kullanır.
+- Ayar bayrağı: `strict_idempotent_create` (spike sonrası varsayılan açık).
+**Testler:**
+- `TestDrive_CreateThenDropConnection_NoDuplicates` (dosya ve klasör; sonuçta **tam 1** öğe).
+- Transport: kimliksiz POST 500'de **1 istek**, 429'da yeniden denenir; kimlikli POST denenir.
+- `TestCrossEngine_SameTargetPath_ExactlyOneFolder` (UploadEngine + TransferEngine, 8 goroutine).
+- Mevcut çift klasör varsa `ErrAmbiguous` kurtarma: sessiz seçim yok, birleştirme önerisi loglanır.
+- Mevcut `TestGDriveSource_Singleflight*` ve `merge_ops_test` yeşil.
+**Kabul:** Belirsiz ağ hatasında ve iki motorlu eşzamanlı yazmada çift öğe oluşmaz (mock'ta kanıtlı; gerçek Drive spike'ıyla doğrulanmış).
+**Risk:** En büyük davranış değişikliği; bayrakla yayınlanır.
+
+### WP7 — Yetim klasör temizliği (M)
+**Amaç:** F4.
+**Tasarım:** İşin **kendi yarattığı** hedef klasörler izlenir (`EnsureDirectory` "yaratıldı mı" bilgisini döndürür; Local/SFTP için `Stat` ön kontrolü; Drive indeksinden; FTP'de belirsizse izlenmez). İş hata/iptal/durdurmayla bittiğinde, izlenenler **derinden yüzeye** doğru, yalnızca hâlâ **boşsa** `RemoveEmptyDirectory` ile kaldırılır (Drive'da çöp kutusu). İşin yaratmadığı klasöre hiçbir zaman dokunulmaz. Ayar `cleanup_empty_created_dirs` (**varsayılan §8-D3**).
+**Testler:**
+- Yarıda iptal (yerel hedef) → yaratılan boş klasör **kalmaz**.
+- Tüm yüklemeler başarısız (sahte hedef) → temizlenir; dosya almış klasör **kalır**.
+- İşten önce var olan boş klasör **kalır**; temizlik sırasında başka bir süreç dosya koyduysa (dolu) kalır.
+- Drive: `Trashed:true` kullanılır, kalıcı silme yok (mock'ta doğrulanır).
+- Taşıma işleri etkilenmez (v2.5.x kaynak silme testleri yeşil); `-race`.
+**Kabul:** K1/"Drive dolu" senaryosunda hedefte iş kaynaklı boş klasör kalmaz.
+
+### WP8 — Hibrit klasör ön hazırlığı (opsiyonel, ölçüme bağlı) (M)
+**Kapı:** WP0/WP5 ölçümlerinde işçilerin klasör beklemeye harcadığı pay anlamlıysa yapılır (**karar §8-D7**).
+**Tasarım:** Tarayıcı, sıradaki ≤ 2×işçi klasör için ipucu gönderir; 2 arka plan goroutine `ensureTargetDir`'i önceden çalıştırır (yalnızca yüksek gecikmeli hedeflerde). Sınırlı, iptale duyarlı. Ek yetim riski WP7'yle karşılanır.
+**Testler:** 100 ms yapay gecikmede ilk dosya/toplam süre (önce/sonra); eşzamanlılık sınırı; iptalde goroutine sızıntısı yok (`runtime.NumGoroutine` karşılaştırması); WP7 entegrasyonu.
+
+### WP9 — Tutarlılık düzeltmeleri ve ayarlanabilirlik (S)
+**Değişen:**
+- İşçi sınırları: `config.go:165`, `upload.go:236,360` → **sıfırlama yerine sınırlama** (ör. 20 → 20; üst sınır arayüzle aynı, **§8-D4**).
+- Yığın bütçesi: `gdrive_source.go:1093` gerçek iş işçi sayısıyla çağrılır.
+- Yapılandırılabilir: `api_max_retries` (5), `api_max_backoff_seconds` (32) (gelişmiş; arayüzsüz).
+- Belge düzeltmeleri: iki özet belgedeki hatalı fonksiyon/test adları, abartılı iddialar, `MaxIdleConns` değerleri; WP0/WP5 ölçüm sonuçları eklenir.
+**Testler:** `config_test` (20→20, 40→üst sınır, 0→6); yığın bütçesi (32 işçide toplam ≤ 512 MB); yeniden deneme ayarı yüklenir; belgedeki sembol adlarının kodda var olduğunu denetleyen küçük betik (`scripts/check_doc_refs.sh`).
+
+### WP10 — Gözlemlenebilirlik (S–M)
+**Amaç:** Ayarı veriyle yapabilmek.
+**Değişen:** `AccountThrottle` sayaçları (istek, 429, yeniden deneme, bekleme süresi, bayt); iş sonu özet logu ("N Drive isteği, M hız sınırı olayı, ortalama işçi, toplam bekleme"); isteğe bağlı `nc:throttle_stats` olayı ve küçük arayüz göstergesi.
+**Testler:** transport sayaçları (httptest), özet biçimi, olay yükü, frontend Suite 17 ek kontrolü.
+
+---
+
+## 5. Test stratejisi
+
+### 5.1 Katmanlar
+
+| Katman | Araç / komut | Kapsam |
+|---|---|---|
+| Birim | `go test ./...` | sınıflandırma, kapı, sayaç, önbellek, migration |
+| Yarış | `go test -race -count=1 ./...` (kritik paketler `-count=3`) | tüm eşzamanlılık değişiklikleri |
+| Mock Drive entegrasyonu | `pkg/ncommander` httptest, `test/simulation` (kaos) | çağrı sayıları, hata enjeksiyonu, çift öğe, AIMD |
+| Simülasyon | `go test -tags=simulation ./test/simulation/...` | 429/503/403 reason'ları, "dolu", bağlantı kopması |
+| Frontend | `npm run test:regression` (14 paket + yeni Suite 15–17) | olaylar, ayarlar, 9 dil anahtarı, XSS |
+| Platform | `GOOS=windows go vet . ./pkg/...` | Windows derlenebilirliği |
+| Ölçüm | `go test -bench` (mock + gecikme) | önce/sonra çağrı sayısı ve süre |
+| Elle (gerçek) | §5.4 | gerçek Drive/FTP/SFTP davranışı |
+
+### 5.2 Test altyapısı (WP0'da kurulur, diğer paketler kullanır)
+`CountingSource`; genişletilmiş mock Drive (reason bazlı hata, "oluştur-sonra-kes", gecikme, kota ucu); sahte saat; ortak `testutil` yardımcıları. Testler gerçek `credentials.json`/token/hesap dosyalarına ve internete dokunmaz (mevcut `TestMain` izolasyonu korunur).
+
+### 5.3 Regresyonda korunacaklar
+v2.5.x sertleştirme testleri (MD5 taşıma, atomik yazım, TOFU, token, hesap yöneticisi), `backoff_test` (9), `ratelimit_test` (17), `circuit_breaker_test` (6), `gdrive_source_test` (tekil uçuş, yetkili hızlı yol, sıfır liste), `operations_test` (akış, boş klasör taşıma), kaos simülasyonu, frontend 14 paket. **Hiçbir mevcut test sessizce silinmez veya gevşetilmez**; kasıtlı davranış değişikliği olan karakterizasyon testleri gerekçesiyle güncellenir.
+
+### 5.4 Elle doğrulama listesi (gerçek ortam; kod/derleme sonrası)
+1. Test hesabında 500 klasör / 5.000 küçük dosya kopyala: toplam `Create`, süre, 403/429 olay sayısı (WP10 özetinden) — önce/sonra.
+2. İki hesap arası aktarım sırasında birinde 429 üretilirse diğerinin sürmesi.
+3. İşi ortasında iptal et → hedefte boş klasör kalmıyor.
+4. Yükleme sekmesi + NCommander aynı hedef klasöre aynı anda → çift klasör yok.
+5. Yerel bir FTP sunucusu (ör. container) ve SFTP: sunucu günlüğünde klasör komutu sayısı.
+6. Drive'a yakın-dolu/ kota hesabı varsa: ön kontrol uyarısı ve "dolu" mesajı (yoksa yalnızca mock ile doğrulanır).
+7. Windows'ta kurulu uygulamada arayüz akışları (uyarı pencereleri, ayar kaydı).
+
+### 5.4-A Gerçek Drive test hesabı: çalışma kuralları (D8)
+- **Giriş (parola) yalnızca kullanıcı tarafından, uygulamanın OAuth penceresinde yapılır.** Hesap parolası bir betiğe, komuta, ortam değişkenine, belgeye veya depoya yazılmaz; ajanlar parolayı kullanmaz.
+- Hesap uygulamada "Hesap Ekle" ile bağlanır; oluşan token yalnızca `tokens/` altında yerelde kalır (`.gitignore` kapsamında, commit edilmez).
+- OAuth istemcisi "Test" modundaysa bu hesabın Google Cloud ekranında **test kullanıcısı** olarak eklenmiş olması gerekir.
+- Testler yalnızca bu hesabın kendi, **ayrılmış bir test klasörü** altında çalışır (ör. `GDriveTools-TEST/`); gerçek kullanıcı verisi içeren hesaplara/klasörlere dokunulmaz. Her çalıştırma sonunda test klasörü kullanıcı onayıyla temizlenir.
+- Spike/ölçüm kodu depodaki test paketlerinin dışında tutulur (ör. `scripts/spikes/`, token yolu ortam değişkeniyle verilir); bu kod yalnızca küçük ve geri alınabilir işlemler yapar (klasör/dosya oluşturma, kota okuma).
+- Gerçek hesapta büyük yükleme veya "kota doldurma" denemesi yapılmaz; "Drive dolu" ve günlük limit davranışları yalnızca mock ile sınanır.
+
+### 5.5 Genel kabul ölçütleri
+- `go build ./... && go vet ./... && go test -race -count=1 ./...` yeşil; simülasyon ve frontend yeşil.
+- Her paket için "önce kırmızı" kanıtı raporda.
+- Ölçülebilir hedefler: FTP klasör komutu sayısı ∝ klasör sayısı; "Drive dolu"da sonsuz bekleme yok; iki hesaplı işte çapraz duraklama yok; çift öğe 0.
+
+---
+
+## 6. Sıra, fazlar ve bağımlılıklar
+
+```
+WP0 ─┬─► WP1 ──► WP7
+     ├─► WP5 ──► WP8 (opsiyonel)
+     ├─► WP9
+     └─► WP2 ─┬─► WP3
+              ├─► WP4 (WP1'e de bağlı)
+              └─► WP10
+WP6: spike (S6.1) WP0'dan sonra paralel başlayabilir; uygulama WP2/WP5 sonrası.
+```
+
+| Faz | Paketler | Neden bu sırada |
+|---|---|---|
+| **A — Gerçek hataları kapat** | WP0, WP1, WP5, WP7, WP9 | Düşük risk, yüksek değer: Drive dolu döngüsü, FTP aşırı istek, yetim klasör, tutarsız limitler |
+| **B — Akıllı akış denetimi** | WP2, WP3, WP4, WP10 | Hesap bazlı koordinasyon, otomatik eşzamanlılık, ön kontrol/devam |
+| **C — Veri bütünlüğü derinleştirme** | WP6 (+ WP8 ölçüme bağlı) | Spike sonucuna ve ölçümlere bağlı, en büyük davranış değişikliği |
+
+Dal: `feature/transfer-quota-and-folder-optimization` (tek dal; paket başına commit). Faz sonlarında sürüm önerisi ayrıca sorulur.
+
+---
+
+## 7. Riskler ve azaltma
+
+| Risk | Azaltma |
+|---|---|
+| Hata sınıflandırması yanlış sınıfa düşürürse (ör. geçici hatayı kalıcı sayıp işi durdurmak) | Bilinmeyen = Transient (bugünkü davranış); reason listesi gerçek Google çıktılarıyla testli; kalıcı sınıflar dar tutulur |
+| Hesap bazlı kesici API yüzeyi değişikliği arayüzü bozar | `CircuitBreaker` tipi/olayı korunur, `account` alanı eklenir; frontend Suite genişletilir |
+| Otomatik eşzamanlılık beklenmedik yavaşlık | Varsayılan `fixed` (D1); alt sınır 1, üst sınır kullanıcı ayarı; günlükte görünür |
+| Yetim temizliği kullanıcı klasörünü silerse | Yalnızca işin yarattığı + boş doğrulanmış klasör; Drive'da çöp kutusu; testle kanıtlı; ayar ile kapatılabilir |
+| `queue.db` migration'ı eski veriyi bozar | `user_version` + yedek kopya + migration testi (eski şema dosyası) |
+| Idempotent create (WP6) gerçek Drive'da beklenmedik davranır | Spike zorunlu; bayrakla yayın; mock + gerçek doğrulama |
+| Google kota rakamları/sıfırlama saati yanlış varsayılırsa | Rakamlar sabit kodlanmaz (ayarlanabilir); §9 doğrulama listesi |
+| Kapsam büyümesi | Fazlı yayın; WP8 ve WP6(c) ölçüm/spike kapısına bağlı |
+
+---
+
+## 8. Kararlar (10 Kasım 2026, kullanıcı tarafından verildi)
+
+| # | Karar | Sonuç |
+|---|---|---|
+| D1 | Otomatik eşzamanlılık varsayılanı | **Kapalı** (`concurrency_mode: "fixed"`); isteyen açar |
+| D2 | Günlük limitte davranış | **Duraklat + kaldığı yerden devam** (`PAUSED_QUOTA`) |
+| D3 | Yetim klasör temizliği varsayılanı | **Açık** (`cleanup_empty_created_dirs: true`; yalnızca işin yarattığı, boş doğrulanmış klasörler) |
+| D4 | İşçi üst sınırı hizalaması | Arayüzle uyumlu **32** (WP9: `>32` sınırlanır, `>16 → 6` sıfırlaması kalkar) |
+| D5 | Sürüm numarası ve derleme | **Açık** — her fazın sonunda ayrıca sorulacak (AGENTS.md) |
+| D6 | Drive'a senkronizasyon | **Açık** — her derlemede ayrıca onay |
+| D7 | WP8 (hibrit ön hazırlık) | **Ölçüme göre**: WP0/WP5 sonuçlarına bakıldıktan sonra karar |
+| D8 | Gerçek Drive test hesabı | **Evet, sağlandı.** Kimlik bilgisi bu belgede, kodda veya depoda **tutulmaz**; gerçek Drive adımlarında Google girişini (OAuth onayı) kullanıcı kendisi yapar. Kurallar için bkz. §5.4-A |
+
+---
+
+## 9. Doğrulanması gereken varsayımlar (spike / belge kontrolü)
+
+Aşağıdakiler bu planda **bilgiye dayalı varsayım** olarak geçer; ilgili pakette Google'ın güncel belgelerinden ve gerçek hesapta doğrulanır:
+1. Günlük yükleme sınırı (yaygın bilgi: 750 GB/gün) ve sunucu tarafı kopyaların buna sayılıp sayılmadığı; sıfırlama saati.
+2. Kullanıcı başına istek sınırı (yaygın bilgi: 60 sn'de 12.000 sorgu) ve oluşturma işlemlerinin ayrıca daha düşük sürdürülebilir hızı.
+3. `files.generateIds` ve aynı kimlikle ikinci `Create`'in 409 dönmesi.
+4. Hata `reason` değerlerinin tam listesi (`storageQuotaExceeded`, `dailyLimitExceeded`, yükleme sınırı vb.) ve JSON biçimleri.
+5. Hizmete özgü toplu istek ucunun (`/batch/drive/v3`) güncel durumu (meta veri işlemleri için olası ek optimizasyon; bu planda **yok**, ölçüm sonrası değerlendirilir).
+6. Yeni yaratılan klasörün `files.list` içinde gecikmeli görünme olasılığı.
+
+---
+
+## 10. Süreç kuralları (AGENTS.md)
+
+- Bu plan **onaylanmadan** kod değişikliği, derleme veya sürüm yükseltme yapılmaz.
+- Her derleme/sürüm öncesi hedef sürüm sorulur; tam derleme ve kaynak/Drive senkronizasyonu ayrıca açık onay ister.
+- Alt ajan kullanılırsa her paket için: önce-kırmızı test kanıtı, kapsam dışı dosya kontrolü, `go build/vet/test -race` bağımsız doğrulaması, bağımsız inceleme turu.
+- Commit paket başına; `git push` ve `master`'a birleştirme ayrıca onaya tabidir.
+
+---
+
+## Ek A — Referans konumlar (v2.5.3, `6e0f38b`)
+
+| Konu | Konum |
+|---|---|
+| 403 hız sınırı gövde kontrolü | `pkg/gdrive/backoff.go:179` |
+| `Retry-After` okuma | `pkg/gdrive/backoff.go:173` |
+| Yeniden deneme sabitleri | `pkg/gdrive/backoff.go:40` |
+| Hata sınıflandırıcı (bugünkü) | `pkg/ncommander/circuit_breaker.go:396` |
+| Kesici hata girişi | `pkg/ncommander/circuit_breaker.go:217` |
+| İşçi döngüsünde kesici | `pkg/ncommander/operations.go:1302` |
+| İşçi sayısı sınırı | `pkg/ncommander/operations.go:848` |
+| Hedef klasör (görev başına) | `pkg/ncommander/operations.go:2034` |
+| Akışlı tarama | `pkg/ncommander/operations.go:1442` |
+| Drive `EnsureDirectory` | `pkg/ncommander/gdrive_source.go:1216` |
+| Drive indeks TTL | `pkg/ncommander/gdrive_source.go:245` |
+| Yığın bütçesi çağrısı | `pkg/ncommander/gdrive_source.go:1093` |
+| FTP klasör oluşturma | `pkg/ncommander/ftp_source.go:453` |
+| SFTP klasör oluşturma | `pkg/ncommander/sftp_source.go:448` |
+| Yükleme klasör önbelleği / oluşturma | `pkg/gdrive/upload.go:34`, `:1030` |
+| İşçi limitleri | `pkg/config/config.go:165`, `pkg/gdrive/upload.go:236,360` |
+| Bağlantı havuzu | `pkg/gdrive/auth.go:252` |
+| BackoffTransport kurulumu | `pkg/gdrive/auth.go:292` |
+| Kuyruk şeması / `GetUnfinishedJobs` | `pkg/ncommander/queue_db.go:180`, `:323` |
+| Arayüz kesici olayı | `frontend/src/modules/tabNCommander.js:5566` |
+| İşçi kaydırıcısı | `frontend/index.html:831-834` |
+| Kaos motoru | `test/simulation/chaos_engine.go:65` |
+| Kota sorgusu (mevcut) | `app.go:2223` |
+| Kopyalama başlatma | `app.go:2240` |
