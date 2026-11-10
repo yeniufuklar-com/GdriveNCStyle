@@ -3,14 +3,17 @@ package main
 import (
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	goruntime "runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -52,24 +55,349 @@ type LocalItem struct {
 }
 
 // App struct
+//
+// Concurrency model (Wails calls bound methods concurrently):
+//   - authMu serializes authentication flows (an OAuth browser flow may take
+//     minutes). It is never needed by the fast state readers.
+//   - stateMu guards the service/engine/account-manager fields below. It is
+//     only held for short reads/writes, never during network I/O or OAuth, so
+//     IsAnyOperationRunning, GetAllEngineStates, Pause/Resume/Stop never block
+//     behind an authentication.
+//   - engineMu serializes engine creation, service propagation into engines and
+//     the "check not running -> configure -> start" sections of the starters.
+//   - Lock order: authMu -> engineMu -> stateMu.
 type App struct {
-	ctx                 context.Context
-	srv                 *drive.Service
-	gmailSrv            *gmailapi.Service
-	syncEngine          *gdrive.SyncEngine
-	uploadEngine        *gdrive.UploadEngine
-	compareEngine       *gdrive.CompareEngine
-	dedupEngine         *gdrive.DedupEngine
-	gmailEngine         *gmail.GmailAttachmentEngine
+	// ctxPtr holds the Wails lifecycle context. It is written by startup and
+	// read from bound methods and background goroutines, hence atomic.
+	ctxPtr atomic.Pointer[context.Context]
+
+	authMu   sync.Mutex
+	engineMu sync.Mutex
+	stateMu  sync.RWMutex
+
+	// Guarded by stateMu.
+	srv            *drive.Service
+	gmailSrv       *gmailapi.Service
+	syncEngine     *gdrive.SyncEngine
+	uploadEngine   *gdrive.UploadEngine
+	compareEngine  *gdrive.CompareEngine
+	compareSrv     *drive.Service // service compareEngine was built with
+	dedupEngine    *gdrive.DedupEngine
+	gmailEngine    *gmail.GmailAttachmentEngine
+	accountManager *gdrive.AccountManager
+	trayManager    *tray.TrayManager
+
 	fileLogger          *logger.FileLogger
-	trayManager         *tray.TrayManager
 	ncManager           *ncommander.Manager
-	accountManager      *gdrive.AccountManager
 	globalRateLimiter   *gdrive.RateLimiter
 	isAppMinimized      atomic.Bool
 	minimizeToTray      atomic.Bool
 	enableNotifications atomic.Bool
 	logLevel            atomic.Value
+
+	// profilesMu serializes the load-modify-save cycle of remote profiles.
+	profilesMu sync.Mutex
+
+	// Minimize-to-tray watcher lifecycle (stopped by shutdown).
+	trayWatchMu     sync.Mutex
+	trayWatchCancel context.CancelFunc
+	trayWatchDone   chan struct{}
+
+	// Package-internal seams (nil = production default) so tests never reach
+	// real OAuth, credentials, tokens or the user's config files.
+	driveServiceFactory   func(ctx context.Context, tokenFile string, logger func(string, string)) (*drive.Service, error)
+	gmailServiceFactory   func(ctx context.Context, tokenFile string, logger func(string, string)) (*gmailapi.Service, error)
+	accountServiceFactory func(ctx context.Context, accountID string) (*drive.Service, *gdrive.GDriveAccountProfile, error)
+	addAccountFunc        func(ctx context.Context) (*gdrive.GDriveAccountProfile, error)
+	loadRemoteProfiles    func() ([]config.RemoteServerProfile, error)
+	saveRemoteProfiles    func([]config.RemoteServerProfile) error
+}
+
+// runtimeEventsEmit is the Wails event emitter; tests replace it to observe events.
+var runtimeEventsEmit = runtime.EventsEmit
+
+func (a *App) setContext(ctx context.Context) {
+	if ctx == nil {
+		a.ctxPtr.Store(nil)
+		return
+	}
+	a.ctxPtr.Store(&ctx)
+}
+
+// runtimeCtx returns the Wails context, or nil before startup. Every
+// runtime.* call must check it: Wails calls log.Fatalf on a nil context.
+func (a *App) runtimeCtx() context.Context {
+	if p := a.ctxPtr.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+// opCtx returns the context for background operations (never nil).
+func (a *App) opCtx() context.Context {
+	if ctx := a.runtimeCtx(); ctx != nil {
+		return ctx
+	}
+	return context.Background()
+}
+
+// emit is the single, nil-safe path for every Wails event (engine callbacks included).
+func (a *App) emit(event string, data any) {
+	ctx := a.runtimeCtx()
+	if ctx == nil {
+		return
+	}
+	runtimeEventsEmit(ctx, event, data)
+}
+
+func (a *App) newDriveService(ctx context.Context, tokenFile string) (*drive.Service, error) {
+	if a.driveServiceFactory != nil {
+		return a.driveServiceFactory(ctx, tokenFile, a.LogToUI)
+	}
+	return gdrive.GetDriveServiceWithTokenFile(ctx, tokenFile, a.LogToUI)
+}
+
+func (a *App) newGmailService(ctx context.Context, tokenFile string) (*gmailapi.Service, error) {
+	if a.gmailServiceFactory != nil {
+		return a.gmailServiceFactory(ctx, tokenFile, a.LogToUI)
+	}
+	return gdrive.GetGmailServiceWithTokenFile(ctx, tokenFile, a.LogToUI)
+}
+
+func (a *App) accountService(ctx context.Context, accountID string) (*drive.Service, *gdrive.GDriveAccountProfile, error) {
+	if a.accountServiceFactory != nil {
+		return a.accountServiceFactory(ctx, accountID)
+	}
+	return a.accounts().GetServiceForAccount(ctx, accountID)
+}
+
+// --- stateMu guarded accessors ---
+
+func (a *App) getDriveService() *drive.Service {
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
+	return a.srv
+}
+
+func (a *App) getGmailService() *gmailapi.Service {
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
+	return a.gmailSrv
+}
+
+func (a *App) getSyncEngine() *gdrive.SyncEngine {
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
+	return a.syncEngine
+}
+
+func (a *App) getUploadEngine() *gdrive.UploadEngine {
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
+	return a.uploadEngine
+}
+
+func (a *App) getCompareEngine() *gdrive.CompareEngine {
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
+	return a.compareEngine
+}
+
+func (a *App) getDedupEngine() *gdrive.DedupEngine {
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
+	return a.dedupEngine
+}
+
+func (a *App) getGmailEngine() *gmail.GmailAttachmentEngine {
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
+	return a.gmailEngine
+}
+
+func (a *App) getTrayManager() *tray.TrayManager {
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
+	return a.trayManager
+}
+
+// currentAccountManager returns the account manager without creating one.
+func (a *App) currentAccountManager() *gdrive.AccountManager {
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
+	return a.accountManager
+}
+
+// accounts returns the account manager, creating it on first use.
+func (a *App) accounts() *gdrive.AccountManager {
+	if m := a.currentAccountManager(); m != nil {
+		return m
+	}
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
+	if a.accountManager == nil {
+		a.accountManager = gdrive.NewAccountManager(a.LogToUI)
+	}
+	return a.accountManager
+}
+
+// setServices installs the Drive service (and, when setGmail is true, the
+// Gmail service) and forwards the Drive service to NCommander. Engines are
+// updated separately by ensureEngines.
+func (a *App) setServices(srv *drive.Service, gm *gmailapi.Service, setGmail bool) {
+	a.stateMu.Lock()
+	a.srv = srv
+	if setGmail {
+		a.gmailSrv = gm
+	}
+	a.stateMu.Unlock()
+	if srv != nil && a.ncManager != nil {
+		a.ncManager.SetDriveService(srv)
+	}
+}
+
+// defaultTokenFile returns the token file of the default account (the one
+// whose services the App uses), falling back to gdrive.GetTokenFilePath.
+func (a *App) defaultTokenFile() string {
+	if m := a.currentAccountManager(); m != nil {
+		if defAcc := m.GetDefaultAccount(); defAcc != nil && defAcc.TokenPath != "" {
+			return defAcc.TokenPath
+		}
+	}
+	return gdrive.GetTokenFilePath()
+}
+
+// --- engine construction ---
+
+func (a *App) newSyncEngine(srv *drive.Service) *gdrive.SyncEngine {
+	e := gdrive.NewSyncEngine(srv, a.LogToUI, func(event string, data interface{}) {
+		a.emit(event, data)
+		if event == "sync:finished" {
+			a.ShowNotification("GDrive Araçları", "Google Drive -> Yerel İndirme işlemi başarıyla tamamlandı.")
+		}
+	})
+	e.RateLimiter = a.globalRateLimiter
+	return e
+}
+
+func (a *App) newUploadEngine(srv *drive.Service) *gdrive.UploadEngine {
+	e := gdrive.NewUploadEngine(srv, a.LogToUI, func(event string, data interface{}) {
+		a.emit(event, data)
+		if event == "upload:finished" {
+			if a.ncManager != nil {
+				a.ncManager.InvalidateAllGDriveCaches()
+			}
+			a.ShowNotification("GDrive Araçları", "Yerel -> Google Drive Yükleme işlemi başarıyla tamamlandı.")
+		}
+	})
+	e.RateLimiter = a.globalRateLimiter
+	return e
+}
+
+func (a *App) newDedupEngine(srv *drive.Service) *gdrive.DedupEngine {
+	return gdrive.NewDedupEngine(srv, a.LogToUI, func(event string, data interface{}) {
+		a.emit(event, data)
+		if event == "dedup:finished" {
+			if a.ncManager != nil {
+				a.ncManager.InvalidateAllGDriveCaches()
+			}
+		}
+	})
+}
+
+func (a *App) newGmailEngine(gm *gmailapi.Service, srv *drive.Service) *gmail.GmailAttachmentEngine {
+	return gmail.NewGmailAttachmentEngine(gm, srv, a.LogToUI, func(event string, data interface{}) {
+		a.emit(event, data)
+		if event == "gmail:finished" {
+			if a.ncManager != nil {
+				a.ncManager.InvalidateAllGDriveCaches()
+			}
+			a.ShowNotification("GDrive Araçları", "Gmail eklerini kaydetme işlemi başarıyla tamamlandı.")
+		}
+	})
+}
+
+// ensureEngines is the single place where engines are created and where the
+// current services are pushed into them:
+//   - a missing engine is created for the current service;
+//   - an existing engine is NEVER replaced (a running transfer would be
+//     orphaned: impossible to stop and invisible to IsRunning); its service is
+//     switched with UpdateService instead;
+//   - a running engine keeps its service (UpdateService rejects it); the
+//     returned error lists those engines. They are updated on a later call,
+//     at the latest right before the next start.
+//
+// The compare engine is stateless and synchronous, so it is rebuilt when the
+// service changes.
+func (a *App) ensureEngines() error {
+	a.engineMu.Lock()
+	defer a.engineMu.Unlock()
+
+	a.stateMu.Lock()
+	srv, gm := a.srv, a.gmailSrv
+	if srv == nil {
+		a.stateMu.Unlock()
+		return nil
+	}
+	if a.compareEngine == nil || a.compareSrv != srv {
+		a.compareEngine = gdrive.NewCompareEngine(srv, a.LogToUI)
+		a.compareSrv = srv
+	}
+	if a.syncEngine == nil {
+		a.syncEngine = a.newSyncEngine(srv)
+	}
+	if a.uploadEngine == nil {
+		a.uploadEngine = a.newUploadEngine(srv)
+	}
+	if a.dedupEngine == nil {
+		a.dedupEngine = a.newDedupEngine(srv)
+	}
+	if a.gmailEngine == nil && gm != nil {
+		a.gmailEngine = a.newGmailEngine(gm, srv)
+	}
+	se, ue, de, ge := a.syncEngine, a.uploadEngine, a.dedupEngine, a.gmailEngine
+	a.stateMu.Unlock()
+
+	// UpdateService takes the engine's own lock, so it is called outside stateMu.
+	var errs []error
+	if err := se.UpdateService(srv); err != nil {
+		errs = append(errs, fmt.Errorf("indirme motoru: %w", err))
+	}
+	if err := ue.UpdateService(srv); err != nil {
+		errs = append(errs, fmt.Errorf("yükleme motoru: %w", err))
+	}
+	// DedupEngine snapshots its service at start; skip it while running so a
+	// running deduplication is reported consistently with the other engines.
+	if de.IsRunning() {
+		errs = append(errs, fmt.Errorf("mükerrer klasör motoru: %w", gdrive.ErrEngineRunning))
+	} else {
+		de.UpdateService(srv)
+	}
+	// The Gmail engine reads its services without a lock while running, so it
+	// is only updated when idle. Its starter holds engineMu, so it cannot start
+	// between this check and UpdateServices.
+	if ge != nil && gm != nil {
+		if ge.IsRunning() {
+			errs = append(errs, fmt.Errorf("Gmail motoru: %w", gdrive.ErrEngineRunning))
+		} else {
+			ge.UpdateServices(gm, srv)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (a *App) loadProfiles() ([]config.RemoteServerProfile, error) {
+	if a.loadRemoteProfiles != nil {
+		return a.loadRemoteProfiles()
+	}
+	return config.LoadRemoteProfiles()
+}
+
+func (a *App) saveProfiles(profiles []config.RemoteServerProfile) error {
+	if a.saveRemoteProfiles != nil {
+		return a.saveRemoteProfiles(profiles)
+	}
+	return config.SaveRemoteProfiles(profiles)
 }
 
 // Regex patterns to safely strip Google Drive internal IDs from log messages
@@ -109,7 +437,9 @@ func (a *App) BootstrapEnvironment() {
 
 	_ = os.MkdirAll(langDir, 0755)
 	_ = os.MkdirAll(logsDir, 0755)
-	_ = os.MkdirAll(tokensDir, 0755)
+	// tokens/ holds OAuth refresh tokens: private to the user.
+	_ = os.MkdirAll(tokensDir, 0700)
+	a.tightenTokensDir(tokensDir)
 
 	// 2. Extract embedded language JSON files to disk if missing
 	if entries, readErr := fs.ReadDir(langFS, "lang"); readErr == nil {
@@ -132,6 +462,53 @@ func (a *App) BootstrapEnvironment() {
 	}
 }
 
+// tightenTokensDir best-effort restricts an existing tokens/ directory that
+// is accessible by group/others (e.g. 0755 from older versions) to 0700, but
+// only when it is owned by the current user. Windows ACLs are not touched.
+func (a *App) tightenTokensDir(dir string) {
+	if goruntime.GOOS == "windows" {
+		return
+	}
+	fi, err := os.Stat(dir)
+	if err != nil || !fi.IsDir() || fi.Mode().Perm()&0o077 == 0 || !ownedByCurrentUser(fi) {
+		return
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		a.LogToUI("WARNING", fmt.Sprintf("tokens klasörünün izinleri 0700 yapılamadı (%s): %v", dir, err))
+	}
+}
+
+// ownedByCurrentUser reports whether fi belongs to the current user. The
+// owner is read reflectively from the platform stat structure (Uid field on
+// POSIX systems) so app.go keeps building on Windows; unknown -> false.
+func ownedByCurrentUser(fi os.FileInfo) bool {
+	v := reflect.ValueOf(fi.Sys())
+	if v.Kind() == reflect.Ptr {
+		if v.IsNil() {
+			return false
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return false
+	}
+	uid := v.FieldByName("Uid")
+	if !uid.IsValid() {
+		return false
+	}
+	cur := os.Getuid()
+	if cur < 0 {
+		return false
+	}
+	switch uid.Kind() {
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return uid.Uint() == uint64(cur)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return uid.Int() == int64(cur)
+	}
+	return false
+}
+
 // GetSetupStatus returns the current readiness status of the application credentials, accounts, and environment.
 func (a *App) GetSetupStatus() SetupStatus {
 	exe, err := os.Executable()
@@ -142,8 +519,8 @@ func (a *App) GetSetupStatus() SetupStatus {
 
 	hasCreds := gdrive.CheckCredentialsExist()
 	hasAccs := false
-	if a.accountManager != nil {
-		hasAccs = len(a.accountManager.GetAccounts()) > 0
+	if m := a.currentAccountManager(); m != nil {
+		hasAccs = len(m.GetAccounts()) > 0
 	}
 
 	defLang := "tr"
@@ -162,11 +539,12 @@ func (a *App) GetSetupStatus() SetupStatus {
 
 // SelectAndImportCredentialsFile displays an OS file dialog for credentials.json, validates its Google OAuth format, and saves it.
 func (a *App) SelectAndImportCredentialsFile() (bool, error) {
-	if a.ctx == nil {
+	rctx := a.runtimeCtx()
+	if rctx == nil {
 		return false, fmt.Errorf("uygulama henüz hazır değil")
 	}
 
-	selectedFile, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+	selectedFile, err := runtime.OpenFileDialog(rctx, runtime.OpenDialogOptions{
 		Title: "Google Cloud credentials.json Dosyasını Seçin",
 		Filters: []runtime.FileFilter{
 			{
@@ -200,8 +578,8 @@ func (a *App) SelectAndImportCredentialsFile() (bool, error) {
 
 // OpenGoogleCloudConsole opens the Google Cloud API Credentials dashboard in the default browser.
 func (a *App) OpenGoogleCloudConsole() {
-	if a.ctx != nil {
-		runtime.BrowserOpenURL(a.ctx, "https://console.cloud.google.com/apis/credentials")
+	if rctx := a.runtimeCtx(); rctx != nil {
+		runtime.BrowserOpenURL(rctx, "https://console.cloud.google.com/apis/credentials")
 	}
 }
 
@@ -285,11 +663,9 @@ func NewApp() *App {
 	app.BootstrapEnvironment()
 
 	app.accountManager = gdrive.NewAccountManager(app.LogToUI)
-	app.ncManager = ncommander.NewManager(nil, app.LogToUI, func(event string, data interface{}) {
-		if app.ctx != nil {
-			runtime.EventsEmit(app.ctx, event, data)
-		}
-	})
+	app.ncManager = ncommander.NewManager(nil, app.LogToUI, app.emit)
+	// SFTP/FTPS TOFU notices (first connection, forgotten key) go to the UI log.
+	ncommander.SetKnownHostsLogger(app.LogToUI)
 	if app.ncManager != nil {
 		app.ncManager.SetRateLimiter(app.globalRateLimiter)
 	}
@@ -301,30 +677,22 @@ func NewApp() *App {
 // startup is called when the app starts. The context is saved
 // so we can call the runtime methods
 func (a *App) startup(ctx context.Context) {
-	a.ctx = ctx
+	a.setContext(ctx)
 	if a.ncManager != nil {
-		a.ncManager.SetCallbacks(a.LogToUI, func(event string, data interface{}) {
-			if a.ctx != nil {
-				runtime.EventsEmit(a.ctx, event, data)
-			}
-		})
-		if profiles, err := config.LoadRemoteProfiles(); err == nil && len(profiles) > 0 {
+		a.ncManager.SetCallbacks(a.LogToUI, a.emit)
+		if profiles, err := a.loadProfiles(); err == nil && len(profiles) > 0 {
 			for _, p := range profiles {
 				a.ncManager.RegisterRemoteProfile(p)
 			}
 		}
-		if a.accountManager != nil {
-			for _, acc := range a.accountManager.GetAccounts() {
+		if m := a.currentAccountManager(); m != nil {
+			for _, acc := range m.GetAccounts() {
 				go func(profile gdrive.GDriveAccountProfile) {
-					srv, _, err := a.accountManager.GetServiceForAccount(a.ctx, profile.ID)
+					srv, _, err := a.accountService(a.opCtx(), profile.ID)
 					if err == nil && srv != nil {
 						a.ncManager.RegisterGDriveAccount(profile.ID, profile.Email, srv)
 						if profile.IsDefault {
-							a.srv = srv
-							a.ncManager.SetDriveService(srv)
-							if a.compareEngine == nil {
-								a.compareEngine = gdrive.NewCompareEngine(srv, a.LogToUI)
-							}
+							a.adoptStartupDefaultService(profile.ID, srv)
 						}
 					}
 				}(acc)
@@ -344,52 +712,119 @@ func (a *App) startup(ctx context.Context) {
 			// Check for unfinished (PENDING or RUNNING) jobs from previous sessions
 			if unrecovered, qErr := a.ncManager.GetUnfinishedJobs(); qErr == nil && len(unrecovered) > 0 {
 				a.LogToUI("WARNING", fmt.Sprintf("NCommander: Önceki oturumdan kalan %d tamamlanmamış aktarım işi tespit edildi.", len(unrecovered)))
-				runtime.EventsEmit(ctx, "nc:unrecovered_jobs", unrecovered)
+				a.emit("nc:unrecovered_jobs", unrecovered)
 			}
 		}
 	}
 
 	// Initialize and start Windows System Tray Manager
-	a.trayManager = tray.NewTrayManager(
+	tm := tray.NewTrayManager(
 		func() {
 			a.RestoreFromTray()
 		},
 		func() {
-			if a.ctx != nil {
-				runtime.Quit(a.ctx)
+			if rctx := a.runtimeCtx(); rctx != nil {
+				runtime.Quit(rctx)
 			}
 		},
 	)
-	if a.trayManager != nil {
-		_ = a.trayManager.Start()
+	a.stateMu.Lock()
+	a.trayManager = tm
+	a.stateMu.Unlock()
+	if tm != nil {
+		_ = tm.Start()
 	}
 
-	runtime.OnFileDrop(ctx, func(x, y int, paths []string) {
-		runtime.EventsEmit(ctx, "file:drop", map[string]interface{}{
-			"x":     x,
-			"y":     y,
-			"paths": paths,
+	if ctx != nil {
+		runtime.OnFileDrop(ctx, func(x, y int, paths []string) {
+			a.emit("file:drop", map[string]interface{}{
+				"x":     x,
+				"y":     y,
+				"paths": paths,
+			})
 		})
-	})
+	}
 
 	// Background watcher for minimize to system tray (RAM cache based, zero disk I/O)
+	a.startTrayWatcher(500 * time.Millisecond)
+}
+
+// adoptStartupDefaultService installs the default account's service fetched
+// in the background at startup. It runs under authMu and is skipped when the
+// account is no longer the default (SetDefaultGDriveAccount ran meanwhile) or
+// a service is already installed (an explicit authentication won the race).
+func (a *App) adoptStartupDefaultService(accountID string, srv *drive.Service) {
+	a.authMu.Lock()
+	defer a.authMu.Unlock()
+	if m := a.currentAccountManager(); m != nil {
+		if def := m.GetDefaultAccount(); def == nil || def.ID != accountID {
+			return
+		}
+	}
+	if a.getDriveService() != nil {
+		return
+	}
+	a.setServices(srv, nil, false)
+	if err := a.ensureEngines(); err != nil {
+		a.LogToUI("WARNING", fmt.Sprintf("Başlangıç hesabı motorlara aktarılamadı: %v", err))
+	}
+}
+
+// startTrayWatcher starts the minimize-to-tray watcher (at most one). It is
+// stopped by stopTrayWatcher (called from shutdown).
+func (a *App) startTrayWatcher(interval time.Duration) {
+	a.trayWatchMu.Lock()
+	defer a.trayWatchMu.Unlock()
+	if a.trayWatchCancel != nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	a.trayWatchCancel, a.trayWatchDone = cancel, done
 	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
 		for {
-			time.Sleep(500 * time.Millisecond)
-			if a.ctx == nil {
-				continue
-			}
-			if tray.HasTraySupport() && a.minimizeToTray.Load() {
-				if runtime.WindowIsMinimised(a.ctx) && a.isAppMinimized.CompareAndSwap(false, true) {
-					runtime.WindowHide(a.ctx)
-				}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				a.checkMinimizeToTray()
 			}
 		}
 	}()
 }
 
+func (a *App) checkMinimizeToTray() {
+	rctx := a.runtimeCtx()
+	if rctx == nil {
+		return
+	}
+	if tray.HasTraySupport() && a.minimizeToTray.Load() {
+		if runtime.WindowIsMinimised(rctx) && a.isAppMinimized.CompareAndSwap(false, true) {
+			runtime.WindowHide(rctx)
+		}
+	}
+}
+
+// stopTrayWatcher signals the watcher to exit and returns a channel closed
+// when it has exited (nil if none was running). It does not wait: shutdown
+// may run on the UI thread, which a pending window call would need.
+func (a *App) stopTrayWatcher() <-chan struct{} {
+	a.trayWatchMu.Lock()
+	cancel, done := a.trayWatchCancel, a.trayWatchDone
+	a.trayWatchCancel, a.trayWatchDone = nil, nil
+	a.trayWatchMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return done
+}
+
 // shutdown is called when the app closes
 func (a *App) shutdown(ctx context.Context) {
+	a.stopTrayWatcher()
 	a.StopAllOperations()
 	if a.ncManager != nil {
 		if qdb := a.ncManager.GetQueueDB(); qdb != nil {
@@ -397,20 +832,20 @@ func (a *App) shutdown(ctx context.Context) {
 			_ = qdb.Close()
 		}
 	}
-	if a.trayManager != nil {
-		a.trayManager.Stop()
+	if tm := a.getTrayManager(); tm != nil {
+		tm.Stop()
 	}
 }
 
 // IsAnyOperationRunning checks if any background sync, upload, Gmail, or NCommander worker is active
 func (a *App) IsAnyOperationRunning() bool {
-	if a.uploadEngine != nil && a.uploadEngine.IsRunning() {
+	if ue := a.getUploadEngine(); ue != nil && ue.IsRunning() {
 		return true
 	}
-	if a.syncEngine != nil && a.syncEngine.IsRunning() {
+	if se := a.getSyncEngine(); se != nil && se.IsRunning() {
 		return true
 	}
-	if a.gmailEngine != nil && a.gmailEngine.IsRunning() {
+	if ge := a.getGmailEngine(); ge != nil && ge.IsRunning() {
 		return true
 	}
 	if a.ncManager != nil && a.ncManager.IsRunning() {
@@ -421,14 +856,14 @@ func (a *App) IsAnyOperationRunning() bool {
 
 // StopAllOperations gracefully stops all active background processes across all engines
 func (a *App) StopAllOperations() {
-	if a.uploadEngine != nil && a.uploadEngine.IsRunning() {
-		a.uploadEngine.Stop()
+	if ue := a.getUploadEngine(); ue != nil && ue.IsRunning() {
+		ue.Stop()
 	}
-	if a.syncEngine != nil && a.syncEngine.IsRunning() {
-		a.syncEngine.Stop()
+	if se := a.getSyncEngine(); se != nil && se.IsRunning() {
+		se.Stop()
 	}
-	if a.gmailEngine != nil && a.gmailEngine.IsRunning() {
-		a.gmailEngine.Stop()
+	if ge := a.getGmailEngine(); ge != nil && ge.IsRunning() {
+		ge.Stop()
 	}
 	if a.ncManager != nil && a.ncManager.IsRunning() {
 		a.ncManager.Stop()
@@ -437,7 +872,15 @@ func (a *App) StopAllOperations() {
 
 // beforeClose intercepts window close events and prompts the user if any operation is running
 func (a *App) beforeClose(ctx context.Context) (prevent bool) {
+	if ctx == nil {
+		ctx = a.runtimeCtx()
+	}
 	if a.IsAnyOperationRunning() {
+		if ctx == nil {
+			// The confirmation dialog cannot be shown without a Wails context;
+			// behave like a failed dialog: keep the window open.
+			return true
+		}
 		res, err := runtime.MessageDialog(ctx, runtime.MessageDialogOptions{
 			Type:          runtime.QuestionDialog,
 			Title:         "Aktif İşlem Devam Ediyor",
@@ -469,21 +912,21 @@ func (a *App) beforeClose(ctx context.Context) (prevent bool) {
 
 // RestoreFromTray unhides and restores the main application window
 func (a *App) RestoreFromTray() {
-	if a.ctx != nil {
+	if rctx := a.runtimeCtx(); rctx != nil {
 		a.isAppMinimized.Store(false)
-		runtime.WindowShow(a.ctx)
-		runtime.WindowUnminimise(a.ctx)
+		runtime.WindowShow(rctx)
+		runtime.WindowUnminimise(rctx)
 	}
 }
 
 // MinimizeToTray manually hides the window into system tray if supported (Windows), or minimizes to taskbar.
 func (a *App) MinimizeToTray() {
-	if a.ctx != nil {
+	if rctx := a.runtimeCtx(); rctx != nil {
 		if tray.HasTraySupport() && a.minimizeToTray.Load() {
-			runtime.WindowHide(a.ctx)
+			runtime.WindowHide(rctx)
 			a.isAppMinimized.Store(true)
 		} else {
-			runtime.WindowMinimise(a.ctx)
+			runtime.WindowMinimise(rctx)
 		}
 	}
 }
@@ -494,18 +937,15 @@ func (a *App) ShowNotification(title string, message string) {
 		return
 	}
 
-	if a.trayManager != nil {
-		a.trayManager.ShowNotification(title, message)
+	if tm := a.getTrayManager(); tm != nil {
+		tm.ShowNotification(title, message)
 	}
 
-	if a.ctx != nil {
-		runtime.EventsEmit(a.ctx, "app:notification", map[string]string{
-			"title":   title,
-			"message": message,
-		})
-	}
+	a.emit("app:notification", map[string]string{
+		"title":   title,
+		"message": message,
+	})
 }
-
 
 // GetPathMetadata returns details (is_dir, size, name) about a local file or folder
 func (a *App) GetPathMetadata(targetPath string) (*LocalItem, error) {
@@ -532,12 +972,10 @@ func (a *App) LogToUI(level string, message string) {
 	cleanMsg := sanitizeMessage(message)
 
 	// Send cleaned live event to UI
-	if a.ctx != nil {
-		runtime.EventsEmit(a.ctx, "log:message", map[string]string{
-			"level":   level,
-			"message": cleanMsg,
-		})
-	}
+	a.emit("log:message", map[string]string{
+		"level":   level,
+		"message": cleanMsg,
+	})
 
 	// Write identical message to background log file
 	if a.fileLogger != nil {
@@ -552,7 +990,12 @@ func (a *App) LogFromUI(level string, message string) {
 
 // SelectFolderDialog opens native Windows folder selection dialog
 func (a *App) SelectFolderDialog() string {
-	selection, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
+	rctx := a.runtimeCtx()
+	if rctx == nil {
+		a.LogToUI("ERROR", "Klasör seçimi hatası: uygulama henüz hazır değil")
+		return ""
+	}
+	selection, err := runtime.OpenDirectoryDialog(rctx, runtime.OpenDialogOptions{
 		Title: "Yerel Senkronizasyon Klasörünü Seçin",
 	})
 	if err != nil {
@@ -749,11 +1192,18 @@ func (a *App) SaveFavorites(data config.FavoritesData) error {
 	return config.SaveFavorites(&data)
 }
 
+// langCodePattern restricts language codes to e.g. "tr", "en", "pt-BR" so the
+// code can never be used as a path ("../", separators...).
+var langCodePattern = regexp.MustCompile(`^[a-z]{2,3}(-[A-Za-z]{2,4})?$`)
+
 // GetLanguageFile reads external lang/lang_XX.json dictionary first (so user edits take effect immediately),
 // and falls back to embedded dictionary if disk files are missing.
 func (a *App) GetLanguageFile(langCode string) (string, error) {
 	if langCode == "" {
 		langCode = "tr"
+	}
+	if !langCodePattern.MatchString(langCode) {
+		return "", fmt.Errorf("geçersiz dil kodu: %q", langCode)
 	}
 
 	// 1. FIRST PRIORITY: Read DISK file (User's custom edits in lang/*.json take immediate effect!)
@@ -781,176 +1231,66 @@ func (a *App) GetLanguageFile(langCode string) (string, error) {
 
 // EnsureDriveAuthenticated initializes the primary Google Drive service and engines if not already initialized, without waiting for Gmail.
 func (a *App) EnsureDriveAuthenticated() bool {
-	if a.srv != nil {
-		if a.compareEngine == nil {
-			a.compareEngine = gdrive.NewCompareEngine(a.srv, a.LogToUI)
-		}
-		if a.syncEngine == nil {
-			a.syncEngine = gdrive.NewSyncEngine(a.srv, a.LogToUI, func(event string, data interface{}) {
-				runtime.EventsEmit(a.ctx, event, data)
-				if event == "sync:finished" {
-					a.ShowNotification("GDrive Araçları", "Google Drive -> Yerel İndirme işlemi başarıyla tamamlandı.")
-				}
-			})
-		}
-		if a.uploadEngine == nil {
-			a.uploadEngine = gdrive.NewUploadEngine(a.srv, a.LogToUI, func(event string, data interface{}) {
-				runtime.EventsEmit(a.ctx, event, data)
-				if event == "upload:finished" {
-					if a.ncManager != nil {
-						a.ncManager.InvalidateAllGDriveCaches()
-					}
-					a.ShowNotification("GDrive Araçları", "Yerel -> Google Drive Yükleme işlemi başarıyla tamamlandı.")
-				}
-			})
-		}
-		if a.dedupEngine == nil {
-			a.dedupEngine = gdrive.NewDedupEngine(a.srv, a.LogToUI, func(event string, data interface{}) {
-				runtime.EventsEmit(a.ctx, event, data)
-				if event == "dedup:finished" {
-					if a.ncManager != nil {
-						a.ncManager.InvalidateAllGDriveCaches()
-					}
-				}
-			})
-		}
-		if a.syncEngine != nil {
-			a.syncEngine.RateLimiter = a.globalRateLimiter
-		}
-		if a.uploadEngine != nil {
-			a.uploadEngine.RateLimiter = a.globalRateLimiter
-		}
+	if a.getDriveService() != nil {
+		_ = a.ensureEngines()
+		return true
+	}
+
+	a.authMu.Lock()
+	defer a.authMu.Unlock()
+	if a.getDriveService() != nil { // authenticated by a concurrent caller
+		_ = a.ensureEngines()
 		return true
 	}
 
 	a.LogToUI("INFO", "Google Drive servisi doğrulanıyor...")
-	defaultTokenFile := gdrive.GetTokenFilePath()
-	if a.accountManager != nil {
-		defAcc := a.accountManager.GetDefaultAccount()
-		if defAcc != nil && defAcc.TokenPath != "" {
-			defaultTokenFile = defAcc.TokenPath
-		}
-	}
-
-	srv, err := gdrive.GetDriveServiceWithTokenFile(a.ctx, defaultTokenFile, a.LogToUI)
+	srv, err := a.newDriveService(a.opCtx(), a.defaultTokenFile())
 	if err != nil {
 		a.LogToUI("ERROR", fmt.Sprintf("Drive kimlik doğrulama başarısız: %v", err))
 		return false
 	}
 
-	a.srv = srv
-	if a.ncManager != nil {
-		a.ncManager.SetDriveService(srv)
-	}
-	a.compareEngine = gdrive.NewCompareEngine(a.srv, a.LogToUI)
-	a.syncEngine = gdrive.NewSyncEngine(a.srv, a.LogToUI, func(event string, data interface{}) {
-		runtime.EventsEmit(a.ctx, event, data)
-		if event == "sync:finished" {
-			a.ShowNotification("GDrive Araçları", "Google Drive -> Yerel İndirme işlemi başarıyla tamamlandı.")
-		}
-	})
-	a.uploadEngine = gdrive.NewUploadEngine(a.srv, a.LogToUI, func(event string, data interface{}) {
-		runtime.EventsEmit(a.ctx, event, data)
-		if event == "upload:finished" {
-			if a.ncManager != nil {
-				a.ncManager.InvalidateAllGDriveCaches()
-			}
-			a.ShowNotification("GDrive Araçları", "Yerel -> Google Drive Yükleme işlemi başarıyla tamamlandı.")
-		}
-	})
-	a.dedupEngine = gdrive.NewDedupEngine(a.srv, a.LogToUI, func(event string, data interface{}) {
-		runtime.EventsEmit(a.ctx, event, data)
-		if event == "dedup:finished" {
-			if a.ncManager != nil {
-				a.ncManager.InvalidateAllGDriveCaches()
-			}
-		}
-	})
-	if a.syncEngine != nil {
-		a.syncEngine.RateLimiter = a.globalRateLimiter
-	}
-	if a.uploadEngine != nil {
-		a.uploadEngine.RateLimiter = a.globalRateLimiter
+	a.setServices(srv, nil, false)
+	if err := a.ensureEngines(); err != nil {
+		a.LogToUI("WARNING", fmt.Sprintf("Çalışan motor(lar) yeni Drive oturumuna işlem bitince geçecek: %v", err))
 	}
 	return true
 }
 
-// EnsureAuthenticated initializes Drive & Gmail services if not done already
+// EnsureAuthenticated initializes Drive & Gmail services if not done already.
+// Existing engines are never replaced; see ensureEngines.
 func (a *App) EnsureAuthenticated() bool {
-	if a.srv != nil && a.gmailSrv != nil {
-		if a.syncEngine != nil {
-			a.syncEngine.RateLimiter = a.globalRateLimiter
-		}
-		if a.uploadEngine != nil {
-			a.uploadEngine.RateLimiter = a.globalRateLimiter
-		}
+	if a.getDriveService() != nil && a.getGmailService() != nil {
+		_ = a.ensureEngines()
+		return true
+	}
+
+	a.authMu.Lock()
+	defer a.authMu.Unlock()
+	if a.getDriveService() != nil && a.getGmailService() != nil {
+		_ = a.ensureEngines()
 		return true
 	}
 
 	a.LogToUI("INFO", "Google Drive & Gmail servisleri doğrulanıyor...")
-	defaultTokenFile := gdrive.GetTokenFilePath()
-	if a.accountManager != nil {
-		defAcc := a.accountManager.GetDefaultAccount()
-		if defAcc != nil && defAcc.TokenPath != "" {
-			defaultTokenFile = defAcc.TokenPath
-		}
-	}
+	tokenFile := a.defaultTokenFile()
+	ctx := a.opCtx()
 
-	srv, err := gdrive.GetDriveServiceWithTokenFile(a.ctx, defaultTokenFile, a.LogToUI)
+	srv, err := a.newDriveService(ctx, tokenFile)
 	if err != nil {
 		a.LogToUI("ERROR", fmt.Sprintf("Drive kimlik doğrulama başarısız: %v", err))
 		return false
 	}
 
-	gmailSrv, err := gdrive.GetGmailServiceWithTokenFile(a.ctx, defaultTokenFile, a.LogToUI)
+	gmailSrv, err := a.newGmailService(ctx, tokenFile)
 	if err != nil {
 		a.LogToUI("ERROR", fmt.Sprintf("Gmail kimlik doğrulama başarısız: %v", err))
 		return false
 	}
 
-	a.srv = srv
-	a.gmailSrv = gmailSrv
-	if a.ncManager != nil {
-		a.ncManager.SetDriveService(srv)
-	}
-	a.syncEngine = gdrive.NewSyncEngine(a.srv, a.LogToUI, func(event string, data interface{}) {
-		runtime.EventsEmit(a.ctx, event, data)
-		if event == "sync:finished" {
-			a.ShowNotification("GDrive Araçları", "Google Drive -> Yerel İndirme işlemi başarıyla tamamlandı.")
-		}
-	})
-	a.uploadEngine = gdrive.NewUploadEngine(a.srv, a.LogToUI, func(event string, data interface{}) {
-		runtime.EventsEmit(a.ctx, event, data)
-		if event == "upload:finished" {
-			if a.ncManager != nil {
-				a.ncManager.InvalidateAllGDriveCaches()
-			}
-			a.ShowNotification("GDrive Araçları", "Yerel -> Google Drive Yükleme işlemi başarıyla tamamlandı.")
-		}
-	})
-	a.compareEngine = gdrive.NewCompareEngine(a.srv, a.LogToUI)
-	a.gmailEngine = gmail.NewGmailAttachmentEngine(a.gmailSrv, a.srv, a.LogToUI, func(event string, data interface{}) {
-		runtime.EventsEmit(a.ctx, event, data)
-		if event == "gmail:finished" {
-			if a.ncManager != nil {
-				a.ncManager.InvalidateAllGDriveCaches()
-			}
-			a.ShowNotification("GDrive Araçları", "Gmail eklerini kaydetme işlemi başarıyla tamamlandı.")
-		}
-	})
-	a.dedupEngine = gdrive.NewDedupEngine(a.srv, a.LogToUI, func(event string, data interface{}) {
-		runtime.EventsEmit(a.ctx, event, data)
-		if event == "dedup:finished" {
-			if a.ncManager != nil {
-				a.ncManager.InvalidateAllGDriveCaches()
-			}
-		}
-	})
-	if a.syncEngine != nil {
-		a.syncEngine.RateLimiter = a.globalRateLimiter
-	}
-	if a.uploadEngine != nil {
-		a.uploadEngine.RateLimiter = a.globalRateLimiter
+	a.setServices(srv, gmailSrv, true)
+	if err := a.ensureEngines(); err != nil {
+		a.LogToUI("WARNING", fmt.Sprintf("Çalışan motor(lar) yeni oturuma işlem bitince geçecek: %v", err))
 	}
 	return true
 }
@@ -963,8 +1303,12 @@ func (a *App) CompareFolders(localRootPath string, driveFolderID string) (*gdriv
 	if localRootPath == "" {
 		return nil, fmt.Errorf("Lütfen geçerli bir yerel klasör yolu belirtin.")
 	}
+	ce := a.getCompareEngine()
+	if ce == nil {
+		return nil, fmt.Errorf("Drive servisine bağlanılamadı.")
+	}
 
-	return a.compareEngine.CompareFolders(a.ctx, localRootPath, driveFolderID)
+	return ce.CompareFolders(a.opCtx(), localRootPath, driveFolderID)
 }
 
 // SyncCompareUpload uploads explicit diff items directly to the target Drive folder, preserving relative subfolder structures.
@@ -972,7 +1316,11 @@ func (a *App) SyncCompareUpload(localRootPath string, driveFolderID string, diff
 	if !a.EnsureDriveAuthenticated() {
 		return "Drive servisine bağlanılamadı."
 	}
-	if a.uploadEngine != nil && a.uploadEngine.IsRunning() {
+	ue := a.getUploadEngine()
+	if ue == nil {
+		return "Drive servisine bağlanılamadı."
+	}
+	if ue.IsRunning() {
 		return "Yükleme işlemi zaten çalışıyor."
 	}
 	if len(diffItems) == 0 {
@@ -1005,7 +1353,7 @@ func (a *App) SyncCompareUpload(localRootPath string, driveFolderID string, diff
 		if item.IsDir {
 			relDir := strings.ReplaceAll(item.RelativePath, "\\", "/")
 			if relDir != "" && relDir != "." {
-				driveID := a.uploadEngine.EnsureDriveFolder(driveFolderID, relDir)
+				driveID := ue.EnsureDriveFolder(driveFolderID, relDir)
 				if driveID != "" {
 					dirCount++
 					a.LogToUI("INFO", fmt.Sprintf("Drive üzerinde klasör oluşturuldu/doğrulandı: '%s'", relDir))
@@ -1042,15 +1390,45 @@ func (a *App) SyncCompareUpload(localRootPath string, driveFolderID string, diff
 	if len(tasks) == 0 {
 		if dirCount > 0 {
 			a.LogToUI("INFO", fmt.Sprintf("Toplam %d adet klasör Drive üzerinde başarıyla oluşturuldu.", dirCount))
-			a.uploadEngine.EmitFinish(int64(dirCount), int64(dirCount))
+			ue.EmitFinish(int64(dirCount), int64(dirCount))
 			return "OK"
 		}
 		return "Yüklenecek geçerli yerel dosya veya klasör bulunamadı."
 	}
 
+	a.engineMu.Lock()
+	defer a.engineMu.Unlock()
+	if ue.IsRunning() {
+		return "Yükleme işlemi zaten çalışıyor."
+	}
 	a.LogToUI("INFO", fmt.Sprintf("Karşılaştırma Fark Yüklemesi başlatılıyor: %d dosya (Hedef Drive ID: %s, Worker: %d)...", len(tasks), driveFolderID, workerCount))
-	a.uploadEngine.StartUploadExplicitTasks(a.ctx, tasks, driveFolderID, conflictMode, workerCount, maxSpeedMBps)
+	ue.StartUploadExplicitTasks(a.opCtx(), tasks, driveFolderID, conflictMode, workerCount, maxSpeedMBps)
 	return "OK"
+}
+
+// resolveUnderRoot joins a slash-separated relative path from a compare
+// result onto root and guarantees the cleaned result stays inside root.
+// Absolute / rooted / volume paths and anything escaping root via ".." are
+// rejected. allowRoot permits the result to be root itself (directories).
+func resolveUnderRoot(root string, rel string, allowRoot bool) (string, error) {
+	native := filepath.FromSlash(rel)
+	if filepath.IsAbs(native) || filepath.VolumeName(native) != "" ||
+		strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, "\\") {
+		return "", fmt.Errorf("mutlak yol kabul edilmez: '%s'", rel)
+	}
+	cleanRoot := filepath.Clean(root)
+	target := filepath.Join(cleanRoot, native)
+	relToRoot, err := filepath.Rel(cleanRoot, target)
+	if err != nil {
+		return "", fmt.Errorf("yol hedef klasöre göre çözümlenemedi: '%s': %w", rel, err)
+	}
+	if relToRoot == ".." || strings.HasPrefix(relToRoot, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("yol hedef klasörün dışına çıkıyor: '%s'", rel)
+	}
+	if relToRoot == "." && !allowRoot {
+		return "", fmt.Errorf("dosya hedefi kök klasörün kendisi olamaz: '%s'", rel)
+	}
+	return target, nil
 }
 
 // SyncCompareDownload downloads explicit diff items directly to localRootPath, preserving relative subfolder structures.
@@ -1058,7 +1436,11 @@ func (a *App) SyncCompareDownload(localRootPath string, driveFolderID string, di
 	if !a.EnsureDriveAuthenticated() {
 		return "Drive servisine bağlanılamadı."
 	}
-	if a.syncEngine != nil && a.syncEngine.IsRunning() {
+	se := a.getSyncEngine()
+	if se == nil {
+		return "Drive servisine bağlanılamadı."
+	}
+	if se.IsRunning() {
 		return "İndirme işlemi zaten çalışıyor."
 	}
 	if len(diffItems) == 0 {
@@ -1083,14 +1465,17 @@ func (a *App) SyncCompareDownload(localRootPath string, driveFolderID string, di
 			maxSpeedMBps = cfg.MaxSpeedMBps
 		}
 	}
-	a.syncEngine.ConflictMode = conflictMode
 
 	tasks := make([]gdrive.DownloadTask, 0, len(diffItems))
 	dirCount := 0
 
 	for _, item := range diffItems {
 		if item.IsDir {
-			targetDirPath := filepath.Join(localRootPath, filepath.FromSlash(item.RelativePath))
+			targetDirPath, pathErr := resolveUnderRoot(localRootPath, item.RelativePath, true)
+			if pathErr != nil {
+				a.LogToUI("WARNING", fmt.Sprintf("Güvensiz klasör yolu atlandı: %v", pathErr))
+				continue
+			}
 			if err := os.MkdirAll(targetDirPath, 0755); err == nil {
 				dirCount++
 				a.LogToUI("INFO", fmt.Sprintf("Yerel klasör oluşturuldu: '%s'", targetDirPath))
@@ -1098,7 +1483,13 @@ func (a *App) SyncCompareDownload(localRootPath string, driveFolderID string, di
 			continue
 		}
 
-		targetLocalPath := filepath.Join(localRootPath, filepath.FromSlash(item.RelativePath))
+		targetLocalPath, pathErr := resolveUnderRoot(localRootPath, item.RelativePath, false)
+		if pathErr != nil {
+			a.LogToUI("WARNING", fmt.Sprintf("Güvensiz dosya yolu atlandı ('%s'): %v", item.FileName, pathErr))
+			continue
+		}
+		// cleanName is only the display name used in logs; the file is written
+		// to targetLocalPath, which is validated above.
 		cleanName := gdrive.SanitizeFileName(item.FileName)
 		exportMime, ext, isWorkspace := gdrive.GetGoogleWorkspaceExportInfo(item.MimeType)
 		if isWorkspace && !strings.HasSuffix(strings.ToLower(cleanName), ext) {
@@ -1122,14 +1513,20 @@ func (a *App) SyncCompareDownload(localRootPath string, driveFolderID string, di
 	if len(tasks) == 0 {
 		if dirCount > 0 {
 			a.LogToUI("INFO", fmt.Sprintf("Toplam %d adet klasör bilgisayarınızda başarıyla oluşturuldu.", dirCount))
-			a.syncEngine.EmitFinish(int64(dirCount), int64(dirCount))
+			se.EmitFinish(int64(dirCount), int64(dirCount))
 			return "OK"
 		}
 		return "İndirilecek geçerli Drive dosyası veya klasörü bulunamadı."
 	}
 
+	a.engineMu.Lock()
+	defer a.engineMu.Unlock()
+	if se.IsRunning() {
+		return "İndirme işlemi zaten çalışıyor."
+	}
+	se.ConflictMode = conflictMode
 	a.LogToUI("INFO", fmt.Sprintf("Karşılaştırma Fark İndirmesi başlatılıyor: %d dosya (Yerel Hedef: '%s', Worker: %d)...", len(tasks), localRootPath, workerCount))
-	a.syncEngine.StartDownloadExplicitTasks(a.ctx, tasks, localRootPath, workerCount, maxSpeedMBps)
+	se.StartDownloadExplicitTasks(a.opCtx(), tasks, localRootPath, workerCount, maxSpeedMBps)
 	return "OK"
 }
 
@@ -1143,106 +1540,146 @@ func (a *App) ScanDuplicateFolders(driveFolderID string) (*gdrive.DedupResult, e
 		driveFolderID = "root"
 	}
 
-	return gdrive.ScanDuplicateFolders(a.ctx, a.srv, driveFolderID)
+	srv := a.getDriveService()
+	if srv == nil {
+		return nil, fmt.Errorf("Drive servisine bağlanılamadı")
+	}
+	return gdrive.ScanDuplicateFolders(a.opCtx(), srv, driveFolderID)
 }
 
 // StartDeduplicateDriveFolders starts background deduplication with progress, pause/resume and live logging
 func (a *App) StartDeduplicateDriveFolders(driveFolderID string) string {
+	// EnsureDriveAuthenticated creates the dedup engine if needed and pushes the
+	// current Drive service into it (ensureEngines).
 	if !a.EnsureDriveAuthenticated() {
 		return "Drive servisine bağlanılamadı."
 	}
-	if a.dedupEngine != nil && a.dedupEngine.IsRunning() {
+	de := a.getDedupEngine()
+	if de == nil {
+		return "Drive servisine bağlanılamadı."
+	}
+
+	a.engineMu.Lock()
+	defer a.engineMu.Unlock()
+	if de.IsRunning() {
 		return "Mükerrer klasör birleştirme işlemi zaten çalışıyor."
 	}
 	if driveFolderID == "" {
 		driveFolderID = "root"
 	}
 
-	if a.dedupEngine == nil {
-		a.dedupEngine = gdrive.NewDedupEngine(a.srv, a.LogToUI, func(event string, data interface{}) {
-			runtime.EventsEmit(a.ctx, event, data)
-			if event == "dedup:finished" {
-				if a.ncManager != nil {
-					a.ncManager.InvalidateAllGDriveCaches()
-				}
-			}
-		})
-	} else {
-		a.dedupEngine.UpdateService(a.srv)
-	}
-
 	a.LogToUI("INFO", fmt.Sprintf("Mükerrer Klasör Birleştirme Motoru başlatılıyor (Hedef ID: %s)...", driveFolderID))
-	a.dedupEngine.StartDeduplicate(a.ctx, driveFolderID)
+	de.StartDeduplicate(a.opCtx(), driveFolderID)
 	return "OK"
 }
 
 // PauseDedup pauses active deduplication process
 func (a *App) PauseDedup() {
-	if a.dedupEngine != nil && a.dedupEngine.IsRunning() {
-		a.dedupEngine.Pause()
+	if de := a.getDedupEngine(); de != nil && de.IsRunning() {
+		de.Pause()
 	}
 }
 
 // ResumeDedup resumes paused deduplication process
 func (a *App) ResumeDedup() {
-	if a.dedupEngine != nil && a.dedupEngine.IsRunning() {
-		a.dedupEngine.Resume()
+	if de := a.getDedupEngine(); de != nil && de.IsRunning() {
+		de.Resume()
 	}
 }
 
 // StopDedup stops active deduplication process
 func (a *App) StopDedup() {
-	if a.dedupEngine != nil && a.dedupEngine.IsRunning() {
-		a.dedupEngine.Stop()
+	if de := a.getDedupEngine(); de != nil && de.IsRunning() {
+		de.Stop()
 	}
 }
 
 // executeWithAuthRecovery runs a Drive operation with authentication check, debug logging, and automatic invalid_grant token recovery
-func executeWithAuthRecovery[T any](a *App, debugMsg string, op func() (T, error)) (T, error) {
+func executeWithAuthRecovery[T any](a *App, debugMsg string, op func(srv *drive.Service) (T, error)) (T, error) {
+	var zero T
 	if !a.EnsureAuthenticated() {
-		var zero T
 		return zero, fmt.Errorf("Drive servisine bağlanılamadı")
 	}
 	if debugMsg != "" {
 		a.LogToUI("DEBUG", debugMsg)
 	}
-	res, err := op()
-	if err != nil && strings.Contains(err.Error(), "invalid_grant") {
+	srv := a.getDriveService()
+	if srv == nil {
+		return zero, fmt.Errorf("Drive servisine bağlanılamadı")
+	}
+	res, err := op(srv)
+	// Only a real token-endpoint rejection counts; a substring match would
+	// also fire on API error bodies or on a query text inside a network error.
+	if err != nil && gdrive.IsDefinitiveTokenRejection(err) {
 		a.LogToUI("WARNING", "OAuth token süresi dolmuş veya iptal edilmiş (invalid_grant). Oturum sıfırlanıp yeniden giriş isteniyor...")
-		_ = gdrive.RemoveTokenFile()
-		a.srv = nil
+		a.resetAuthAfterInvalidGrant(srv)
 		if a.EnsureAuthenticated() {
-			return op()
+			if newSrv := a.getDriveService(); newSrv != nil {
+				return op(newSrv)
+			}
 		}
 	}
 	return res, err
 }
 
+// resetAuthAfterInvalidGrant drops the Drive and Gmail services and deletes
+// the token file that is actually in use: the default account's token, which
+// EnsureAuthenticated loaded (gdrive.GetTokenFilePath may point at another
+// account's token when the default one is missing). If another caller already
+// recovered (the service is no longer the failed one) nothing is done, so a
+// freshly obtained token is never deleted.
+func (a *App) resetAuthAfterInvalidGrant(failed *drive.Service) {
+	a.authMu.Lock()
+	defer a.authMu.Unlock()
+
+	a.stateMu.Lock()
+	if a.srv != failed {
+		a.stateMu.Unlock()
+		return
+	}
+	a.srv = nil
+	a.gmailSrv = nil
+	a.stateMu.Unlock()
+
+	// The account manager caches one service per account; drop the default
+	// account's dead one so NCommander/startup lookups rebuild it.
+	if m := a.currentAccountManager(); m != nil {
+		if def := m.GetDefaultAccount(); def != nil {
+			m.InvalidateService(def.ID)
+		}
+	}
+
+	tokenPath := gdrive.ResolveTokenPath(a.defaultTokenFile())
+	if err := os.Remove(tokenPath); err != nil && !os.IsNotExist(err) {
+		a.LogToUI("WARNING", fmt.Sprintf("Geçersiz token dosyası silinemedi (%s): %v", filepath.Base(tokenPath), err))
+	}
+}
+
 // GetSubfolders fetches immediate subfolders for Lazy Loading with invalid_grant auto-recovery
 func (a *App) GetSubfolders(parentID string) ([]gdrive.DriveItem, error) {
-	return executeWithAuthRecovery(a, fmt.Sprintf("Alt klasörler talep edildi (Parent ID: '%s')", parentID), func() ([]gdrive.DriveItem, error) {
-		return gdrive.GetSubfolders(a.srv, parentID)
+	return executeWithAuthRecovery(a, fmt.Sprintf("Alt klasörler talep edildi (Parent ID: '%s')", parentID), func(srv *drive.Service) ([]gdrive.DriveItem, error) {
+		return gdrive.GetSubfolders(srv, parentID)
 	})
 }
 
 // GetDriveItems fetches immediate folders and files for Tab 1 tree with invalid_grant auto-recovery
 func (a *App) GetDriveItems(parentID string) ([]gdrive.DriveItem, error) {
-	return executeWithAuthRecovery(a, fmt.Sprintf("Drive öğeleri talep edildi (Parent ID: '%s')", parentID), func() ([]gdrive.DriveItem, error) {
-		return gdrive.GetDriveItems(a.srv, parentID)
+	return executeWithAuthRecovery(a, fmt.Sprintf("Drive öğeleri talep edildi (Parent ID: '%s')", parentID), func(srv *drive.Service) ([]gdrive.DriveItem, error) {
+		return gdrive.GetDriveItems(srv, parentID)
 	})
 }
 
 // GetFolderDetails fetches folder info with invalid_grant auto-recovery
 func (a *App) GetFolderDetails(folderID string) (*gdrive.DriveItem, error) {
-	return executeWithAuthRecovery(a, fmt.Sprintf("Klasör detayları alınıyor (Folder ID: '%s')", folderID), func() (*gdrive.DriveItem, error) {
-		return gdrive.GetFolderDetails(a.srv, folderID)
+	return executeWithAuthRecovery(a, fmt.Sprintf("Klasör detayları alınıyor (Folder ID: '%s')", folderID), func(srv *drive.Service) (*gdrive.DriveItem, error) {
+		return gdrive.GetFolderDetails(srv, folderID)
 	})
 }
 
 // SearchDrive searches files/folders across the entire Google Drive recursively by name
 func (a *App) SearchDrive(query string, foldersOnly bool) ([]gdrive.DriveItem, error) {
-	return executeWithAuthRecovery(a, fmt.Sprintf("Drive derin araması yapılıyor (Sorgu: '%s', Klasörler: %v)", query, foldersOnly), func() ([]gdrive.DriveItem, error) {
-		return gdrive.SearchDriveItems(a.srv, query, foldersOnly, 100)
+	return executeWithAuthRecovery(a, fmt.Sprintf("Drive derin araması yapılıyor (Sorgu: '%s', Klasörler: %v)", query, foldersOnly), func(srv *drive.Service) ([]gdrive.DriveItem, error) {
+		return gdrive.SearchDriveItems(srv, query, foldersOnly, 100)
 	})
 }
 
@@ -1281,7 +1718,11 @@ func (a *App) StartSync(targets []gdrive.FolderTarget, localBasePath string) str
 		return "Lütfen yerel senkronizasyon yolunu belirtin."
 	}
 
-	if a.syncEngine != nil && a.syncEngine.IsRunning() {
+	se := a.getSyncEngine()
+	if se == nil {
+		return "Drive servisine bağlanılamadı."
+	}
+	if se.IsRunning() {
 		return "İndirme işlemi zaten çalışıyor."
 	}
 
@@ -1304,15 +1745,22 @@ func (a *App) StartSync(targets []gdrive.FolderTarget, localBasePath string) str
 			maxSpeedMBps = cfg.MaxSpeedMBps
 		}
 	}
-	a.syncEngine.CautionSuffix = cautionSuffix
-	a.syncEngine.ConflictMode = conflictMode
+	// Configure and start atomically w.r.t. other starters, so a concurrent
+	// call cannot rewrite the settings of a run that has just started.
+	a.engineMu.Lock()
+	defer a.engineMu.Unlock()
+	if se.IsRunning() {
+		return "İndirme işlemi zaten çalışıyor."
+	}
+	se.CautionSuffix = cautionSuffix
+	se.ConflictMode = conflictMode
 
 	speedLog := "Sınırsız"
 	if maxSpeedMBps > 0 {
 		speedLog = fmt.Sprintf("%d MB/s", maxSpeedMBps)
 	}
 	a.LogToUI("INFO", fmt.Sprintf("GDrive -> Lokal Senkronizasyon başlatılıyor... Seçilen Klasör Sayısı: %d, Yerel Yol: '%s' (Worker: %d, Hız: %s)", len(targets), localBasePath, workerCount, speedLog))
-	a.syncEngine.StartSync(a.ctx, targets, localBasePath, workerCount, maxSpeedMBps)
+	se.StartSync(a.opCtx(), targets, localBasePath, workerCount, maxSpeedMBps)
 	return "OK"
 }
 
@@ -1325,7 +1773,11 @@ func (a *App) StartUpload(localPaths []string, rootTargetDriveFolderID string, c
 		return "Lütfen yüklenecek en az bir yerel klasör veya dosya seçin."
 	}
 
-	if a.uploadEngine != nil && a.uploadEngine.IsRunning() {
+	ue := a.getUploadEngine()
+	if ue == nil {
+		return "Drive servisine bağlanılamadı."
+	}
+	if ue.IsRunning() {
 		return "Yükleme işlemi zaten çalışıyor."
 	}
 
@@ -1349,80 +1801,85 @@ func (a *App) StartUpload(localPaths []string, rootTargetDriveFolderID string, c
 	if maxSpeedMBps > 0 {
 		speedLog = fmt.Sprintf("%d MB/s", maxSpeedMBps)
 	}
+	a.engineMu.Lock()
+	defer a.engineMu.Unlock()
+	if ue.IsRunning() {
+		return "Yükleme işlemi zaten çalışıyor."
+	}
 	a.LogToUI("INFO", fmt.Sprintf("Lokal -> GDrive Yükleme başlatılıyor... Seçilen Yol Sayısı: %d (Hedef ID: %s, Çakışma Modu: %s, Worker: %d, Hız: %s)", len(localPaths), rootTargetDriveFolderID, conflictMode, workerCount, speedLog))
-	a.uploadEngine.StartUpload(a.ctx, localPaths, rootTargetDriveFolderID, customSelections, conflictMode, workerCount, maxSpeedMBps)
+	ue.StartUpload(a.opCtx(), localPaths, rootTargetDriveFolderID, customSelections, conflictMode, workerCount, maxSpeedMBps)
 	return "OK"
 }
 
 // PauseDownload pauses syncEngine (download)
 func (a *App) PauseDownload() {
-	if a.syncEngine != nil && a.syncEngine.IsRunning() {
-		a.syncEngine.Pause()
+	if se := a.getSyncEngine(); se != nil && se.IsRunning() {
+		se.Pause()
 	}
 }
 
 // ResumeDownload resumes syncEngine (download)
 func (a *App) ResumeDownload() {
-	if a.syncEngine != nil && a.syncEngine.IsRunning() {
-		a.syncEngine.Resume()
+	if se := a.getSyncEngine(); se != nil && se.IsRunning() {
+		se.Resume()
 	}
 }
 
 // StopDownload stops syncEngine (download)
 func (a *App) StopDownload() {
-	if a.syncEngine != nil && a.syncEngine.IsRunning() {
-		a.syncEngine.Stop()
+	if se := a.getSyncEngine(); se != nil && se.IsRunning() {
+		se.Stop()
 	}
 }
 
 // PauseUpload pauses uploadEngine (upload)
 func (a *App) PauseUpload() {
-	if a.uploadEngine != nil && a.uploadEngine.IsRunning() {
-		a.uploadEngine.Pause()
+	if ue := a.getUploadEngine(); ue != nil && ue.IsRunning() {
+		ue.Pause()
 	}
 }
 
 // ResumeUpload resumes uploadEngine (upload)
 func (a *App) ResumeUpload() {
-	if a.uploadEngine != nil && a.uploadEngine.IsRunning() {
-		a.uploadEngine.Resume()
+	if ue := a.getUploadEngine(); ue != nil && ue.IsRunning() {
+		ue.Resume()
 	}
 }
 
 // StopUpload stops uploadEngine (upload)
 func (a *App) StopUpload() {
-	if a.uploadEngine != nil && a.uploadEngine.IsRunning() {
-		a.uploadEngine.Stop()
+	if ue := a.getUploadEngine(); ue != nil && ue.IsRunning() {
+		ue.Stop()
 	}
 }
 
 // PauseSync pauses sync or upload
 func (a *App) PauseSync() {
-	if a.syncEngine != nil && a.syncEngine.IsRunning() {
-		a.syncEngine.Pause()
+	if se := a.getSyncEngine(); se != nil && se.IsRunning() {
+		se.Pause()
 	}
-	if a.uploadEngine != nil && a.uploadEngine.IsRunning() {
-		a.uploadEngine.Pause()
+	if ue := a.getUploadEngine(); ue != nil && ue.IsRunning() {
+		ue.Pause()
 	}
 }
 
 // ResumeSync resumes sync or upload
 func (a *App) ResumeSync() {
-	if a.syncEngine != nil && a.syncEngine.IsRunning() {
-		a.syncEngine.Resume()
+	if se := a.getSyncEngine(); se != nil && se.IsRunning() {
+		se.Resume()
 	}
-	if a.uploadEngine != nil && a.uploadEngine.IsRunning() {
-		a.uploadEngine.Resume()
+	if ue := a.getUploadEngine(); ue != nil && ue.IsRunning() {
+		ue.Resume()
 	}
 }
 
 // StopSync stops sync or upload
 func (a *App) StopSync() {
-	if a.syncEngine != nil && a.syncEngine.IsRunning() {
-		a.syncEngine.Stop()
+	if se := a.getSyncEngine(); se != nil && se.IsRunning() {
+		se.Stop()
 	}
-	if a.uploadEngine != nil && a.uploadEngine.IsRunning() {
-		a.uploadEngine.Stop()
+	if ue := a.getUploadEngine(); ue != nil && ue.IsRunning() {
+		ue.Stop()
 	}
 }
 
@@ -1431,12 +1888,12 @@ func (a *App) GetSyncState() map[string]interface{} {
 	isRunning := false
 	isPaused := false
 
-	if a.syncEngine != nil && a.syncEngine.IsRunning() {
+	if se := a.getSyncEngine(); se != nil && se.IsRunning() {
 		isRunning = true
-		isPaused = a.syncEngine.IsPaused()
-	} else if a.uploadEngine != nil && a.uploadEngine.IsRunning() {
+		isPaused = se.IsPaused()
+	} else if ue := a.getUploadEngine(); ue != nil && ue.IsRunning() {
 		isRunning = true
-		isPaused = a.uploadEngine.IsPaused()
+		isPaused = ue.IsPaused()
 	}
 
 	return map[string]interface{}{
@@ -1460,11 +1917,13 @@ func (a *App) SetMaxSpeedMBps(maxSpeedMBps int) {
 	if a.globalRateLimiter != nil {
 		a.globalRateLimiter.SetBytesPerSec(bps)
 	}
-	if a.syncEngine != nil && a.syncEngine.RateLimiter != nil {
-		a.syncEngine.RateLimiter.SetBytesPerSec(bps)
+	// Engines created by the App share globalRateLimiter (set at creation,
+	// never reassigned), so reading their RateLimiter field here is race free.
+	if se := a.getSyncEngine(); se != nil && se.RateLimiter != nil {
+		se.RateLimiter.SetBytesPerSec(bps)
 	}
-	if a.uploadEngine != nil && a.uploadEngine.RateLimiter != nil {
-		a.uploadEngine.RateLimiter.SetBytesPerSec(bps)
+	if ue := a.getUploadEngine(); ue != nil && ue.RateLimiter != nil {
+		ue.RateLimiter.SetBytesPerSec(bps)
 	}
 	if a.ncManager != nil {
 		a.ncManager.SetMaxSpeedMBps(maxSpeedMBps)
@@ -1473,42 +1932,52 @@ func (a *App) SetMaxSpeedMBps(maxSpeedMBps int) {
 
 // StartGmailAttachmentSave begins downloading email attachments to Google Drive
 func (a *App) StartGmailAttachmentSave(cfg gmail.GmailAttachmentConfig) error {
-	if _, err := os.Stat(gdrive.GetTokenFilePath()); os.IsNotExist(err) {
-		a.srv = nil
-		a.gmailSrv = nil
+	// The default account's token vanished: drop the cached sessions so they
+	// are re-authenticated below.
+	if _, err := os.Stat(gdrive.ResolveTokenPath(a.defaultTokenFile())); os.IsNotExist(err) {
+		a.authMu.Lock()
+		a.setServices(nil, nil, true)
+		a.authMu.Unlock()
 	}
 
 	if !a.EnsureAuthenticated() {
 		return fmt.Errorf("Google Drive veya Gmail servisine bağlanılamadı.")
 	}
 
-	if a.gmailEngine != nil && a.gmailEngine.IsRunning() {
+	a.engineMu.Lock()
+	defer a.engineMu.Unlock()
+	ge := a.getGmailEngine()
+	srv, gm := a.getDriveService(), a.getGmailService()
+	if ge == nil || srv == nil || gm == nil {
+		return fmt.Errorf("Google Drive veya Gmail servisine bağlanılamadı.")
+	}
+	if ge.IsRunning() {
 		return fmt.Errorf("Gmail ek kaydetme işlemi zaten çalışıyor.")
 	}
 
-	a.gmailEngine.UpdateServices(a.gmailSrv, a.srv)
-	a.gmailEngine.StartSaveAttachments(a.ctx, cfg)
+	ge.UpdateServices(gm, srv)
+	ge.StartSaveAttachments(a.opCtx(), cfg)
 	return nil
 }
 
 // PauseGmailAttachmentSave pauses the active Gmail saver process
 func (a *App) PauseGmailAttachmentSave() {
-	if a.gmailEngine != nil && a.gmailEngine.IsRunning() {
-		a.gmailEngine.Pause()
+	if ge := a.getGmailEngine(); ge != nil && ge.IsRunning() {
+		ge.Pause()
 	}
 }
 
 // ResumeGmailAttachmentSave resumes the paused Gmail saver process
 func (a *App) ResumeGmailAttachmentSave() {
-	if a.gmailEngine != nil && a.gmailEngine.IsRunning() {
-		a.gmailEngine.Resume()
+	if ge := a.getGmailEngine(); ge != nil && ge.IsRunning() {
+		ge.Resume()
 	}
 }
 
 // StopGmailAttachmentSave halts the active Gmail saver process
 func (a *App) StopGmailAttachmentSave() {
-	if a.gmailEngine != nil && a.gmailEngine.IsRunning() {
-		a.gmailEngine.Stop()
+	if ge := a.getGmailEngine(); ge != nil && ge.IsRunning() {
+		ge.Stop()
 	}
 }
 
@@ -1517,9 +1986,9 @@ func (a *App) GetGmailSaveState() map[string]interface{} {
 	isRunning := false
 	isPaused := false
 
-	if a.gmailEngine != nil && a.gmailEngine.IsRunning() {
+	if ge := a.getGmailEngine(); ge != nil && ge.IsRunning() {
 		isRunning = true
-		isPaused = a.gmailEngine.IsPaused()
+		isPaused = ge.IsPaused()
 	}
 
 	return map[string]interface{}{
@@ -1530,17 +1999,19 @@ func (a *App) GetGmailSaveState() map[string]interface{} {
 
 // GetAllEngineStates returns independent state of all 3 engines
 func (a *App) GetAllEngineStates() map[string]interface{} {
-	isDownloadRunning := (a.syncEngine != nil && a.syncEngine.IsRunning())
-	isDownloadPaused := (a.syncEngine != nil && a.syncEngine.IsPaused())
+	se, ue, ge, de := a.getSyncEngine(), a.getUploadEngine(), a.getGmailEngine(), a.getDedupEngine()
 
-	isUploadRunning := (a.uploadEngine != nil && a.uploadEngine.IsRunning())
-	isUploadPaused := (a.uploadEngine != nil && a.uploadEngine.IsPaused())
+	isDownloadRunning := (se != nil && se.IsRunning())
+	isDownloadPaused := (se != nil && se.IsPaused())
 
-	isGmailRunning := (a.gmailEngine != nil && a.gmailEngine.IsRunning())
-	isGmailPaused := (a.gmailEngine != nil && a.gmailEngine.IsPaused())
+	isUploadRunning := (ue != nil && ue.IsRunning())
+	isUploadPaused := (ue != nil && ue.IsPaused())
 
-	isDedupRunning := (a.dedupEngine != nil && a.dedupEngine.IsRunning())
-	isDedupPaused := (a.dedupEngine != nil && a.dedupEngine.IsPaused())
+	isGmailRunning := (ge != nil && ge.IsRunning())
+	isGmailPaused := (ge != nil && ge.IsPaused())
+
+	isDedupRunning := (de != nil && de.IsRunning())
+	isDedupPaused := (de != nil && de.IsPaused())
 
 	return map[string]interface{}{
 		"is_download_running": isDownloadRunning,
@@ -1560,7 +2031,12 @@ func (a *App) CreateDriveFolder(parentID string, folderName string) (*gdrive.Dri
 		return nil, fmt.Errorf("Drive servisine bağlanılamadı")
 	}
 	a.LogToUI("INFO", fmt.Sprintf("Yeni Drive Klasörü Oluşturuluyor: '%s' (Hedef ID: %s)", folderName, parentID))
-	item, err := gdrive.CreateDriveFolder(a.srv, parentID, folderName)
+	// The service may have been dropped concurrently (invalid_grant reset).
+	srv := a.getDriveService()
+	if srv == nil {
+		return nil, fmt.Errorf("Drive servisine bağlanılamadı")
+	}
+	item, err := gdrive.CreateDriveFolder(srv, parentID, folderName)
 	if err != nil {
 		a.LogToUI("ERROR", fmt.Sprintf("Klasör oluşturulurken hata: %v", err))
 		return nil, err
@@ -1575,7 +2051,11 @@ func (a *App) RenameDriveFolder(folderID string, newName string) error {
 		return fmt.Errorf("Drive servisine bağlanılamadı")
 	}
 	a.LogToUI("INFO", fmt.Sprintf("Drive Klasörü Yeniden Adlandırılıyor (ID: %s) -> '%s'", folderID, newName))
-	item, err := gdrive.RenameDriveFolder(a.srv, folderID, newName)
+	srv := a.getDriveService()
+	if srv == nil {
+		return fmt.Errorf("Drive servisine bağlanılamadı")
+	}
+	item, err := gdrive.RenameDriveFolder(srv, folderID, newName)
 	if err != nil {
 		a.LogToUI("ERROR", fmt.Sprintf("Klasör yeniden adlandırılırken hata: %v", err))
 		return err
@@ -1597,12 +2077,11 @@ func (a *App) NCGetDrives() []ncommander.FileEntry {
 func (a *App) ensureSourceAuthenticated(sourceKind string) bool {
 	k := strings.ToLower(sourceKind)
 	if strings.HasPrefix(k, "gdrive") {
-		if a.accountManager == nil {
-			a.accountManager = gdrive.NewAccountManager(a.LogToUI)
-		}
 		if strings.HasPrefix(k, "gdrive:") {
+			// Per-account sources do not touch the App's default services; the
+			// account manager guards its own service cache.
 			accID := strings.TrimPrefix(sourceKind, "gdrive:")
-			srv, prof, err := a.accountManager.GetServiceForAccount(a.ctx, accID)
+			srv, prof, err := a.accountService(a.opCtx(), accID)
 			if err != nil || srv == nil {
 				a.LogToUI("ERROR", fmt.Sprintf("Google Drive hesabı doğrulanamadı (%s): %v", accID, err))
 				return false
@@ -1619,75 +2098,134 @@ func (a *App) ensureSourceAuthenticated(sourceKind string) bool {
 
 // GetGDriveAccounts returns all registered Google Drive accounts
 func (a *App) GetGDriveAccounts() []gdrive.GDriveAccountProfile {
-	if a.accountManager == nil {
-		a.accountManager = gdrive.NewAccountManager(a.LogToUI)
-	}
-	return a.accountManager.GetAccounts()
+	return a.accounts().GetAccounts()
 }
 
 // AddNewGDriveAccount triggers OAuth authorization to register a new Google Drive account
 func (a *App) AddNewGDriveAccount() (*gdrive.GDriveAccountProfile, error) {
-	if a.accountManager == nil {
-		a.accountManager = gdrive.NewAccountManager(a.LogToUI)
+	m := a.accounts()
+	// Interactive OAuth flow: serialized with the other authentication flows.
+	a.authMu.Lock()
+	defer a.authMu.Unlock()
+	addAccount := m.AddNewAccount
+	if a.addAccountFunc != nil {
+		addAccount = a.addAccountFunc
 	}
-	prof, err := a.accountManager.AddNewAccount(a.ctx)
+	prof, err := addAccount(a.opCtx())
 	if err != nil {
 		a.LogToUI("ERROR", fmt.Sprintf("Yeni Google Drive hesabı eklenemedi: %v", err))
 		return nil, err
 	}
-	srv, _, srvErr := a.accountManager.GetServiceForAccount(a.ctx, prof.ID)
+	srv, _, srvErr := a.accountService(a.opCtx(), prof.ID)
 	if srvErr == nil && srv != nil && a.ncManager != nil {
 		a.ncManager.RegisterGDriveAccount(prof.ID, prof.Email, srv)
+	}
+	// Re-authorizing the default account (same e-mail: the profile is kept and
+	// only its token is replaced, e.g. to grant Gmail permission) or adding the
+	// first account: the App's cached Drive/Gmail services still belong to the
+	// old token (or do not exist), so switch them and the engines now.
+	isDefault := prof.IsDefault
+	if def := m.GetDefaultAccount(); def != nil {
+		isDefault = def.ID == prof.ID
+	}
+	if isDefault {
+		a.installDefaultAccountServices(a.opCtx(), prof.ID, prof.TokenPath, srv, srvErr)
 	}
 	return prof, nil
 }
 
 // RemoveGDriveAccount deletes a registered Google Drive account and its token
 func (a *App) RemoveGDriveAccount(accountID string) error {
-	if a.accountManager == nil {
+	m := a.currentAccountManager()
+	if m == nil {
 		return nil
 	}
-	err := a.accountManager.RemoveAccount(accountID)
+	err := m.RemoveAccount(accountID)
 	if err == nil && a.ncManager != nil {
 		a.ncManager.UnregisterGDriveAccount(accountID)
 	}
 	return err
 }
 
-// SetDefaultGDriveAccount sets which account is primary
-func (a *App) SetDefaultGDriveAccount(accountID string) error {
+// accountSwitchBlocked reports whether an operation that would keep using the
+// current default account's services is running.
+func (a *App) accountSwitchBlocked() bool {
 	if a.IsAnyOperationRunning() {
-		return fmt.Errorf("aktif bir işlem devam ederken varsayılan Google Drive hesabı değiştirilemez")
+		return true
 	}
-	if a.accountManager == nil {
+	de := a.getDedupEngine()
+	return de != nil && de.IsRunning()
+}
+
+// SetDefaultGDriveAccount sets which account is primary and switches the App's
+// Drive/Gmail services and every engine (download, upload, dedup, Gmail,
+// compare) to that account.
+func (a *App) SetDefaultGDriveAccount(accountID string) error {
+	const busyMsg = "aktif bir işlem devam ederken varsayılan Google Drive hesabı değiştirilemez"
+	if a.accountSwitchBlocked() {
+		return fmt.Errorf(busyMsg)
+	}
+	m := a.currentAccountManager()
+	if m == nil {
 		return nil
 	}
-	err := a.accountManager.SetDefaultAccount(accountID)
-	if err == nil {
-		srv, _, srvErr := a.accountManager.GetServiceForAccount(a.ctx, accountID)
-		if srvErr == nil && srv != nil {
-			a.srv = srv
-			if a.ncManager != nil {
-				a.ncManager.SetDriveService(srv)
-			}
-			a.compareEngine = gdrive.NewCompareEngine(srv, a.LogToUI)
-		}
-		acc := a.accountManager.GetAccountByID(accountID)
-		if acc != nil && acc.TokenPath != "" {
-			if gm, gmErr := gdrive.GetGmailServiceWithTokenFile(a.ctx, acc.TokenPath, a.LogToUI); gmErr == nil {
-				a.gmailSrv = gm
-			}
+
+	a.authMu.Lock()
+	defer a.authMu.Unlock()
+	if a.accountSwitchBlocked() { // an operation started while waiting for authMu
+		return fmt.Errorf(busyMsg)
+	}
+
+	if err := m.SetDefaultAccount(accountID); err != nil {
+		return err
+	}
+
+	ctx := a.opCtx()
+	srv, _, srvErr := a.accountService(ctx, accountID)
+	tokenPath := ""
+	if acc := m.GetAccountByID(accountID); acc != nil {
+		tokenPath = acc.TokenPath
+	}
+	a.installDefaultAccountServices(ctx, accountID, tokenPath, srv, srvErr)
+	return nil
+}
+
+// installDefaultAccountServices makes srv (and a Gmail service built from
+// tokenPath) the App's default services and pushes them into the engines.
+// The caller must hold authMu. If srv could not be created the current
+// services are dropped, so nothing keeps using a previous account/token and
+// the next operation authenticates with the default account's token.
+func (a *App) installDefaultAccountServices(ctx context.Context, accountID string, tokenPath string, srv *drive.Service, srvErr error) {
+	if srvErr != nil || srv == nil {
+		a.LogToUI("ERROR", fmt.Sprintf("Varsayılan Google Drive hesabının servisi başlatılamadı (%s): %v", accountID, srvErr))
+		a.setServices(nil, nil, true)
+		return
+	}
+
+	var gm *gmailapi.Service
+	if tokenPath != "" {
+		if g, gmErr := a.newGmailService(ctx, tokenPath); gmErr == nil {
+			gm = g
+		} else {
+			// A Gmail service of another account/token must not be combined
+			// with this Drive service; it is re-authenticated on demand.
+			a.LogToUI("WARNING", fmt.Sprintf("Varsayılan hesabın Gmail servisi başlatılamadı; Gmail işlemlerinde yeniden doğrulanacak: %v", gmErr))
 		}
 	}
-	return err
+
+	a.setServices(srv, gm, true)
+	if err := a.ensureEngines(); err != nil {
+		a.LogToUI("WARNING", fmt.Sprintf("Varsayılan hesap servisleri değişti ancak çalışan motor(lar) işlem bitene kadar önceki oturumla devam ediyor: %v", err))
+	}
 }
 
 // RefreshGDriveAccountQuota fetches updated storage usage from Google API
 func (a *App) RefreshGDriveAccountQuota(accountID string) (*gdrive.GDriveAccountProfile, error) {
-	if a.accountManager == nil {
+	m := a.currentAccountManager()
+	if m == nil {
 		return nil, fmt.Errorf("hesap yöneticisi başlatılmadı")
 	}
-	return a.accountManager.RefreshQuota(a.ctx, accountID)
+	return m.RefreshQuota(a.opCtx(), accountID)
 }
 
 // NCListEntries lists files and folders for the given source kind and path
@@ -1695,7 +2233,7 @@ func (a *App) NCListEntries(sourceKind string, targetPath string) ([]ncommander.
 	if !a.ensureSourceAuthenticated(sourceKind) {
 		return nil, fmt.Errorf("kaynak doğrulanamadı: %s", sourceKind)
 	}
-	return a.ncManager.ListEntries(a.ctx, sourceKind, targetPath)
+	return a.ncManager.ListEntries(a.opCtx(), sourceKind, targetPath)
 }
 
 // NCStartCopy starts multi-worker concurrent copy between sources
@@ -1705,7 +2243,7 @@ func (a *App) NCStartCopy(srcKind string, items []string, targetKind string, tar
 	}
 
 	return a.ncManager.StartTransfer(
-		a.ctx,
+		a.opCtx(),
 		ncommander.OpCopy,
 		srcKind,
 		items,
@@ -1724,7 +2262,7 @@ func (a *App) NCStartMove(srcKind string, items []string, targetKind string, tar
 	}
 
 	return a.ncManager.StartTransfer(
-		a.ctx,
+		a.opCtx(),
 		ncommander.OpMove,
 		srcKind,
 		items,
@@ -1776,7 +2314,7 @@ func (a *App) NCResumeUnfinishedJobs() error {
 	if a.ncManager == nil {
 		return nil
 	}
-	return a.ncManager.ResumeUnfinishedJobs(a.ctx)
+	return a.ncManager.ResumeUnfinishedJobs(a.opCtx())
 }
 
 // NCClearUnfinishedJobs clears all unfinished jobs from SQLite
@@ -1878,7 +2416,7 @@ func (a *App) NCDelete(sourceKind string, items []string) error {
 		return fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
 	}
 	a.LogToUI("INFO", fmt.Sprintf("NCommander: Siliniyor (%s, %d öğe)...", sourceKind, len(items)))
-	err := a.ncManager.Delete(a.ctx, sourceKind, items)
+	err := a.ncManager.Delete(a.opCtx(), sourceKind, items)
 	if err != nil {
 		a.LogToUI("ERROR", fmt.Sprintf("NCommander silme hatası: %v", err))
 		return err
@@ -1896,7 +2434,7 @@ func (a *App) NCCreateFolder(sourceKind string, parentPath string, name string) 
 		return fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
 	}
 	a.LogToUI("INFO", fmt.Sprintf("NCommander: Klasör oluşturuluyor: '%s' (%s, %s)...", name, sourceKind, parentPath))
-	err := a.ncManager.CreateFolder(a.ctx, sourceKind, parentPath, name)
+	err := a.ncManager.CreateFolder(a.opCtx(), sourceKind, parentPath, name)
 	if err != nil {
 		a.LogToUI("ERROR", fmt.Sprintf("NCommander klasör oluşturma hatası: %v", err))
 		return err
@@ -1917,7 +2455,7 @@ func (a *App) NCRename(sourceKind string, oldPath string, newName string) error 
 	if trimmed == "" {
 		return fmt.Errorf("yeni isim boş olamaz")
 	}
-	return a.ncManager.Rename(a.ctx, sourceKind, oldPath, trimmed)
+	return a.ncManager.Rename(a.opCtx(), sourceKind, oldPath, trimmed)
 }
 
 // NCOpenFile opens file using default operating system application or web URL
@@ -1925,7 +2463,7 @@ func (a *App) NCOpenFile(sourceKind string, itemPath string) error {
 	if !a.ensureSourceAuthenticated(sourceKind) {
 		return fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
 	}
-	return a.ncManager.OpenFile(a.ctx, sourceKind, itemPath)
+	return a.ncManager.OpenFile(a.opCtx(), sourceKind, itemPath)
 }
 
 // NCGetContent retrieves text content for F3 View modal
@@ -1933,7 +2471,7 @@ func (a *App) NCGetContent(sourceKind string, itemPath string) (string, error) {
 	if !a.ensureSourceAuthenticated(sourceKind) {
 		return "", fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
 	}
-	return a.ncManager.GetContent(a.ctx, sourceKind, itemPath)
+	return a.ncManager.GetContent(a.opCtx(), sourceKind, itemPath)
 }
 
 // NCGetPreview retrieves rich preview data (image, docx text, text, hex) for F3 View modal
@@ -1941,7 +2479,7 @@ func (a *App) NCGetPreview(sourceKind string, itemPath string) (*ncommander.File
 	if !a.ensureSourceAuthenticated(sourceKind) {
 		return nil, fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
 	}
-	return a.ncManager.GetPreview(a.ctx, sourceKind, itemPath)
+	return a.ncManager.GetPreview(a.opCtx(), sourceKind, itemPath)
 }
 
 // NCSaveContent saves edited text content for F4 Edit modal
@@ -1949,7 +2487,7 @@ func (a *App) NCSaveContent(sourceKind string, itemPath string, content string) 
 	if !a.ensureSourceAuthenticated(sourceKind) {
 		return fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
 	}
-	return a.ncManager.SaveContent(a.ctx, sourceKind, itemPath, content)
+	return a.ncManager.SaveContent(a.opCtx(), sourceKind, itemPath, content)
 }
 
 // NCMergeDuplicateFolders merges duplicate folders into the oldest folder in current path or selection
@@ -1961,7 +2499,7 @@ func (a *App) NCMergeDuplicateFolders(sourceKind string, currentPath string, sel
 		return nil, fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
 	}
 	a.LogToUI("INFO", fmt.Sprintf("NCommander: Klasörleri Birleştir başlatılıyor (%s)...", sourceKind))
-	res, err := a.ncManager.MergeDuplicateFolders(a.ctx, sourceKind, currentPath, selectedPaths)
+	res, err := a.ncManager.MergeDuplicateFolders(a.opCtx(), sourceKind, currentPath, selectedPaths)
 	if err != nil {
 		a.LogToUI("ERROR", fmt.Sprintf("NCommander Klasörleri Birleştir hatası: %v", err))
 		return nil, err
@@ -1980,7 +2518,7 @@ func (a *App) NCDeduplicateFiles(sourceKind string, currentPath string, selected
 		return nil, fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
 	}
 	a.LogToUI("INFO", fmt.Sprintf("NCommander: Mükerrer Dosyaları Birleştir/Temizle başlatılıyor (%s)...", sourceKind))
-	res, err := a.ncManager.DeduplicateFiles(a.ctx, sourceKind, currentPath, selectedPaths)
+	res, err := a.ncManager.DeduplicateFiles(a.opCtx(), sourceKind, currentPath, selectedPaths)
 	if err != nil {
 		a.LogToUI("ERROR", fmt.Sprintf("NCommander Mükerrer Dosya Temizleme hatası: %v", err))
 		return nil, err
@@ -1998,7 +2536,7 @@ func (a *App) NCGetItemProperties(sourceKind string, paths []string) (*ncommande
 	if !a.ensureSourceAuthenticated(sourceKind) {
 		return nil, fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
 	}
-	return a.ncManager.GetItemProperties(a.ctx, sourceKind, paths)
+	return a.ncManager.GetItemProperties(a.opCtx(), sourceKind, paths)
 }
 
 // NCCalculateFolderStats recursively calculates file count, folder count, and total byte size for a folder
@@ -2009,7 +2547,7 @@ func (a *App) NCCalculateFolderStats(sourceKind string, folderPath string) (map[
 	if !a.ensureSourceAuthenticated(sourceKind) {
 		return nil, fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
 	}
-	files, folders, bytes, sizeOnDisk, err := a.ncManager.CalculateFolderStats(a.ctx, sourceKind, folderPath)
+	files, folders, bytes, sizeOnDisk, err := a.ncManager.CalculateFolderStats(a.opCtx(), sourceKind, folderPath)
 	if err != nil {
 		return nil, err
 	}
@@ -2032,7 +2570,7 @@ func (a *App) NCCalculateFileHash(sourceKind string, filePath string, hashType s
 	if !a.ensureSourceAuthenticated(sourceKind) {
 		return "", fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
 	}
-	return a.ncManager.CalculateFileHash(a.ctx, sourceKind, filePath, hashType)
+	return a.ncManager.CalculateFileHash(a.opCtx(), sourceKind, filePath, hashType)
 }
 
 // NCCompare compares left and right panel entries (legacy flat compare)
@@ -2089,12 +2627,14 @@ func (a *App) NCComparePanels(
 			return nil, fmt.Errorf("Google Drive hesabı doğrulanamadı: %s", gdriveSourceKind)
 		}
 
-		if a.srv == nil {
+		if a.getDriveService() == nil {
 			return nil, fmt.Errorf("Google Drive servisi bağlı değil")
 		}
 
-		if a.compareEngine == nil {
-			a.compareEngine = gdrive.NewCompareEngine(a.srv, a.LogToUI)
+		_ = a.ensureEngines()
+		ce := a.getCompareEngine()
+		if ce == nil {
+			return nil, fmt.Errorf("Google Drive servisi bağlı değil")
 		}
 
 		var driveFolderID string
@@ -2103,11 +2643,11 @@ func (a *App) NCComparePanels(
 			src, getErr := a.ncManager.GetSource(gdriveSourceKind)
 			if getErr == nil {
 				if gd, ok := src.(*ncommander.GDriveFileSource); ok {
-					driveFolderID, err = gd.ResolveFolderID(a.ctx, gdrivePath)
+					driveFolderID, err = gd.ResolveFolderID(a.opCtx(), gdrivePath)
 				}
 			}
 			if driveFolderID == "" && err == nil {
-				driveFolderID, err = a.ncManager.ResolveGDriveFolderID(a.ctx, gdrivePath)
+				driveFolderID, err = a.ncManager.ResolveGDriveFolderID(a.opCtx(), gdrivePath)
 			}
 			if err != nil {
 				return nil, fmt.Errorf("Google Drive klasörü çözümlenemedi: %w", err)
@@ -2118,7 +2658,7 @@ func (a *App) NCComparePanels(
 
 		a.LogToUI("INFO", fmt.Sprintf("NCommander Karşılaştırma: Yerel '%s' ↔ Drive '%s' (ID: %s) derin analizi başlatılıyor...", localPath, gdrivePath, driveFolderID))
 
-		res, err := a.compareEngine.CompareFolders(a.ctx, localPath, driveFolderID)
+		res, err := ce.CompareFolders(a.opCtx(), localPath, driveFolderID)
 		if err != nil {
 			return nil, err
 		}
@@ -2191,7 +2731,7 @@ func (a *App) NCTestRemoteConnection(profile config.RemoteServerProfile) (bool, 
 		return false, fmt.Errorf("NCommander başlatılamadı")
 	}
 	a.LogToUI("INFO", fmt.Sprintf("NCommander: Uzak sunucu bağlantısı test ediliyor (%s: %s@%s:%d)...", strings.ToUpper(profile.Protocol), profile.Username, profile.Host, profile.Port))
-	ok, err := a.ncManager.TestConnection(a.ctx, profile)
+	ok, err := a.ncManager.TestConnection(a.opCtx(), profile)
 	if err != nil {
 		a.LogToUI("ERROR", fmt.Sprintf("NCommander uzak sunucu bağlantı hatası: %v", err))
 		return false, err
@@ -2202,8 +2742,16 @@ func (a *App) NCTestRemoteConnection(profile config.RemoteServerProfile) (bool, 
 
 // NCSaveRemoteProfile saves or updates an FTP/SFTP connection profile
 func (a *App) NCSaveRemoteProfile(profile config.RemoteServerProfile) error {
-	profiles, err := config.LoadRemoteProfiles()
+	a.profilesMu.Lock()
+	defer a.profilesMu.Unlock()
+
+	profiles, err := a.loadProfiles()
 	if err != nil {
+		// Saving an empty/partial list here would wipe every stored profile.
+		a.LogToUI("ERROR", fmt.Sprintf("NCommander: Uzak sunucu profilleri okunamadı, kayıt yapılmadı (mevcut profiller korunuyor): %v", err))
+		return fmt.Errorf("uzak sunucu profilleri okunamadı, kayıt iptal edildi: %w", err)
+	}
+	if profiles == nil {
 		profiles = []config.RemoteServerProfile{}
 	}
 
@@ -2232,12 +2780,12 @@ func (a *App) NCSaveRemoteProfile(profile config.RemoteServerProfile) error {
 	}
 
 	a.LogToUI("INFO", fmt.Sprintf("NCommander: Uzak sunucu profili kaydedildi: '%s' (%s)", profile.Name, profile.Host))
-	return config.SaveRemoteProfiles(profiles)
+	return a.saveProfiles(profiles)
 }
 
 // NCGetRemoteProfiles returns all saved remote connection profiles
 func (a *App) NCGetRemoteProfiles() []config.RemoteServerProfile {
-	profiles, err := config.LoadRemoteProfiles()
+	profiles, err := a.loadProfiles()
 	if err != nil || profiles == nil {
 		return []config.RemoteServerProfile{}
 	}
@@ -2246,7 +2794,10 @@ func (a *App) NCGetRemoteProfiles() []config.RemoteServerProfile {
 
 // NCDeleteRemoteProfile deletes a saved remote profile
 func (a *App) NCDeleteRemoteProfile(profileID string) error {
-	profiles, err := config.LoadRemoteProfiles()
+	a.profilesMu.Lock()
+	defer a.profilesMu.Unlock()
+
+	profiles, err := a.loadProfiles()
 	if err != nil {
 		return err
 	}
@@ -2263,7 +2814,7 @@ func (a *App) NCDeleteRemoteProfile(profileID string) error {
 	}
 
 	a.LogToUI("INFO", fmt.Sprintf("NCommander: Uzak sunucu profili silindi (%s)", profileID))
-	return config.SaveRemoteProfiles(updated)
+	return a.saveProfiles(updated)
 }
 
 // NCConnectRemote registers and activates a remote source
@@ -2285,5 +2836,79 @@ func (a *App) NCConnectRemote(profile config.RemoteServerProfile) (string, error
 	return root, nil
 }
 
+// findRemoteProfile returns the saved remote profile with the given ID.
+func (a *App) findRemoteProfile(profileID string) (config.RemoteServerProfile, error) {
+	profiles, err := a.loadProfiles()
+	if err != nil {
+		return config.RemoteServerProfile{}, fmt.Errorf("uzak sunucu profilleri okunamadı: %w", err)
+	}
+	for _, p := range profiles {
+		if p.ID == profileID {
+			return p, nil
+		}
+	}
+	return config.RemoteServerProfile{}, fmt.Errorf("uzak sunucu profili bulunamadı: %s", profileID)
+}
 
+// NCGetKnownHost returns the pinned server identity (SFTP host key or FTPS
+// certificate, TOFU) of a saved remote profile. It returns nil when nothing is
+// pinned yet or for plain FTP.
+func (a *App) NCGetKnownHost(profileID string) (*ncommander.KnownHostInfo, error) {
+	profile, err := a.findRemoteProfile(profileID)
+	if err != nil {
+		return nil, err
+	}
+	return ncommander.GetKnownHostForProfile(profile)
+}
 
+// NCForgetKnownHost removes the pinned server identity of a saved remote
+// profile (after the user explicitly accepted a changed key) and resets the
+// profile's open connections, so the next connection is verified again and
+// the new identity is pinned on first use.
+func (a *App) NCForgetKnownHost(profileID string) error {
+	profile, err := a.findRemoteProfile(profileID)
+	if err != nil {
+		return err
+	}
+	removed, err := ncommander.ForgetKnownHostForProfile(profile)
+	if err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("NCommander: Kayıtlı sunucu anahtarı silinemedi (%s): %v", profile.Host, err))
+		return err
+	}
+	a.resetRemoteSourceConnections(profileID)
+	if removed {
+		a.LogToUI("WARNING", fmt.Sprintf("NCommander: '%s' (%s:%d) için kayıtlı sunucu anahtarı kullanıcı onayıyla silindi.", profile.Name, profile.Host, profile.Port))
+	}
+	return nil
+}
+
+// NCTrustKnownHost pins exactly the identity (algorithm + SHA256 fingerprint)
+// the user confirmed in the mismatch dialog, replacing the stored one, and
+// resets the profile's open connections. A different key met on the retry is
+// still refused, unlike forget-and-trust-on-next-use.
+func (a *App) NCTrustKnownHost(profileID string, algorithm string, fingerprint string) error {
+	profile, err := a.findRemoteProfile(profileID)
+	if err != nil {
+		return err
+	}
+	if err := ncommander.TrustKnownHostForProfile(profile, algorithm, fingerprint); err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("NCommander: Sunucu anahtarı güvenilir olarak kaydedilemedi (%s): %v", profile.Host, err))
+		return err
+	}
+	a.resetRemoteSourceConnections(profileID)
+	a.LogToUI("WARNING", fmt.Sprintf("NCommander: '%s' (%s:%d) için yeni sunucu anahtarı kullanıcı onayıyla kaydedildi: %s %s", profile.Name, profile.Host, profile.Port, algorithm, fingerprint))
+	return nil
+}
+
+// resetRemoteSourceConnections drops the pooled/cached connections of a
+// registered remote source so the next operation re-verifies the server.
+func (a *App) resetRemoteSourceConnections(profileID string) {
+	if a.ncManager == nil {
+		return
+	}
+	if src, err := a.ncManager.GetSource(profileID); err == nil {
+		if r, ok := src.(interface{ ResetConnections() }); ok {
+			r.ResetConnections()
+		}
+	}
+}

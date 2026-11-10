@@ -573,7 +573,22 @@ func (e *DedupEngine) mergeFolderRecursive(
 		}
 	}
 
-	// 4. Trash the emptied duplicate folder
+	// 4. Trash the duplicate folder only if it is really empty now. Moves above
+	// may have failed (permissions, quota, network); trashing a folder that
+	// still holds items would send them to the trash too.
+	if e.checkPauseAndStop(ctx) {
+		return ctx.Err()
+	}
+	remaining, lErr := listFolderItems(ctx, srv, fmt.Sprintf("'%s' in parents and trashed = false", dupFolderID))
+	if lErr != nil {
+		e.log("WARNING", fmt.Sprintf("  ↳ Mükerrer klasörün boş olduğu doğrulanamadı, çöpe taşınmadı ('%s'): %v", folderPath, lErr))
+		return lErr
+	}
+	if len(remaining) > 0 {
+		e.log("WARNING", fmt.Sprintf("  ↳ Mükerrer klasörde %d öğe taşınamadan kaldı, klasör çöpe taşınmadı ('%s', ID: %s)", len(remaining), folderPath, dupFolderID))
+		return fmt.Errorf("mükerrer klasör boş değil (%d öğe kaldı): %s", len(remaining), folderPath)
+	}
+
 	trashCall := srv.Files.Update(dupFolderID, &drive.File{Trashed: true}).
 		SupportsAllDrives(true).
 		Context(ctx)

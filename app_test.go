@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"gdrive_mirror_wails/pkg/gdrive"
 	"gdrive_mirror_wails/pkg/ncommander"
+
+	"google.golang.org/api/drive/v3"
 )
 
 func TestGetAppVersion(t *testing.T) {
@@ -253,9 +257,15 @@ func TestBootstrapEnvironmentAndSetupStatus(t *testing.T) {
 }
 
 func TestPhase3_GlobalRateLimiterAndSpeedControl(t *testing.T) {
-	app := NewApp()
+	app := isolateApp(t, NewApp())
 	if app.globalRateLimiter == nil {
 		t.Fatalf("expected globalRateLimiter to be initialized in NewApp()")
+	}
+
+	// Fake Drive API on 127.0.0.1: no real credentials, no network.
+	api := newFakeDriveAPI(t)
+	app.driveServiceFactory = func(context.Context, string, func(string, string)) (*drive.Service, error) {
+		return api.driveService(t), nil
 	}
 
 	// Update speed to 15 MB/s
@@ -265,19 +275,47 @@ func TestPhase3_GlobalRateLimiterAndSpeedControl(t *testing.T) {
 		t.Errorf("expected globalRateLimiter bps %d, got %d", expectedBps, app.globalRateLimiter.GetBytesPerSec())
 	}
 
-	// Verify engines adopt globalRateLimiter
-	if app.EnsureDriveAuthenticated() {
-		if app.syncEngine.RateLimiter != app.globalRateLimiter {
-			t.Errorf("expected syncEngine to share app.globalRateLimiter")
-		}
-		if app.uploadEngine.RateLimiter != app.globalRateLimiter {
-			t.Errorf("expected uploadEngine to share app.globalRateLimiter")
-		}
+	if !app.EnsureDriveAuthenticated() {
+		t.Fatalf("EnsureDriveAuthenticated must succeed with the fake Drive service")
+	}
+	syncEng, uploadEng := app.getSyncEngine(), app.getUploadEngine()
+	if syncEng == nil || uploadEng == nil {
+		t.Fatalf("engines must be created after authentication")
+	}
+	if syncEng.RateLimiter != app.globalRateLimiter {
+		t.Errorf("expected syncEngine to share app.globalRateLimiter")
+	}
+	if uploadEng.RateLimiter != app.globalRateLimiter {
+		t.Errorf("expected uploadEngine to share app.globalRateLimiter")
+	}
+
+	// Run a real (fake-backed) download so the engine emits events while the
+	// Wails context is nil. Before the safe-emit fix this terminated the test
+	// binary via runtime.EventsEmit(nil ctx) -> log.Fatalf.
+	localRoot := t.TempDir()
+	res := app.SyncCompareDownload(localRoot, "root", []gdrive.CompareItem{
+		{RelativePath: "a.txt", FileName: "a.txt", DriveID: "file-a", DriveSize: 12},
+	})
+	if res != "OK" {
+		t.Fatalf("SyncCompareDownload: %s", res)
+	}
+	waitUntil(t, "download to finish", func() bool { return !syncEng.IsRunning() })
+	if api.hits.Load() == 0 {
+		t.Errorf("download did not use the fake Drive service")
+	}
+
+	// The running engines and SetMaxSpeedMBps must keep sharing one limiter.
+	app.SetMaxSpeedMBps(7)
+	if syncEng.RateLimiter != app.globalRateLimiter || uploadEng.RateLimiter != app.globalRateLimiter {
+		t.Errorf("engines no longer share app.globalRateLimiter after a run")
+	}
+	if got := syncEng.RateLimiter.GetBytesPerSec(); got != int64(7*1024*1024) {
+		t.Errorf("expected shared limiter at 7 MB/s, got %d", got)
 	}
 }
 
 func TestPhase3_SetDefaultGDriveAccount_LockedDuringOperation(t *testing.T) {
-	app := NewApp()
+	app := isolateApp(t, NewApp())
 
 	// Create a local transfer to simulate an active operation
 	tempDir, err := os.MkdirTemp("", "gdrive_lock_test_*")
@@ -322,6 +360,3 @@ func TestPhase3_SetDefaultGDriveAccount_LockedDuringOperation(t *testing.T) {
 
 	app.StopAllOperations()
 }
-
-
-

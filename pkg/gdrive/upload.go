@@ -2,6 +2,7 @@ package gdrive
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -75,6 +76,33 @@ func NewUploadEngine(srv *drive.Service, logger func(string, string), eventEmitt
 		EventEmitter: eventEmitter,
 		folderCache:  make(map[string]string),
 	}
+}
+
+// UpdateService swaps the Drive service used by the engine. It is rejected
+// (ErrEngineRunning) while an upload is running and the service then stays
+// unchanged. The folder cache belongs to the previous account, so it is reset.
+func (u *UploadEngine) UpdateService(srv *drive.Service) error {
+	if srv == nil {
+		return errors.New("Google Drive servisi nil olamaz")
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.isRunning.Load() {
+		return ErrEngineRunning
+	}
+	if u.srv != srv {
+		u.folderCache = make(map[string]string)
+	}
+	u.srv = srv
+	return nil
+}
+
+// service returns the current Drive service under the engine lock. Code that
+// already holds u.mu (getOrCreateDriveFolderID) reads u.srv directly.
+func (u *UploadEngine) service() *drive.Service {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.srv
 }
 
 func (u *UploadEngine) IsRunning() bool {
@@ -521,8 +549,9 @@ func (u *UploadEngine) scanDirectoryResilient(ctx context.Context, currentDir st
 		relPath, relErr := filepath.Rel(baseDir, currentDir)
 		if relErr == nil {
 			relClean := strings.ReplaceAll(relPath, "\\", "/")
-			u.getOrCreateDriveFolderID(ctx, u.rootDriveFolderID, relClean)
-			u.log("INFO", fmt.Sprintf("Boş yerel klasör Drive üzerinde oluşturuldu -> '%s'", relClean))
+			if _, folderErr := u.getOrCreateDriveFolderID(ctx, u.rootDriveFolderID, relClean); folderErr == nil {
+				u.log("INFO", fmt.Sprintf("Boş yerel klasör Drive üzerinde oluşturuldu -> '%s'", relClean))
+			}
 		}
 		return
 	}
@@ -616,12 +645,17 @@ func (u *UploadEngine) scanDirectoryResilient(ctx context.Context, currentDir st
 	}
 }
 
-// EnsureDriveFolder ensures that the full relative folder hierarchy exists under rootDriveFolderID on Google Drive
+// EnsureDriveFolder ensures that the full relative folder hierarchy exists under rootDriveFolderID on Google Drive.
+// It returns the folder ID, or "" if the hierarchy could not be created.
 func (u *UploadEngine) EnsureDriveFolder(rootDriveFolderID string, relativeFolderPath string) string {
 	if rootDriveFolderID == "" {
 		rootDriveFolderID = "root"
 	}
-	return u.getOrCreateDriveFolderID(context.Background(), rootDriveFolderID, relativeFolderPath)
+	id, err := u.getOrCreateDriveFolderID(context.Background(), rootDriveFolderID, relativeFolderPath)
+	if err != nil {
+		return ""
+	}
+	return id
 }
 
 func (u *UploadEngine) EmitFinish(processed int64, total int64) {
@@ -634,10 +668,11 @@ func (u *UploadEngine) EmitFinish(processed int64, total int64) {
 	})
 }
 
-// getOrCreateDriveFolderID is strictly mutex-guarded across all workers to prevent duplicate folder creation on Drive
-func (u *UploadEngine) getOrCreateDriveFolderID(ctx context.Context, rootDriveFolderID string, relativeFolderPath string) string {
+// getOrCreateDriveFolderID is strictly mutex-guarded across all workers to prevent duplicate folder creation on Drive.
+// On failure it returns an error (callers must not fall back to a parent folder).
+func (u *UploadEngine) getOrCreateDriveFolderID(ctx context.Context, rootDriveFolderID string, relativeFolderPath string) (string, error) {
 	if relativeFolderPath == "" || relativeFolderPath == "." {
-		return rootDriveFolderID
+		return rootDriveFolderID, nil
 	}
 
 	u.mu.Lock()
@@ -672,12 +707,12 @@ func (u *UploadEngine) getOrCreateDriveFolderID(ctx context.Context, rootDriveFo
 		// Call getOrCreateSubfolder under mutex lock so ONLY 1 worker creates the folder on Drive!
 		driveID, err := getOrCreateSubfolder(ctx, u.srv, currentParentID, part)
 		if err != nil {
-			if strings.Contains(err.Error(), "invalid_grant") || strings.Contains(err.Error(), "insufficientPermissions") {
-				u.log("ERROR", "Drive Yetkisi Yetersiz! Yazma izni için yerel token.json siliniyor. Lütfen uygulamayı yeniden açıp tarayıcıda izin verin.")
-				_ = RemoveTokenFile()
+			if authMsg, ok := describeAuthError(err, currentPath); ok {
+				u.log("ERROR", fmt.Sprintf("Drive üzerinde klasör oluşturulamadı: %s: %v", authMsg, err))
+			} else {
+				u.log("ERROR", fmt.Sprintf("Drive üzerinde klasör oluşturulamadı ('%s'): %v", part, err))
 			}
-			u.log("ERROR", fmt.Sprintf("Drive üzerinde klasör oluşturulamadı ('%s'): %v", part, err))
-			return currentParentID
+			return "", fmt.Errorf("Drive klasörü oluşturulamadı ('%s'): %w", currentPath, err)
 		}
 
 		u.log("DEBUG", fmt.Sprintf("Drive klasörü hazır -> '%s' (ID: %s)", currentPath, driveID))
@@ -685,7 +720,7 @@ func (u *UploadEngine) getOrCreateDriveFolderID(ctx context.Context, rootDriveFo
 		currentParentID = driveID
 	}
 
-	return currentParentID
+	return currentParentID, nil
 }
 
 func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task UploadTask) {
@@ -716,14 +751,20 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 	if u.checkPauseAndStop() || (ctx != nil && ctx.Err() != nil) {
 		return
 	}
-	targetDriveFolderID := u.getOrCreateDriveFolderID(ctx, rootID, task.RelativeFolderPath)
+	targetDriveFolderID, folderErr := u.getOrCreateDriveFolderID(ctx, rootID, task.RelativeFolderPath)
+	if folderErr != nil {
+		// Never fall back to the parent folder: the file would land in the wrong place.
+		u.log("ERROR", fmt.Sprintf("[Upload Worker #%d] ❌ '%s' yüklenemedi, hedef klasör hazırlanamadı: %v", workerID, task.LocalPath, folderErr))
+		return
+	}
 
 	if u.checkPauseAndStop() || (ctx != nil && ctx.Err() != nil) {
 		return
 	}
 
 	// 2. Evaluate Conflict Policy for existing file in Drive target folder
-	existingFile, err := getExistingDriveFile(ctx, u.srv, targetDriveFolderID, task.FileName)
+	srv := u.service()
+	existingFile, err := getExistingDriveFile(ctx, srv, targetDriveFolderID, task.FileName)
 	uploadMode := u.conflictMode
 	if uploadMode == "" {
 		uploadMode = "smart_skip"
@@ -850,7 +891,7 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 	var resFile *drive.File
 	if existingFile != nil {
 		// Update existing file
-		updateCall := u.srv.Files.Update(existingFile.Id, &drive.File{
+		updateCall := srv.Files.Update(existingFile.Id, &drive.File{
 			ModifiedTime: task.LocalMtime.Format(time.RFC3339),
 		}).Media(rateLimitedFile, mediaOptions...)
 		if ctx != nil {
@@ -862,7 +903,7 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 		resFile, err = updateCall.Do()
 	} else {
 		// Create new file
-		createCall := u.srv.Files.Create(driveFile).Media(rateLimitedFile, mediaOptions...)
+		createCall := srv.Files.Create(driveFile).Media(rateLimitedFile, mediaOptions...)
 		if ctx != nil {
 			createCall = createCall.Context(ctx)
 		}
@@ -877,9 +918,9 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 			u.log("WARNING", fmt.Sprintf("[Upload Worker #%d] 🛑 Yükleme durduruldu: '%s'", workerID, task.LocalPath))
 			return
 		}
-		if strings.Contains(err.Error(), "invalid_grant") || strings.Contains(err.Error(), "insufficientPermissions") {
-			u.log("ERROR", fmt.Sprintf("[Upload Worker #%d] Google Drive Yazma Yetkisi Eksik! Eski token.json siliniyor...", workerID))
-			_ = RemoveTokenFile()
+		if authMsg, ok := describeAuthError(err, task.FileName); ok {
+			u.log("ERROR", fmt.Sprintf("[Upload Worker #%d] ❌ Yükleme başarısız: %s ('%s'): %v", workerID, authMsg, task.LocalPath, err))
+			return
 		}
 		u.log("ERROR", fmt.Sprintf("[Upload Worker #%d] ❌ '%s' Drive'a yüklenirken API hatası: %v", workerID, task.LocalPath, err))
 		return
@@ -966,7 +1007,6 @@ func CalculateOptimalChunkSizeWithBudget(fileSize int64, workerCount int) int {
 
 	return chunk
 }
-
 
 func formatBytes(b int64) string {
 	const unit = 1024
@@ -1061,4 +1101,3 @@ func getExistingDriveFile(ctx context.Context, srv *drive.Service, parentID stri
 func sanitizeQueryParam(name string) string {
 	return EscapeDriveQueryLiteral(name)
 }
-

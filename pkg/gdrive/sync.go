@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -68,6 +69,52 @@ func NewSyncEngine(srv *drive.Service, logger func(string, string), eventEmitter
 		Logger:       logger,
 		EventEmitter: eventEmitter,
 	}
+}
+
+// describeAuthError returns a user-facing message for Drive authorization
+// errors. Engines only log these and fail the item: they never delete token
+// files. A per-file insufficientPermissions must not wipe the account's
+// token, and token recovery (invalid_grant only, for the default account's
+// actual token) is done by the App.
+func describeAuthError(err error, target string) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "invalid_grant"):
+		return "Google Drive oturumu geçersiz veya iptal edilmiş (invalid_grant); hesabı yeniden bağlayın.", true
+	case strings.Contains(msg, "insufficientPermissions"):
+		return fmt.Sprintf("'%s' için Google Drive üzerinde yetki yok (insufficientPermissions); bu öğe atlandı.", target), true
+	}
+	return "", false
+}
+
+// ErrEngineRunning is returned by UpdateService when the engine is busy.
+var ErrEngineRunning = errors.New("motor çalışırken Google Drive servisi değiştirilemez")
+
+// UpdateService swaps the Drive service used by the engine (e.g. after the
+// default account changed). It is rejected while the engine is running so a
+// transfer never mixes two accounts; the service then stays unchanged.
+func (s *SyncEngine) UpdateService(srv *drive.Service) error {
+	if srv == nil {
+		return errors.New("Google Drive servisi nil olamaz")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.isRunning.Load() {
+		return ErrEngineRunning
+	}
+	s.srv = srv
+	return nil
+}
+
+// service returns the current Drive service under the engine lock. Because
+// UpdateService is rejected while running, the value is constant for a run.
+func (s *SyncEngine) service() *drive.Service {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.srv
 }
 
 func (s *SyncEngine) IsRunning() bool {
@@ -227,7 +274,7 @@ func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, loca
 			targetLocalPath := filepath.Join(localBasePath, sanitizePath(target.RelativePath))
 
 			// Check if target is a file or folder
-			call := s.srv.Files.Get(target.ID).Fields("id, name, mimeType, modifiedTime, size")
+			call := s.service().Files.Get(target.ID).Fields("id, name, mimeType, modifiedTime, size")
 			if cancelCtx != nil {
 				call = call.Context(cancelCtx)
 			}
@@ -421,7 +468,7 @@ func (s *SyncEngine) traverseAndQueue(ctx context.Context, folderID string, curr
 			return
 		}
 
-		call := s.srv.Files.List().
+		call := s.service().Files.List().
 			Q(query).
 			PageSize(1000).
 			Fields("nextPageToken, files(id, name, mimeType, modifiedTime, size, md5Checksum)").
@@ -683,22 +730,23 @@ func (s *SyncEngine) processTask(ctx context.Context, workerID int, task Downloa
 
 	var res *http.Response
 	isAbusive := false
+	srv := s.service()
 	if task.ExportMimeType != "" {
 		s.log("DEBUG", fmt.Sprintf("[Worker #%d] Google Workspace Export isteği gönderiliyor (ID: %s, Export MIME: %s)...", workerID, task.FileID, task.ExportMimeType))
-		call := s.srv.Files.Export(task.FileID, task.ExportMimeType)
+		call := srv.Files.Export(task.FileID, task.ExportMimeType)
 		if ctx != nil {
 			call = call.Context(ctx)
 		}
 		res, err = call.Download()
 	} else {
-		call := s.srv.Files.Get(task.FileID)
+		call := srv.Files.Get(task.FileID)
 		if ctx != nil {
 			call = call.Context(ctx)
 		}
 		res, err = call.Download()
 		if err != nil && (strings.Contains(err.Error(), "cannotDownloadAbusiveFile") || strings.Contains(err.Error(), "malware") || strings.Contains(err.Error(), "abuse")) {
 			s.log("WARNING", fmt.Sprintf("[Worker #%d] '%s' dosyası Google tarafından güvenlik riski/zararlı yazılım olarak işaretlenmiş. AcknowledgeAbuse ile güvenli modda indiriliyor...", workerID, task.FileName))
-			abuseCall := s.srv.Files.Get(task.FileID).AcknowledgeAbuse(true)
+			abuseCall := srv.Files.Get(task.FileID).AcknowledgeAbuse(true)
 			if ctx != nil {
 				abuseCall = abuseCall.Context(ctx)
 			}
@@ -715,9 +763,9 @@ func (s *SyncEngine) processTask(ctx context.Context, workerID int, task Downloa
 			s.log("WARNING", fmt.Sprintf("[Worker #%d] 🛑 İndirme durduruldu: '%s'", workerID, task.LocalPath))
 			return
 		}
-		if strings.Contains(err.Error(), "invalid_grant") || strings.Contains(err.Error(), "insufficientPermissions") {
-			s.log("ERROR", fmt.Sprintf("[Worker #%d] Google Drive Oturum/Yetki Hatası! token.json siliniyor...", workerID))
-			_ = RemoveTokenFile()
+		if authMsg, ok := describeAuthError(err, task.FileName); ok {
+			s.log("ERROR", fmt.Sprintf("[Worker #%d] ❌ İndirme başarısız: %s ('%s'): %v", workerID, authMsg, task.LocalPath, err))
+			return
 		}
 		s.log("ERROR", fmt.Sprintf("[Worker #%d] ❌ '%s' indirilirken API hatası: %v", workerID, task.LocalPath, err))
 		return
