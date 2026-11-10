@@ -1,5 +1,6 @@
 # Go binaries and build output
 /build/bin/
+/build/deb_package/usr/bin/
 *.exe
 *.exe.manifest
 *.dll
@@ -20,6 +21,8 @@ config.json
 remote_profiles.json
 favorites.json
 .master_key
+known_hosts.json
+known_hosts.json.tmp-*
 
 # Temporary files & editors
 *.tmp
