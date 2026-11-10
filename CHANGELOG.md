@@ -3,6 +3,12 @@
 Bu projedeki tüm önemli değişiklikler bu dosyada belgelenecektir.
 Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve [SemVer](https://semver.org/lang/tr/) sürümleme modeline dayanır.
 
+## [2.5.1] - 2026-11-10
+
+### Fixed
+- **Windows Görev Çubuğu İkonu**: Görev çubuğunda uygulama ikonu yerine boş sayfa görünmesi giderildi. `build/windows/icon.ico` yeniden üretildi: 16–128 boyutları klasik BMP (Windows Explorer/görev çubuğu uyumlu), yalnızca 256x256 PNG; eksik 48x48 ve 20/40 (ölçekleme) boyutları eklendi.
+- **MSI Kısayol İkonları**: Advertised Başlat menüsü ve masaüstü kısayollarına `Icon` atanmadığı için boş sayfa ikonu görünüyordu; kısayollara uygulama ikonu ve Programlar ve Özellikler için `ARPPRODUCTICON` eklendi.
+
 ## [2.5.0] - 2026-11-10
 
 ### Added

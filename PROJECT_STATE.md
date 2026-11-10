@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v2.5.0**
+- **Güncel Sürüm:** **v2.5.1**
 - **Sürümleme Kuralı:** `2.0.XX` biçiminde 2 haneli patch sürümleme; her derlemede +1 artar (örn. `2.0.15` -> `2.0.16`). Yeni özellik eklenmesi durumunda derleme öncesi kullanıcıya hatırlatılır.
 - **Çalışma Alanı:** `/media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama`
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,11 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 31. Windows Görev Çubuğu ve Kısayol İkonu Düzeltmesi (v2.5.1)
+- **icon.ico Yeniden Üretimi:** `build/appicon.png`'den `convert` + `icotool` ile 9 boyutlu ikon üretildi (16, 20, 24, 32, 40, 48, 64, 128 BMP; 256 PNG). Önceki dosyada tüm boyutlar PNG idi ve 48x48 yoktu; görev çubuğu boş sayfa gösteriyordu.
+- **MSI İkonları:** `scripts/package_msi.sh` içine `<Icon>` öğesi, kısayollara `Icon=`/`IconIndex=` ve `ARPPRODUCTICON` eklendi; `msiinfo` ile Icon/Shortcut/Property tabloları doğrulandı.
+- **Not:** Windows ikon önbelleği nedeniyle kurulumdan sonra görev çubuğundaki eski sabitlenmiş öğenin kaldırılıp yeniden sabitlenmesi gerekebilir.
 
 ### 30. Kapsamlı Sertleştirme: Veri Kaybı, Token Güvenliği, Eşzamanlılık ve SFTP/FTPS Kimlik Sabitleme (v2.5.0)
 - **Atomik Yazım ve Parola Şifreleme (A):** Yeni `pkg/fsutil.WriteFileAtomic`; tüm yapılandırma, hesap ve token dosyaları atomik ve 0600 yazılıyor. Şifreleme hatasında parola düz metne düşmüyor, bozuk `.master_key` korunuyor.
