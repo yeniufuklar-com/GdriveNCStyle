@@ -321,6 +321,11 @@ func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, loca
 					if s.checkPauseAndStop() || cancelCtx.Err() != nil {
 						return
 					}
+					// WP2: do not start a new file while the account is paused by
+					// a rate limit (shared Retry-After of the account throttle).
+					if WaitForService(cancelCtx, s.service()) != nil {
+						return
+					}
 					s.processTask(cancelCtx, workerID, task)
 				}
 				s.log("DEBUG", fmt.Sprintf("[Worker #%d] İş parçacığı tamamlandı.", workerID))
@@ -484,6 +489,11 @@ func (s *SyncEngine) StartDownloadExplicitTasks(ctx context.Context, tasks []Dow
 						continue // halted: drain without processing so producers never block
 					}
 					if s.checkPauseAndStop() || cancelCtx.Err() != nil {
+						return
+					}
+					// WP2: do not start a new file while the account is paused by
+					// a rate limit (shared Retry-After of the account throttle).
+					if WaitForService(cancelCtx, s.service()) != nil {
 						return
 					}
 					s.processTask(cancelCtx, workerID, task)

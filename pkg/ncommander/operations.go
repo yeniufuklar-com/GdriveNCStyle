@@ -96,7 +96,8 @@ type TransferEngine struct {
 	inFlightMu    sync.Mutex
 	inFlightNames map[string]struct{}
 
-	circuitBreaker *CircuitBreaker
+	// breakers: one circuit breaker per Google account / source (WP2).
+	breakers       *breakerSet
 	SourceResolver func(kind string) (FileSource, error)
 
 	lastEmitTime    time.Time
@@ -120,10 +121,23 @@ func NewTransferEngine(logger func(string, string), eventEmitter func(string, in
 		taskQueueSize: 131072,
 		inFlightNames: make(map[string]struct{}),
 	}
-	e.circuitBreaker = NewCircuitBreaker(func(evt CircuitBreakerEvent) {
-		e.emit("nc:circuit_breaker", evt)
+	e.breakers = newBreakerSet(func(label string) *CircuitBreaker {
+		cb := NewCircuitBreaker(func(evt CircuitBreakerEvent) {
+			e.emit("nc:circuit_breaker", evt)
+		})
+		cb.setAccount(label)
+		return cb
 	})
 	return e
+}
+
+// breakerFor returns the circuit breaker of key (created on first use, with
+// the account label carried by its nc:circuit_breaker events).
+func (e *TransferEngine) breakerFor(key, label string) *CircuitBreaker {
+	if e.breakers == nil {
+		return nil
+	}
+	return e.breakers.get(key, label)
 }
 
 func (e *TransferEngine) log(level string, msg string) {
@@ -248,8 +262,10 @@ func (e *TransferEngine) CancelAllJobs() {
 		}
 	}
 
-	if e.circuitBreaker != nil {
-		e.circuitBreaker.Reset()
+	if e.breakers != nil {
+		for _, cb := range e.breakers.all() {
+			cb.Reset()
+		}
 	}
 }
 
@@ -658,22 +674,40 @@ func (e *TransferEngine) GetStatus() TransferStatusSummary {
 	}
 }
 
-// GetCircuitBreaker returns the active CircuitBreaker instance
+// GetCircuitBreaker returns a representative CircuitBreaker (WP2: breakers
+// are per account/source): the one set by SetCircuitBreaker, else the first
+// breaker that is not CLOSED, else an idle CLOSED breaker. Never nil.
 func (e *TransferEngine) GetCircuitBreaker() *CircuitBreaker {
-	return e.circuitBreaker
+	return e.breakers.representative()
 }
 
-// SetCircuitBreaker overrides the circuit breaker (e.g. for testing)
+// CircuitBreakers returns every per-account/source breaker created so far.
+func (e *TransferEngine) CircuitBreakers() []*CircuitBreaker {
+	return e.breakers.all()
+}
+
+// SetCircuitBreaker routes every account/source to the single breaker cb
+// (legacy single-breaker mode, e.g. for testing); nil restores per-account
+// breakers.
 func (e *TransferEngine) SetCircuitBreaker(cb *CircuitBreaker) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.circuitBreaker = cb
+	if e.breakers == nil {
+		// zero-value engine (tests): plain breakers without events
+		e.breakers = newBreakerSet(func(label string) *CircuitBreaker {
+			b := NewCircuitBreaker(nil)
+			b.setAccount(label)
+			return b
+		})
+	}
+	e.breakers.setOverride(cb)
 }
 
-// ResumeCircuitBreaker manually skips remaining cooldown and immediately enters HALF_OPEN Canary mode
+// ResumeCircuitBreaker manually skips the remaining cooldown of every OPEN
+// breaker (all accounts) and switches it to HALF_OPEN Canary mode.
 func (e *TransferEngine) ResumeCircuitBreaker() {
-	if e.circuitBreaker != nil {
-		e.circuitBreaker.ResumeCircuitBreaker()
+	for _, cb := range e.breakers.all() {
+		cb.ResumeCircuitBreaker()
 	}
 }
 
@@ -1326,6 +1360,9 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 	// circuit breaker); tasks already in flight keep transferCtx and finish or
 	// fail on their own, so nothing is interrupted half-way (moves included).
 	halter := gdrive.NewJobHalter()
+	// WP2: the breakers of the accounts/sources this job touches; a rate limit
+	// on another account never gates this job.
+	jobCBs := e.jobBreakers(srcFs, tgtFs)
 	gateCtx, closeGate := context.WithCancel(transferCtx)
 	defer closeGate()
 	var haltMu sync.Mutex
@@ -1413,17 +1450,18 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 					continue
 				}
 
-				if e.circuitBreaker != nil {
-					if err := e.circuitBreaker.BeforeTransfer(gateCtx); err != nil {
-						return
-					}
+				canaries, cbErr := breakersBefore(gateCtx, jobCBs)
+				if cbErr != nil {
+					return
 				}
 				if halter.IsHalted() {
+					releaseCanaries(jobCBs, canaries)
 					return
 				}
 
 				e.currentFiles.Store(workerID, task.SourceName)
 
+				taskStarted := time.Now()
 				err := e.executeTaskWithDirs(transferCtx, workerID, task, conflict, targetDirs)
 				if err == nil || isSourceSideError(err) {
 					// WP7: the file is in its target folder (a move whose source
@@ -1436,9 +1474,7 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 				}
 				if err != nil {
 					info, haltNow := halter.ObserveError(err)
-					if e.circuitBreaker != nil {
-						e.circuitBreaker.OnTransferError(err)
-					}
+					breakersError(jobCBs, canaries, err, taskStarted)
 					if task.Op == OpMove {
 						if task.IsDir {
 							e.taintDirAndAncestors(task.SourceFs.Kind(), task.SourcePath)
@@ -1495,9 +1531,7 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 					}
 				} else {
 					halter.ObserveSuccess()
-					if e.circuitBreaker != nil {
-						e.circuitBreaker.OnTransferSuccess()
-					}
+					breakersSuccess(jobCBs)
 					if e.queueDB != nil && job.ID != "" {
 						_ = e.queueDB.RecordItem(job.ID, task.SourcePath, task.TargetDir, task.Size, "COMPLETED", "")
 					}

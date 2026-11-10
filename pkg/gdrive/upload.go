@@ -282,6 +282,11 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 					if u.checkPauseAndStop() || cancelCtx.Err() != nil {
 						return // Exit worker thread immediately on Stop request
 					}
+					// WP2: do not start a new file while the account is paused by
+					// a rate limit (shared Retry-After of the account throttle).
+					if WaitForService(cancelCtx, u.service()) != nil {
+						return
+					}
 					u.processUploadTask(cancelCtx, workerID, task)
 				}
 				u.log("DEBUG", fmt.Sprintf("[Upload Worker #%d] Yükleme iş parçacığı tamamlandı.", workerID))
@@ -401,6 +406,11 @@ func (u *UploadEngine) StartUploadExplicitTasks(ctx context.Context, tasks []Upl
 						continue // halted: drain without processing so the scanner never blocks
 					}
 					if u.checkPauseAndStop() || cancelCtx.Err() != nil {
+						return
+					}
+					// WP2: do not start a new file while the account is paused by
+					// a rate limit (shared Retry-After of the account throttle).
+					if WaitForService(cancelCtx, u.service()) != nil {
 						return
 					}
 					u.processUploadTask(cancelCtx, workerID, task)

@@ -37,6 +37,10 @@ type CircuitBreakerEvent struct {
 	RemainingSeconds int    `json:"remaining_seconds"`
 	BackoffSeconds   int    `json:"backoff_seconds"`
 	Reason           string `json:"reason"`
+	// Account (WP2) names whose breaker this is: a Google account ID (e.g.
+	// "acc_123"), "local", or a remote source kind. Empty for a standalone
+	// breaker. The frontend shows it next to the message.
+	Account string `json:"account,omitempty"`
 }
 
 // CircuitBreakerConfig provides configuration options for CircuitBreaker
@@ -62,6 +66,9 @@ type CircuitBreaker struct {
 
 	canaryInFlight bool
 	stateChange    chan struct{}
+
+	// account labels the events of a per-account breaker (WP2).
+	account string
 
 	tickInterval time.Duration
 	tickerCancel context.CancelFunc
@@ -118,7 +125,15 @@ func (cb *CircuitBreaker) GetStatus() CircuitBreakerEvent {
 		RemainingSeconds: cb.remainingSec,
 		BackoffSeconds:   cb.currentBackoff,
 		Reason:           cb.reason,
+		Account:          cb.account,
 	}
+}
+
+// setAccount sets the account label carried by events (WP2).
+func (cb *CircuitBreaker) setAccount(label string) {
+	cb.mu.Lock()
+	cb.account = label
+	cb.mu.Unlock()
 }
 
 // ConsecutiveNetErrors returns current consecutive network error count
@@ -140,24 +155,35 @@ func (cb *CircuitBreaker) BackoffSeconds() int {
 // - OPEN: waits until cooldown timer elapses, manual resume, or context is cancelled
 // - HALF_OPEN: permits only 1 worker (canary). Other workers wait for canary result.
 func (cb *CircuitBreaker) BeforeTransfer(ctx context.Context) error {
+	_, err := cb.beforeTransfer(ctx)
+	return err
+}
+
+// beforeTransfer is BeforeTransfer that also reports whether the caller
+// claimed the canary slot (HALF_OPEN); such a caller must report its outcome
+// to this breaker (OnTransferSuccess / OnTransferError / releaseCanary).
+func (cb *CircuitBreaker) beforeTransfer(ctx context.Context) (canary bool, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	for {
 		cb.mu.Lock()
-		if ctx != nil && ctx.Err() != nil {
+		if ctx.Err() != nil {
 			cb.mu.Unlock()
-			return ctx.Err()
+			return false, ctx.Err()
 		}
 
 		switch cb.state {
 		case CircuitClosed:
 			cb.mu.Unlock()
-			return nil
+			return false, nil
 
 		case CircuitHalfOpen:
 			if !cb.canaryInFlight {
 				// Claim canary execution
 				cb.canaryInFlight = true
 				cb.mu.Unlock()
-				return nil
+				return true, nil
 			}
 			// Canary already in-flight; wait until it finishes
 			ch := cb.stateChange
@@ -165,7 +191,7 @@ func (cb *CircuitBreaker) BeforeTransfer(ctx context.Context) error {
 
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				return false, ctx.Err()
 			case <-ch:
 				// State changed or canary completed; retry loop
 			}
@@ -176,11 +202,23 @@ func (cb *CircuitBreaker) BeforeTransfer(ctx context.Context) error {
 
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				return false, ctx.Err()
 			case <-ch:
 				// State changed; retry loop
 			}
 		}
+	}
+}
+
+// releaseCanary gives back a claimed canary slot without a verdict (the
+// task's outcome concerned another account/source, or it never ran): state
+// and backoff stay, the next task becomes the canary.
+func (cb *CircuitBreaker) releaseCanary() {
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+	if cb.state == CircuitHalfOpen && cb.canaryInFlight {
+		cb.canaryInFlight = false
+		cb.notifyStateChangeLocked()
 	}
 }
 
@@ -412,6 +450,7 @@ func (cb *CircuitBreaker) emitEventLocked() {
 			RemainingSeconds: cb.remainingSec,
 			BackoffSeconds:   cb.currentBackoff,
 			Reason:           cb.reason,
+			Account:          cb.account,
 		}
 		go cb.onEvent(evt)
 	}

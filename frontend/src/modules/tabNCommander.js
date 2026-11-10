@@ -4251,8 +4251,32 @@ export async function retryFailedItems(jobId) {
     }
 }
 
+// WP2: circuit breakers are per Google account / source. Remember the last
+// non-CLOSED event of each account so that one account recovering does not
+// hide the banner of another account that is still waiting.
+const circuitBreakerStates = new Map();
+
+/**
+ * WP2: display label of a breaker's account: the account e-mail when the
+ * account is known, else the raw label ("acc_…", "local", "ftp"…).
+ */
+export function circuitBreakerAccountLabel(account) {
+    if (!account) return '';
+    const accs = (ncState && Array.isArray(ncState.gdriveAccounts)) ? ncState.gdriveAccounts : [];
+    const hit = accs.find(a => a && a.id === account);
+    return (hit && (hit.email || hit.display_name)) || String(account);
+}
+
 export function handleCircuitBreakerEvent(data) {
     if (!data) return;
+    const key = data.account || '';
+    if (data.state === 'CLOSED') {
+        // Without an account (job finished / halted) every banner goes away.
+        if (key) circuitBreakerStates.delete(key); else circuitBreakerStates.clear();
+    } else if (data.state === 'OPEN' || data.state === 'HALF_OPEN') {
+        circuitBreakerStates.delete(key);
+        circuitBreakerStates.set(key, data); // most recent last
+    }
     const banners = [
         document.getElementById('nc-circuit-breaker-banner'),
         document.getElementById('nc-drawer-cb-banner')
@@ -4262,19 +4286,27 @@ export function handleCircuitBreakerEvent(data) {
         document.getElementById('nc-drawer-cb-message')
     ];
 
-    if (data.state === 'OPEN') {
-        const remaining = data.remaining_seconds != null ? data.remaining_seconds : 0;
-        const reason = data.reason || 'Google Drive kota aşımı (veya ağ hatası)';
-        const text = `⚠️ ${reason}. ${remaining} sn sonra yeniden denenecek...`;
-        msgEls.forEach(el => { if (el) el.textContent = text; });
-        banners.forEach(b => { if (b) b.style.display = 'flex'; });
-    } else if (data.state === 'HALF_OPEN') {
-        const text = `🔍 Canary (sonda) aktarımı deneniyor... Lütfen bekleyin.`;
-        msgEls.forEach(el => { if (el) el.textContent = text; });
-        banners.forEach(b => { if (b) b.style.display = 'flex'; });
-    } else if (data.state === 'CLOSED') {
+    const waiting = Array.from(circuitBreakerStates.values());
+    if (waiting.length === 0) {
         banners.forEach(b => { if (b) b.style.display = 'none'; });
+        return;
     }
+    const shown = waiting[waiting.length - 1];
+    const label = circuitBreakerAccountLabel(shown.account);
+    const prefix = label ? `[${label}] ` : '';
+    let text;
+    if (shown.state === 'OPEN') {
+        const remaining = shown.remaining_seconds != null ? shown.remaining_seconds : 0;
+        const reason = shown.reason || 'Google Drive kota aşımı (veya ağ hatası)';
+        text = `⚠️ ${prefix}${reason}. ${remaining} sn sonra yeniden denenecek...`;
+    } else {
+        text = `🔍 ${prefix}Canary (sonda) aktarımı deneniyor... Lütfen bekleyin.`;
+    }
+    if (waiting.length > 1) {
+        text += ` (+${waiting.length - 1})`;
+    }
+    msgEls.forEach(el => { if (el) el.textContent = text; });
+    banners.forEach(b => { if (b) b.style.display = 'flex'; });
 }
 
 /**

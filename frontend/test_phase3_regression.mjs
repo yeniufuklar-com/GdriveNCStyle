@@ -985,8 +985,55 @@ for (const key of haltKeys) {
 
 console.log('✅ Suite 15 passed: Permanent-error job halt event, handler and 9-language messages verified.');
 
+// =========================================================================
+// TEST SUITE 16: Per-account circuit breaker banner (WP2)
+// =========================================================================
+console.log('\n--- Suite 16: Per-Account Circuit Breaker Banner ---');
+
+// 1. Backend contract: event name kept, optional account field added.
+const cbGo = fs.readFileSync(path.join(rootDir, 'pkg', 'ncommander', 'circuit_breaker.go'), 'utf8');
+assert.ok(cbGo.includes('json:"account,omitempty"'), 'CircuitBreakerEvent must carry an optional account field');
+for (const field of ['json:"state"', 'json:"remaining_seconds"', 'json:"backoff_seconds"', 'json:"reason"']) {
+    assert.ok(cbGo.includes(field), `CircuitBreakerEvent must keep ${field}`);
+}
+assert.ok(operationsGo.includes('e.emit("nc:circuit_breaker"'), 'operations.go must still emit nc:circuit_breaker');
+
+// 2. Handler behaviour (extracted and run with DOM stubs)
+const cbFnMatch = tabNCommanderJs.match(/export function handleCircuitBreakerEvent\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+const cbLabelMatch = tabNCommanderJs.match(/export function circuitBreakerAccountLabel\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(cbFnMatch && cbLabelMatch, 'handleCircuitBreakerEvent and circuitBreakerAccountLabel must be exported');
+assert.ok(!cbFnMatch[2].includes('innerHTML'), 'circuit breaker banner must not write innerHTML');
+const cbEls = {};
+const fakeDoc = { getElementById: (id) => (cbEls[id] = cbEls[id] || { style: { display: 'none' }, textContent: '' }) };
+const fakeNcState = { gdriveAccounts: [{ id: 'acc_A', email: 'a@example.com' }] };
+const cbLabel = new Function('ncState', cbLabelMatch[1], cbLabelMatch[2]).bind(null, fakeNcState);
+const cbHandler = new Function('document', 'circuitBreakerStates', 'circuitBreakerAccountLabel', cbFnMatch[1], cbFnMatch[2])
+    .bind(null, fakeDoc, new Map(), cbLabel);
+const banner = () => fakeDoc.getElementById('nc-circuit-breaker-banner').style.display;
+const cbText = () => fakeDoc.getElementById('nc-cb-message').textContent;
+
+cbHandler({ state: 'OPEN', remaining_seconds: 15, reason: 'rate', account: 'acc_A' });
+assert.equal(banner(), 'flex', 'OPEN shows the banner');
+assert.ok(cbText().includes('[a@example.com]') && cbText().includes('15'), `banner names the waiting account by e-mail: ${cbText()}`);
+cbHandler({ state: 'OPEN', remaining_seconds: 30, reason: 'rate', account: 'acc_B' });
+assert.ok(cbText().includes('[acc_B]') && cbText().includes('(+1)'), `unknown account falls back to its id, count of others: ${cbText()}`);
+cbHandler({ state: 'CLOSED', account: 'acc_B' });
+assert.equal(banner(), 'flex', 'another account recovering must not hide a still-open breaker');
+assert.ok(cbText().includes('[a@example.com]'), 'banner falls back to the remaining account');
+cbHandler({ state: 'CLOSED', account: 'acc_A' });
+assert.equal(banner(), 'none', 'banner hides when no account is waiting');
+cbHandler({ state: 'HALF_OPEN', account: 'acc_A' });
+assert.ok(banner() === 'flex' && cbText().includes('Canary'), 'HALF_OPEN shows canary text');
+cbHandler({ state: 'CLOSED' });
+assert.equal(banner(), 'none', 'CLOSED without account (job finished/halted) clears every banner');
+cbHandler({ state: 'OPEN', remaining_seconds: 5, reason: '<img src=x onerror=alert(1)>' });
+assert.ok(banner() === 'flex' && !cbText().includes('[]'), 'legacy event without account still works');
+cbHandler({ state: 'CLOSED' });
+
+console.log('✅ Suite 16 passed: Per-account circuit breaker banner verified.');
+
 console.log('\n=======================================================');
-console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED (15/15)!');
+console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED (16/16)!');
 console.log('=======================================================\n');
 
 

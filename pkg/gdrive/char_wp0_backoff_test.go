@@ -14,6 +14,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"gdrive_mirror_wails/test/simulation"
 	"gdrive_mirror_wails/test/simulation/testutil"
@@ -105,6 +106,12 @@ func TestChar_BackoffRetriesPOSTOnServerError(t *testing.T) {
 // day) went from 6 requests to 1; storageQuotaExceeded stays at 1, but now
 // because it is classified StorageFull, not because "QuotaExceeded" happened
 // not to match "quotaExceeded".
+//
+// WP2: the mock's transport now shares the account throttle, and a
+// coordinated rate limit no longer burns MaxRetries while the request is
+// within MaxRateLimitWait. This test pins the per-request retry DECISION per
+// reason, so it disables that budget (MaxRateLimitWait < 0: pre-WP2
+// counting); TestBackoff_RateLimitBudgetWithThrottle pins the WP2 path.
 func TestBackoff_RetriesByGoogleReason(t *testing.T) {
 	want := map[string]int64{
 		testutil.ReasonRateLimitExceeded:     6,
@@ -118,15 +125,57 @@ func TestBackoff_RetriesByGoogleReason(t *testing.T) {
 		reason, wantReq := reason, wantReq
 		t.Run(reason, func(t *testing.T) {
 			t.Parallel()
-			m, srv := newBackoffMock(t)
+			m := simulation.NewMockDriveServer(nil)
+			t.Cleanup(m.Close)
+			tr := m.BackoffTransport(nil)
+			tr.MaxRateLimitWait = -1 // per-request retry count (see above)
+			srv, err := m.DriveServiceWithTransport(context.Background(), tr)
+			if err != nil {
+				t.Fatal(err)
+			}
 			m.InjectFault(simulation.Fault{Endpoint: simulation.EndpointFilesList, Reason: reason})
-			_, err := srv.Files.List().Context(context.Background()).Do()
+			_, err = srv.Files.List().Context(context.Background()).Do()
 			var gErr *googleapi.Error
 			if !errors.As(err, &gErr) || gErr.Errors[0].Reason != testutil.MustError(reason).Reason {
 				t.Fatalf("want googleapi error with reason %s, got %v", reason, err)
 			}
 			if n := m.Calls(simulation.EndpointFilesList); n != wantReq {
 				t.Fatalf("%s: %d requests, want %d", reason, n, wantReq)
+			}
+		})
+	}
+}
+
+// WP2: with the account throttle, a request that keeps getting rate limited
+// is retried after each shared pause until MaxRateLimitWait has passed since
+// its first 429 (not just MaxRetries+1 = 6 times), then the rate limit is
+// returned. Non-rate-limit reasons are unaffected.
+func TestBackoff_RateLimitBudgetWithThrottle(t *testing.T) {
+	for _, reason := range []string{testutil.ReasonRateLimitExceeded429, testutil.ReasonUserRateLimitExceeded} {
+		t.Run(reason, func(t *testing.T) {
+			m := simulation.NewMockDriveServer(nil)
+			t.Cleanup(m.Close)
+			tr := m.BackoffTransport(nil)
+			tr.MaxRateLimitWait = 1500 * time.Millisecond
+			srv, err := m.DriveServiceWithTransport(context.Background(), tr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.InjectFault(simulation.Fault{Endpoint: simulation.EndpointFilesList, Reason: reason})
+			start := time.Now()
+			_, err = srv.Files.List().Context(context.Background()).Do()
+			took := time.Since(start)
+			var gErr *googleapi.Error
+			if !errors.As(err, &gErr) || gErr.Code != testutil.MustError(reason).Code {
+				t.Fatalf("want the rate-limit error after the budget, got %v", err)
+			}
+			n := m.Calls(simulation.EndpointFilesList)
+			t.Logf("%s: %d requests in %v (budget 1.5s)", reason, n, took)
+			if n <= 6 || took < 1500*time.Millisecond || took > 10*time.Second {
+				t.Fatalf("%d requests in %v: want > 6 requests over ≈ the 1.5 s budget", n, took)
+			}
+			if st := m.Throttle().Stats(); st.RateLimited != n || st.Pauses < 1 {
+				t.Fatalf("throttle stats %+v, want RateLimited=%d", st, n)
 			}
 		})
 	}

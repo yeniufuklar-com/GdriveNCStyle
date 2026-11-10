@@ -113,6 +113,9 @@ type MockDriveServer struct {
 	// validateParents makes creates/uploads into a missing or trashed parent
 	// fail with 404 notFound, like Drive.
 	validateParents bool
+
+	throttleOnce sync.Once
+	throttle     *gdrive.AccountThrottle
 }
 
 // SetListFilter installs (nil: removes) a files.list visibility filter.
@@ -260,21 +263,49 @@ func (m *MockDriveServer) DriveService(ctx context.Context) (*drive.Service, err
 
 // DriveServiceWithBackoff creates a *drive.Service with the production
 // BackoffTransport (shortened intervals) between the client and the mock.
+//
+// The mock server stands for ONE Google account: every service/transport
+// built here shares the server's AccountThrottle (WP2), like the production
+// services built from one token file, and the service is bound to it
+// (gdrive.ThrottleForService).
 func (m *MockDriveServer) DriveServiceWithBackoff(ctx context.Context, logger func(string, string)) (*drive.Service, error) {
-	return drive.NewService(ctx,
+	return m.DriveServiceWithTransport(ctx, m.BackoffTransport(logger))
+}
+
+// DriveServiceWithTransport creates a *drive.Service using transport (e.g. a
+// BackoffTransport from m.BackoffTransport with test-specific settings) and
+// binds the service to the transport's throttle.
+func (m *MockDriveServer) DriveServiceWithTransport(ctx context.Context, transport *gdrive.BackoffTransport) (*drive.Service, error) {
+	srv, err := drive.NewService(ctx,
 		option.WithEndpoint(m.server.URL),
-		option.WithHTTPClient(&http.Client{Transport: m.BackoffTransport(logger)}),
+		option.WithHTTPClient(&http.Client{Transport: transport}),
 	)
+	if err != nil {
+		return nil, err
+	}
+	gdrive.BindServiceThrottle(srv, transport.Throttle)
+	return srv, nil
 }
 
 // BackoffTransport returns the production gdrive.BackoffTransport wrapping
 // this server's transport, with intervals shortened for tests (the transport
-// still enforces its own 100 ms minimum retry delay).
+// still enforces its own 100 ms minimum retry delay). It uses the server's
+// shared AccountThrottle.
 func (m *MockDriveServer) BackoffTransport(logger func(string, string)) *gdrive.BackoffTransport {
 	transport := gdrive.NewBackoffTransport(m.server.Client().Transport, logger)
 	transport.InitialInterval = 30 * time.Millisecond
 	transport.MaxInterval = 200 * time.Millisecond
+	transport.Throttle = m.Throttle()
 	return transport
+}
+
+// Throttle returns the AccountThrottle of the account this server simulates
+// (one per server, created on first use; never shared with another server).
+func (m *MockDriveServer) Throttle() *gdrive.AccountThrottle {
+	m.throttleOnce.Do(func() {
+		m.throttle = gdrive.NewAccountThrottle("mock:"+m.server.URL, gdrive.ThrottleOptions{})
+	})
+	return m.throttle
 }
 
 func (m *MockDriveServer) newID(prefix string) string {

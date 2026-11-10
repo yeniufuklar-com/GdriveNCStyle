@@ -239,6 +239,8 @@ func GetDriveServiceWithTokenFile(ctx context.Context, tokenFile string, logger 
 	if err != nil {
 		return nil, fmt.Errorf("Drive servisi oluşturulamadı: %w", err)
 	}
+	// WP2: engines holding only the service find the account's shared state.
+	BindServiceThrottle(srv, clientThrottle(client))
 
 	if logger != nil {
 		logger("INFO", fmt.Sprintf("Google Drive servisi başarıyla doğrulandı ve başlatıldı (%s).", filepath.Base(tokenFile)))
@@ -289,9 +291,16 @@ func AuthorizeNewAccount(ctx context.Context, destTokenFile string, logger func(
 
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, &http.Client{Transport: newHighThroughputTransport()})
 	client := config.Client(ctx, tok)
-	client.Transport = NewBackoffTransport(client.Transport, logger)
+	bt := NewBackoffTransport(client.Transport, logger)
+	bt.Throttle = ThrottleForTokenFile(destTokenFile)
+	client.Transport = bt
 
-	return drive.NewService(ctx, option.WithHTTPClient(client))
+	srv, err := drive.NewService(ctx, option.WithHTTPClient(client))
+	if err != nil {
+		return nil, err
+	}
+	BindServiceThrottle(srv, bt.Throttle)
+	return srv, nil
 }
 
 // GetGmailService loads credentials and returns an authenticated Gmail v1 service.
@@ -320,6 +329,9 @@ func GetGmailServiceWithTokenFile(ctx context.Context, tokenFile string, logger 
 	if err != nil {
 		return nil, err
 	}
+	// Gmail quotas are separate from Drive's: a Gmail rate limit must not
+	// pause the account's Drive transfers (own throttle per account).
+	setClientThrottle(client, gmailThrottleFor(tokenFile))
 
 	srv, err := gmail.NewService(ctx, option.WithHTTPClient(client))
 	if err != nil {
@@ -413,8 +425,44 @@ func getClientForTokenFile(ctx context.Context, config *oauth2.Config, tokenFile
 		}
 	}
 	client := config.Client(ctx, tok)
-	client.Transport = NewBackoffTransport(client.Transport, logger)
+	bt := NewBackoffTransport(client.Transport, logger)
+	// WP2: one shared rate-limit state per account (= token file).
+	bt.Throttle = ThrottleForTokenFile(tokenFile)
+	client.Transport = bt
 	return client, nil
+}
+
+// gmailThrottleKeySuffix separates an account's Gmail throttle from its Drive
+// throttle (separate API quotas).
+const gmailThrottleKeySuffix = "#gmail"
+
+func gmailThrottleFor(tokenFile string) *AccountThrottle {
+	key := TokenThrottleKey(tokenFile)
+	if key == "" {
+		return nil
+	}
+	return DefaultThrottles.For(key + gmailThrottleKeySuffix)
+}
+
+// clientThrottle returns the account throttle of a client built by
+// getClientForTokenFile (nil otherwise).
+func clientThrottle(c *http.Client) *AccountThrottle {
+	if c == nil {
+		return nil
+	}
+	if bt, ok := c.Transport.(*BackoffTransport); ok && bt != nil {
+		return bt.Throttle
+	}
+	return nil
+}
+
+func setClientThrottle(c *http.Client, th *AccountThrottle) {
+	if c == nil {
+		return
+	}
+	if bt, ok := c.Transport.(*BackoffTransport); ok && bt != nil {
+		bt.Throttle = th
+	}
 }
 
 func getTokenFromWeb(config *oauth2.Config, logger func(string, string)) (*oauth2.Token, error) {

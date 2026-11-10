@@ -468,6 +468,9 @@ func (m *AccountManager) AddNewAccount(ctx context.Context) (*GDriveAccountProfi
 			m.profiles[i].StorageUsed = storageUsed
 			m.profiles[i].StorageTotal = storageTotal
 			m.services[p.ID] = srv
+			if th := ThrottleForService(srv); th != nil {
+				th.SetAccountID(p.ID)
+			}
 			_ = m.saveProfilesLocked()
 			m.log("INFO", fmt.Sprintf("Mevcut Google hesabı yetkisi yenilendi: %s", email))
 			cp := m.profiles[i]
@@ -489,6 +492,9 @@ func (m *AccountManager) AddNewAccount(ctx context.Context) (*GDriveAccountProfi
 
 	m.profiles = append(m.profiles, newProfile)
 	m.services[accountID] = srv
+	if th := ThrottleForService(srv); th != nil {
+		th.SetAccountID(accountID)
+	}
 	_ = m.saveProfilesLocked()
 
 	m.log("INFO", fmt.Sprintf("Yeni Google Drive hesabı başarıyla eklendi: %s (%s)", email, displayName))
@@ -555,12 +561,43 @@ func (m *AccountManager) GetServiceForAccount(ctx context.Context, accountID str
 	if err != nil {
 		return nil, nil, err
 	}
+	// WP2: label the account's shared throttle with the profile ID.
+	if th := ThrottleForService(srv); th != nil {
+		th.SetAccountID(targetProfile.ID)
+	}
 
 	m.mu.Lock()
 	m.services[targetProfile.ID] = srv
 	m.mu.Unlock()
 
 	return srv, targetProfile, nil
+}
+
+// ThrottleForAccount returns the shared rate-limit state (WP2) of an account:
+// the same AccountThrottle every service built from the account's token file
+// uses (default service, account list service, NCommander source, engines).
+// It is labelled with the profile ID. "" / "default" mean the default
+// account; unknown IDs give nil. WP3 (adaptive concurrency) and WP10
+// (statistics) subscribe to / read it.
+func (m *AccountManager) ThrottleForAccount(accountID string) *AccountThrottle {
+	m.mu.RLock()
+	var prof *GDriveAccountProfile
+	for i := range m.profiles {
+		p := m.profiles[i]
+		if p.ID == accountID || ((accountID == "" || accountID == "default") && p.IsDefault) {
+			prof = &p
+			break
+		}
+	}
+	m.mu.RUnlock()
+	if prof == nil || strings.TrimSpace(prof.TokenPath) == "" {
+		return nil
+	}
+	th := ThrottleForTokenFile(ResolveTokenPath(prof.TokenPath))
+	if th != nil {
+		th.SetAccountID(prof.ID)
+	}
+	return th
 }
 
 // RefreshQuota updates storage usage for an account
