@@ -3,6 +3,11 @@
 Bu projedeki tüm önemli değişiklikler bu dosyada belgelenecektir.
 Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve [SemVer](https://semver.org/lang/tr/) sürümleme modeline dayanır.
 
+## [2.5.3] - 2026-11-10
+
+### Added
+- **Linux (.deb) Masaüstü Kısayolu**: `.deb` ilk kurulumda, ev dizini olan her gerçek kullanıcının masaüstüne (yerelleştirilmiş `XDG_DESKTOP_DIR`, yoksa `~/Desktop`) başlatıcı kısayolunu koyar. Kısayol kullanıcı olarak (`runuser`) oluşturulur, çalıştırılabilir işaretlenir ve mümkünse `gio` ile güvenilir yapılır. Yalnızca ilk kurulumda oluşur (güncellemede geri gelmez), var olan dosyanın üzerine yazılmaz; paket kaldırılırken yalnızca paketle birebir aynı olan kısayollar silinir. Menü ve ikon önbellekleri yenilenir. Betikler: `scripts/deb/postinst`, `prerm`, `desktop-shortcut.sh`; testler: `scripts/deb/test_desktop_shortcut.sh`.
+
 ## [2.5.2] - 2026-11-10
 
 ### Fixed

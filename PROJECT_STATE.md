@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v2.5.2**
+- **Güncel Sürüm:** **v2.5.3**
 - **Sürümleme Kuralı:** `2.0.XX` biçiminde 2 haneli patch sürümleme; her derlemede +1 artar (örn. `2.0.15` -> `2.0.16`). Yeni özellik eklenmesi durumunda derleme öncesi kullanıcıya hatırlatılır.
 - **Çalışma Alanı:** `/media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama`
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,12 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 33. Linux .deb: Kurulumla Masaüstü Kısayolu (v2.5.3)
+- **Betikler:** `scripts/deb/postinst` (ilk kurulumda `desktop-shortcut.sh add`, menü/ikon önbelleği yenileme), `prerm` (kaldırmada `remove`), `desktop-shortcut.sh` (kullanıcıları `getent` ile bulur, `XDG_DESKTOP_DIR`'i okur, dosya işlemlerini `runuser` ile kullanıcı olarak yapar). `package_deb.sh` bunları pakete koyar.
+- **Güvenlik/davranış:** Root olarak kullanıcı dizinine yazılmaz (sembolik bağ ile yetki yükseltme yok); var olan dosya ezilmez; kaldırmada yalnızca paketle birebir aynı kısayol silinir; betikler hata olsa da kurulumu bozmaz.
+- **Test:** `scripts/deb/test_desktop_shortcut.sh` (sahte getent/runuser/gio, fakeroot ile kök yolu; 26 kontrol). Bilerek bozulmuş 3 betik sürümünü yakaladığı doğrulandı. Gerçek `dpkg -i` kurulumu otomatik denenmedi.
+- **Not:** wine ile Windows kurulum denemeleri gerçek `~/.local/share/applications/wine`, `~/.config/menus` ve `~/.local/share/icons` altına başlatıcı yazar; bunlar test sonrası temizlenmeli.
 
 ### 32. Kurulum Programı: Eski MSI Temizliği ve Kısayol İkonları, MSI Dağıtımdan Çıkarıldı (v2.5.2)
 - **Kök Neden:** Kullanıcı makinesinde kalan "GDrive Tools" 2.1.0/2.1.1 MSI kurulumları ikonsuz kısayol bırakıyor, görev çubuğu/Başlat ikonu boş sayfa görünüyordu (kod veya exe kaynaklı değildi).
