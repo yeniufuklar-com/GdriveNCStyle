@@ -58,6 +58,11 @@ Description: GDrive Tools & NCommander Dual-Panel File Manager
  Google Drive Senkronizasyon, İndirme, Yükleme ve NCommander Çift Panelli Dosya Yöneticisi.
 EOF
 
+# 5b. Kurulum betikleri ve masaüstü kısayolu yardımcısı (scripts/deb/)
+install -m 755 scripts/deb/postinst "$DEB_DIR/DEBIAN/postinst"
+install -m 755 scripts/deb/prerm "$DEB_DIR/DEBIAN/prerm"
+install -m 755 scripts/deb/desktop-shortcut.sh "$DEB_DIR/usr/share/gdrive-tools/desktop-shortcut.sh"
+
 # 6. Paketi oluştur
 dpkg-deb --build --root-owner-group "$DEB_DIR" "$OUTPUT_DEB"
 rm -rf "$DEB_DIR"

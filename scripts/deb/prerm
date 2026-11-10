@@ -1,0 +1,15 @@
+#!/bin/sh
+# GDrive Araçları - kaldırma öncesi betiği
+set -e
+
+case "$1" in
+    remove)
+        # Paketin oluşturduğu masaüstü kısayollarını sil (kullanıcının değiştirdiklerine dokunulmaz).
+        # Güncellemede ($1 = upgrade) çalışmaz.
+        if [ -f /usr/share/gdrive-tools/desktop-shortcut.sh ]; then
+            sh /usr/share/gdrive-tools/desktop-shortcut.sh remove || true
+        fi
+        ;;
+esac
+
+exit 0
