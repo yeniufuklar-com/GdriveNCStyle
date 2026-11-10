@@ -6,9 +6,9 @@ import (
 )
 
 // Clock is the minimal time source the plan's TTL / daily-counter work
-// (WP4, WP5) is expected to inject into production code. Production code has
-// no such hook yet (v2.5.3 calls time.Now / time.Since directly), so FakeClock
-// is only usable once a package grows a `Now() time.Time` dependency.
+// (WP4, WP5) is expected to inject into production code. WP5 added the first
+// hook: ncommander.GDriveFileSource has an unexported `now func() time.Time`
+// (Drive folder index TTL) that same-package tests set to FakeClock.Now.
 type Clock interface {
 	Now() time.Time
 }

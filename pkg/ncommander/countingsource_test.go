@@ -319,7 +319,17 @@ func (c *CountingSource) OpenDefault(ctx context.Context, p string) error {
 	return c.Inner.OpenDefault(ctx, p)
 }
 
+// BeginJobScope forwards JobScopedCache (WP5) so a wrapped Drive source keeps
+// its job-scoped index; a no-op when Inner has no expiring cache. Not counted.
+func (c *CountingSource) BeginJobScope() func() {
+	if js, ok := c.Inner.(JobScopedCache); ok {
+		return js.BeginJobScope()
+	}
+	return func() {}
+}
+
 var _ FileSource = (*CountingSource)(nil)
+var _ JobScopedCache = (*CountingSource)(nil)
 var _ NameReserver = countingReserver{}
 
 // ---------------------------------------------------------------------------

@@ -109,15 +109,25 @@ type folderIndexEntry struct {
 	folderID      string
 	authoritative bool
 	updatedAt     time.Time
-	files         map[string]*cachedFileItem // key: exact name (and exact virtual displayName)
-	dirs          map[string]*cachedFileItem // key: exact name
+	// pinGen (WP5): job-scope generation this entry is pinned to. While that
+	// scope is active the entry does not expire (see indexFreshLocked). Atomic
+	// so a reader holding only cacheMu.RLock can pin an entry it uses.
+	pinGen atomic.Uint64
+	files  map[string]*cachedFileItem // key: exact name (and exact virtual displayName)
+	dirs   map[string]*cachedFileItem // key: exact name
 }
 
 // GDriveFileSource implements FileSource for Google Drive using official Drive API
 type folderCacheEntry struct {
 	id        string
 	expiresAt time.Time
+	pinGen    uint64 // WP5: job-scope generation (0 = not pinned)
 }
+
+// driveIndexTTL is how long a folder ID / authoritative folder index entry is
+// trusted outside a transfer job (idle browsing). Inside a job scope, entries
+// the job uses or creates do not expire (WP5, plan F2).
+const driveIndexTTL = 10 * time.Minute
 
 type GDriveFileSource struct {
 	srv           *drive.Service
@@ -127,6 +137,14 @@ type GDriveFileSource struct {
 	folderIndices map[string]*folderIndexEntry
 	sf            callGroup
 	cacheMu       sync.RWMutex
+	// now is the clock used for cache expiry (nil = time.Now); tests inject a
+	// fake clock.
+	now func() time.Time
+	// Job scope (WP5), guarded by cacheMu: jobRefs counts active scopes,
+	// jobGen identifies the current run of overlapping scopes (bumped when the
+	// first scope begins, so pins from an earlier job never count again).
+	jobRefs int
+	jobGen  uint64
 	// uploadConcurrencyHint: eşzamanlı yükleme işçi sayısı ipucu (0 = varsayılan 8).
 	uploadConcurrencyHint atomic.Int32
 }
@@ -148,6 +166,81 @@ func NewGDriveFileSourceWithAccount(srv *drive.Service, accountID, email string)
 		folderIndices: make(map[string]*folderIndexEntry),
 	}
 }
+
+func (s *GDriveFileSource) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+// activeJobGenLocked returns the generation of the active job scope, or 0 if
+// no job scope is active. Caller holds cacheMu (read or write).
+func (s *GDriveFileSource) activeJobGenLocked() uint64 {
+	if s.jobRefs > 0 {
+		return s.jobGen
+	}
+	return 0
+}
+
+// indexFreshLocked reports whether idx may be trusted without asking Drive:
+// it is pinned to the active job scope, or younger than driveIndexTTL. A
+// fresh entry read during a job scope is pinned to it, so it stays usable for
+// the rest of the job. Caller holds cacheMu (read or write).
+func (s *GDriveFileSource) indexFreshLocked(idx *folderIndexEntry) bool {
+	if idx == nil {
+		return false
+	}
+	gen := s.activeJobGenLocked()
+	if gen != 0 && idx.pinGen.Load() == gen {
+		return true
+	}
+	if s.clock().Sub(idx.updatedAt) >= driveIndexTTL {
+		return false
+	}
+	if gen != 0 {
+		idx.pinGen.Store(gen)
+	}
+	return true
+}
+
+// touchIndexLocked stamps idx as refreshed now (and pins it to the active
+// job scope, if any). Caller holds cacheMu for writing.
+func (s *GDriveFileSource) touchIndexLocked(idx *folderIndexEntry) {
+	idx.updatedAt = s.clock()
+	idx.pinGen.Store(s.activeJobGenLocked())
+}
+
+// newFolderCacheEntryLocked builds a folder ID cache entry valid for
+// driveIndexTTL (and pinned to the active job scope, if any).
+func (s *GDriveFileSource) newFolderCacheEntryLocked(id string) folderCacheEntry {
+	return folderCacheEntry{id: id, expiresAt: s.clock().Add(driveIndexTTL), pinGen: s.activeJobGenLocked()}
+}
+
+// BeginJobScope implements JobScopedCache (WP5): until the returned function
+// is called, folder IDs and folder indices this source uses or creates do not
+// expire, so a long transfer job never re-lists folders it already knows
+// (including the folders it created itself). Idle browsing keeps the
+// driveIndexTTL expiry. Scopes may overlap (e.g. the same account as source
+// and target); the returned function is idempotent.
+func (s *GDriveFileSource) BeginJobScope() (end func()) {
+	s.cacheMu.Lock()
+	if s.jobRefs == 0 {
+		s.jobGen++ // new run of scopes: pins of an earlier job do not count
+	}
+	s.jobRefs++
+	s.cacheMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.cacheMu.Lock()
+			s.jobRefs--
+			s.cacheMu.Unlock()
+		})
+	}
+}
+
+var _ JobScopedCache = (*GDriveFileSource)(nil)
 
 func (s *GDriveFileSource) AccountID() string {
 	s.cacheMu.RLock()
@@ -192,13 +285,14 @@ func (s *GDriveFileSource) SetFolderCache(virtualPath string, id string, ttl tim
 	}
 	norm := normalizeVirtualPath(virtualPath)
 	if ttl <= 0 {
-		ttl = 10 * time.Minute
+		ttl = driveIndexTTL
 	}
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
 	s.folderIDCache[norm] = folderCacheEntry{
 		id:        id,
-		expiresAt: time.Now().Add(ttl),
+		expiresAt: s.clock().Add(ttl),
+		pinGen:    s.activeJobGenLocked(),
 	}
 }
 
@@ -206,15 +300,28 @@ func (s *GDriveFileSource) GetFolderCache(virtualPath string) (string, bool) {
 	norm := normalizeVirtualPath(virtualPath)
 	s.cacheMu.RLock()
 	entry, exists := s.folderIDCache[norm]
+	gen := s.activeJobGenLocked()
+	expired := exists && !(gen != 0 && entry.pinGen == gen) && s.clock().After(entry.expiresAt)
 	s.cacheMu.RUnlock()
 	if !exists {
 		return "", false
 	}
-	if time.Now().After(entry.expiresAt) {
+	if expired {
 		s.cacheMu.Lock()
-		delete(s.folderIDCache, norm)
+		if cur, ok := s.folderIDCache[norm]; ok && cur == entry {
+			delete(s.folderIDCache, norm)
+		}
 		s.cacheMu.Unlock()
 		return "", false
+	}
+	if gen != 0 && entry.pinGen != gen {
+		// WP5: an entry used while a job is active is pinned to that job.
+		s.cacheMu.Lock()
+		if cur, ok := s.folderIDCache[norm]; ok && cur.id == entry.id && s.activeJobGenLocked() == gen {
+			cur.pinGen = gen
+			s.folderIDCache[norm] = cur
+		}
+		s.cacheMu.Unlock()
 	}
 	return entry.id, true
 }
@@ -223,13 +330,14 @@ func (s *GDriveFileSource) initAuthoritativeFolder(virtualPath string, folderID 
 	norm := normalizeVirtualPath(virtualPath)
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
-	s.folderIndices[norm] = &folderIndexEntry{
+	idx := &folderIndexEntry{
 		folderID:      folderID,
 		authoritative: true,
-		updatedAt:     time.Now(),
 		files:         make(map[string]*cachedFileItem),
 		dirs:          make(map[string]*cachedFileItem),
 	}
+	s.touchIndexLocked(idx)
+	s.folderIndices[norm] = idx
 }
 
 func (s *GDriveFileSource) getFolderIndex(virtualPath string) (*folderIndexEntry, bool) {
@@ -245,7 +353,7 @@ func (s *GDriveFileSource) getFileFromIndex(parentVirtualPath, baseName string) 
 	s.cacheMu.RLock()
 	defer s.cacheMu.RUnlock()
 	idx, ok := s.folderIndices[norm]
-	if !ok || idx == nil || !idx.authoritative || time.Since(idx.updatedAt) >= 10*time.Minute {
+	if !ok || idx == nil || !idx.authoritative || !s.indexFreshLocked(idx) {
 		return nil, false
 	}
 	item, found := idx.files[baseName]
@@ -492,9 +600,9 @@ func (s *GDriveFileSource) ResolveFolderID(ctx context.Context, virtualPath stri
 		return id, nil
 	}
 	s.cacheMu.RLock()
-	if idx, ok := s.folderIndices[norm]; ok && idx != nil && idx.folderID != "" && idx.authoritative && time.Since(idx.updatedAt) < 10*time.Minute {
+	if idx, ok := s.folderIndices[norm]; ok && idx != nil && idx.folderID != "" && idx.authoritative && s.indexFreshLocked(idx) {
 		s.cacheMu.RUnlock()
-		s.SetFolderCache(norm, idx.folderID, 10*time.Minute)
+		s.SetFolderCache(norm, idx.folderID, driveIndexTTL)
 		return idx.folderID, nil
 	}
 	s.cacheMu.RUnlock()
@@ -504,9 +612,9 @@ func (s *GDriveFileSource) ResolveFolderID(ctx context.Context, virtualPath stri
 			return id, nil
 		}
 		s.cacheMu.RLock()
-		if idx, ok := s.folderIndices[norm]; ok && idx != nil && idx.folderID != "" && idx.authoritative && time.Since(idx.updatedAt) < 10*time.Minute {
+		if idx, ok := s.folderIndices[norm]; ok && idx != nil && idx.folderID != "" && idx.authoritative && s.indexFreshLocked(idx) {
 			s.cacheMu.RUnlock()
-			s.SetFolderCache(norm, idx.folderID, 10*time.Minute)
+			s.SetFolderCache(norm, idx.folderID, driveIndexTTL)
 			return idx.folderID, nil
 		}
 		s.cacheMu.RUnlock()
@@ -530,25 +638,25 @@ func (s *GDriveFileSource) ResolveFolderID(ctx context.Context, virtualPath stri
 				continue
 			}
 			s.cacheMu.RLock()
-			if cIdx, exists := s.folderIndices[currentPath]; exists && cIdx != nil && cIdx.folderID != "" && cIdx.authoritative && time.Since(cIdx.updatedAt) < 10*time.Minute {
+			if cIdx, exists := s.folderIndices[currentPath]; exists && cIdx != nil && cIdx.folderID != "" && cIdx.authoritative && s.indexFreshLocked(cIdx) {
 				s.cacheMu.RUnlock()
-				s.SetFolderCache(currentPath, cIdx.folderID, 10*time.Minute)
+				s.SetFolderCache(currentPath, cIdx.folderID, driveIndexTTL)
 				parentID = cIdx.folderID
 				continue
 			}
 			// Check if parent path has an authoritative index
-			if pIdx, ok := s.folderIndices[prevPath]; ok && pIdx != nil && pIdx.authoritative && time.Since(pIdx.updatedAt) < 10*time.Minute {
+			if pIdx, ok := s.folderIndices[prevPath]; ok && pIdx != nil && pIdx.authoritative && s.indexFreshLocked(pIdx) {
 				if pIdx.dirs != nil {
 					if item, found := pIdx.dirs[seg]; found && item != nil && item.state == ReservationCommitted {
 						s.cacheMu.RUnlock()
-						s.SetFolderCache(currentPath, item.id, 10*time.Minute)
+						s.SetFolderCache(currentPath, item.id, driveIndexTTL)
 						parentID = item.id
 						continue
 					}
 				}
 				if item, found := pIdx.files[seg]; found && item != nil && item.state == ReservationCommitted && item.isDir {
 					s.cacheMu.RUnlock()
-					s.SetFolderCache(currentPath, item.id, 10*time.Minute)
+					s.SetFolderCache(currentPath, item.id, driveIndexTTL)
 					parentID = item.id
 					continue
 				}
@@ -584,7 +692,7 @@ func (s *GDriveFileSource) ResolveFolderID(ctx context.Context, virtualPath stri
 				foundItem.MimeType = FolderMimeType
 			}
 			parentID = foundItem.Id
-			s.SetFolderCache(currentPath, parentID, 10*time.Minute)
+			s.SetFolderCache(currentPath, parentID, driveIndexTTL)
 			s.commitFileInIndex(prevPath, foundItem)
 		}
 
@@ -672,14 +780,14 @@ func (s *GDriveFileSource) List(ctx context.Context, virtualPath string) ([]File
 		curIdx = &folderIndexEntry{
 			folderID:      folderID,
 			authoritative: true,
-			updatedAt:     time.Now(),
 			files:         make(map[string]*cachedFileItem),
 			dirs:          make(map[string]*cachedFileItem),
 		}
+		s.touchIndexLocked(curIdx)
 		s.folderIndices[normPath] = curIdx
 	} else {
 		curIdx.authoritative = true
-		curIdx.updatedAt = time.Now()
+		s.touchIndexLocked(curIdx)
 		if curIdx.folderID == "" {
 			curIdx.folderID = folderID
 		}
@@ -708,10 +816,7 @@ func (s *GDriveFileSource) List(ctx context.Context, virtualPath string) ([]File
 		}
 
 		if isDir && f.Id != "" {
-			s.folderIDCache[fullPath] = folderCacheEntry{
-				id:        f.Id,
-				expiresAt: time.Now().Add(10 * time.Minute),
-			}
+			s.folderIDCache[fullPath] = s.newFolderCacheEntryLocked(f.Id)
 		}
 
 		var modTime *time.Time
@@ -770,7 +875,7 @@ func (s *GDriveFileSource) resolveFileID(ctx context.Context, remotePath string)
 	// 1. In-memory Authoritative Folder Index Check (0 ms Fast-Path)
 	s.cacheMu.RLock()
 	idx, hasIdx := s.folderIndices[parentPath]
-	if hasIdx && idx != nil && idx.authoritative && time.Since(idx.updatedAt) < 10*time.Minute {
+	if hasIdx && idx != nil && idx.authoritative && s.indexFreshLocked(idx) {
 		item, mErr := matchFileInIndexLocked(idx, baseName)
 		if mErr == nil && item != nil {
 			fMeta := &drive.File{
@@ -801,7 +906,7 @@ func (s *GDriveFileSource) resolveFileID(ctx context.Context, remotePath string)
 	// 2. Populate folder's authoritative index via singleflight coalesced paginated list
 	_, err := s.sf.Do(ctx, "idx:"+parentPath, func() (any, error) {
 		s.cacheMu.RLock()
-		if curIdx, exists := s.folderIndices[parentPath]; exists && curIdx != nil && curIdx.authoritative && time.Since(curIdx.updatedAt) < 10*time.Minute {
+		if curIdx, exists := s.folderIndices[parentPath]; exists && curIdx != nil && curIdx.authoritative && s.indexFreshLocked(curIdx) {
 			s.cacheMu.RUnlock()
 			return nil, nil
 		}
@@ -848,14 +953,14 @@ func (s *GDriveFileSource) resolveFileID(ctx context.Context, remotePath string)
 			curIdx = &folderIndexEntry{
 				folderID:      parentID,
 				authoritative: true,
-				updatedAt:     time.Now(),
 				files:         make(map[string]*cachedFileItem),
 				dirs:          make(map[string]*cachedFileItem),
 			}
+			s.touchIndexLocked(curIdx)
 			s.folderIndices[parentPath] = curIdx
 		} else {
 			curIdx.authoritative = true
-			curIdx.updatedAt = time.Now()
+			s.touchIndexLocked(curIdx)
 			if curIdx.folderID == "" {
 				curIdx.folderID = parentID
 			}
@@ -883,10 +988,7 @@ func (s *GDriveFileSource) resolveFileID(ctx context.Context, remotePath string)
 				if parentPath == "/" {
 					subPath = "/" + f.Name
 				}
-				s.folderIDCache[subPath] = folderCacheEntry{
-					id:        f.Id,
-					expiresAt: time.Now().Add(10 * time.Minute),
-				}
+				s.folderIDCache[subPath] = s.newFolderCacheEntryLocked(f.Id)
 			}
 		}
 		s.cacheMu.Unlock()
@@ -1031,7 +1133,7 @@ func (s *GDriveFileSource) Upload(ctx context.Context, source io.Reader, remoteP
 	// Fast resolution of existingID: check cache/authoritative index first
 	existingID := ""
 	s.cacheMu.RLock()
-	if idx, ok := s.folderIndices[parentPath]; ok && idx != nil && idx.authoritative && time.Since(idx.updatedAt) < 10*time.Minute {
+	if idx, ok := s.folderIndices[parentPath]; ok && idx != nil && idx.authoritative && s.indexFreshLocked(idx) {
 		if idx.dirs != nil {
 			if dirItem, isDirFound := idx.dirs[baseName]; isDirFound && dirItem != nil && dirItem.state == ReservationCommitted {
 				s.cacheMu.RUnlock()
@@ -1051,7 +1153,7 @@ func (s *GDriveFileSource) Upload(ctx context.Context, source io.Reader, remoteP
 	if existingID == "" {
 		s.cacheMu.RLock()
 		idx := s.folderIndices[parentPath]
-		isAuth := idx != nil && idx.authoritative && time.Since(idx.updatedAt) < 10*time.Minute
+		isAuth := idx != nil && idx.authoritative && s.indexFreshLocked(idx)
 		s.cacheMu.RUnlock()
 
 		if !isAuth {
@@ -1236,17 +1338,17 @@ func (s *GDriveFileSource) EnsureDirectory(ctx context.Context, virtualPath stri
 	dirName := path.Base(norm)
 
 	s.cacheMu.RLock()
-	if pIdx, ok := s.folderIndices[parentPath]; ok && pIdx != nil && pIdx.authoritative && time.Since(pIdx.updatedAt) < 10*time.Minute {
+	if pIdx, ok := s.folderIndices[parentPath]; ok && pIdx != nil && pIdx.authoritative && s.indexFreshLocked(pIdx) {
 		if pIdx.dirs != nil {
 			if item, found := pIdx.dirs[dirName]; found && item != nil && item.state == ReservationCommitted {
 				s.cacheMu.RUnlock()
-				s.SetFolderCache(norm, item.id, 10*time.Minute)
+				s.SetFolderCache(norm, item.id, driveIndexTTL)
 				return item.id, nil
 			}
 		}
 		if item, found := pIdx.files[dirName]; found && item != nil && item.state == ReservationCommitted && item.isDir {
 			s.cacheMu.RUnlock()
-			s.SetFolderCache(norm, item.id, 10*time.Minute)
+			s.SetFolderCache(norm, item.id, driveIndexTTL)
 			return item.id, nil
 		}
 	}
@@ -1266,7 +1368,7 @@ func (s *GDriveFileSource) EnsureDirectory(ctx context.Context, virtualPath stri
 
 		s.cacheMu.RLock()
 		idx, hasIdx := s.folderIndices[parentPath]
-		isAuth := hasIdx && idx != nil && idx.authoritative && time.Since(idx.updatedAt) < 10*time.Minute
+		isAuth := hasIdx && idx != nil && idx.authoritative && s.indexFreshLocked(idx)
 		var existingFolderID string
 		if isAuth {
 			if idx.dirs != nil {
@@ -1283,7 +1385,7 @@ func (s *GDriveFileSource) EnsureDirectory(ctx context.Context, virtualPath stri
 		s.cacheMu.RUnlock()
 
 		if existingFolderID != "" {
-			s.SetFolderCache(norm, existingFolderID, 10*time.Minute)
+			s.SetFolderCache(norm, existingFolderID, driveIndexTTL)
 			return existingFolderID, nil
 		}
 
@@ -1297,7 +1399,7 @@ func (s *GDriveFileSource) EnsureDirectory(ctx context.Context, virtualPath stri
 			}
 			if len(chkRes.Files) > 0 {
 				folderID := chkRes.Files[0].Id
-				s.SetFolderCache(norm, folderID, 10*time.Minute)
+				s.SetFolderCache(norm, folderID, driveIndexTTL)
 				folderItem := chkRes.Files[0]
 				if folderItem.MimeType == "" {
 					folderItem.MimeType = FolderMimeType
@@ -1319,7 +1421,7 @@ func (s *GDriveFileSource) EnsureDirectory(ctx context.Context, virtualPath stri
 			return "", fmt.Errorf("Drive klasörü oluşturulamadı (%s): %w", dirName, cErr)
 		}
 
-		s.SetFolderCache(norm, created.Id, 10*time.Minute)
+		s.SetFolderCache(norm, created.Id, driveIndexTTL)
 		s.commitFileInIndex(parentPath, &drive.File{Id: created.Id, Name: dirName, MimeType: FolderMimeType})
 		s.initAuthoritativeFolder(norm, created.Id)
 		return created.Id, nil
@@ -1431,7 +1533,7 @@ func (s *GDriveFileSource) Stat(ctx context.Context, virtualPath string) (*FileE
 
 			s.cacheMu.RLock()
 			pIdx, hasPIdx := s.folderIndices[parentPath]
-			if hasPIdx && pIdx != nil && pIdx.authoritative && time.Since(pIdx.updatedAt) < 10*time.Minute {
+			if hasPIdx && pIdx != nil && pIdx.authoritative && s.indexFreshLocked(pIdx) {
 				if pIdx.dirs != nil {
 					if item, found := pIdx.dirs[baseName]; found && item != nil && item.state == ReservationCommitted {
 						s.cacheMu.RUnlock()

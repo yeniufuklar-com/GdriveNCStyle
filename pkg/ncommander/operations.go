@@ -1264,6 +1264,13 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 	setUploadConcurrencyHint(tgtFs, workerCount)
 	setUploadConcurrencyHint(srcFs, workerCount)
 
+	// WP5: folder metadata used or created by this job does not expire while
+	// it runs (no periodic re-listing in long jobs), and every target folder
+	// is ensured once per job instead of once per file task.
+	endJobScopes := beginJobScopes(srcFs, tgtFs)
+	defer endJobScopes()
+	targetDirs := newJobTargetDirs(tgtFs.Kind())
+
 	// WP1: a permanent error class halts the job. gateCtx stops the scanner and
 	// every worker before its next task (including workers parked behind the
 	// circuit breaker); tasks already in flight keep transferCtx and finish or
@@ -1355,7 +1362,7 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 
 				e.currentFiles.Store(workerID, task.SourceName)
 
-				err := e.executeTask(transferCtx, workerID, task, conflict)
+				err := e.executeTaskWithDirs(transferCtx, workerID, task, conflict, targetDirs)
 				if err != nil {
 					info, haltNow := halter.ObserveError(err)
 					if e.circuitBreaker != nil {
@@ -2106,12 +2113,28 @@ func (e *TransferEngine) deleteSourceIfMove(ctx context.Context, task TransferTa
 
 // executeTask handles single file transfer, conflict resolution, progress piping, and move deletion
 func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task TransferTask, conflict ConflictAction) error {
+	return e.executeTaskWithDirs(ctx, workerID, task, conflict, nil)
+}
+
+// ensureTargetDir guarantees dir exists on the task's target: through the
+// job's index when the task runs inside a job (once per folder per job),
+// directly otherwise (single tasks, merge).
+func ensureTargetDir(ctx context.Context, dirs *jobTargetDirs, fs FileSource, dir string) error {
+	if dirs != nil && dirs.kind == fs.Kind() {
+		return dirs.ensure(ctx, fs, dir)
+	}
+	return fs.CreateDirectory(ctx, dir)
+}
+
+// executeTaskWithDirs is executeTask with the job's target directory index
+// (nil: no index, CreateDirectory is called for the task).
+func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, task TransferTask, conflict ConflictAction, dirs *jobTargetDirs) error {
 	finalTargetDir := task.TargetDir
 	finalTargetName := task.SourceName
 
 	// 1. Directory task: create lazily on target and return
 	if task.IsDir {
-		if err := task.TargetFs.CreateDirectory(ctx, task.TargetDir); err != nil {
+		if err := ensureTargetDir(ctx, dirs, task.TargetFs, task.TargetDir); err != nil {
 			return fmt.Errorf("hedef klasör oluşturulamadı (%s): %w", task.TargetDir, err)
 		}
 		e.log("INFO", fmt.Sprintf("NCommander: Klasör oluşturuldu -> '%s'", task.TargetDir))
@@ -2119,8 +2142,9 @@ func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task Tra
 	}
 
 	// 2. File task (!task.IsDir):
-	// Create target directory FIRST before Stat so the authoritative folder index is initialized!
-	if err := task.TargetFs.CreateDirectory(ctx, finalTargetDir); err != nil {
+	// Ensure the target directory FIRST before Stat so the authoritative folder
+	// index is initialized (once per folder per job, WP5).
+	if err := ensureTargetDir(ctx, dirs, task.TargetFs, finalTargetDir); err != nil {
 		return fmt.Errorf("hedef klasör oluşturulamadı (%s): %w", finalTargetDir, err)
 	}
 

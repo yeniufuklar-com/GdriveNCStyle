@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
+	"net/textproto"
 	"os"
 	"path"
 	"sort"
@@ -363,9 +365,6 @@ func (s *FTPFileSource) Upload(ctx context.Context, source io.Reader, remotePath
 
 	cleanPath := s.normalizeFTPPath(remotePath)
 	parentDir := path.Dir(cleanPath)
-	if parentDir != "/" && parentDir != "." {
-		_ = s.createDirRecursive(c, parentDir)
-	}
 
 	partPath := fmt.Sprintf("%s.part.%d", cleanPath, time.Now().UnixNano())
 
@@ -376,7 +375,15 @@ func (s *FTPFileSource) Upload(ctx context.Context, source io.Reader, remotePath
 	}
 
 	bufferedCr := bufio.NewReaderSize(cr, 1024*1024)
-	storErr := c.Stor(partPath, bufferedCr)
+	var ensureParent func() error
+	if parentDir != "/" && parentDir != "." {
+		ensureParent = func() error { return s.createDirRecursive(c, parentDir) }
+	}
+	storErr := storWithParentFallback(
+		func() error { return c.Stor(partPath, bufferedCr) },
+		func() bool { return cr.transferred > 0 },
+		ensureParent,
+	)
 	if storErr != nil {
 		_ = c.Delete(partPath)
 		err = fmt.Errorf("FTP yükleme hatası (%s): %w", cleanPath, storErr)
@@ -450,19 +457,75 @@ func (s *FTPFileSource) RemoveEmptyDir(ctx context.Context, dirPath string) erro
 	return s.RemoveEmptyDirectory(ctx, dirPath)
 }
 
-func (s *FTPFileSource) createDirRecursive(c *ftp.ServerConn, dirPath string) error {
-	clean := s.normalizeFTPPath(dirPath)
-	parts := strings.Split(strings.Trim(clean, "/"), "/")
-	current := ""
+// ftpDirClient is the part of *ftp.ServerConn that directory creation needs
+// (WP5): a seam so "already exists" vs "permission denied / transient" can be
+// tested without an FTP server.
+type ftpDirClient interface {
+	MakeDir(path string) error
+	ChangeDir(path string) error
+}
 
-	for _, p := range parts {
-		if p == "" {
-			continue
-		}
-		current += "/" + p
-		_ = c.MakeDir(current)
+var _ ftpDirClient = (*ftp.ServerConn)(nil)
+
+// storWithParentFallback stores a file without creating its parent folder
+// first (WP5: no per-file MKD round trips; the TransferEngine already ensures
+// every target folder once per job). Only when the store fails before a single
+// byte of the source was consumed is the parent folder ensured and the store
+// retried once; then the reader is still intact. If the folder cannot be
+// ensured, the store error is returned together with the folder error.
+func storWithParentFallback(stor func() error, consumed func() bool, ensureParent func() error) error {
+	err := stor()
+	if err == nil || ensureParent == nil || consumed() {
+		return err
 	}
-	return nil
+	if ensErr := ensureParent(); ensErr != nil {
+		return errors.Join(err, ensErr)
+	}
+	return stor()
+}
+
+// createDirRecursive ensures dirPath exists (WP5, plan F1). It works leaf
+// first: when the parent already exists (the common case inside a job) one
+// MKD is enough. A failed MKD is "already exists" only if CWD confirms the
+// directory; a 4xx reply (transient) or a non-FTP error (connection) is
+// returned as is; a 5xx reply is retried once after ensuring the parent
+// (missing parent) and otherwise returned (e.g. permission denied). Errors are
+// never swallowed.
+func (s *FTPFileSource) createDirRecursive(c ftpDirClient, dirPath string) error {
+	return ftpEnsureDir(c, s.normalizeFTPPath(dirPath))
+}
+
+func ftpEnsureDir(c ftpDirClient, dir string) error {
+	if dir == "/" || dir == "." || dir == "" {
+		return nil
+	}
+	mkErr := c.MakeDir(dir)
+	if mkErr == nil {
+		return nil
+	}
+	if c.ChangeDir(dir) == nil {
+		return nil // already exists
+	}
+	var tp *textproto.Error
+	if !errors.As(mkErr, &tp) {
+		return fmt.Errorf("FTP klasörü oluşturulamadı (%s): %w", dir, mkErr)
+	}
+	if tp.Code < 500 {
+		return fmt.Errorf("FTP klasörü oluşturulamadı, geçici sunucu hatası (%s): %w", dir, mkErr)
+	}
+	parent := path.Dir(dir)
+	if parent != dir && parent != "/" && parent != "." {
+		if pErr := ftpEnsureDir(c, parent); pErr != nil {
+			return pErr
+		}
+		if mkErr = c.MakeDir(dir); mkErr == nil {
+			return nil
+		}
+		if c.ChangeDir(dir) == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("FTP klasörü oluşturulamadı (%s): %w", dir, mkErr)
 }
 
 func (s *FTPFileSource) CreateDirectory(ctx context.Context, dirPath string) (err error) {

@@ -7,7 +7,8 @@ package ncommander
 // package changes that behaviour on purpose; that package must then update
 // the test together with the change and say why (plan §5.3):
 //
-//   TestChar_EngineCallsCreateDirectoryPerFile    -> WP5 (job-scoped ensureTargetDir)
+//   TestChar_EngineCallsCreateDirectoryPerFile    -> WP5 (job-scoped ensureTargetDir): done, now
+//                                                    TestEngine_CallsCreateDirectoryPerFolder
 //   TestChar_StorageQuotaTripsBreaker             -> WP1 (error classes): done, now
 //                                                    TestBreaker_StorageQuotaDoesNotTripAndJobHalts
 //   TestChar_UploadAndNCCreateDuplicateFolders    -> WP6 (shared DriveFolderResolver)
@@ -32,11 +33,19 @@ import (
 )
 
 // --------------------------------------------------------------------------
-// F1: the engine asks the target to create the destination folder once PER
-// FILE TASK (operations.go executeTask), not once per folder.
+// F1: before WP5 the engine asked the target to create the destination folder
+// once PER FILE TASK (operations.go executeTask), not once per folder.
+//
+// Was TestChar_EngineCallsCreateDirectoryPerFile (WP0, pinned N+1 calls for N
+// files). Updated on purpose by WP5, which routes executeTask through the
+// job-scoped target directory index (target_dirs.go):
+//   - local_to_counting_local: CreateDirectory N+1 = 61 -> M+1 = 7 (one per
+//     distinct folder incl. the empty-folder task); Stat/Upload unchanged.
+//   - local_to_mock_drive: CreateDirectory N = 60 -> M = 6; the HTTP counts
+//     are unchanged (the Drive cache already absorbed the repeats there).
 // --------------------------------------------------------------------------
 
-func TestChar_EngineCallsCreateDirectoryPerFile(t *testing.T) {
+func TestEngine_CallsCreateDirectoryPerFolder(t *testing.T) {
 	const (
 		nFiles   = 60
 		nFolders = 6
@@ -67,11 +76,11 @@ func TestChar_EngineCallsCreateDirectoryPerFile(t *testing.T) {
 		t.Logf("files=%d folders-with-files=%d empty=1 -> CreateDirectory=%d (distinct paths %d), Stat=%d, Upload=%d",
 			nFiles, nFolders, gotCreate, distinct, tgt.Count(CallStat), tgt.Count(CallUpload))
 
-		// TODAY: one CreateDirectory per file task + one per empty-folder task.
-		if gotCreate != nFiles+1 {
-			t.Fatalf("CreateDirectory calls = %d, want N+1 = %d (one per file task + empty dir)", gotCreate, nFiles+1)
+		// WP5: one CreateDirectory per distinct folder (M with files + the
+		// empty-folder task), no longer one per file task (was N+1).
+		if gotCreate != nFolders+1 {
+			t.Fatalf("CreateDirectory calls = %d, want M+1 = %d (one per folder + empty dir)", gotCreate, nFolders+1)
 		}
-		// ...for only M+1 distinct folders: the redundancy WP5 removes.
 		if distinct != nFolders+1 {
 			t.Fatalf("distinct CreateDirectory paths = %d, want %d", distinct, nFolders+1)
 		}
@@ -96,11 +105,11 @@ func TestChar_EngineCallsCreateDirectoryPerFile(t *testing.T) {
 		counts := m.CallCounts()
 		t.Logf("files=%d folders=%d -> wrapper CreateDirectory=%d; HTTP %v", nFiles, nFolders, tgt.Count(CallCreateDirectory), counts)
 
-		// Engine level: still one CreateDirectory per file.
-		if got := tgt.Count(CallCreateDirectory); got != nFiles {
-			t.Fatalf("CreateDirectory calls = %d, want %d", got, nFiles)
+		// Engine level: one CreateDirectory per folder (WP5; was one per file).
+		if got := tgt.Count(CallCreateDirectory); got != nFolders {
+			t.Fatalf("CreateDirectory calls = %d, want %d", got, nFolders)
 		}
-		// HTTP level: the Drive source's cache absorbs the repeats.
+		// HTTP level: unchanged by WP5.
 		// files.create (metadata) = "job" + M sub-folders; uploads = N.
 		if got := counts[simulation.EndpointFilesCreate]; got != int64(nFolders+1) {
 			t.Fatalf("folder creates = %d, want %d", got, nFolders+1)
