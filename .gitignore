@@ -7,6 +7,15 @@
 *.so
 *.dylib
 
+# Packaged / archived build artifacts (never commit these)
+*.deb
+*.msi
+*.AppImage
+*.zip
+*.rar
+*.7z
+*.apk
+
 # Node / Frontend
 /frontend/node_modules/
 /frontend/dist/
