@@ -3,7 +3,9 @@ package gdrive
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"gdrive_mirror_wails/pkg/fsutil"
 	"google.golang.org/api/drive/v3"
 )
 
@@ -38,7 +41,7 @@ type AccountManager struct {
 }
 
 func GetAccountsFilePath() string {
-	exe, err := os.Executable()
+	exe, err := executablePath()
 	if err == nil {
 		p := filepath.Join(filepath.Dir(exe), AccountsFileName)
 		if _, err := os.Stat(p); err == nil {
@@ -59,7 +62,7 @@ func GetAccountsFilePath() string {
 }
 
 func GetTokensDirPath() string {
-	exe, err := os.Executable()
+	exe, err := executablePath()
 	baseDir := "."
 	if err == nil {
 		baseDir = filepath.Dir(exe)
@@ -72,7 +75,7 @@ func GetTokensDirPath() string {
 	if _, err := os.Stat(devTokensDir); err == nil {
 		return devTokensDir
 	}
-	_ = os.MkdirAll(tokensDir, 0755)
+	_ = os.MkdirAll(tokensDir, 0700)
 	return tokensDir
 }
 
@@ -100,7 +103,7 @@ func (m *AccountManager) loadOrMigrate() {
 	tokensDir := GetTokensDirPath()
 	legacyDefaultToken := filepath.Join(tokensDir, "token_default.json")
 
-	exe, errExe := os.Executable()
+	exe, errExe := executablePath()
 	baseDir := "."
 	if errExe == nil {
 		baseDir = filepath.Dir(exe)
@@ -114,9 +117,24 @@ func (m *AccountManager) loadOrMigrate() {
 
 	// 1. Load profiles from accounts.json
 	data, err := os.ReadFile(m.filePath)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// accounts.json exists (or may exist) but cannot be read (permission,
+		// I/O...). Falling through to the migration could overwrite it, so
+		// start empty and skip the legacy migration for this session.
+		m.profiles = nil
+		m.log("ERROR", fmt.Sprintf("accounts.json okunamadı (%v). Hesap listesi boş başlatıldı; dosyaya dokunulmadı, eski token migrasyonu bu oturumda atlandı.", err))
+		return
+	}
 	if err == nil && len(data) > 0 {
 		var profs []GDriveAccountProfile
-		if err := json.Unmarshal(data, &profs); err == nil && len(profs) > 0 {
+		if jsonErr := json.Unmarshal(data, &profs); jsonErr != nil {
+			// accounts.json exists but is unreadable JSON: never fall through to
+			// the legacy migration (it would move/delete tokens and overwrite
+			// the file). Keep a backup for manual recovery and start empty.
+			m.handleCorruptAccountsFileLocked(data, jsonErr)
+			return
+		}
+		if len(profs) > 0 {
 			needsSave := false
 			hasDefault := false
 			for i := range profs {
@@ -127,20 +145,33 @@ func (m *AccountManager) loadOrMigrate() {
 					newID := profs[i].ID
 					if newID == "default" {
 						newID = fmt.Sprintf("acc_%d", time.Now().UnixMilli())
-						profs[i].ID = newID
 					}
 					newTokenFile := fmt.Sprintf("token_%s.json", newID)
 					newTokenPath := filepath.Join(tokensDir, newTokenFile)
 
+					var source string
 					resolvedOld := ResolveTokenPath(profs[i].TokenPath)
 					if _, err := os.Stat(resolvedOld); err == nil {
-						_ = os.Rename(resolvedOld, newTokenPath)
+						source = resolvedOld
 					} else if _, err := os.Stat(legacyDefaultToken); err == nil {
-						_ = os.Rename(legacyDefaultToken, newTokenPath)
+						source = legacyDefaultToken
 					} else if _, err := os.Stat(legacyRootToken); err == nil {
-						_ = os.Rename(legacyRootToken, newTokenPath)
+						source = legacyRootToken
 					}
 
+					if source != "" {
+						if err := os.Rename(source, newTokenPath); err != nil {
+							// Leave the token and this profile exactly as they are
+							// (still pointing at the old, valid location).
+							m.log("ERROR", fmt.Sprintf("Eski token %s, %s olarak taşınamadı (%v); dosyaya ve profile dokunulmadı.", source, newTokenFile, err))
+							if profs[i].IsDefault {
+								hasDefault = true
+							}
+							continue
+						}
+					}
+
+					profs[i].ID = newID
 					baseName = newTokenFile
 					needsSave = true
 				}
@@ -161,9 +192,8 @@ func (m *AccountManager) loadOrMigrate() {
 				needsSave = true
 			}
 
-			_ = os.Remove(legacyRootToken)
-			_ = os.Remove(legacyDefaultToken)
-
+			// Legacy token files are only ever moved (never deleted) above; any
+			// legacy file that no profile was migrated from is left untouched.
 			m.profiles = profs
 			if needsSave {
 				_ = m.saveProfilesLocked()
@@ -185,9 +215,10 @@ func (m *AccountManager) loadOrMigrate() {
 		newID := fmt.Sprintf("acc_%d", time.Now().UnixMilli())
 		newTokenFile := fmt.Sprintf("token_%s.json", newID)
 		newTokenPath := filepath.Join(tokensDir, newTokenFile)
-		_ = os.Rename(sourceLegacyToken, newTokenPath)
-		_ = os.Remove(legacyRootToken)
-		_ = os.Remove(legacyDefaultToken)
+		if err := os.Rename(sourceLegacyToken, newTokenPath); err != nil {
+			m.log("ERROR", fmt.Sprintf("Eski token %s, %s olarak taşınamadı (%v); dosyaya dokunulmadı, hesap profili oluşturulmadı.", sourceLegacyToken, newTokenFile, err))
+			return
+		}
 
 		m.log("INFO", fmt.Sprintf("Eski token %s olarak tokens/ altına alındı, ana hesap profili oluşturuluyor...", newTokenFile))
 		defaultProfile := GDriveAccountProfile{
@@ -210,28 +241,64 @@ func (m *AccountManager) loadOrMigrate() {
 			if err == nil && srv != nil {
 				about, aboutErr := srv.About.Get().Fields("user(displayName, emailAddress, photoLink), storageQuota(limit, usage)").Do()
 				if aboutErr == nil && about != nil {
-					m.mu.Lock()
-					for i := range m.profiles {
-						if m.profiles[i].ID == accID {
-							if about.User != nil {
-								m.profiles[i].Email = about.User.EmailAddress
-								m.profiles[i].DisplayName = about.User.DisplayName
-								m.profiles[i].AvatarURL = about.User.PhotoLink
-							}
-							if about.StorageQuota != nil {
-								m.profiles[i].StorageUsed = about.StorageQuota.Usage
-								m.profiles[i].StorageTotal = about.StorageQuota.Limit
-							}
-							_ = m.saveProfilesLocked()
-							break
-						}
-					}
-					m.mu.Unlock()
-					m.log("INFO", fmt.Sprintf("Mevcut Google Drive hesabı güncellendi: %s (%s)", about.User.EmailAddress, about.User.DisplayName))
+					m.applyMigratedAbout(accID, about)
 				}
 			}
 		}(newID, defaultProfile.TokenPath)
 	}
+}
+
+// applyMigratedAbout copies account details fetched in the background after a
+// legacy token migration into the matching profile and persists them.
+func (m *AccountManager) applyMigratedAbout(accID string, about *drive.About) {
+	m.mu.Lock()
+	for i := range m.profiles {
+		if m.profiles[i].ID == accID {
+			if about.User != nil {
+				m.profiles[i].Email = about.User.EmailAddress
+				m.profiles[i].DisplayName = about.User.DisplayName
+				m.profiles[i].AvatarURL = about.User.PhotoLink
+			}
+			if about.StorageQuota != nil {
+				m.profiles[i].StorageUsed = about.StorageQuota.Usage
+				m.profiles[i].StorageTotal = about.StorageQuota.Limit
+			}
+			_ = m.saveProfilesLocked()
+			break
+		}
+	}
+	m.mu.Unlock()
+	if about.User != nil {
+		m.log("INFO", fmt.Sprintf("Mevcut Google Drive hesabı güncellendi: %s (%s)", about.User.EmailAddress, about.User.DisplayName))
+	} else {
+		m.log("INFO", fmt.Sprintf("Mevcut Google Drive hesabı güncellendi (kullanıcı bilgisi alınamadı): %s", accID))
+	}
+}
+
+// handleCorruptAccountsFileLocked moves a corrupt accounts.json aside as
+// "accounts.json.corrupt-<YYYYMMDD-HHMMSS>" in the same directory, logs an
+// ERROR and leaves the profile list empty. Legacy token migration is skipped
+// for this session. Caller must hold m.mu.
+func (m *AccountManager) handleCorruptAccountsFileLocked(data []byte, parseErr error) {
+	m.profiles = nil
+	backup := fmt.Sprintf("%s.corrupt-%s", m.filePath, time.Now().Format("20060102-150405"))
+	if _, err := os.Stat(backup); err == nil {
+		for i := 1; i < 1000; i++ {
+			candidate := fmt.Sprintf("%s-%d", backup, i)
+			if _, err := os.Stat(candidate); err != nil {
+				backup = candidate
+				break
+			}
+		}
+	}
+
+	if err := os.Rename(m.filePath, backup); err != nil {
+		if cErr := fsutil.WriteFileAtomic(backup, data, 0600); cErr != nil {
+			m.log("ERROR", fmt.Sprintf("accounts.json bozuk (%v) ve yedeklenemedi (taşıma: %v, kopya: %v). Hesap listesi boş başlatıldı; eski token migrasyonu bu oturumda atlandı.", parseErr, err, cErr))
+			return
+		}
+	}
+	m.log("ERROR", fmt.Sprintf("accounts.json bozuk (%v). Dosya %s olarak yedeklendi; hesap listesi boş başlatıldı, eski token migrasyonu bu oturumda atlandı.", parseErr, filepath.Base(backup)))
 }
 
 func (m *AccountManager) saveProfilesLocked() error {
@@ -250,7 +317,7 @@ func (m *AccountManager) saveProfilesLocked() error {
 	if dir != "" && dir != "." {
 		_ = os.MkdirAll(dir, 0755)
 	}
-	return os.WriteFile(m.filePath, data, 0600)
+	return fsutil.WriteFileAtomic(m.filePath, data, 0600)
 }
 
 // GetAccounts returns a copy of all registered accounts
@@ -428,6 +495,15 @@ func (m *AccountManager) AddNewAccount(ctx context.Context) (*GDriveAccountProfi
 	return &newProfile, nil
 }
 
+// InvalidateService drops the cached Drive service of an account (e.g. after
+// its token was rejected with invalid_grant), so the next GetServiceForAccount
+// builds a fresh one from the token file. Unknown IDs are ignored.
+func (m *AccountManager) InvalidateService(accountID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.services, accountID)
+}
+
 // GetServiceForAccount returns an authenticated *drive.Service for the given accountID
 func (m *AccountManager) GetServiceForAccount(ctx context.Context, accountID string) (*drive.Service, *GDriveAccountProfile, error) {
 	m.mu.RLock()
@@ -492,6 +568,9 @@ func (m *AccountManager) RefreshQuota(ctx context.Context, accountID string) (*G
 	srv, prof, err := m.GetServiceForAccount(ctx, accountID)
 	if err != nil {
 		return nil, err
+	}
+	if prof == nil {
+		return nil, fmt.Errorf("hesap profili bulunamadı: %s", accountID)
 	}
 
 	about, err := srv.About.Get().Fields("storageQuota(limit, usage)").Do()

@@ -3,9 +3,12 @@ package gdrive
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"html"
 	"net"
 	"net/http"
 	"os"
@@ -16,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"gdrive_mirror_wails/pkg/fsutil"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 	"google.golang.org/api/drive/v3"
@@ -23,8 +27,16 @@ import (
 	"google.golang.org/api/option"
 )
 
+// Package-internal hooks so tests can isolate the filesystem location,
+// avoid launching a real browser and fake the interactive OAuth web flow.
+var (
+	executablePath   = os.Executable
+	openBrowserFunc  = openBrowser
+	tokenFromWebFunc = getTokenFromWeb
+)
+
 func GetCredentialsFilePath() string {
-	exe, err := os.Executable()
+	exe, err := executablePath()
 	if err == nil {
 		p := filepath.Join(filepath.Dir(exe), "credentials.json")
 		if _, err := os.Stat(p); err == nil {
@@ -79,7 +91,6 @@ func ValidateAndSaveCredentials(data []byte) (string, error) {
 	return targetPath, nil
 }
 
-
 // ResolveTokenPath resolves a token file path across platforms and network shares.
 func ResolveTokenPath(tokenFile string) string {
 	tokenFile = strings.TrimSpace(tokenFile)
@@ -97,7 +108,7 @@ func ResolveTokenPath(tokenFile string) string {
 	fileName := path.Base(clean)
 
 	// 3. Check in tokens dir relative to executable
-	exe, err := os.Executable()
+	exe, err := executablePath()
 	baseDir := "."
 	if err == nil {
 		baseDir = filepath.Dir(exe)
@@ -130,7 +141,7 @@ func ResolveTokenPath(tokenFile string) string {
 }
 
 func GetTokenFilePath() string {
-	exe, err := os.Executable()
+	exe, err := executablePath()
 	baseDir := "."
 	if err == nil {
 		baseDir = filepath.Dir(exe)
@@ -197,6 +208,9 @@ func GetDriveService(ctx context.Context, logger func(string, string)) (*drive.S
 
 // GetDriveServiceWithTokenFile loads credentials and returns an authenticated Drive v3 service using a specific token file.
 func GetDriveServiceWithTokenFile(ctx context.Context, tokenFile string, logger func(string, string)) (*drive.Service, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	tokenFile = ResolveTokenPath(tokenFile)
 	credFile := GetCredentialsFilePath()
 	if logger != nil {
@@ -246,6 +260,9 @@ func newHighThroughputTransport() *http.Transport {
 
 // AuthorizeNewAccount explicitly starts an OAuth flow to authenticate a new account and saves the token to destTokenFile.
 func AuthorizeNewAccount(ctx context.Context, destTokenFile string, logger func(string, string)) (*drive.Service, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	credFile := GetCredentialsFilePath()
 	credBytes, err := os.ReadFile(credFile)
 	if err != nil {
@@ -261,7 +278,7 @@ func AuthorizeNewAccount(ctx context.Context, destTokenFile string, logger func(
 		logger("INFO", "Yeni Google Hesabı yetkilendirmesi için tarayıcı açılıyor...")
 	}
 
-	tok, err := getTokenFromWeb(config, logger)
+	tok, err := tokenFromWebFunc(config, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +294,6 @@ func AuthorizeNewAccount(ctx context.Context, destTokenFile string, logger func(
 	return drive.NewService(ctx, option.WithHTTPClient(client))
 }
 
-
 // GetGmailService loads credentials and returns an authenticated Gmail v1 service.
 func GetGmailService(ctx context.Context, logger func(string, string)) (*gmail.Service, error) {
 	return GetGmailServiceWithTokenFile(ctx, GetTokenFilePath(), logger)
@@ -285,6 +301,9 @@ func GetGmailService(ctx context.Context, logger func(string, string)) (*gmail.S
 
 // GetGmailServiceWithTokenFile loads credentials and returns an authenticated Gmail v1 service using a specific token file.
 func GetGmailServiceWithTokenFile(ctx context.Context, tokenFile string, logger func(string, string)) (*gmail.Service, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	tokenFile = ResolveTokenPath(tokenFile)
 	credFile := GetCredentialsFilePath()
 	credBytes, err := os.ReadFile(credFile)
@@ -318,7 +337,34 @@ func getClient(ctx context.Context, config *oauth2.Config, logger func(string, s
 	return getClientForTokenFile(ctx, config, GetTokenFilePath(), logger)
 }
 
+// isDefinitiveTokenRejection reports whether a token refresh error proves that
+// the stored token itself can never work again. Only RFC 6749 "invalid_grant"
+// (revoked / expired refresh token) qualifies. Everything else — network
+// failures, timeouts, 5xx, and client/configuration errors such as
+// invalid_client or invalid_request (a credentials.json problem) — must never
+// cause the token to be discarded, since deleting it is irreversible.
+func isDefinitiveTokenRejection(err error) bool {
+	var rErr *oauth2.RetrieveError
+	if !errors.As(err, &rErr) || rErr == nil {
+		return false
+	}
+	return rErr.ErrorCode == "invalid_grant"
+}
+
+// IsDefinitiveTokenRejection is the exported form of isDefinitiveTokenRejection
+// for callers outside the package (e.g. the App's invalid_grant recovery). It
+// is true only for an *oauth2.RetrieveError with ErrorCode "invalid_grant"
+// coming from the token endpoint (also when wrapped, e.g. in *url.Error); a
+// mere "invalid_grant" substring in an API error body, a URL or a search
+// query never qualifies.
+func IsDefinitiveTokenRejection(err error) bool {
+	return isDefinitiveTokenRejection(err)
+}
+
 func getClientForTokenFile(ctx context.Context, config *oauth2.Config, tokenFile string, logger func(string, string)) (*http.Client, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, &http.Client{Transport: newHighThroughputTransport()})
 	tokenFile = ResolveTokenPath(tokenFile)
 	tok, err := tokenFromFile(tokenFile)
@@ -327,8 +373,16 @@ func getClientForTokenFile(ctx context.Context, config *oauth2.Config, tokenFile
 		ts := config.TokenSource(ctx, tok)
 		refreshedTok, refreshErr := ts.Token()
 		if refreshErr != nil {
+			if !isDefinitiveTokenRejection(refreshErr) {
+				// Transient failure (offline, timeout, 5xx...): keep the token
+				// untouched and do not start an interactive browser flow.
+				if logger != nil {
+					logger("WARNING", fmt.Sprintf("OAuth token yenilenemedi (ağ, sunucu veya istemci yapılandırma hatası); token korunuyor (%s): %v", filepath.Base(tokenFile), refreshErr))
+				}
+				return nil, fmt.Errorf("OAuth token yenilenemedi (ağ, sunucu veya istemci yapılandırma hatası; token korundu): %w", refreshErr)
+			}
 			if logger != nil {
-				logger("WARNING", fmt.Sprintf("Mevcut OAuth token yetkisi yetersiz veya süresi dolmuş (%v). Yenileniyor...", refreshErr))
+				logger("WARNING", fmt.Sprintf("Mevcut OAuth token geçersiz veya iptal edilmiş (%v). Yenileniyor...", refreshErr))
 			}
 			_ = os.Remove(tokenFile)
 			tok = nil
@@ -348,7 +402,7 @@ func getClientForTokenFile(ctx context.Context, config *oauth2.Config, tokenFile
 			logger("INFO", "Google Drive Okuma ve Yazma yetkisi için yeni OAuth oturumu açılıyor, lütfen tarayıcıda izin verin...")
 		}
 		var err error
-		tok, err = getTokenFromWeb(config, logger)
+		tok, err = tokenFromWebFunc(config, logger)
 		if err != nil {
 			return nil, err
 		}
@@ -384,47 +438,29 @@ func getTokenFromWeb(config *oauth2.Config, logger func(string, string)) (*oauth
 	codeChan := make(chan string, 1)
 	errChan := make(chan error, 1)
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		incomingState := r.URL.Query().Get("state")
-		if incomingState != expectedState {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusBadRequest)
-			fmt.Fprintln(w, "<html><body><h2>Hata: Geçersiz veya yetkisiz OAuth state doğrulaması! (CSRF koruması engellendi)</h2></body></html>")
-			errChan <- fmt.Errorf("geçersiz OAuth state token (CSRF koruması engellendi)")
-			return
-		}
-
-		code := r.URL.Query().Get("code")
-		if code != "" {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			fmt.Fprintln(w, "<html><body><h2>Google Drive Okuma & Yazma Yetkilendirmesi Başarılı! Bu pencereyi kapatabilirsiniz.</h2></body></html>")
-			codeChan <- code
-		} else {
-			errDesc := r.URL.Query().Get("error")
-			if errDesc == "" {
-				errDesc = "Kod alınamadı"
-			}
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			fmt.Fprintf(w, "<html><body><h2>Hata: %s</h2></body></html>\n", errDesc)
-			errChan <- fmt.Errorf("yetkilendirme hatası: %s", errDesc)
-		}
-	})
-
 	server := &http.Server{
-		Handler: mux,
+		Handler:           newOAuthCallbackHandler(expectedState, codeChan, errChan),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	shutdown := func() {
+		sdCtx, sdCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer sdCancel()
+		_ = server.Shutdown(sdCtx)
 	}
 
 	go func() {
 		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
-			errChan <- err
+			select {
+			case errChan <- err:
+			default:
+			}
 		}
 	}()
 
 	if logger != nil {
 		logger("DEBUG", fmt.Sprintf("Tarayıcı açılıyor (Port: %d): %s", port, authURL))
 	}
-	openBrowser(authURL)
+	openBrowserFunc(authURL)
 
 	timeoutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -437,18 +473,60 @@ func getTokenFromWeb(config *oauth2.Config, logger func(string, string)) (*oauth
 			logger("DEBUG", "OAuth doğrulama kodu başarıyla yakalandı.")
 		}
 	case err := <-errChan:
-		_ = server.Shutdown(context.Background())
+		shutdown()
 		return nil, err
 	case <-timeoutCtx.Done():
-		_ = server.Shutdown(context.Background())
+		shutdown()
 		if logger != nil {
 			logger("WARNING", "OAuth tarayıcı yetkilendirme işlemi zaman aşımına uğradı (3 dakika).")
 		}
 		return nil, fmt.Errorf("OAuth tarayıcı yetkilendirme işlemi zaman aşımına uğradı (3 dakika)")
 	}
 
-	_ = server.Shutdown(context.Background())
+	shutdown()
 	return config.Exchange(timeoutCtx, code)
+}
+
+// newOAuthCallbackHandler builds the loopback redirect handler for the OAuth
+// flow. Only "/" is served; any other path gets 404. Requests without the
+// expected state get 400 but never abort the flow, so an unrelated local
+// process cannot cancel or hijack the login. Channel sends are non-blocking so
+// duplicate callbacks can never wedge a handler (and thus server.Shutdown).
+func newOAuthCallbackHandler(expectedState string, codeChan chan<- string, errChan chan<- error) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" && r.URL.Path != "" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+
+		incomingState := r.URL.Query().Get("state")
+		if incomingState == "" || subtle.ConstantTimeCompare([]byte(incomingState), []byte(expectedState)) != 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprintln(w, "<html><body><h2>Hata: Geçersiz veya yetkisiz OAuth state doğrulaması! (CSRF koruması engellendi)</h2></body></html>")
+			return
+		}
+
+		code := r.URL.Query().Get("code")
+		if code != "" {
+			fmt.Fprintln(w, "<html><body><h2>Google Drive Okuma & Yazma Yetkilendirmesi Başarılı! Bu pencereyi kapatabilirsiniz.</h2></body></html>")
+			select {
+			case codeChan <- code:
+			default:
+			}
+			return
+		}
+
+		errDesc := r.URL.Query().Get("error")
+		if errDesc == "" {
+			errDesc = "Kod alınamadı"
+		}
+		fmt.Fprintf(w, "<html><body><h2>Hata: %s</h2></body></html>\n", html.EscapeString(errDesc))
+		select {
+		case errChan <- fmt.Errorf("yetkilendirme hatası: %s", errDesc):
+		default:
+		}
+	})
 }
 
 func openBrowser(url string) {
@@ -478,12 +556,12 @@ func tokenFromFile(file string) (*oauth2.Token, error) {
 func saveToken(path string, token *oauth2.Token) error {
 	dir := filepath.Dir(path)
 	if dir != "" && dir != "." {
-		_ = os.MkdirAll(dir, 0755)
+		_ = os.MkdirAll(dir, 0700)
 	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0600)
+	data, err := json.Marshal(token)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	return json.NewEncoder(f).Encode(token)
+	data = append(data, '\n')
+	return fsutil.WriteFileAtomic(path, data, 0600)
 }
