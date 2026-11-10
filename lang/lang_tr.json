@@ -397,5 +397,10 @@
   "guide_note_title": "Not:",
   "guide_note_desc": "Google hesabı bağlamadan da NCommander sekmesini kullanarak yerel diskleriniz veya FTP/SFTP sunucularınız arasında hızlı dosya yöneticisi özelliklerini kullanabilirsiniz.",
   "guide_btn_skip": "Daha Sonra / Çevrimdışı Kullan",
-  "guide_btn_done": "Anladım / Kapat"
+  "guide_btn_done": "Anladım / Kapat",
+  "nc_halt_title": "İşlem kalıcı bir hata nedeniyle durduruldu",
+  "nc_halt_storage_full": "Google Drive depolama alanı dolu. İşlem durduruldu; başlamamış dosyalar başarısız sayılmadı. Drive'da yer açtıktan sonra işi yeniden başlatın.",
+  "nc_halt_daily_limit": "Google Drive günlük yükleme/istek sınırına ulaşıldı. İşlem durduruldu; başlamamış dosyalar başarısız sayılmadı. Sınır sıfırlandıktan sonra (genellikle 24 saat içinde) yeniden deneyin.",
+  "nc_halt_permission": "Google Drive erişim izni art arda reddedildi. İşlem durduruldu; başlamamış dosyalar başarısız sayılmadı. Hedef klasördeki yetkilerinizi kontrol edin.",
+  "nc_halt_auth": "Google hesabının oturumu geçersiz veya iptal edilmiş. İşlem durduruldu; hesabı yeniden bağladıktan sonra işi yeniden başlatın."
 }

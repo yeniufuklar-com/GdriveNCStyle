@@ -2,14 +2,11 @@ package ncommander
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net"
-	"strings"
 	"sync"
 	"time"
 
-	"google.golang.org/api/googleapi"
+	"gdrive_mirror_wails/pkg/gdrive"
 )
 
 // CircuitState represents the 3 states of the adaptive circuit breaker
@@ -210,20 +207,39 @@ func (cb *CircuitBreaker) OnTransferSuccess() {
 	}
 }
 
-// OnTransferError handles a transfer failure:
-// - HTTP 429 ("rateLimitExceeded", "userRateLimitExceeded", "Too Many Requests"): trips immediately to OPEN
-// - Network errors (connection reset, broken pipe, i/o timeout, network is unreachable): increments counter; trips at 5
-// - In HALF_OPEN (Canary): any failure escalates backoff step (15 -> 30 -> 60) and trips back to OPEN
+// OnTransferError handles a transfer failure, using the shared WP1 error
+// classes (gdrive.Classify):
+//   - RateLimited (HTTP 429, 403 rateLimitExceeded / userRateLimitExceeded): trips immediately to OPEN
+//   - Network (connection reset, broken pipe, timeout, unreachable, DNS...): increments counter; trips at 5
+//   - Permanent classes (StorageFull, DailyLimit, PermissionDenied, AuthInvalid) never trip the breaker:
+//     waiting cannot fix them, the transfer engine halts the job instead
+//   - In HALF_OPEN (Canary): a failure escalates backoff step (15 -> 30 -> 60) and trips back to OPEN,
+//     except a permanent-class failure, which closes the breaker (the rate limit is no longer the blocker)
 func (cb *CircuitBreaker) OnTransferError(err error) {
 	if err == nil {
 		return
 	}
+	info := gdrive.Classify(err)
 
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
 
 	// 1. Canary failure in HALF_OPEN
 	if cb.state == CircuitHalfOpen {
+		if info.Class.IsPermanent() {
+			cb.state = CircuitClosed
+			cb.canaryInFlight = false
+			cb.consecutiveNetErrors = 0
+			cb.backoffStep = 0
+			if len(cb.backoffLadder) > 0 {
+				cb.currentBackoff = cb.backoffLadder[0]
+			}
+			cb.remainingSec = 0
+			cb.reason = ""
+			cb.notifyStateChangeLocked()
+			cb.emitEventLocked()
+			return
+		}
 		if cb.backoffStep < len(cb.backoffLadder)-1 {
 			cb.backoffStep++
 		}
@@ -233,21 +249,19 @@ func (cb *CircuitBreaker) OnTransferError(err error) {
 		return
 	}
 
-	// 2. HTTP 429 Rate Limit Exceeded
-	if isHTTP429Error(err) {
+	switch {
+	// 2. Rate limit (HTTP 429 / 403 rate-limit reasons)
+	case info.Class == gdrive.ClassRateLimited:
 		reason := fmt.Sprintf("Google Drive kota aşımı (HTTP 429): %v", err)
 		cb.tripOpenLocked(reason)
-		return
-	}
 
-	// 3. Network connection errors
-	if isNetworkError(err) {
+	// 3. Network connection errors (retryable ones; e.g. TLS certificate errors are not counted)
+	case info.Class == gdrive.ClassNetwork && info.Retryable:
 		cb.consecutiveNetErrors++
 		if cb.consecutiveNetErrors >= cb.maxConsecutiveErrors {
 			reason := fmt.Sprintf("Ağ bağlantı hatası (%d ardışık hata): %v", cb.consecutiveNetErrors, err)
 			cb.tripOpenLocked(reason)
 		}
-		return
 	}
 }
 
@@ -392,69 +406,18 @@ func (cb *CircuitBreaker) emitEventLocked() {
 	}
 }
 
-// isHTTP429Error checks if the error indicates rate limiting or quota exhaustion
+// isHTTP429Error reports whether err is a rate limit (gdrive.ClassRateLimited).
+// "Drive full" (storageQuotaExceeded) and the daily limit are NOT rate limits.
 func isHTTP429Error(err error) bool {
-	if err == nil {
-		return false
-	}
-
-	var gErr *googleapi.Error
-	if errors.As(err, &gErr) {
-		if gErr.Code == 429 {
-			return true
-		}
-		for _, item := range gErr.Errors {
-			if strings.EqualFold(item.Reason, "rateLimitExceeded") ||
-				strings.EqualFold(item.Reason, "userRateLimitExceeded") {
-				return true
-			}
-		}
-	}
-
-	msg := strings.ToLower(err.Error())
-	if strings.Contains(msg, "ratelimitexceeded") ||
-		strings.Contains(msg, "userratelimitexceeded") ||
-		strings.Contains(msg, "too many requests") ||
-		strings.Contains(msg, "quotaexceeded") ||
-		strings.Contains(msg, "status: 429") ||
-		strings.Contains(msg, "code 429") ||
-		strings.Contains(msg, "http 429") ||
-		strings.Contains(msg, "429 too many") {
-		return true
-	}
-	return false
+	return err != nil && gdrive.Classify(err).Class == gdrive.ClassRateLimited
 }
 
-// isNetworkError checks if the error indicates a network / connection failure
+// isNetworkError reports whether err is a retryable network / connection
+// failure (gdrive.ClassNetwork).
 func isNetworkError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, context.Canceled) {
-		return false
-	}
-
-	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Timeout() {
-		return true
-	}
-
-	msg := strings.ToLower(err.Error())
-	networkKeywords := []string{
-		"connection reset",
-		"broken pipe",
-		"i/o timeout",
-		"network is unreachable",
-		"no route to host",
-		"connection refused",
-		"connection closed",
-		"unexpected eof",
-		"transport connection broken",
-	}
-	for _, kw := range networkKeywords {
-		if strings.Contains(msg, kw) {
-			return true
-		}
-	}
-	return false
+	info := gdrive.Classify(err)
+	return info.Class == gdrive.ClassNetwork && info.Retryable
 }

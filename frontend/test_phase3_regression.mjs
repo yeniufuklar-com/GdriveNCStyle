@@ -887,8 +887,74 @@ assert.ok(tabNCommanderJs.includes('getEffectiveSelectedEntries'), 'tabNCommande
 
 console.log('✅ Suite 14 passed: NCommander Persistent Queue Drawer, Circuit Breaker & Recovery Contract verified.');
 
+// =========================================================================
+// TEST SUITE 15: Permanent-error job halt (WP1: nc:job_halted + upload/sync halt_code)
+// =========================================================================
+console.log('\n--- Suite 15: Permanent-Error Job Halt Event & 9-Language Messages ---');
+
+const haltKeys = ['nc_halt_title', 'nc_halt_storage_full', 'nc_halt_daily_limit', 'nc_halt_permission', 'nc_halt_auth'];
+
+// 1. Backend contract: the engine emits nc:job_halted with code + message_key,
+//    and the finish events carry halt_code / halt_message_key.
+const modelsGo = fs.readFileSync(path.join(rootDir, 'pkg', 'ncommander', 'models.go'), 'utf8');
+assert.ok(operationsGo.includes("e.emit(\"nc:job_halted\""), 'operations.go must emit nc:job_halted');
+assert.ok(modelsGo.includes('json:"message_key"') && modelsGo.includes('json:"code"'), 'JobHaltedEvent must carry code and message_key');
+assert.ok(modelsGo.includes('json:"halt_code,omitempty"'), 'TransferFinishEvent must carry halt_code');
+const syncGo = fs.readFileSync(path.join(rootDir, 'pkg', 'gdrive', 'sync.go'), 'utf8');
+assert.ok(syncGo.includes('json:"halt_message_key,omitempty"'), 'SyncFinishEvent must carry halt_message_key');
+const errclassGo = fs.readFileSync(path.join(rootDir, 'pkg', 'gdrive', 'errclass.go'), 'utf8');
+for (const key of haltKeys.slice(1)) {
+    assert.ok(errclassGo.includes(`"${key}"`), `errclass.go must map a class to ${key}`);
+}
+
+// 2. Event handler registered next to nc:circuit_breaker
+assert.ok(tabNCommanderJs.includes("EventsOn('nc:job_halted'"), 'tabNCommander.js must listen to nc:job_halted');
+const cbIdx = tabNCommanderJs.indexOf("EventsOn('nc:circuit_breaker'");
+const haltIdx = tabNCommanderJs.indexOf("EventsOn('nc:job_halted'");
+assert.ok(cbIdx >= 0 && haltIdx > cbIdx && haltIdx - cbIdx < 400, 'nc:job_halted handler must sit right after nc:circuit_breaker');
+
+// 3. Handler behaviour (extracted and run with stubs)
+const haltFnMatch = tabNCommanderJs.match(/export function haltMessageFor\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(haltFnMatch, 'haltMessageFor must be exported from tabNCommander.js');
+const haltMessageFor = new Function('t', haltFnMatch[1], haltFnMatch[2]);
+const fakeT = (k, def) => `T(${k})`;
+const storageMsg = haltMessageFor(fakeT, { code: 'storage_full', message_key: 'nc_halt_storage_full', failed: 3, error: '<img src=x onerror=alert(1)>' });
+assert.ok(storageMsg.includes('T(nc_halt_storage_full)'), 'storage_full must use nc_halt_storage_full');
+assert.ok(storageMsg.includes('<img src=x onerror=alert(1)>'), 'raw error text is kept as plain text (rendered with textContent)');
+// Unknown / injected message keys never reach t(): whitelist by code
+const evilMsg = haltMessageFor(fakeT, { code: 'storage_full', message_key: 'app_title' });
+assert.ok(evilMsg.includes('T(nc_halt_storage_full)') && !evilMsg.includes('T(app_title)'), 'message key must come from the code whitelist');
+const unknownMsg = haltMessageFor(fakeT, { code: 'weird' });
+assert.ok(unknownMsg.includes('T(nc_halt_title)'), 'unknown code falls back to the generic title');
+assert.equal(haltMessageFor(fakeT, null), '', 'null payload returns empty string');
+
+// 4. No innerHTML for the dynamic halt text (XSS)
+const handlerMatch = tabNCommanderJs.match(/export function handleJobHaltedEvent\([^)]*\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(handlerMatch, 'handleJobHaltedEvent must be exported');
+assert.ok(!handlerMatch[1].includes('innerHTML'), 'handleJobHaltedEvent must not write innerHTML');
+assert.ok(handlerMatch[1].includes('showAppAlert'), 'handleJobHaltedEvent must tell the user (showAppAlert, textContent based)');
+
+// 5. Upload / download tabs show the halt reason from their finished events
+assert.ok(mainJs.includes('halt_message_key'), 'main.js must use halt_message_key from upload:finished / sync:finished');
+
+// 6. Keys exist, non-empty and translated in all 9 languages
+const haltSeen = {};
+for (const lang of supportedLangs) {
+    const dict = JSON.parse(fs.readFileSync(path.join(rootDir, 'lang', `lang_${lang}.json`), 'utf8'));
+    for (const key of haltKeys) {
+        assert.ok(typeof dict[key] === 'string' && dict[key].trim().length > 0, `lang_${lang}.json must define ${key}`);
+        haltSeen[key] = haltSeen[key] || new Set();
+        haltSeen[key].add(dict[key]);
+    }
+}
+for (const key of haltKeys) {
+    assert.ok(haltSeen[key].size >= 8, `${key} must be translated (not copied) across languages`);
+}
+
+console.log('✅ Suite 15 passed: Permanent-error job halt event, handler and 9-language messages verified.');
+
 console.log('\n=======================================================');
-console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED (14/14)!');
+console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED (15/15)!');
 console.log('=======================================================\n');
 
 

@@ -1094,14 +1094,22 @@ func (e *TransferEngine) StartTransfer(
 		var cumulativeErrors []string
 
 		for {
-			stopped, jobErrors := e.executeTransferJob(currentJob, srcLabel, tgtLabel)
+			stopped, jobErrors, halt := e.executeTransferJob(currentJob, srcLabel, tgtLabel)
 			if len(jobErrors) > 0 {
 				cumulativeErrors = append(cumulativeErrors, jobErrors...)
+			}
+			var haltCode, haltKey string
+			if halt != nil && !stopped {
+				haltCode, haltKey = halt.Code, halt.MessageKey
 			}
 
 			var jobFinalStatus string
 			if stopped {
 				jobFinalStatus = "CANCELLED"
+			} else if halt != nil {
+				// WP1: halted by a permanent error class. The tasks that never
+				// ran are not failures: keep the job PENDING (resumable).
+				jobFinalStatus = "PENDING"
 			} else if len(jobErrors) > 0 {
 				jobFinalStatus = "FAILED"
 			} else {
@@ -1174,6 +1182,8 @@ func (e *TransferEngine) StartTransfer(
 					OpType:         string(currentJob.Op),
 					Errors:         cumulativeErrors,
 					QueuedJobs:     0,
+					HaltCode:       haltCode,
+					HaltMessageKey: haltKey,
 				})
 				return
 			}
@@ -1194,6 +1204,8 @@ func (e *TransferEngine) StartTransfer(
 				OpType:         string(currentJob.Op),
 				Errors:         jobErrors,
 				QueuedJobs:     remainingQueue,
+				HaltCode:       haltCode,
+				HaltMessageKey: haltKey,
 			})
 
 			currentJob, srcLabel, tgtLabel = e.prepareJobState(nextJob)
@@ -1204,8 +1216,22 @@ func (e *TransferEngine) StartTransfer(
 	}()
 }
 
-// executeTransferJob executes a single TransferJob and returns (stopped, errors)
-func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tgtLabel string) (bool, []string) {
+// uploadConcurrencyHinter is implemented by sources that size upload chunks by
+// the expected number of concurrent uploads (GDriveFileSource).
+type uploadConcurrencyHinter interface {
+	SetUploadConcurrencyHint(n int)
+}
+
+func setUploadConcurrencyHint(fs FileSource, n int) {
+	if h, ok := fs.(uploadConcurrencyHinter); ok && h != nil {
+		h.SetUploadConcurrencyHint(n)
+	}
+}
+
+// executeTransferJob executes a single TransferJob and returns (stopped,
+// errors, halt). halt is non-nil when a permanent error class stopped the job
+// (WP1); the event has already been emitted as "nc:job_halted".
+func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tgtLabel string) (bool, []string, *JobHaltedEvent) {
 	baseCtx := job.Ctx
 	if baseCtx == nil {
 		baseCtx = context.Background()
@@ -1233,6 +1259,20 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 	}
 
 	e.log("INFO", fmt.Sprintf("NCommander: %s başlatılıyor (%s ➔ %s, %d iş parçacığı)...", opTitle, srcFs.Kind(), tgtFs.Kind(), workerCount))
+
+	// Size Drive upload chunks for this job's real concurrency (memory budget).
+	setUploadConcurrencyHint(tgtFs, workerCount)
+	setUploadConcurrencyHint(srcFs, workerCount)
+
+	// WP1: a permanent error class halts the job. gateCtx stops the scanner and
+	// every worker before its next task (including workers parked behind the
+	// circuit breaker); tasks already in flight keep transferCtx and finish or
+	// fail on their own, so nothing is interrupted half-way (moves included).
+	halter := gdrive.NewJobHalter()
+	gateCtx, closeGate := context.WithCancel(transferCtx)
+	defer closeGate()
+	var haltMu sync.Mutex
+	var haltEvent *JobHaltedEvent
 
 	e.emit("nc:start", map[string]interface{}{
 		"job_id":       job.ID,
@@ -1267,7 +1307,10 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 			e.emitProgressThrottled(true)
 			close(taskChan)
 		}()
-		err := e.streamScanAndEnqueue(transferCtx, job.ID, op, srcFs, items, tgtFs, targetDir, taskChan, &sourceFolders, &sourceFoldersMu)
+		err := e.streamScanAndEnqueue(gateCtx, job.ID, op, srcFs, items, tgtFs, targetDir, taskChan, &sourceFolders, &sourceFoldersMu)
+		if err != nil && halter.IsHalted() && errors.Is(err, context.Canceled) {
+			err = nil // scan stopped by the halt, not a scan failure
+		}
 		if err != nil {
 			scanErrMu.Lock()
 			scanErr = err
@@ -1294,20 +1337,27 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 			defer e.activeWorkers.Add(-1)
 
 			for task := range taskChan {
+				if halter.IsHalted() {
+					return
+				}
 				if e.checkPauseAndStop(transferCtx) {
 					return
 				}
 
 				if e.circuitBreaker != nil {
-					if err := e.circuitBreaker.BeforeTransfer(transferCtx); err != nil {
+					if err := e.circuitBreaker.BeforeTransfer(gateCtx); err != nil {
 						return
 					}
+				}
+				if halter.IsHalted() {
+					return
 				}
 
 				e.currentFiles.Store(workerID, task.SourceName)
 
 				err := e.executeTask(transferCtx, workerID, task, conflict)
 				if err != nil {
+					info, haltNow := halter.ObserveError(err)
 					if e.circuitBreaker != nil {
 						e.circuitBreaker.OnTransferError(err)
 					}
@@ -1321,13 +1371,45 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 					errMsg := fmt.Sprintf("%s: %v", task.SourceName, err)
 					errorsMu.Lock()
 					transferErrors = append(transferErrors, errMsg)
+					failedSoFar := len(transferErrors)
+					var firstFailed []string
+					if haltNow {
+						n := failedSoFar
+						if n > 10 {
+							n = 10
+						}
+						firstFailed = append([]string(nil), transferErrors[:n]...)
+					}
 					errorsMu.Unlock()
 					e.log("ERROR", fmt.Sprintf("NCommander aktarım hatası (%s): %v", task.SourceName, err))
 
 					if e.queueDB != nil && job.ID != "" {
 						_ = e.queueDB.RecordItem(job.ID, task.SourcePath, task.TargetDir, task.Size, "FAILED", errMsg)
 					}
+
+					if haltNow {
+						ev := &JobHaltedEvent{
+							JobID:       job.ID,
+							OpType:      string(op),
+							Code:        info.Class.String(),
+							MessageKey:  info.UserMessageKey,
+							Reason:      info.Reason,
+							Error:       err.Error(),
+							Failed:      failedSoFar,
+							FailedFiles: firstFailed,
+							Processed:   e.processedCount.Load(),
+							Total:       e.totalTasks.Load(),
+						}
+						haltMu.Lock()
+						haltEvent = ev
+						haltMu.Unlock()
+						closeGate()
+						e.log("ERROR", fmt.Sprintf("NCommander: %s işlemi kalıcı bir hata nedeniyle durduruldu [%s/%s]: %v. Yeni görev başlatılmayacak; çalışan aktarımlar tamamlanınca iş sonlanır, başlamamış görevler bekleyen (PENDING) olarak kalır.",
+							opTitle, ev.Code, ev.Reason, err))
+						e.emit("nc:job_halted", *ev)
+					}
 				} else {
+					halter.ObserveSuccess()
 					if e.circuitBreaker != nil {
 						e.circuitBreaker.OnTransferSuccess()
 					}
@@ -1355,8 +1437,13 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 
 	stopped := e.stopRequested.Load() || (transferCtx.Err() != nil)
 
+	haltMu.Lock()
+	halt := haltEvent
+	haltMu.Unlock()
+
 	// 3. If Move operation succeeded and not stopped, delete empty source directories from deepest to root
-	if op == OpMove && !stopped && scanErr == nil && len(sourceFolders) > 0 {
+	// (not after a halt: the untransferred remainder is still in the source folders)
+	if op == OpMove && !stopped && halt == nil && scanErr == nil && len(sourceFolders) > 0 {
 		sourceFoldersMu.Lock()
 		foldersCopy := make([]string, len(sourceFolders))
 		copy(foldersCopy, sourceFolders)
@@ -1431,11 +1518,13 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 		e.log("INFO", "NCommander: Aktarılacak dosya veya klasör bulunamadı.")
 	} else if stopped {
 		e.log("WARNING", fmt.Sprintf("NCommander: %s işlemi durduruldu. (%d / %d işlem tamamlandı)", opTitle, finalProcessed, finalTotal))
+	} else if halt != nil {
+		e.log("WARNING", fmt.Sprintf("NCommander: %s işlemi kalıcı hata (%s) nedeniyle durdu. (%d / %d işlem tamamlandı; kalanlar bekleyen)", opTitle, halt.Code, finalProcessed, finalTotal))
 	} else {
 		e.log("INFO", fmt.Sprintf("NCommander: %s işlemi başarıyla tamamlandı! (%d işlem, %s)", opTitle, finalProcessed, FormatSizeDisplay(finalBytes, false)))
 	}
 
-	return stopped, transferErrors
+	return stopped, transferErrors, halt
 }
 
 // streamScanAndEnqueue scans source items and enqueues TransferTasks into taskChan in streaming fashion

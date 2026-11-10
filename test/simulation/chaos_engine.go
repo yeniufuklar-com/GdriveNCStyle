@@ -7,6 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"gdrive_mirror_wails/test/simulation/testutil"
 )
 
 // ChaosConfig defines the failure and latency injection behaviors.
@@ -30,6 +32,13 @@ type ChaosConfig struct {
 	// LatencyMin and LatencyMax specify artificial network latency
 	LatencyMin time.Duration
 	LatencyMax time.Duration
+
+	// ForbiddenReason, when set to a testutil.Reason* key (e.g.
+	// testutil.ReasonStorageQuotaExceeded), answers every WRITE request
+	// (POST/PUT/PATCH/DELETE) with that reason's realistic Google error body
+	// and status. Reads (GET/HEAD) pass through, so listings keep working the
+	// way they do on a full Drive or an exhausted daily upload limit.
+	ForbiddenReason string
 }
 
 // ChaosEngine manages runtime fault injection for the Mock Google Drive server.
@@ -87,7 +96,14 @@ func (c *ChaosEngine) Intercept(w http.ResponseWriter, r *http.Request) bool {
 		}
 	}
 
-	// 2. Token Expiration (HTTP 401)
+	// 2. Permanent Google error on writes (plan WP1: "Drive full" etc.)
+	if cfg.ForbiddenReason != "" && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		c.totalFaults.Add(1)
+		testutil.MustError(cfg.ForbiddenReason).WriteError(w, "")
+		return true
+	}
+
+	// 3. Token Expiration (HTTP 401)
 	if cfg.InjectTokenExpiration {
 		c.totalFaults.Add(1)
 		w.Header().Set("Content-Type", "application/json")
@@ -96,7 +112,7 @@ func (c *ChaosEngine) Intercept(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 
-	// 3. Rate Limiting (HTTP 429)
+	// 4. Rate Limiting (HTTP 429)
 	if cfg.InjectRateLimits {
 		cur := c.rateLimitHit.Add(1)
 		if cfg.RateLimitCount <= 0 || cur <= cfg.RateLimitCount {
@@ -109,7 +125,7 @@ func (c *ChaosEngine) Intercept(w http.ResponseWriter, r *http.Request) bool {
 		}
 	}
 
-	// 4. Server Errors (HTTP 503 / 500)
+	// 5. Server Errors (HTTP 503 / 500)
 	if cfg.InjectServerErrors {
 		c.totalFaults.Add(1)
 		w.Header().Set("Content-Type", "application/json")
@@ -119,7 +135,7 @@ func (c *ChaosEngine) Intercept(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 
-	// 5. Random Error Rate
+	// 6. Random Error Rate
 	if cfg.ErrorRate > 0 {
 		c.mu.Lock()
 		roll := c.rnd.Float64()
@@ -138,7 +154,7 @@ func (c *ChaosEngine) Intercept(w http.ResponseWriter, r *http.Request) bool {
 		}
 	}
 
-	// 6. Premature Connection Drop (Chunked response truncation)
+	// 7. Premature Connection Drop (Chunked response truncation)
 	if cfg.DropConnections {
 		c.totalFaults.Add(1)
 		hj, ok := w.(http.Hijacker)

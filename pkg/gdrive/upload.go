@@ -37,6 +37,10 @@ type UploadEngine struct {
 	lastEmitTime time.Time
 	lastLogTime  time.Time
 
+	// WP1: per-run permanent-error tracking (see JobHalter).
+	halter atomic.Pointer[JobHalter]
+	halted atomic.Bool
+
 	Logger       func(level string, msg string)
 	EventEmitter func(event string, data interface{})
 }
@@ -155,11 +159,33 @@ func (u *UploadEngine) Stop() {
 }
 
 // checkPauseAndStop blocks while isPaused is true, and returns true immediately if stopRequested is set.
+// It also returns true once the run is halted by a permanent error (WP1).
 func (u *UploadEngine) checkPauseAndStop() bool {
-	for u.isPaused.Load() && !u.stopRequested.Load() {
+	for u.isPaused.Load() && !u.stopRequested.Load() && !u.halted.Load() {
 		time.Sleep(100 * time.Millisecond)
 	}
-	return u.stopRequested.Load()
+	return u.stopRequested.Load() || u.halted.Load()
+}
+
+// observeFailure records a failed Drive call; on a halting failure it logs
+// the reason once. Workers then stop taking new tasks (checkPauseAndStop).
+func (u *UploadEngine) observeFailure(err error) {
+	if info, halt := observeRunFailure(&u.halter, &u.halted, err); halt {
+		u.log("ERROR", fmt.Sprintf("Yükleme işlemi kalıcı bir hata nedeniyle durduruldu [%s/%s]: %v. Kalan dosyalar başlatılmayacak (başarısız sayılmaz).", info.Class, info.Reason, err))
+	}
+}
+
+func (u *UploadEngine) finishEvent() SyncFinishEvent {
+	code, key := runHaltFields(&u.halter)
+	return SyncFinishEvent{
+		Processed:      u.processedCount.Load(),
+		Total:          u.totalTasks.Load(),
+		ProcessedBytes: u.processedBytes.Load(),
+		TotalBytes:     u.totalBytes.Load(),
+		Stopped:        u.stopRequested.Load(),
+		HaltCode:       code,
+		HaltMessageKey: key,
+	}
 }
 
 func (u *UploadEngine) log(level string, msg string) {
@@ -179,6 +205,7 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 		u.log("WARNING", "Yükleme işlemi zaten çalışıyor.")
 		return
 	}
+	beginRunHalter(&u.halter, &u.halted)
 
 	u.isPaused.Store(false)
 	u.stopRequested.Store(false)
@@ -224,13 +251,7 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 			cancel()
 			u.isRunning.Store(false)
 			u.isPaused.Store(false)
-			u.emit("upload:finished", SyncFinishEvent{
-				Processed:      u.processedCount.Load(),
-				Total:          u.totalTasks.Load(),
-				ProcessedBytes: u.processedBytes.Load(),
-				TotalBytes:     u.totalBytes.Load(),
-				Stopped:        u.stopRequested.Load(),
-			})
+			u.emit("upload:finished", u.finishEvent())
 		}()
 
 		workerCount = clampWorkerCount(workerCount)
@@ -255,6 +276,9 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 				defer wg.Done()
 				u.log("DEBUG", fmt.Sprintf("[Upload Worker #%d] Yükleme iş parçacığı başlatıldı.", workerID))
 				for task := range taskChan {
+					if u.halted.Load() {
+						continue // halted: drain without processing so the scanner never blocks
+					}
 					if u.checkPauseAndStop() || cancelCtx.Err() != nil {
 						return // Exit worker thread immediately on Stop request
 					}
@@ -281,7 +305,9 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 
 		totalCount := u.totalTasks.Load()
 
-		if u.stopRequested.Load() || cancelCtx.Err() != nil {
+		if code, _ := runHaltFields(&u.halter); code != "" && !u.stopRequested.Load() {
+			u.log("WARNING", fmt.Sprintf("Yükleme işlemi kalıcı hata (%s) nedeniyle durdu. Toplam %d / %d dosya işlendi; kalanlar başlatılmadı.", code, u.processedCount.Load(), totalCount))
+		} else if u.stopRequested.Load() || cancelCtx.Err() != nil {
 			u.log("INFO", fmt.Sprintf("Yükleme işlemi kullanıcı tarafından durduruldu. Toplam %d / %d dosya işlendi.", u.processedCount.Load(), totalCount))
 		} else {
 			u.log("INFO", fmt.Sprintf("Yükleme işlemi tüm detaylarıyla tamamlandı. Toplam %d / %d dosya işlendi.", u.processedCount.Load(), totalCount))
@@ -296,6 +322,7 @@ func (u *UploadEngine) StartUploadExplicitTasks(ctx context.Context, tasks []Upl
 		u.log("WARNING", "Yükleme işlemi zaten çalışıyor.")
 		return
 	}
+	beginRunHalter(&u.halter, &u.halted)
 
 	u.isPaused.Store(false)
 	u.stopRequested.Store(false)
@@ -346,13 +373,7 @@ func (u *UploadEngine) StartUploadExplicitTasks(ctx context.Context, tasks []Upl
 			cancel()
 			u.isRunning.Store(false)
 			u.isPaused.Store(false)
-			u.emit("upload:finished", SyncFinishEvent{
-				Processed:      u.processedCount.Load(),
-				Total:          u.totalTasks.Load(),
-				ProcessedBytes: u.processedBytes.Load(),
-				TotalBytes:     u.totalBytes.Load(),
-				Stopped:        u.stopRequested.Load(),
-			})
+			u.emit("upload:finished", u.finishEvent())
 		}()
 
 		workerCount = clampWorkerCount(workerCount)
@@ -376,6 +397,9 @@ func (u *UploadEngine) StartUploadExplicitTasks(ctx context.Context, tasks []Upl
 				defer wg.Done()
 				u.log("DEBUG", fmt.Sprintf("[Upload Worker #%d] Yükleme iş parçacığı başlatıldı.", workerID))
 				for task := range taskChan {
+					if u.halted.Load() {
+						continue // halted: drain without processing so the scanner never blocks
+					}
 					if u.checkPauseAndStop() || cancelCtx.Err() != nil {
 						return
 					}
@@ -398,7 +422,9 @@ func (u *UploadEngine) StartUploadExplicitTasks(ctx context.Context, tasks []Upl
 		wg.Wait()
 
 		totalCount := u.totalTasks.Load()
-		if u.stopRequested.Load() || cancelCtx.Err() != nil {
+		if code, _ := runHaltFields(&u.halter); code != "" && !u.stopRequested.Load() {
+			u.log("WARNING", fmt.Sprintf("Yükleme işlemi kalıcı hata (%s) nedeniyle durdu. Toplam %d / %d dosya işlendi; kalanlar başlatılmadı.", code, u.processedCount.Load(), totalCount))
+		} else if u.stopRequested.Load() || cancelCtx.Err() != nil {
 			u.log("INFO", fmt.Sprintf("Yükleme işlemi kullanıcı tarafından durduruldu. Toplam %d / %d dosya işlendi.", u.processedCount.Load(), totalCount))
 		} else {
 			u.log("INFO", fmt.Sprintf("Fark yükleme işlemi başarıyla tamamlandı. Toplam %d / %d dosya işlendi.", u.processedCount.Load(), totalCount))
@@ -751,6 +777,9 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 	if folderErr != nil {
 		// Never fall back to the parent folder: the file would land in the wrong place.
 		u.log("ERROR", fmt.Sprintf("[Upload Worker #%d] ❌ '%s' yüklenemedi, hedef klasör hazırlanamadı: %v", workerID, task.LocalPath, folderErr))
+		if ctx == nil || ctx.Err() == nil {
+			u.observeFailure(folderErr)
+		}
 		return
 	}
 
@@ -914,6 +943,7 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 			u.log("WARNING", fmt.Sprintf("[Upload Worker #%d] 🛑 Yükleme durduruldu: '%s'", workerID, task.LocalPath))
 			return
 		}
+		defer u.observeFailure(err)
 		if authMsg, ok := describeAuthError(err, task.FileName); ok {
 			u.log("ERROR", fmt.Sprintf("[Upload Worker #%d] ❌ Yükleme başarısız: %s ('%s'): %v", workerID, authMsg, task.LocalPath, err))
 			return
@@ -924,6 +954,7 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 
 	duration := time.Since(startTime).Round(time.Millisecond)
 	u.log("INFO", fmt.Sprintf("[Upload Worker #%d] ✅ Yükleme tamamlandı: '%s' (Süre: %v, ID: %s)", workerID, task.LocalPath, duration, resFile.Id))
+	observeRunSuccess(&u.halter)
 	u.completeTask(task, lastChunkReported)
 }
 

@@ -4,9 +4,10 @@ package gdrive_test
 // (docs/PLAN_TRANSFER_QUOTA_AND_FOLDER_OPTIMIZATION.md K1, K2). External test
 // package because test/simulation imports pkg/gdrive.
 //
-// These tests PIN TODAY'S BEHAVIOUR (v2.5.3). WP1 (403 reason handling) and
-// WP6 (non-idempotent POST) are expected to change the numbers below on
-// purpose and must update this file with the reason.
+// These tests PIN THE BEHAVIOUR of v2.5.3. WP1 (403 reason handling) has
+// updated TestBackoff_RetriesByGoogleReason on purpose (see its comment);
+// WP6 (non-idempotent POST) is expected to change
+// TestChar_BackoffRetriesPOSTOnServerError and must update it with the reason.
 
 import (
 	"context"
@@ -95,18 +96,23 @@ func TestChar_BackoffRetriesPOSTOnServerError(t *testing.T) {
 	})
 }
 
-// K1: which 403/429 reasons BackoffTransport retries today (MaxRetries = 5,
-// i.e. up to 6 requests). storageQuotaExceeded is NOT retried only because
-// the body check is case-sensitive ("quotaExceeded" vs "QuotaExceeded");
-// dailyLimitExceeded IS retried 5 times although it cannot succeed today.
-func TestChar_BackoffRetriesByGoogleReason(t *testing.T) {
+// K1: which 403/429 reasons BackoffTransport retries (MaxRetries = 5, i.e.
+// up to 6 requests).
+//
+// Was TestChar_BackoffRetriesByGoogleReason (WP0). Updated on purpose by WP1:
+// the retry decision now comes from gdrive.ClassifyResponse instead of a
+// case-sensitive body substring check. dailyLimitExceeded (permanent for the
+// day) went from 6 requests to 1; storageQuotaExceeded stays at 1, but now
+// because it is classified StorageFull, not because "QuotaExceeded" happened
+// not to match "quotaExceeded".
+func TestBackoff_RetriesByGoogleReason(t *testing.T) {
 	want := map[string]int64{
 		testutil.ReasonRateLimitExceeded:     6,
 		testutil.ReasonRateLimitExceeded429:  6,
 		testutil.ReasonUserRateLimitExceeded: 6,
-		testutil.ReasonDailyLimitExceeded:    6, // K1: permanent for the day, still retried
-		testutil.ReasonStorageQuotaExceeded:  1,
-		testutil.ReasonForbidden:             1,
+		testutil.ReasonDailyLimitExceeded:    1, // WP1: DailyLimit, not retried (was 6)
+		testutil.ReasonStorageQuotaExceeded:  1, // WP1: StorageFull, not retried by class
+		testutil.ReasonForbidden:             1, // PermissionDenied
 	}
 	for reason, wantReq := range want {
 		reason, wantReq := reason, wantReq

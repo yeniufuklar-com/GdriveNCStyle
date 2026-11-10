@@ -397,5 +397,10 @@
   "nc_fav_tab_right": "Panneau droit",
   "nc_fav_hits": "utilisations",
   "nc_help_ctrl_shift_a": "Effacer toutes les sélections",
-  "nc_help_ctrl_shift_d": "Ouvrir les favoris du panneau droit"
+  "nc_help_ctrl_shift_d": "Ouvrir les favoris du panneau droit",
+  "nc_halt_title": "Opération arrêtée suite à une erreur permanente",
+  "nc_halt_storage_full": "Votre espace de stockage Google Drive est plein. L'opération a été arrêtée ; les fichiers non commencés n'ont pas été marqués comme échoués. Libérez de l'espace dans Drive, puis relancez la tâche.",
+  "nc_halt_daily_limit": "La limite quotidienne d'envoi/de requêtes de Google Drive est atteinte. L'opération a été arrêtée ; les fichiers non commencés n'ont pas été marqués comme échoués. Réessayez après la réinitialisation de la limite (généralement sous 24 heures).",
+  "nc_halt_permission": "L'accès à Google Drive a été refusé à plusieurs reprises. L'opération a été arrêtée ; les fichiers non commencés n'ont pas été marqués comme échoués. Vérifiez vos autorisations sur le dossier de destination.",
+  "nc_halt_auth": "La session du compte Google n'est pas valide ou a été révoquée. L'opération a été arrêtée ; reconnectez le compte, puis relancez la tâche."
 }

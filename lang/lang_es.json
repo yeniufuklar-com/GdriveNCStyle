@@ -397,5 +397,10 @@
   "nc_fav_tab_right": "Panel Derecho",
   "nc_fav_hits": "usos",
   "nc_help_ctrl_shift_a": "Deseleccionar todo",
-  "nc_help_ctrl_shift_d": "Abrir lista de favoritos del panel derecho"
+  "nc_help_ctrl_shift_d": "Abrir lista de favoritos del panel derecho",
+  "nc_halt_title": "Operación detenida por un error permanente",
+  "nc_halt_storage_full": "Tu almacenamiento de Google Drive está lleno. La operación se detuvo; los archivos que no habían comenzado no se marcaron como fallidos. Libera espacio en Drive y vuelve a iniciar el trabajo.",
+  "nc_halt_daily_limit": "Se alcanzó el límite diario de subidas/solicitudes de Google Drive. La operación se detuvo; los archivos que no habían comenzado no se marcaron como fallidos. Inténtalo de nuevo cuando se restablezca el límite (normalmente en 24 horas).",
+  "nc_halt_permission": "Se denegó repetidamente el acceso a Google Drive. La operación se detuvo; los archivos que no habían comenzado no se marcaron como fallidos. Comprueba tus permisos en la carpeta de destino.",
+  "nc_halt_auth": "La sesión de la cuenta de Google no es válida o ha sido revocada. La operación se detuvo; vuelve a conectar la cuenta y reinicia el trabajo."
 }

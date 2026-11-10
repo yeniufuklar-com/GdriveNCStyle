@@ -8,7 +8,8 @@ package ncommander
 // the test together with the change and say why (plan §5.3):
 //
 //   TestChar_EngineCallsCreateDirectoryPerFile    -> WP5 (job-scoped ensureTargetDir)
-//   TestChar_StorageQuotaTripsBreaker             -> WP1 (error classes)
+//   TestChar_StorageQuotaTripsBreaker             -> WP1 (error classes): done, now
+//                                                    TestBreaker_StorageQuotaDoesNotTripAndJobHalts
 //   TestChar_UploadAndNCCreateDuplicateFolders    -> WP6 (shared DriveFolderResolver)
 //
 // (TestChar_BackoffRetriesPOSTOnServerError lives in pkg/gdrive.)
@@ -119,9 +120,11 @@ func TestChar_EngineCallsCreateDirectoryPerFile(t *testing.T) {
 }
 
 // --------------------------------------------------------------------------
-// K1: circuit_breaker.go isHTTP429Error treats storageQuotaExceeded ("Drive
-// is full", permanent) as a rate limit because of the "quotaexceeded"
-// substring, so the breaker opens and cycles instead of stopping the job.
+// K1: before WP1, circuit_breaker.go isHTTP429Error treated
+// storageQuotaExceeded ("Drive is full", permanent) as a rate limit because
+// of the "quotaexceeded" substring, so the breaker opened and the job parked
+// in BeforeTransfer forever. WP1 changed this on purpose (see
+// TestBreaker_StorageQuotaDoesNotTripAndJobHalts).
 // --------------------------------------------------------------------------
 
 // mockDriveErr performs one real API call against the mock with the given
@@ -142,15 +145,22 @@ func mockDriveErr(t *testing.T, reason string) error {
 	return err
 }
 
-func TestChar_StorageQuotaTripsBreaker(t *testing.T) {
+// Was TestChar_StorageQuotaTripsBreaker (WP0, pinned the K1 defect). Updated
+// on purpose by WP1, which routes the breaker through gdrive.Classify:
+//   - classification_table: storageQuotaExceeded is no longer a rate limit
+//     (true -> false); the other rows are unchanged.
+//   - single_error_does_not_open_breaker: one storageQuotaExceeded keeps the
+//     breaker CLOSED (was OPEN with a "429" reason).
+//   - engine_job_halts_instead_of_parking: the job no longer parks behind an
+//     OPEN breaker; it halts with nc:job_halted after the in-flight attempts
+//     and finishes on its own (was: still running until cancelled).
+func TestBreaker_StorageQuotaDoesNotTripAndJobHalts(t *testing.T) {
 	t.Run("classification_table", func(t *testing.T) {
-		// TODAY's isHTTP429Error verdict per Google reason (WP1 changes rows
-		// marked "K1").
 		want := map[string]bool{
 			testutil.ReasonRateLimitExceeded:     true,
 			testutil.ReasonRateLimitExceeded429:  true,
 			testutil.ReasonUserRateLimitExceeded: true,
-			testutil.ReasonStorageQuotaExceeded:  true, // K1: permanent "Drive full" treated as rate limit
+			testutil.ReasonStorageQuotaExceeded:  false, // WP1: StorageFull, not a rate limit (was true)
 			testutil.ReasonDailyLimitExceeded:    false,
 			testutil.ReasonForbidden:             false,
 		}
@@ -162,21 +172,16 @@ func TestChar_StorageQuotaTripsBreaker(t *testing.T) {
 		}
 	})
 
-	t.Run("single_error_opens_breaker", func(t *testing.T) {
+	t.Run("single_error_does_not_open_breaker", func(t *testing.T) {
 		err := mockDriveErr(t, testutil.ReasonStorageQuotaExceeded)
 		cb := NewCircuitBreakerWithConfig(CircuitBreakerConfig{BackoffLadder: []int{60}, TickInterval: time.Hour})
 		defer cb.Close()
 		cb.OnTransferError(err)
-		st := cb.GetStatus()
-		t.Logf("storageQuotaExceeded -> breaker %s, reason %q", st.State, st.Reason)
-		if cb.State() != CircuitOpen {
-			t.Fatalf("breaker state = %s, want OPEN after ONE storageQuotaExceeded", cb.State())
-		}
-		if !strings.Contains(st.Reason, "429") {
-			t.Fatalf("breaker reason %q should be the rate-limit (429) reason", st.Reason)
+		if cb.State() != CircuitClosed {
+			t.Fatalf("breaker state = %s after storageQuotaExceeded, want CLOSED", cb.State())
 		}
 
-		// dailyLimitExceeded does not open it (counted neither as 429 nor network).
+		// dailyLimitExceeded does not open it either (unchanged).
 		daily := NewCircuitBreakerWithConfig(CircuitBreakerConfig{BackoffLadder: []int{60}, TickInterval: time.Hour})
 		defer daily.Close()
 		for i := 0; i < 10; i++ {
@@ -187,82 +192,72 @@ func TestChar_StorageQuotaTripsBreaker(t *testing.T) {
 		}
 	})
 
-	t.Run("engine_job_parks_instead_of_halting", func(t *testing.T) {
+	t.Run("engine_job_halts_instead_of_parking", func(t *testing.T) {
 		const workers = 2
 		base := t.TempDir()
 		tree := buildLocalTree(t, base, "job", 20, 2, 1)
 		g, m := newMockDriveSource(t, false)
 		m.SetStorageQuota(1, 1, true) // full: every upload -> 403 storageQuotaExceeded
 
-		opened := make(chan CircuitBreakerEvent, 8)
+		var openedMu sync.Mutex
+		opened := 0
 		cb := NewCircuitBreakerWithConfig(CircuitBreakerConfig{
-			BackoffLadder: []int{60}, TickInterval: time.Hour, // stays OPEN for the whole test
+			BackoffLadder: []int{60}, TickInterval: time.Hour,
 			OnEvent: func(ev CircuitBreakerEvent) {
 				if ev.State == CircuitOpen.String() {
-					select {
-					case opened <- ev:
-					default:
-					}
+					openedMu.Lock()
+					opened++
+					openedMu.Unlock()
 				}
 			},
 		})
 		defer cb.Close()
 
 		finished := make(chan TransferFinishEvent, 1)
+		halted := make(chan JobHaltedEvent, 1)
 		engine := NewTransferEngine(nil, func(event string, data interface{}) {
-			if event == "nc:finished" {
+			switch event {
+			case "nc:finished":
 				if fe, ok := data.(TransferFinishEvent); ok {
 					finished <- fe
+				}
+			case "nc:job_halted":
+				if he, ok := data.(JobHaltedEvent); ok {
+					select {
+					case halted <- he:
+					default:
+					}
 				}
 			}
 		})
 		engine.SetCircuitBreaker(cb)
 		engine.StartTransfer(context.Background(), OpCopy, NewLocalFileSource(), []string{tree.Root}, g, "/", ConflictOverwrite, workers, 0)
 
+		var fe TransferFinishEvent
 		select {
-		case ev := <-opened:
-			t.Logf("breaker opened: %q", ev.Reason)
+		case fe = <-finished:
 		case <-time.After(10 * time.Second):
 			engine.CancelAllJobs()
-			t.Fatal("breaker did not open on storageQuotaExceeded")
+			t.Fatal("job did not finish on its own: Drive full must halt the job")
 		}
-
-		// The job neither fails nor finishes: workers park in BeforeTransfer.
-		// Wait until the attempt counter is stable, then check it stays put.
-		var attempts int64
-		deadline := time.Now().Add(5 * time.Second)
-		for {
-			a := m.Calls(simulation.EndpointUploadCreate)
-			time.Sleep(150 * time.Millisecond)
-			if a == m.Calls(simulation.EndpointUploadCreate) {
-				attempts = a
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("upload attempts did not settle")
-			}
-		}
-		if !engine.IsRunning() {
-			t.Fatal("job ended; today it parks behind the OPEN breaker")
-		}
+		var he JobHaltedEvent
 		select {
-		case fe := <-finished:
-			t.Fatalf("job finished unexpectedly: %+v", fe)
+		case he = <-halted:
 		default:
+			t.Fatal("no nc:job_halted event")
 		}
-		t.Logf("upload attempts before parking: %d (workers=%d, files=20)", attempts, workers)
+		attempts := m.Calls(simulation.EndpointUploadCreate)
+		t.Logf("halted: code=%s key=%s attempts=%d (workers=%d, files=20) finish=%+v", he.Code, he.MessageKey, attempts, workers, fe)
+		if he.Code != "storage_full" || fe.HaltCode != "storage_full" || fe.Stopped {
+			t.Fatalf("halt=%+v finish=%+v", he, fe)
+		}
 		if attempts < 1 || attempts > workers {
 			t.Fatalf("upload attempts = %d, want 1..%d (in-flight tasks only)", attempts, workers)
 		}
-
-		engine.CancelAllJobs()
-		select {
-		case fe := <-finished:
-			if !fe.Stopped {
-				t.Fatalf("cancelled job should report Stopped: %+v", fe)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("job did not stop after cancel")
+		openedMu.Lock()
+		defer openedMu.Unlock()
+		if opened != 0 || cb.State() != CircuitClosed {
+			t.Fatalf("breaker opened %d times, state %s; want never opened", opened, cb.State())
 		}
 	})
 }

@@ -205,6 +205,28 @@ type TransferFinishEvent struct {
 	OpType         string   `json:"op_type"`
 	Errors         []string `json:"errors,omitempty"`
 	QueuedJobs     int      `json:"queued_jobs"`
+	// HaltCode / HaltMessageKey are set when the (last) job was halted by a
+	// permanent error class (WP1); see JobHaltedEvent. Empty otherwise.
+	HaltCode       string `json:"halt_code,omitempty"`
+	HaltMessageKey string `json:"halt_message_key,omitempty"`
+}
+
+// JobHaltedEvent is emitted as "nc:job_halted" when a permanent error class
+// (Drive full, daily limit, revoked authorization, repeated permission
+// denial) stops a job (plan WP1). No new task is started after it; tasks
+// already in flight finish on their own. Tasks that never ran are not marked
+// FAILED and the job record stays PENDING, so the remainder can be resumed.
+type JobHaltedEvent struct {
+	JobID       string   `json:"job_id"`
+	OpType      string   `json:"op_type"`
+	Code        string   `json:"code"`        // gdrive.ErrorClass code: storage_full, daily_limit, permission_denied, auth_invalid
+	MessageKey  string   `json:"message_key"` // i18n key: nc_halt_storage_full, nc_halt_daily_limit, nc_halt_permission, nc_halt_auth
+	Reason      string   `json:"reason,omitempty"`
+	Error       string   `json:"error,omitempty"`
+	Failed      int      `json:"failed"`                 // tasks attempted and failed so far
+	FailedFiles []string `json:"failed_files,omitempty"` // first failed files (at most 10)
+	Processed   int64    `json:"processed"`
+	Total       int64    `json:"total"` // tasks discovered so far (scan stops on halt)
 }
 
 // TransferStatusSummary represents active state for polling/status inspection

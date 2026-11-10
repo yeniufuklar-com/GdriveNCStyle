@@ -8,7 +8,6 @@ import (
 	"math"
 	"math/rand"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -163,34 +162,39 @@ func (t *BackoffTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			if req.Context().Err() != nil {
 				return nil, req.Context().Err()
 			}
+			// A definitive invalid_grant from the token endpoint can never
+			// succeed on retry (WP1 error classes). Every other transport
+			// error keeps the pre-WP1 retry policy (WP6 owns that policy).
+			if Classify(err).Class == ClassAuthInvalid {
+				return resp, err
+			}
 			shouldRetry = true
 			reason = fmt.Sprintf("Ağ/Bağlantı Hatası: %v", err)
 		} else if resp != nil {
-			if isRetryableStatus(resp.StatusCode) {
-				shouldRetry = true
-				reason = fmt.Sprintf("HTTP %d (%s)", resp.StatusCode, http.StatusText(resp.StatusCode))
-
-				// Check Retry-After header if returned by Google API
-				if ra := resp.Header.Get("Retry-After"); ra != "" {
-					if seconds, parseErr := strconv.Atoi(strings.TrimSpace(ra)); parseErr == nil && seconds > 0 {
-						retryAfterDuration = time.Duration(seconds) * time.Second
-					}
-				}
-			} else if resp.StatusCode == http.StatusForbidden {
-				// Google Drive API returns HTTP 403 for rate limits: userRateLimitExceeded, rateLimitExceeded, quotaExceeded
+			switch {
+			case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests:
+				// 403/429: decide by the Google error class (WP1). Only
+				// RateLimited/Transient are retried; StorageFull, DailyLimit,
+				// PermissionDenied and unknown 403 reasons return at once.
 				bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
 				_ = resp.Body.Close()
-				bodyStr := string(bodyBytes)
 				resp.Body = io.NopCloser(bytes.NewReader(bodyBytes))
-
-				if readErr == nil && (strings.Contains(bodyStr, "userRateLimitExceeded") ||
-					strings.Contains(bodyStr, "rateLimitExceeded") ||
-					strings.Contains(bodyStr, "quotaExceeded") ||
-					strings.Contains(bodyStr, "dailyLimitExceeded") ||
-					strings.Contains(bodyStr, "resourceExhausted")) {
-					shouldRetry = true
-					reason = "HTTP 403 (Google İstek Hız Sınırı: userRateLimitExceeded)"
+				var info ErrorInfo
+				if readErr == nil {
+					info = ClassifyResponse(resp.StatusCode, bodyBytes)
+				} else {
+					info = ClassifyResponse(resp.StatusCode, nil)
 				}
+				if info.Class == ClassRateLimited || info.Class == ClassTransient {
+					shouldRetry = true
+					reason = fmt.Sprintf("HTTP %d (Google İstek Hız Sınırı: %s)", resp.StatusCode, reasonOr(info.Reason, http.StatusText(resp.StatusCode)))
+					retryAfterDuration = ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+				}
+			case isRetryableStatus(resp.StatusCode):
+				shouldRetry = true
+				reason = fmt.Sprintf("HTTP %d (%s)", resp.StatusCode, http.StatusText(resp.StatusCode))
+				// Retry-After (delta-seconds or HTTP-date) if returned by Google API
+				retryAfterDuration = ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
 			}
 		}
 

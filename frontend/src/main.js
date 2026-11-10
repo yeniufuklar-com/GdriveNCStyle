@@ -65,7 +65,8 @@ import {
     initTheme,
     initColumnConfig,
     initFavoritesFromFile,
-    ncState
+    ncState,
+    haltMessageFor
 } from './modules/tabNCommander.js';
 
 /**
@@ -208,7 +209,12 @@ function setupWailsEvents() {
         if (downloadProgressBarFill) downloadProgressBarFill.style.width = '100%';
         if (downloadProgressPercent) downloadProgressPercent.textContent = `100% (${data.processed || total} / ${total} Dosya)${bytesFormatted}`;
         if (btnCloseDownloadProgress) btnCloseDownloadProgress.style.display = 'inline-flex';
-        showAppAlert(data.stopped ? t('msg_sync_stopped') : t('msg_sync_finished'));
+        if (data.halt_code && !data.stopped) {
+            // WP1: stopped by a permanent error (Drive full, daily limit...): show why (textContent only).
+            showAppAlert(haltMessageFor({ code: data.halt_code, message_key: data.halt_message_key }), t('nc_halt_title'));
+        } else {
+            showAppAlert(data.stopped ? t('msg_sync_stopped') : t('msg_sync_finished'));
+        }
     });
 
     // --- UPLOAD EVENTS ---
@@ -284,7 +290,12 @@ function setupWailsEvents() {
         if (uploadProgressBarFill) uploadProgressBarFill.style.width = '100%';
         if (uploadProgressPercent) uploadProgressPercent.textContent = `100% (${data.processed || total} / ${total} Dosya)${bytesFormatted}`;
         if (btnCloseUploadProgress) btnCloseUploadProgress.style.display = 'inline-flex';
-        showAppAlert(data.stopped ? t('msg_upload_stopped') : t('msg_upload_finished'));
+        if (data.halt_code && !data.stopped) {
+            // WP1: stopped by a permanent error (Drive full, daily limit...): show why (textContent only).
+            showAppAlert(haltMessageFor({ code: data.halt_code, message_key: data.halt_message_key }), t('nc_halt_title'));
+        } else {
+            showAppAlert(data.stopped ? t('msg_upload_stopped') : t('msg_upload_finished'));
+        }
     });
 
     // --- GMAIL EVENTS ---

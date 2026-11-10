@@ -4238,6 +4238,45 @@ export function handleCircuitBreakerEvent(data) {
     }
 }
 
+/**
+ * WP1: builds the plain-text message for a job halted by a permanent error
+ * (Drive full, daily limit, permission, revoked auth). The i18n key is chosen
+ * from a whitelist by `code`; the payload's message_key is never passed to t().
+ * Shared by nc:job_halted and the upload/download finished events.
+ */
+export function haltMessageFor(data) {
+    if (!data) return '';
+    const keyByCode = {
+        storage_full: ['nc_halt_storage_full', 'Google Drive depolama alanı dolu. İşlem durduruldu; başlamamış dosyalar başarısız sayılmadı. Drive\'da yer açtıktan sonra işi yeniden başlatın.'],
+        daily_limit: ['nc_halt_daily_limit', 'Google Drive günlük yükleme/istek sınırına ulaşıldı. İşlem durduruldu; başlamamış dosyalar başarısız sayılmadı. Sınır sıfırlandıktan sonra yeniden deneyin.'],
+        permission_denied: ['nc_halt_permission', 'Google Drive erişim izni art arda reddedildi. İşlem durduruldu; başlamamış dosyalar başarısız sayılmadı. Hedef klasördeki yetkilerinizi kontrol edin.'],
+        auth_invalid: ['nc_halt_auth', 'Google hesabının oturumu geçersiz veya iptal edilmiş. İşlem durduruldu; hesabı yeniden bağladıktan sonra işi yeniden başlatın.']
+    };
+    const entry = keyByCode[String(data.code || '')];
+    const lines = [entry ? t(entry[0], entry[1]) : t('nc_halt_title', 'İşlem kalıcı bir hata nedeniyle durduruldu')];
+    const failed = Number(data.failed);
+    if (Number.isFinite(failed) && failed > 0) {
+        lines.push(`✖ ${failed}`);
+    }
+    if (data.error) {
+        lines.push(String(data.error));
+    }
+    return lines.join('\n');
+}
+
+/**
+ * WP1: nc:job_halted handler. Hides the circuit-breaker banner (the job is no
+ * longer waiting) and tells the user why the job stopped. Dynamic values only
+ * go through textContent (showAppAlert), never innerHTML.
+ */
+export function handleJobHaltedEvent(data) {
+    if (!data) return;
+    handleCircuitBreakerEvent({ state: 'CLOSED' });
+    const text = haltMessageFor(data);
+    console.warn('[NCommander] job halted:', data.code, data.reason || '');
+    showAppAlert(text, t('nc_halt_title', 'İşlem kalıcı bir hata nedeniyle durduruldu'));
+}
+
 export async function resumeUnfinishedJobs() {
     try {
         const recoveryCard = document.getElementById('nc-recovery-card');
@@ -5565,6 +5604,10 @@ function setupWailsEventListeners() {
 
     EventsOn('nc:circuit_breaker', (cbData) => {
         handleCircuitBreakerEvent(cbData);
+    });
+
+    EventsOn('nc:job_halted', (haltData) => {
+        handleJobHaltedEvent(haltData);
     });
 
     EventsOn('nc:unrecovered_jobs', (jobs) => {
