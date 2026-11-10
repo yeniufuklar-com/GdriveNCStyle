@@ -2062,11 +2062,28 @@ func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task Tra
 				if task.ModTime != nil && targetEntry.ModifiedUtc != nil {
 					diffSec := task.ModTime.Sub(*targetEntry.ModifiedUtc).Seconds()
 					if diffSec <= 2 && diffSec >= -2 {
-						e.log("INFO", fmt.Sprintf("NCommander: '%s' hedefte güncel (Boyut & Tarih aynı), aktarım atlandı.", task.SourceName))
-						e.processedBytes.Add(task.Size)
-						if err := e.deleteSourceIfMove(ctx, task, "Akıllı Atla: Boyut & Tarih Aynı"); err != nil {
-							return err
+						if task.Op != OpMove {
+							// Copy: cheap size+date fast path (unchanged)
+							e.log("INFO", fmt.Sprintf("NCommander: '%s' hedefte güncel (Boyut & Tarih aynı), aktarım atlandı.", task.SourceName))
+							e.processedBytes.Add(task.Size)
+							return nil
 						}
+
+						// Move: size+date equality is NOT proof of equal content.
+						// The source may only be deleted after MD5 equality is proven.
+						e.processedBytes.Add(task.Size)
+						srcMD5, srcErr := e.computeContentMD5(ctx, task.SourceFs, task.SourcePath)
+						tgtMD5, tgtErr := e.computeContentMD5(ctx, task.TargetFs, targetPath)
+						if srcErr == nil && tgtErr == nil && srcMD5 != "" && tgtMD5 != "" {
+							if strings.EqualFold(srcMD5, tgtMD5) {
+								e.log("INFO", fmt.Sprintf("NCommander: '%s' hedefte güncel (Boyut & Tarih aynı, MD5 doğrulandı: %s), aktarım atlandı.", task.SourceName, srcMD5))
+								return e.deleteSourceIfMove(ctx, task, "Akıllı Atla: Boyut & Tarih Aynı + MD5 Doğrulandı")
+							}
+							e.log("WARNING", fmt.Sprintf("NCommander: '%s' hedefte aynı boyut ve tarihle mevcut ancak MD5 farklı (kaynak %s, hedef %s)! Taşıma atlandı, kaynak silinmedi.", task.SourceName, srcMD5, tgtMD5))
+						} else {
+							e.log("WARNING", fmt.Sprintf("NCommander: '%s' hedefte aynı boyut ve tarihle mevcut ancak MD5 hesaplanamadı (kaynak: %v, hedef: %v). Taşıma atlandı, kaynak silinmedi.", task.SourceName, srcErr, tgtErr))
+						}
+						e.taintPath(task.SourceFs.Kind(), task.SourcePath)
 						return nil
 					}
 				}
@@ -2209,6 +2226,15 @@ func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task Tra
 				return nil
 			}
 
+			if errors.Is(cloudErr, errMoveUnverified) {
+				// Copy succeeded on the target, but equality was not proven: keep source.
+				e.processedBytes.Add(task.Size)
+				e.emitProgressThrottled(true)
+				e.log("WARNING", fmt.Sprintf("[Worker #%d] ⚠️ '%s' hedefe kopyalandı ancak MD5 ile doğrulanamadığı için kaynak silinmedi: %v", workerID, task.SourceName, cloudErr))
+				e.taintPath(task.SourceFs.Kind(), task.SourcePath)
+				return nil
+			}
+
 			if errors.Is(cloudErr, ErrSourceCleanupFailed) {
 				e.log("ERROR", fmt.Sprintf("[Worker #%d] ❌ Hedefe kopyalandı fakat kaynak silinemedi: %v. Mükerrer kopyayı engellemek için Yöntem B iptal edildi.", workerID, cloudErr))
 				e.taintPath(task.SourceFs.Kind(), task.SourcePath)
@@ -2233,10 +2259,9 @@ func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task Tra
 				e.log("INFO", fmt.Sprintf("[Worker #%d] ✅ [FXP Sunucular Arası Aktarım] %s tamamlandı: '%s' (%s - Süre: %v)",
 					workerID, opLabel, finalTargetName, sizeStr, duration))
 
-				if err := e.deleteSourceIfMove(ctx, task, "FXP Başarılı Aktarım"); err != nil {
-					return err
-				}
-				return nil
+				// FXP is server-to-server: there is no local stream to hash, so both
+				// sides are hashed separately (download) before the source may be deleted.
+				return e.verifyMoveAndDeleteSource(ctx, task, targetPath, nil, "FXP Başarılı Aktarım")
 			}
 			e.log("INFO", fmt.Sprintf("[Worker #%d] ℹ️ Sunucu FXP kısıtlaması nedeniyle (%v) güvenli tamponlu aktarıma geçiliyor...", workerID, fxpErr))
 		}
@@ -2252,8 +2277,15 @@ func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task Tra
 		e.emitProgressThrottled(false)
 	}
 
+	// Moves hash the source stream inline so the target can be verified without
+	// re-reading the source. Copies pass nil and are unaffected.
+	var srcHash *contentHasher
+	if task.Op == OpMove {
+		srcHash = newContentHasher()
+	}
+
 	// Stream copy from source to target
-	err := e.streamCopyFile(ctx, task.SourceFs, task.SourcePath, task.TargetFs, targetPath, task.Size, task.ModTime, reportProgress)
+	err := e.streamCopyFile(ctx, task.SourceFs, task.SourcePath, task.TargetFs, targetPath, task.Size, task.ModTime, reportProgress, srcHash)
 	if err != nil {
 		if (ctx != nil && ctx.Err() != nil) || e.stopRequested.Load() {
 			e.log("WARNING", fmt.Sprintf("[Worker #%d] 🛑 %s durduruldu: '%s'", workerID, opLabel, task.SourceName))
@@ -2270,11 +2302,7 @@ func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task Tra
 	duration := time.Since(startTime).Round(time.Millisecond)
 	e.log("INFO", fmt.Sprintf("[Worker #%d] ✅ %s tamamlandı: '%s' (Süre: %v)", workerID, opLabel, finalTargetName, duration))
 
-	if err := e.deleteSourceIfMove(ctx, task, "Başarılı Aktarım"); err != nil {
-		return err
-	}
-
-	return nil
+	return e.verifyMoveAndDeleteSource(ctx, task, targetPath, srcHash, "Başarılı Aktarım")
 }
 
 // streamCopyFile streams bytes using direct file I/O (when Local is involved) or temporary spool buffer (Remote to Remote)
@@ -2287,6 +2315,7 @@ func (e *TransferEngine) streamCopyFile(
 	size int64,
 	modTime *time.Time,
 	onProgress func(transferred int64, total int64),
+	srcHash *contentHasher, // optional: receives every byte read from the source (move verification)
 ) error {
 	// 1. Direct optimization: Local -> Remote (e.g. Local -> GDrive, Local -> FTP, Local -> SFTP)
 	if sourceFs.Kind() == SourceLocal {
@@ -2295,9 +2324,13 @@ func (e *TransferEngine) streamCopyFile(
 			return err
 		}
 		defer localFile.Close()
-		var r io.Reader = localFile
+		var src io.Reader = localFile
+		if srcHash != nil {
+			src = io.TeeReader(localFile, srcHash)
+		}
+		var r io.Reader = src
 		if e.RateLimiter != nil {
-			r = gdrive.NewRateLimitedReader(ctx, localFile, e.RateLimiter)
+			r = gdrive.NewRateLimitedReader(ctx, src, e.RateLimiter)
 		}
 		return targetFs.Upload(ctx, r, targetPath, size, modTime, onProgress)
 	}
@@ -2330,9 +2363,14 @@ func (e *TransferEngine) streamCopyFile(
 			}
 		}()
 
-		var w io.Writer = tmpFile
+		counter := &countingWriter{w: tmpFile}
+		var sink io.Writer = counter
+		if srcHash != nil {
+			sink = io.MultiWriter(counter, srcHash)
+		}
+		var w io.Writer = sink
 		if e.RateLimiter != nil {
-			w = gdrive.NewRateLimitedWriter(ctx, tmpFile, e.RateLimiter)
+			w = gdrive.NewRateLimitedWriter(ctx, sink, e.RateLimiter)
 		}
 		downloadErr := sourceFs.Download(ctx, sourcePath, w, onProgress)
 		if downloadErr != nil {
@@ -2344,6 +2382,15 @@ func (e *TransferEngine) streamCopyFile(
 		if e.stopRequested.Load() {
 			return fmt.Errorf("işlem durduruldu")
 		}
+		// A source that reports success but delivers fewer (or more) bytes than
+		// declared must not replace the target. Google Docs are exported on
+		// download, so their listed size is not comparable. The listed size can
+		// also be stale (symlink listed with its own size, file grew since the
+		// scan): a fresh Stat that matches the written bytes is accepted.
+		if size > 0 && counter.n != size && !isGoogleNativeSource(ctx, sourceFs, sourcePath) &&
+			!sizeConfirmedByRestat(ctx, sourceFs, sourcePath, counter.n) {
+			return fmt.Errorf("eksik indirme: beklenen %d bayt, yazılan %d bayt (%s)", size, counter.n, sourcePath)
+		}
 
 		if syncErr := tmpFile.Sync(); syncErr != nil {
 			return syncErr
@@ -2354,9 +2401,9 @@ func (e *TransferEngine) streamCopyFile(
 			return closeErr
 		}
 
-		if runtime.GOOS == "windows" {
-			_ = os.Remove(cleanTarget)
-		}
+		// os.Rename replaces an existing target on every platform (MoveFileEx with
+		// MOVEFILE_REPLACE_EXISTING on Windows). Removing the target first would
+		// lose it if the rename then failed.
 		if err := os.Rename(tmpPath, cleanTarget); err != nil {
 			return fmt.Errorf("geçici dosya adlandırılamadı (%s -> %s): %w", tmpPath, cleanTarget, err)
 		}
@@ -2369,7 +2416,7 @@ func (e *TransferEngine) streamCopyFile(
 	}
 
 	// 3. Remote -> Remote (e.g. FTP -> GDrive, SFTP -> GDrive, GDrive -> FTP, GDrive -> SFTP, FTP -> SFTP)
-	return e.spoolCopyRemoteToRemote(ctx, sourceFs, sourcePath, targetFs, targetPath, size, modTime, onProgress)
+	return e.spoolCopyRemoteToRemote(ctx, sourceFs, sourcePath, targetFs, targetPath, size, modTime, onProgress, srcHash)
 }
 
 func (e *TransferEngine) spoolCopyRemoteToRemote(
@@ -2381,6 +2428,7 @@ func (e *TransferEngine) spoolCopyRemoteToRemote(
 	size int64,
 	modTime *time.Time,
 	onProgress func(transferred int64, total int64),
+	srcHash *contentHasher, // optional: receives every byte downloaded from the source
 ) error {
 	spoolFile, err := os.CreateTemp("", "nc_spool_*")
 	if err != nil {
@@ -2403,9 +2451,13 @@ func (e *TransferEngine) spoolCopyRemoteToRemote(
 		}
 	}
 
-	var spoolWriter io.Writer = spoolFile
+	var spoolSink io.Writer = spoolFile
+	if srcHash != nil {
+		spoolSink = io.MultiWriter(spoolFile, srcHash)
+	}
+	var spoolWriter io.Writer = spoolSink
 	if e.RateLimiter != nil {
-		spoolWriter = gdrive.NewRateLimitedWriter(ctx, spoolFile, e.RateLimiter)
+		spoolWriter = gdrive.NewRateLimitedWriter(ctx, spoolSink, e.RateLimiter)
 	}
 
 	err = sourceFs.Download(ctx, sourcePath, spoolWriter, downloadProgress)
@@ -2414,7 +2466,12 @@ func (e *TransferEngine) spoolCopyRemoteToRemote(
 	}
 
 	if e.checkPauseAndStop(ctx) {
-		return ctx.Err()
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// Stop was requested via stopRequested: ctx.Err() is nil here, and
+		// returning it would report the task as successful without uploading.
+		return fmt.Errorf("işlem durduruldu")
 	}
 
 	// Determine actual file size from spool

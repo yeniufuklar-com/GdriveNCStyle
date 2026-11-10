@@ -226,6 +226,8 @@ func TestMergeDuplicateFolders_MockGDrive(t *testing.T) {
 	}
 	mockSrc.entries["/Projects_1"] = []FileEntry{fileA}
 	mockSrc.stats[fileA.FullPath] = fileA
+	// Real content matching the declared size: moves are now MD5/byte-count verified.
+	mockSrc.files[fileA.FullPath] = []byte(strings.Repeat("a", 100))
 
 	// Inside newer folder: fileB
 	fileB := FileEntry{
@@ -239,6 +241,7 @@ func TestMergeDuplicateFolders_MockGDrive(t *testing.T) {
 	}
 	mockSrc.entries["/Projects_2"] = []FileEntry{fileB}
 	mockSrc.stats[fileB.FullPath] = fileB
+	mockSrc.files[fileB.FullPath] = []byte(strings.Repeat("b", 200))
 
 	engine := NewTransferEngine(func(level, msg string) {
 		t.Logf("[%s] %s", level, msg)

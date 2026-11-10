@@ -37,6 +37,31 @@ var (
 	rePdfAuthor  = regexp.MustCompile(`(?i)/Author\s*\(([^)]+)\)`)
 )
 
+// maxDocMetaEntryBytes bounds how much of a single zip entry (e.g. docProps/core.xml)
+// is decompressed while extracting metadata, to defuse zip bombs.
+const maxDocMetaEntryBytes = 8 << 20
+
+// readZipEntryLimited decompresses at most maxDocMetaEntryBytes of a zip entry.
+// It returns ok=false when the entry cannot be opened or is larger than the
+// limit (declared or actual); the caller then skips that piece of metadata.
+func readZipEntryLimited(f *zip.File) ([]byte, bool) {
+	if f.UncompressedSize64 > maxDocMetaEntryBytes {
+		return nil, false
+	}
+	rc, err := f.Open()
+	if err != nil {
+		return nil, false
+	}
+	defer rc.Close()
+	// Read errors are ignored like before (partial data is still parsed),
+	// only the size bound is enforced.
+	data, _ := io.ReadAll(io.LimitReader(rc, maxDocMetaEntryBytes+1))
+	if len(data) > maxDocMetaEntryBytes {
+		return nil, false
+	}
+	return data, true
+}
+
 // ExtractDocMetadata extracts metadata for PDF and Office documents (.docx, .xlsx, .pptx)
 func ExtractDocMetadata(filePath string) *DocMetadata {
 	ext := strings.ToLower(filepath.Ext(filePath))
@@ -139,10 +164,7 @@ func parseDocx(filePath string) *DocMetadata {
 
 	for _, f := range r.File {
 		if f.Name == "docProps/app.xml" {
-			rc, oErr := f.Open()
-			if oErr == nil {
-				data, _ := io.ReadAll(rc)
-				rc.Close()
+			if data, ok := readZipEntryLimited(f); ok {
 				s := string(data)
 				if pMatch := rePagesTag.FindStringSubmatch(s); len(pMatch) > 1 {
 					meta.PageCount, _ = strconv.Atoi(pMatch[1])
@@ -152,10 +174,7 @@ func parseDocx(filePath string) *DocMetadata {
 				}
 			}
 		} else if f.Name == "docProps/core.xml" {
-			rc, oErr := f.Open()
-			if oErr == nil {
-				data, _ := io.ReadAll(rc)
-				rc.Close()
+			if data, ok := readZipEntryLimited(f); ok {
 				s := string(data)
 				if tMatch := reTitleTag.FindStringSubmatch(s); len(tMatch) > 1 {
 					meta.Title = strings.TrimSpace(tMatch[1])
@@ -197,10 +216,7 @@ func parseXlsx(filePath string) *DocMetadata {
 
 	for _, f := range r.File {
 		if f.Name == "xl/workbook.xml" {
-			rc, oErr := f.Open()
-			if oErr == nil {
-				data, _ := io.ReadAll(rc)
-				rc.Close()
+			if data, ok := readZipEntryLimited(f); ok {
 				matches := reSheetTag.FindAllStringSubmatch(string(data), -1)
 				for _, m := range matches {
 					if len(m) > 1 {
@@ -212,10 +228,7 @@ func parseXlsx(filePath string) *DocMetadata {
 				}
 			}
 		} else if f.Name == "docProps/core.xml" {
-			rc, oErr := f.Open()
-			if oErr == nil {
-				data, _ := io.ReadAll(rc)
-				rc.Close()
+			if data, ok := readZipEntryLimited(f); ok {
 				s := string(data)
 				if tMatch := reTitleTag.FindStringSubmatch(s); len(tMatch) > 1 {
 					meta.Title = strings.TrimSpace(tMatch[1])
@@ -251,19 +264,13 @@ func parsePptx(filePath string) *DocMetadata {
 
 	for _, f := range r.File {
 		if f.Name == "docProps/app.xml" {
-			rc, oErr := f.Open()
-			if oErr == nil {
-				data, _ := io.ReadAll(rc)
-				rc.Close()
+			if data, ok := readZipEntryLimited(f); ok {
 				if sMatch := reSlidesTag.FindStringSubmatch(string(data)); len(sMatch) > 1 {
 					meta.SlideCount, _ = strconv.Atoi(sMatch[1])
 				}
 			}
 		} else if f.Name == "docProps/core.xml" {
-			rc, oErr := f.Open()
-			if oErr == nil {
-				data, _ := io.ReadAll(rc)
-				rc.Close()
+			if data, ok := readZipEntryLimited(f); ok {
 				s := string(data)
 				if tMatch := reTitleTag.FindStringSubmatch(s); len(tMatch) > 1 {
 					meta.Title = strings.TrimSpace(tMatch[1])

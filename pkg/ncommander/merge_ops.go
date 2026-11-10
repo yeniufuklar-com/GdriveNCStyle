@@ -321,80 +321,68 @@ func (e *TransferEngine) DeduplicateFilesInDirectory(
 					deleteTarget = "id:" + dupFile.DriveID
 				}
 
-				// Check if timestamps are identical or different
+				// Same name & size. Whether or not the timestamps differ, the duplicate is
+				// deleted ONLY when MD5 proves identical content (a newer timestamp says
+				// nothing about content). Different MD5 -> numbered, unknown -> skipped.
 				isSameTime := false
 				if masterFile.ModifiedUtc != nil && dupFile.ModifiedUtc != nil {
 					diffSec := masterFile.ModifiedUtc.Sub(*dupFile.ModifiedUtc).Seconds()
-					if diffSec >= -2 && diffSec <= 2 {
-						isSameTime = true
-					}
+					isSameTime = diffSec >= -2 && diffSec <= 2
 				}
+				masterMD5, mErr := e.getFileMD5(ctx, fs, masterFile.FullPath, &masterFile)
+				dupMD5, dErr := e.getFileMD5(ctx, fs, dupFile.FullPath, &dupFile)
 
-				if !isSameTime {
-					// Timestamps differ: Newer file (masterFile) is kept, older file (dupFile) is deleted
-					e.log("INFO", fmt.Sprintf("NCommander [Mükerrer Dosya]: '%s' daha yeni tarihli sürüm korunuyor, eski dosya siliniyor -> '%s'",
-						masterFile.Name, dupFile.FullPath))
-
-					if delErr := fs.Delete(ctx, deleteTarget); delErr == nil {
-						result.DeletedFiles = append(result.DeletedFiles, dupFile.FullPath)
-						result.DeletedFilesCount++
-					} else {
-						errMsg := fmt.Sprintf("Eski dosya silinemedi ('%s'): %v", dupFile.FullPath, delErr)
-						result.Errors = append(result.Errors, errMsg)
-						e.log("WARNING", errMsg)
-					}
-				} else {
-					// Timestamps are identical: Check MD5 Hash
-					masterMD5, mErr := e.getFileMD5(ctx, fs, masterFile.FullPath, &masterFile)
-					dupMD5, dErr := e.getFileMD5(ctx, fs, dupFile.FullPath, &dupFile)
-
-					if mErr == nil && dErr == nil && masterMD5 != "" && dupMD5 != "" {
-						if strings.EqualFold(masterMD5, dupMD5) {
-							// Exact byte-by-byte duplicate: Delete one copy
+				if mErr == nil && dErr == nil && masterMD5 != "" && dupMD5 != "" {
+					if strings.EqualFold(masterMD5, dupMD5) {
+						// Exact byte-by-byte duplicate: Delete one copy (the older one when dates differ)
+						if isSameTime {
 							e.log("INFO", fmt.Sprintf("NCommander [Mükerrer Dosya]: '%s' MD5 hash (%s) birebir aynı, mükerrer kopya siliniyor -> '%s'",
 								masterFile.Name, masterMD5, dupFile.FullPath))
-
-							if delErr := fs.Delete(ctx, deleteTarget); delErr == nil {
-								result.DeletedFiles = append(result.DeletedFiles, dupFile.FullPath)
-								result.DeletedFilesCount++
-							} else {
-								errMsg := fmt.Sprintf("Mükerrer dosya silinemedi ('%s'): %v", dupFile.FullPath, delErr)
-								result.Errors = append(result.Errors, errMsg)
-								e.log("WARNING", errMsg)
-							}
 						} else {
-							// MD5 differs: Auto-number to preserve both without data loss
-							targetDir := filepath.Dir(dupFile.FullPath)
-							if fs.Kind() == SourceGDrive {
-								targetDir = path.Dir(normalizeVirtualPath(dupFile.FullPath))
-							}
-							uniqueName, rel := e.generateUniqueName(ctx, fs, targetDir, dupFile.Name)
-							if rel != nil {
-								defer rel()
-							}
-							e.log("WARNING", fmt.Sprintf("NCommander [Mükerrer Dosya]: '%s' MD5 hash farklı! Güvenlik için numaralandırılıyor -> '%s'",
-								dupFile.Name, uniqueName))
+							e.log("INFO", fmt.Sprintf("NCommander [Mükerrer Dosya]: '%s' MD5 hash (%s) birebir aynı, daha yeni tarihli sürüm korunuyor, eski kopya siliniyor -> '%s'",
+								masterFile.Name, masterMD5, dupFile.FullPath))
+						}
 
-							renameTarget := dupFile.FullPath
-							if dupFile.DriveID != "" && fs.Kind() == SourceGDrive {
-								renameTarget = "id:" + dupFile.DriveID
-							}
-
-							if renErr := fs.Rename(ctx, renameTarget, uniqueName); renErr == nil {
-								result.RenamedFilesCount++
-							} else {
-								errMsg := fmt.Sprintf("Dosya yeniden adlandırılamadı ('%s' -> '%s'): %v", dupFile.FullPath, uniqueName, renErr)
-								result.Errors = append(result.Errors, errMsg)
-								e.log("WARNING", errMsg)
-							}
+						if delErr := fs.Delete(ctx, deleteTarget); delErr == nil {
+							result.DeletedFiles = append(result.DeletedFiles, dupFile.FullPath)
+							result.DeletedFilesCount++
+						} else {
+							errMsg := fmt.Sprintf("Mükerrer dosya silinemedi ('%s'): %v", dupFile.FullPath, delErr)
+							result.Errors = append(result.Errors, errMsg)
+							e.log("WARNING", errMsg)
 						}
 					} else {
-						// MD5 could not be verified: do NOT delete the file to prevent unverified data loss
-						warnMsg := fmt.Sprintf("NCommander [Mükerrer Dosya]: '%s' için MD5 doğrulanamadı (masterErr=%v, dupErr=%v), veri kaybını önlemek için silme atlandı.",
-							dupFile.FullPath, mErr, dErr)
-						e.log("WARNING", warnMsg)
-						result.SkippedFilesCount++
+						// MD5 differs: Auto-number to preserve both without data loss
+						targetDir := filepath.Dir(dupFile.FullPath)
+						if fs.Kind() == SourceGDrive {
+							targetDir = path.Dir(normalizeVirtualPath(dupFile.FullPath))
+						}
+						uniqueName, rel := e.generateUniqueName(ctx, fs, targetDir, dupFile.Name)
+						if rel != nil {
+							defer rel()
+						}
+						e.log("WARNING", fmt.Sprintf("NCommander [Mükerrer Dosya]: '%s' MD5 hash farklı! Güvenlik için numaralandırılıyor -> '%s'",
+							dupFile.Name, uniqueName))
+
+						renameTarget := dupFile.FullPath
+						if dupFile.DriveID != "" && fs.Kind() == SourceGDrive {
+							renameTarget = "id:" + dupFile.DriveID
+						}
+
+						if renErr := fs.Rename(ctx, renameTarget, uniqueName); renErr == nil {
+							result.RenamedFilesCount++
+						} else {
+							errMsg := fmt.Sprintf("Dosya yeniden adlandırılamadı ('%s' -> '%s'): %v", dupFile.FullPath, uniqueName, renErr)
+							result.Errors = append(result.Errors, errMsg)
+							e.log("WARNING", errMsg)
+						}
 					}
+				} else {
+					// MD5 could not be verified: do NOT delete the file to prevent unverified data loss
+					warnMsg := fmt.Sprintf("NCommander [Mükerrer Dosya]: '%s' için MD5 doğrulanamadı (masterErr=%v, dupErr=%v), veri kaybını önlemek için silme atlandı.",
+						dupFile.FullPath, mErr, dErr)
+					e.log("WARNING", warnMsg)
+					result.SkippedFilesCount++
 				}
 			}
 		}

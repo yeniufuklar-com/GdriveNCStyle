@@ -2,6 +2,7 @@ package ncommander
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"gdrive_mirror_wails/pkg/fsutil"
 )
 
 var localIOBufPool = sync.Pool{
@@ -231,11 +234,9 @@ func (s *LocalFileSource) Upload(ctx context.Context, source io.Reader, remotePa
 		return err
 	}
 
-	// On Windows, os.Rename fails if the destination already exists
-	if runtime.GOOS == "windows" {
-		_ = os.Remove(cleanPath)
-	}
-
+	// os.Rename replaces an existing destination on every platform (MoveFileEx
+	// with MOVEFILE_REPLACE_EXISTING on Windows). Do NOT remove the destination
+	// first: if the rename then failed, the existing file would be lost.
 	if err := os.Rename(partPath, cleanPath); err != nil {
 		return fmt.Errorf("geçici dosya adlandırılamadı (%s -> %s): %w", partPath, cleanPath, err)
 	}
@@ -318,8 +319,26 @@ func (s *LocalFileSource) Stat(ctx context.Context, path string) (*FileEntry, er
 }
 
 func (s *LocalFileSource) Rename(ctx context.Context, oldPath string, newName string) error {
+	if err := validateRenameName(SourceLocal, newName); err != nil {
+		return err
+	}
 	cleanOld := filepath.Clean(oldPath)
 	newPath := filepath.Join(filepath.Dir(cleanOld), newName)
+
+	oldInfo, err := os.Lstat(cleanOld)
+	if err != nil {
+		return err
+	}
+	// Never silently overwrite an existing item. The only exception is when the
+	// "existing" target is the very same file (e.g. a case-only rename on a
+	// case-insensitive filesystem such as NTFS/APFS).
+	if newInfo, statErr := os.Lstat(newPath); statErr == nil {
+		if !os.SameFile(oldInfo, newInfo) {
+			return fmt.Errorf("hedefte aynı adlı bir öğe zaten mevcut (%s): %w", newName, os.ErrExist)
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
+	}
 	return os.Rename(cleanOld, newPath)
 }
 
@@ -329,8 +348,8 @@ func (s *LocalFileSource) GetContent(ctx context.Context, path string) (string, 
 		return "", err
 	}
 	// Limit preview to 10MB to avoid freezing
-	if info.Size() > 10*1024*1024 {
-		return "", fmt.Errorf("dosya çok büyük (maksimum 10 MB önizlenebilir)")
+	if info.Size() > maxContentEditBytes {
+		return "", errContentTooLarge
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -340,7 +359,32 @@ func (s *LocalFileSource) GetContent(ctx context.Context, path string) (string, 
 }
 
 func (s *LocalFileSource) SaveContent(ctx context.Context, path string, content string) error {
-	return os.WriteFile(path, []byte(content), 0644)
+	target := path
+	perm := os.FileMode(0644)
+
+	if li, err := os.Lstat(path); err == nil {
+		// Keep symlinks intact: write to the file they point to.
+		if li.Mode()&os.ModeSymlink != 0 {
+			resolved, rErr := filepath.EvalSymlinks(path)
+			if rErr != nil {
+				return rErr
+			}
+			target = resolved
+		}
+		fi, sErr := os.Stat(target)
+		if sErr != nil {
+			return sErr
+		}
+		if fi.IsDir() {
+			return fmt.Errorf("hedef yol bir klasördür, dosya yazılamaz: %s", path)
+		}
+		perm = fi.Mode().Perm()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	// Atomic replace: a crash or full disk never leaves a truncated file behind.
+	return fsutil.WriteFileAtomic(target, []byte(content), perm)
 }
 
 func (s *LocalFileSource) OpenDefault(ctx context.Context, path string) error {

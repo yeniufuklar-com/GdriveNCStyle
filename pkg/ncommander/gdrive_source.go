@@ -1526,12 +1526,18 @@ func (s *GDriveFileSource) Rename(ctx context.Context, virtualPath string, newNa
 }
 
 func (s *GDriveFileSource) GetContent(ctx context.Context, virtualPath string) (string, error) {
-	var buf strings.Builder
-	err := s.Download(ctx, virtualPath, &buf, nil)
-	if err != nil {
-		return "", err
-	}
-	return buf.String(), nil
+	return fetchRemoteContentLimited(ctx,
+		func(ctx context.Context) (*FileEntry, error) {
+			_, meta, err := s.resolveFileID(ctx, virtualPath)
+			if err != nil || meta == nil || isGoogleWorkspaceNative(meta.MimeType) {
+				// Google Docs are exported: their Drive size says nothing about the
+				// exported bytes. The limiting writer still bounds the download.
+				return nil, err
+			}
+			return &FileEntry{Size: meta.Size}, nil
+		},
+		func(ctx context.Context, w io.Writer) error { return s.Download(ctx, virtualPath, w, nil) },
+	)
 }
 
 func (s *GDriveFileSource) SaveContent(ctx context.Context, virtualPath string, content string) error {
@@ -1762,6 +1768,23 @@ func (s *GDriveFileSource) CrossAccountServerSideMove(
 	srv := s.Service()
 	if srv == nil {
 		return copied, fmt.Errorf("%w: Google Drive servisi bağlı değil", ErrSourceCleanupFailed)
+	}
+
+	// Move safety: the source is deleted only when Drive's md5Checksum of the
+	// copy equals the source md5Checksum. Both errors wrap ErrSourceCleanupFailed
+	// so the engine never falls back to a second (duplicate) streaming copy.
+	srcMD5, dstMD5 := "", ""
+	if meta != nil {
+		srcMD5 = meta.Md5Checksum
+	}
+	if copied != nil {
+		dstMD5 = copied.Md5Checksum
+	}
+	if srcMD5 == "" || dstMD5 == "" {
+		return copied, fmt.Errorf("%w: %w (kaynak md5: %q, kopya md5: %q)", ErrSourceCleanupFailed, errMoveUnverified, srcMD5, dstMD5)
+	}
+	if !strings.EqualFold(srcMD5, dstMD5) {
+		return copied, fmt.Errorf("%w: kopya MD5 (%s) kaynak MD5 (%s) ile eşleşmiyor, kaynak silinmedi", ErrSourceCleanupFailed, dstMD5, srcMD5)
 	}
 
 	var delErr error

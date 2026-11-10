@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"compress/bzip2"
 	"compress/gzip"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ArchiveFileItem represents an individual entry inside a compressed archive
@@ -535,7 +537,15 @@ func inspectViaCli(filePath string, compressedSize int64) *ArchiveMetadata {
 		`C:\Program Files (x86)\WinRAR\UnRAR.exe`,
 	}
 
+	// Bound the total time spent in external archivers (a hostile or huge
+	// archive must not hang the properties dialog).
+	ctx, cancel := context.WithTimeout(context.Background(), archiveCliTimeout)
+	defer cancel()
+
 	for _, bin := range candidates {
+		if ctx.Err() != nil {
+			return nil
+		}
 		var execPath string
 		if strings.Contains(bin, `\`) || strings.Contains(bin, `/`) {
 			if _, err := os.Stat(bin); err == nil {
@@ -548,13 +558,9 @@ func inspectViaCli(filePath string, compressedSize int64) *ArchiveMetadata {
 		}
 
 		if execPath != "" {
-			var cmd *exec.Cmd
 			lowBin := strings.ToLower(filepath.Base(execPath))
-			if strings.Contains(lowBin, "unrar") {
-				cmd = exec.Command(execPath, "lt", filePath)
-			} else {
-				cmd = exec.Command(execPath, "l", "-ba", "-slt", filePath)
-			}
+			cmd := exec.CommandContext(ctx, execPath, archiveCliArgs(execPath, filePath)...)
+			cmd.WaitDelay = 2 * time.Second
 			out, err := cmd.Output()
 			if err == nil && len(out) > 0 {
 				if strings.Contains(lowBin, "unrar") {
@@ -571,6 +577,20 @@ func inspectViaCli(filePath string, compressedSize int64) *ArchiveMetadata {
 		}
 	}
 	return nil
+}
+
+// archiveCliTimeout bounds the external archiver run in inspectViaCli.
+var archiveCliTimeout = 30 * time.Second
+
+// archiveCliArgs builds the listing arguments for the given archiver binary.
+// "--" ends switch parsing (supported by 7-Zip and (Un)RAR), so a file name
+// starting with "-" can never be interpreted as a switch.
+func archiveCliArgs(execPath, filePath string) []string {
+	lowBin := strings.ToLower(filepath.Base(execPath))
+	if strings.Contains(lowBin, "unrar") {
+		return []string{"lt", "--", filePath}
+	}
+	return []string{"l", "-ba", "-slt", "--", filePath}
 }
 
 func parseUnrarOutput(out []byte, compressedSize int64) *ArchiveMetadata {

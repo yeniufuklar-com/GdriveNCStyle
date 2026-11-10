@@ -1595,7 +1595,9 @@ func TestCrossAccountMove_SourceDeleteFailureNotSwallowed(t *testing.T) {
 
 			// Files.Copy on target
 			if strings.Contains(urlStr, "/copy") {
-				respBody := `{"id":"copied_target_id","name":"file.txt","size":"100"}`
+				// md5Checksum equal to the source so the move passes MD5 verification
+				// and actually reaches the (failing) source delete step under test.
+				respBody := `{"id":"copied_target_id","name":"file.txt","size":"100","md5Checksum":"0123456789abcdef0123456789abcdef"}`
 				return &http.Response{
 					StatusCode: http.StatusOK,
 					Header:     http.Header{"Content-Type": []string{"application/json"}},
@@ -1674,10 +1676,11 @@ func TestCrossAccountMove_SourceDeleteFailureNotSwallowed(t *testing.T) {
 	src.SetFolderCache("/SourceDir", "source_folder_id", 10*time.Minute)
 	src.initAuthoritativeFolder("/SourceDir", "source_folder_id")
 	src.commitFileInIndex("/SourceDir", &drive.File{
-		Id:       "src_file_id",
-		Name:     "file.txt",
-		Size:     100,
-		MimeType: "text/plain",
+		Id:          "src_file_id",
+		Name:        "file.txt",
+		Size:        100,
+		MimeType:    "text/plain",
+		Md5Checksum: "0123456789abcdef0123456789abcdef",
 	})
 
 	tgt := NewGDriveFileSource(srv)

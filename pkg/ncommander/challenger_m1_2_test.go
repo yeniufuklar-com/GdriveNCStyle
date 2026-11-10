@@ -88,7 +88,9 @@ func TestChallenge_CrossAccountMove_SourceDeleteFailures(t *testing.T) {
 					// Files.Copy on target account (Method A Server-side copy)
 					if strings.Contains(urlStr, "/copy") {
 						copyCalls.Add(1)
-						respBody := `{"id":"copied_target_id","name":"critical_data.bin","size":"2048","mimeType":"application/octet-stream"}`
+						// md5Checksum equal to the source so the move passes MD5 verification
+						// and reaches the (failing) source delete step under test.
+						respBody := `{"id":"copied_target_id","name":"critical_data.bin","size":"2048","mimeType":"application/octet-stream","md5Checksum":"0123456789abcdef0123456789abcdef"}`
 						return &http.Response{
 							StatusCode: http.StatusOK,
 							Header:     http.Header{"Content-Type": []string{"application/json"}},
@@ -183,10 +185,11 @@ func TestChallenge_CrossAccountMove_SourceDeleteFailures(t *testing.T) {
 			src.SetFolderCache("/SourceDir", "source_folder_id", 10*time.Minute)
 			src.initAuthoritativeFolder("/SourceDir", "source_folder_id")
 			src.commitFileInIndex("/SourceDir", &drive.File{
-				Id:       "src_file_id",
-				Name:     "critical_data.bin",
-				Size:     2048,
-				MimeType: "application/octet-stream",
+				Id:          "src_file_id",
+				Name:        "critical_data.bin",
+				Size:        2048,
+				MimeType:    "application/octet-stream",
+				Md5Checksum: "0123456789abcdef0123456789abcdef",
 			})
 
 			tgt := NewGDriveFileSource(srv)
