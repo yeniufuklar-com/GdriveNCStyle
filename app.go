@@ -32,7 +32,7 @@ import (
 //go:embed lang/*.json
 var langFS embed.FS
 
-const AppVersion = "2.5.1"
+const AppVersion = "2.5.2"
 
 func (a *App) GetAppVersion() string {
 	return AppVersion

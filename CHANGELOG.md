@@ -3,6 +3,16 @@
 Bu projedeki tüm önemli değişiklikler bu dosyada belgelenecektir.
 Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve [SemVer](https://semver.org/lang/tr/) sürümleme modeline dayanır.
 
+## [2.5.2] - 2026-11-10
+
+### Fixed
+- **Görev Çubuğu / Başlat İkonu (Eski MSI Kurulumları)**: Aynı klasöre ayrı ürün olarak kurulmuş eski "GDrive Tools" MSI kurulumları (v2.1.x), ikonsuz "advertised" kısayollar bırakıyor ve Windows uygulama ikonunu bu kısayollardan aldığı için görev çubuğunda boş sayfa görünüyordu. NSIS kurulum programı artık dosyaları kopyalamadan önce eski MSI kurulumlarını (yükseltme koduna göre, yedek olarak kayıt defteri taramasıyla) sessizce kaldırır. Ayar, hesap ve token dosyalarına dokunulmaz.
+- **Bozuk Adlı Kısayollar**: Türkçe karakter düzeltmesinden önceki kurulumların bıraktığı "GDrive AraÃ§larÄ±" kısayolları ve "GDrive Tools" kısayolları kurulumda ve kaldırmada temizlenir.
+- **Kısayol İkonu**: Başlat menüsü, kaldırma ve masaüstü kısayollarına uygulama ikonu açıkça atanır.
+
+### Changed
+- **MSI Paketi Dağıtımdan Çıkarıldı**: `build_full_distribution.sh` artık MSI üretmez (aynı klasöre ayrı ürün olarak kurulup çakışmaya yol açıyordu). Dağıtım: NSIS kurulum programı (`GDriveTools-x64-setup.exe`), taşınabilir ZIP, `.deb`, `.AppImage` ve Linux/Windows ikilileri. `scripts/package_msi.sh` isteğe bağlı elle kullanım için duruyor.
+
 ## [2.5.1] - 2026-11-10
 
 ### Fixed

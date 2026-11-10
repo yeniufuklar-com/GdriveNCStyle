@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v2.5.1**
+- **Güncel Sürüm:** **v2.5.2**
 - **Sürümleme Kuralı:** `2.0.XX` biçiminde 2 haneli patch sürümleme; her derlemede +1 artar (örn. `2.0.15` -> `2.0.16`). Yeni özellik eklenmesi durumunda derleme öncesi kullanıcıya hatırlatılır.
 - **Çalışma Alanı:** `/media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama`
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,12 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 32. Kurulum Programı: Eski MSI Temizliği ve Kısayol İkonları, MSI Dağıtımdan Çıkarıldı (v2.5.2)
+- **Kök Neden:** Kullanıcı makinesinde kalan "GDrive Tools" 2.1.0/2.1.1 MSI kurulumları ikonsuz kısayol bırakıyor, görev çubuğu/Başlat ikonu boş sayfa görünüyordu (kod veya exe kaynaklı değildi).
+- **NSIS (`project.nsi`):** Kurulum başında eski MSI kurulumları `MsiEnumRelatedProductsW` (UpgradeCode `{B6C81234-A71B-4C91-9EF3-E2D851F79A11}`) ve kayıt defteri taramasıyla bulunup `msiexec /x ... /qn` ile kaldırılır; bozuk adlı ve "GDrive Tools" kısayolları silinir; Başlat/masaüstü/kaldırma kısayollarına ikon açıkça atanır.
+- **MSI:** `build_full_distribution.sh` artık MSI üretmez; `package_msi.sh` elle kullanım için kaldı.
+- **Doğrulama:** wine 9.0 içinde izole ortamda: eski MSI kuruldu → yeni kurulum programı `/S` ile çalıştırıldı → MSI kaydı ve kısayolları kalktı, ayar/token dosyaları korundu, yeni kısayolların ikon alanı exe'yi gösteriyor, ikinci çalıştırma (güncelleme) sorunsuz. Gerçek Windows'ta denenmedi.
 
 ### 31. Windows Görev Çubuğu ve Kısayol İkonu Düzeltmesi (v2.5.1)
 - **icon.ico Yeniden Üretimi:** `build/appicon.png`'den `convert` + `icotool` ile 9 boyutlu ikon üretildi (16, 20, 24, 32, 40, 48, 64, 128 BMP; 256 PNG). Önceki dosyada tüm boyutlar PNG idi ve 48x48 yoktu; görev çubuğu boş sayfa gösteriyordu.
