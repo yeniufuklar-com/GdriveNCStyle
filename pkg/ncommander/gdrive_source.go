@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gdrive_mirror_wails/pkg/gdrive"
@@ -126,6 +127,8 @@ type GDriveFileSource struct {
 	folderIndices map[string]*folderIndexEntry
 	sf            callGroup
 	cacheMu       sync.RWMutex
+	// uploadConcurrencyHint: eşzamanlı yükleme işçi sayısı ipucu (0 = varsayılan 8).
+	uploadConcurrencyHint atomic.Int32
 }
 
 func NewGDriveFileSource(srv *drive.Service) *GDriveFileSource {
@@ -1090,7 +1093,7 @@ func (s *GDriveFileSource) Upload(ctx context.Context, source io.Reader, remoteP
 	}
 
 	var mediaOptions []googleapi.MediaOption
-	chunkSize := gdrive.CalculateOptimalChunkSizeWithBudget(totalBytes, 8)
+	chunkSize := s.uploadChunkSize(totalBytes)
 	if chunkSize > 0 {
 		mediaOptions = append(mediaOptions, googleapi.ChunkSize(chunkSize))
 	}
@@ -1806,4 +1809,26 @@ func (s *GDriveFileSource) CrossAccountServerSideMove(
 	}
 
 	return copied, nil
+}
+
+const defaultUploadConcurrency = 8
+
+// SetUploadConcurrencyHint sets the expected number of concurrent uploads so the
+// chunk-size memory budget is divided correctly. n <= 0 restores the default (8).
+func (s *GDriveFileSource) SetUploadConcurrencyHint(n int) {
+	if n < 0 {
+		n = 0
+	}
+	s.uploadConcurrencyHint.Store(int32(n))
+}
+
+func (s *GDriveFileSource) uploadConcurrency() int {
+	if n := int(s.uploadConcurrencyHint.Load()); n > 0 {
+		return n
+	}
+	return defaultUploadConcurrency
+}
+
+func (s *GDriveFileSource) uploadChunkSize(totalBytes int64) int {
+	return gdrive.CalculateOptimalChunkSizeWithBudget(totalBytes, s.uploadConcurrency())
 }

@@ -232,9 +232,7 @@ func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, loca
 			})
 		}()
 
-		if workerCount <= 0 || workerCount > 16 {
-			workerCount = 6
-		}
+		workerCount = clampWorkerCount(workerCount)
 
 		speedLog := "Sınırsız"
 		if maxSpeedMBps > 0 {
@@ -399,9 +397,7 @@ func (s *SyncEngine) StartDownloadExplicitTasks(ctx context.Context, tasks []Dow
 			})
 		}()
 
-		if workerCount <= 0 || workerCount > 16 {
-			workerCount = 6
-		}
+		workerCount = clampWorkerCount(workerCount)
 
 		speedLog := "Sınırsız"
 		if maxSpeedMBps > 0 {

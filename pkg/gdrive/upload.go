@@ -233,9 +233,7 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 			})
 		}()
 
-		if workerCount <= 0 || workerCount > 16 {
-			workerCount = 6
-		}
+		workerCount = clampWorkerCount(workerCount)
 
 		speedLog := "Sınırsız"
 		if maxSpeedMBps > 0 {
@@ -357,9 +355,7 @@ func (u *UploadEngine) StartUploadExplicitTasks(ctx context.Context, tasks []Upl
 			})
 		}()
 
-		if workerCount <= 0 || workerCount > 16 {
-			workerCount = 6
-		}
+		workerCount = clampWorkerCount(workerCount)
 
 		speedLog := "Sınırsız"
 		if maxSpeedMBps > 0 {
@@ -1100,4 +1096,16 @@ func getExistingDriveFile(ctx context.Context, srv *drive.Service, parentID stri
 
 func sanitizeQueryParam(name string) string {
 	return EscapeDriveQueryLiteral(name)
+}
+
+// clampWorkerCount normalizes the parallel worker count: values <= 0 fall back
+// to the default (6), values above 32 are capped at 32 (the UI slider maximum).
+func clampWorkerCount(n int) int {
+	if n <= 0 {
+		return 6
+	}
+	if n > 32 {
+		return 32
+	}
+	return n
 }

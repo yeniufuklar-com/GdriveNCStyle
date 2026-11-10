@@ -162,8 +162,10 @@ func LoadConfigFromPath(configPath string) (*AppConfig, error) {
 	if cfg.UploadConflictMode == "" {
 		cfg.UploadConflictMode = "smart_skip"
 	}
-	if cfg.ConcurrentWorkers <= 0 || cfg.ConcurrentWorkers > 16 {
+	if cfg.ConcurrentWorkers <= 0 {
 		cfg.ConcurrentWorkers = 6
+	} else if cfg.ConcurrentWorkers > 32 {
+		cfg.ConcurrentWorkers = 32
 	}
 	if cfg.MaxSpeedMBps < 0 {
 		cfg.MaxSpeedMBps = 0
