@@ -402,5 +402,6 @@
   "nc_halt_storage_full": "Your Google Drive storage is full. The operation was stopped; files that had not started were not marked as failed. Free up space in Drive, then restart the job.",
   "nc_halt_daily_limit": "The Google Drive daily upload/request limit has been reached. The operation was stopped; files that had not started were not marked as failed. Try again after the limit resets (usually within 24 hours).",
   "nc_halt_permission": "Google Drive access was denied repeatedly. The operation was stopped; files that had not started were not marked as failed. Check your permissions on the target folder.",
-  "nc_halt_auth": "The Google account session is invalid or has been revoked. The operation was stopped; reconnect the account, then restart the job."
+  "nc_halt_auth": "The Google account session is invalid or has been revoked. The operation was stopped; reconnect the account, then restart the job.",
+  "nc_halt_permission_source": "You do not have permission to delete the source files of this move (e.g. shared files you do not own). The operation was stopped; the files that were tried were copied to the target and left in the source, and files that had not started were not marked as failed."
 }

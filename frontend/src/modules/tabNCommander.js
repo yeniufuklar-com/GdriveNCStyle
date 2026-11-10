@@ -3400,9 +3400,8 @@ export function onTransferFinished(finishData) {
     }
     if (btnClose) btnClose.style.display = 'inline-flex';
 
-    const stopped = !!finishData?.stopped;
-    const total = finishData?.total || 0;
-    const processed = finishData?.processed || total;
+    const view = describeTransferFinish(finishData);
+    const stopped = view.stopped || view.halted;
     const bytesFormatted = formatBytesProgress(finishData?.processed_bytes, finishData?.total_bytes);
 
     const syncStatus = document.getElementById('sync-status');
@@ -3427,9 +3426,9 @@ export function onTransferFinished(finishData) {
         }, 5000);
     }
 
-    if (bEl) bEl.style.width = stopped ? `${Math.round((processed / (total || 1)) * 100)}%` : '100%';
-    if (pEl) pEl.textContent = `${stopped ? t('msg_sync_stopped', 'Durduruldu') : '100%'} (${processed} / ${total})${bytesFormatted}`;
-    if (fEl) fEl.textContent = stopped ? t('msg_sync_stopped', 'İşlem kullanıcı tarafından durduruldu.') : `✅ ${t('nc_op_completed_success', 'İşlem başarıyla tamamlandı.')}`;
+    if (bEl) bEl.style.width = `${view.percent}%`;
+    if (pEl) pEl.textContent = `${view.percentText}${bytesFormatted}`;
+    if (fEl) fEl.textContent = view.fileText;
 
     // Refresh both panels
     ['left', 'right'].forEach(pId => {
@@ -3439,9 +3438,49 @@ export function onTransferFinished(finishData) {
     renderActiveJobCard(null);
     refreshQueueDrawer();
 
-    if (finishData?.errors && finishData.errors.length > 0) {
+    // A halted job already got its explanation (nc:job_halted): that stays the
+    // single, last message instead of a generic "completed with errors".
+    if (view.showErrorsAlert) {
         showAppAlert(`${t('nc_op_completed_with_errors', 'İşlem tamamlandı ancak bazı hatalar oluştu')}:\n\n${finishData.errors.slice(0, 5).join('\n')}`, 'Aktarım Uyarısı');
     }
+}
+
+/**
+ * WP1: how the progress card presents a finished job. A halted job arrives
+ * with stopped=false and halt_code set: keep the real progress ratio, show the
+ * halt reason and suppress the generic errors alert. Pure (uses only t and
+ * haltMessageFor) so the regression suite can run it.
+ */
+export function describeTransferFinish(finishData) {
+    const d = finishData || {};
+    const stopped = !!d.stopped;
+    const halted = !stopped && !!d.halt_code;
+    const total = d.total || 0;
+    const processed = (stopped || halted) ? (d.processed || 0) : (d.processed || total);
+    const percent = (stopped || halted) ? Math.round((processed / (total || 1)) * 100) : 100;
+    let label;
+    let fileText;
+    if (halted) {
+        label = t('nc_halt_title', 'İşlem kalıcı bir hata nedeniyle durduruldu');
+        fileText = `⛔ ${haltMessageFor({ code: d.halt_code })}`;
+    } else if (stopped) {
+        label = t('msg_sync_stopped', 'Durduruldu');
+        fileText = t('msg_sync_stopped', 'İşlem kullanıcı tarafından durduruldu.');
+    } else {
+        label = '100%';
+        fileText = `✅ ${t('nc_op_completed_success', 'İşlem başarıyla tamamlandı.')}`;
+    }
+    const errors = Array.isArray(d.errors) ? d.errors : [];
+    return {
+        stopped,
+        halted,
+        processed,
+        total,
+        percent,
+        percentText: `${label} (${processed} / ${total})`,
+        fileText,
+        showErrorsAlert: !halted && errors.length > 0
+    };
 }
 
 export function hideOperationProgress() {
@@ -4249,6 +4288,7 @@ export function haltMessageFor(data) {
     const keyByCode = {
         storage_full: ['nc_halt_storage_full', 'Google Drive depolama alanı dolu. İşlem durduruldu; başlamamış dosyalar başarısız sayılmadı. Drive\'da yer açtıktan sonra işi yeniden başlatın.'],
         daily_limit: ['nc_halt_daily_limit', 'Google Drive günlük yükleme/istek sınırına ulaşıldı. İşlem durduruldu; başlamamış dosyalar başarısız sayılmadı. Sınır sıfırlandıktan sonra yeniden deneyin.'],
+        permission_denied_source: ['nc_halt_permission_source', 'Taşımada kaynak dosyaları silme yetkiniz yok (ör. sahibi olmadığınız paylaşılan dosyalar). İşlem durduruldu; denenen dosyalar hedefe kopyalandı ve kaynakta bırakıldı, başlamamış dosyalar başarısız sayılmadı.'],
         permission_denied: ['nc_halt_permission', 'Google Drive erişim izni art arda reddedildi. İşlem durduruldu; başlamamış dosyalar başarısız sayılmadı. Hedef klasördeki yetkilerinizi kontrol edin.'],
         auth_invalid: ['nc_halt_auth', 'Google hesabının oturumu geçersiz veya iptal edilmiş. İşlem durduruldu; hesabı yeniden bağladıktan sonra işi yeniden başlatın.']
     };
@@ -5486,7 +5526,13 @@ function setupWailsEventListeners() {
         }
     });
 
-    EventsOn('nc:job_completed', () => {
+    EventsOn('nc:job_completed', (data) => {
+        if (data && data.halt_code && !data.stopped) {
+            // Halted job with more jobs queued: never present it as completed;
+            // the nc:job_halted alert already explained why it stopped.
+            const fEl = document.getElementById('nc-op-current-filename');
+            if (fEl) fEl.textContent = describeTransferFinish(data).fileText;
+        }
         activeTransferFile = '';
         activeStreamBuffer.length = 0;
         activeStreamTotalFiles = 0;

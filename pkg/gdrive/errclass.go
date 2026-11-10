@@ -68,11 +68,13 @@ func (c ErrorClass) String() string {
 }
 
 // HaltsJob reports whether a single error of this class stops a whole job.
-// PermissionDenied halts only after repeated denials (see JobHalter), because
-// one unreadable/forbidden file must not stop an otherwise working job.
+// AuthInvalid and PermissionDenied go through JobHalter streaks instead: a
+// definitive invalid_grant halts at once, a plain HTTP 401 only on the second
+// consecutive observation, and PermissionDenied after repeated denials, so
+// one stray 401 or one forbidden file does not stop an otherwise working job.
 func (c ErrorClass) HaltsJob() bool {
 	switch c {
-	case ClassStorageFull, ClassDailyLimit, ClassAuthInvalid:
+	case ClassStorageFull, ClassDailyLimit:
 		return true
 	}
 	return false
@@ -258,6 +260,9 @@ func reasonTokens(lower string) []string {
 		"storagequotaexceeded", "dailylimitexceededunreg", "dailylimitexceeded",
 		"sharingratelimitexceeded", "userratelimitexceeded", "ratelimitexceeded",
 		"insufficientfilepermissions", "appnotauthorizedtofile",
+		// Generic per-project quota. Checked last: "storagequotaexceeded"
+		// has already been blanked out above, so it can never match here.
+		"quotaexceeded",
 	} {
 		if strings.Contains(lower, r) {
 			out = append(out, r)
@@ -422,13 +427,20 @@ func Classify(err error) ErrorInfo {
 // does not stop a job.
 const DefaultPermissionHaltThreshold = 5
 
+// DefaultAuthHaltThreshold is the number of consecutive plain HTTP 401
+// failures after which a job is halted (a definitive oauth2 invalid_grant
+// halts at once).
+const DefaultAuthHaltThreshold = 2
+
 // JobHalter decides, for one job, when a permanent error stops the whole job.
 // It is safe for concurrent use by the job's workers.
 type JobHalter struct {
 	PermissionThreshold int
+	AuthThreshold       int
 
 	mu              sync.Mutex
 	consecutivePerm int
+	consecutiveAuth int
 	halted          bool
 	info            ErrorInfo
 	err             error
@@ -436,13 +448,14 @@ type JobHalter struct {
 
 // NewJobHalter returns a JobHalter with the default thresholds.
 func NewJobHalter() *JobHalter {
-	return &JobHalter{PermissionThreshold: DefaultPermissionHaltThreshold}
+	return &JobHalter{PermissionThreshold: DefaultPermissionHaltThreshold, AuthThreshold: DefaultAuthHaltThreshold}
 }
 
-// ObserveSuccess records a successful task (resets the permission streak).
+// ObserveSuccess records a successful task (resets the permission and auth streaks).
 func (h *JobHalter) ObserveSuccess() {
 	h.mu.Lock()
 	h.consecutivePerm = 0
+	h.consecutiveAuth = 0
 	h.mu.Unlock()
 }
 
@@ -463,6 +476,18 @@ func (h *JobHalter) ObserveError(err error) (ErrorInfo, bool) {
 			th = DefaultPermissionHaltThreshold
 		}
 		halt = h.consecutivePerm >= th
+	}
+	if info.Class == ClassAuthInvalid {
+		if info.Reason == "invalid_grant" {
+			halt = true // definitive: the token can never work again
+		} else {
+			h.consecutiveAuth++
+			th := h.AuthThreshold
+			if th <= 0 {
+				th = DefaultAuthHaltThreshold
+			}
+			halt = h.consecutiveAuth >= th
+		}
 	}
 	if halt {
 		h.halted = true

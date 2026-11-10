@@ -402,5 +402,6 @@
   "nc_halt_storage_full": "Tu almacenamiento de Google Drive está lleno. La operación se detuvo; los archivos que no habían comenzado no se marcaron como fallidos. Libera espacio en Drive y vuelve a iniciar el trabajo.",
   "nc_halt_daily_limit": "Se alcanzó el límite diario de subidas/solicitudes de Google Drive. La operación se detuvo; los archivos que no habían comenzado no se marcaron como fallidos. Inténtalo de nuevo cuando se restablezca el límite (normalmente en 24 horas).",
   "nc_halt_permission": "Se denegó repetidamente el acceso a Google Drive. La operación se detuvo; los archivos que no habían comenzado no se marcaron como fallidos. Comprueba tus permisos en la carpeta de destino.",
-  "nc_halt_auth": "La sesión de la cuenta de Google no es válida o ha sido revocada. La operación se detuvo; vuelve a conectar la cuenta y reinicia el trabajo."
+  "nc_halt_auth": "La sesión de la cuenta de Google no es válida o ha sido revocada. La operación se detuvo; vuelve a conectar la cuenta y reinicia el trabajo.",
+  "nc_halt_permission_source": "No tienes permiso para eliminar los archivos de origen de este traslado (p. ej., archivos compartidos de los que no eres propietario). La operación se detuvo; los archivos intentados se copiaron al destino y se dejaron en el origen, y los que no habían comenzado no se marcaron como fallidos."
 }

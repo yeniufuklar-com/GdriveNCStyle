@@ -213,6 +213,23 @@ func (m *Manager) StartTransfer(
 	return nil
 }
 
+// startTransferSkipping resolves the sources like StartTransfer and starts a
+// job that skips the source paths in completed (resume of a halted job).
+func (m *Manager) startTransferSkipping(ctx context.Context, op OperationType, srcKind string, items []string,
+	targetKind string, targetDir string, conflict ConflictAction, workerCount int, maxSpeedMBps int,
+	completed map[string]struct{}) error {
+	src, err := m.GetSource(srcKind)
+	if err != nil {
+		return err
+	}
+	tgt, err := m.GetSource(targetKind)
+	if err != nil {
+		return err
+	}
+	m.transferEngine.StartTransferSkipping(ctx, op, src, items, tgt, targetDir, conflict, workerCount, maxSpeedMBps, completed)
+	return nil
+}
+
 func (m *Manager) IsRunning() bool {
 	if m.transferEngine != nil {
 		return m.transferEngine.IsRunning()
@@ -367,6 +384,19 @@ func (m *Manager) ResumeUnfinishedJobs(ctx context.Context) error {
 			continue
 		}
 
+		// A halted job (WP1) stays PENDING with its finished files recorded
+		// COMPLETED: read them BEFORE the old record is deleted so the resumed
+		// run skips them. If they cannot be read, do not resume this job:
+		// redoing completed files would duplicate them (keep_both) or rewrite
+		// them (overwrite).
+		completed, cErr := qdb.GetCompletedItemPaths(j.ID)
+		if cErr != nil {
+			if m.logger != nil {
+				m.logger("ERROR", fmt.Sprintf("NCommander: Kurtarılan işin tamamlanan dosyaları okunamadı, iş yeniden başlatılmadı (İş ID: %s): %v", j.ID, cErr))
+			}
+			continue
+		}
+
 		// Delete old record so StartTransfer creates a clean new record
 		_ = qdb.DeleteJob(j.ID)
 
@@ -386,7 +416,9 @@ func (m *Manager) ResumeUnfinishedJobs(ctx context.Context) error {
 			itemsPayload[idx] = string(b)
 		}
 
-		err = m.StartTransfer(ctx, op, j.SrcKind, itemsPayload, j.TgtKind, j.TargetDir, conflict, 4, 0)
+		// The job record has no worker count / speed limit (adding them is a
+		// queue.db schema change, planned in WP4): keep the 4 workers default.
+		err = m.startTransferSkipping(ctx, op, j.SrcKind, itemsPayload, j.TgtKind, j.TargetDir, conflict, 4, 0, completed)
 		if err != nil {
 			if m.logger != nil {
 				m.logger("ERROR", fmt.Sprintf("NCommander: Kurtarılan iş başlatılamadı (İş ID: %s): %v", j.ID, err))

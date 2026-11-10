@@ -566,6 +566,34 @@ func (q *QueueDB) GetFailedItems(jobID string) ([]QueueItemRecord, error) {
 	return items, rows.Err()
 }
 
+// GetCompletedItemPaths returns the distinct source paths recorded as
+// COMPLETED for jobID. Used to resume a halted job without redoing the files
+// it already transferred.
+func (q *QueueDB) GetCompletedItemPaths(jobID string) (map[string]struct{}, error) {
+	out := make(map[string]struct{})
+	if q == nil || jobID == "" {
+		return out, nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.db == nil {
+		return out, nil
+	}
+	rows, err := q.db.Query(`SELECT DISTINCT src_path FROM queue_items WHERE job_id = ? AND status = 'COMPLETED';`, jobID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		out[p] = struct{}{}
+	}
+	return out, rows.Err()
+}
+
 // Checkpoint executes PRAGMA wal_checkpoint(TRUNCATE) to commit WAL to the database file
 func (q *QueueDB) Checkpoint() error {
 	if q == nil {

@@ -892,7 +892,7 @@ console.log('✅ Suite 14 passed: NCommander Persistent Queue Drawer, Circuit Br
 // =========================================================================
 console.log('\n--- Suite 15: Permanent-Error Job Halt Event & 9-Language Messages ---');
 
-const haltKeys = ['nc_halt_title', 'nc_halt_storage_full', 'nc_halt_daily_limit', 'nc_halt_permission', 'nc_halt_auth'];
+const haltKeys = ['nc_halt_title', 'nc_halt_storage_full', 'nc_halt_daily_limit', 'nc_halt_permission', 'nc_halt_auth', 'nc_halt_permission_source'];
 
 // 1. Backend contract: the engine emits nc:job_halted with code + message_key,
 //    and the finish events carry halt_code / halt_message_key.
@@ -903,7 +903,7 @@ assert.ok(modelsGo.includes('json:"halt_code,omitempty"'), 'TransferFinishEvent 
 const syncGo = fs.readFileSync(path.join(rootDir, 'pkg', 'gdrive', 'sync.go'), 'utf8');
 assert.ok(syncGo.includes('json:"halt_message_key,omitempty"'), 'SyncFinishEvent must carry halt_message_key');
 const errclassGo = fs.readFileSync(path.join(rootDir, 'pkg', 'gdrive', 'errclass.go'), 'utf8');
-for (const key of haltKeys.slice(1)) {
+for (const key of ['nc_halt_storage_full', 'nc_halt_daily_limit', 'nc_halt_permission', 'nc_halt_auth']) {
     assert.ok(errclassGo.includes(`"${key}"`), `errclass.go must map a class to ${key}`);
 }
 
@@ -927,6 +927,38 @@ assert.ok(evilMsg.includes('T(nc_halt_storage_full)') && !evilMsg.includes('T(ap
 const unknownMsg = haltMessageFor(fakeT, { code: 'weird' });
 assert.ok(unknownMsg.includes('T(nc_halt_title)'), 'unknown code falls back to the generic title');
 assert.equal(haltMessageFor(fakeT, null), '', 'null payload returns empty string');
+assert.ok(haltMessageFor(fakeT, { code: 'permission_denied_source' }).includes('T(nc_halt_permission_source)'),
+    'source-side permission halt must use nc_halt_permission_source');
+assert.ok(operationsGo.includes('"nc_halt_permission_source"'), 'operations.go must emit nc_halt_permission_source for source delete denials');
+
+// 3b. Finish presentation of a halted job (nc:finished arrives with stopped=false + halt_code)
+const finishFnMatch = tabNCommanderJs.match(/export function describeTransferFinish\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(finishFnMatch, 'describeTransferFinish must be exported from tabNCommander.js');
+const describeTransferFinish = new Function('t', 'haltMessageFor', finishFnMatch[1], finishFnMatch[2]);
+const hm = (d) => haltMessageFor(fakeT, d);
+const haltedView = describeTransferFinish(fakeT, hm, { stopped: false, halt_code: 'storage_full', processed: 4, total: 10, errors: ['a: x'] });
+assert.equal(haltedView.halted, true, 'halt_code marks the job as halted');
+assert.equal(haltedView.percent, 40, 'halted job keeps the real progress ratio, not 100%');
+assert.ok(haltedView.fileText.includes('T(nc_halt_storage_full)'), 'halted job shows the halt reason');
+assert.ok(!haltedView.fileText.includes('nc_op_completed_success') && !haltedView.percentText.startsWith('100%'), 'halted job must not say completed/100%');
+assert.equal(haltedView.showErrorsAlert, false, 'halt message must stay the single, last alert');
+const zeroView = describeTransferFinish(fakeT, hm, { halt_code: 'daily_limit', processed: 0, total: 10 });
+assert.equal(zeroView.percent, 0, 'halted with nothing processed shows 0%');
+const okView = describeTransferFinish(fakeT, hm, { stopped: false, processed: 10, total: 10, errors: [] });
+assert.equal(okView.percent, 100);
+assert.ok(okView.fileText.includes('nc_op_completed_success'), 'normal completion still says success');
+const errView = describeTransferFinish(fakeT, hm, { stopped: false, processed: 10, total: 10, errors: ['x'] });
+assert.equal(errView.showErrorsAlert, true, 'a normal job with errors still shows the errors alert');
+const stopView = describeTransferFinish(fakeT, hm, { stopped: true, halt_code: 'storage_full', processed: 2, total: 10 });
+assert.equal(stopView.halted, false, 'user stop wins over halt');
+assert.equal(stopView.percent, 20);
+
+const onFinishedMatch = tabNCommanderJs.match(/export function onTransferFinished\([^)]*\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(onFinishedMatch && onFinishedMatch[1].includes('describeTransferFinish('), 'onTransferFinished must use describeTransferFinish');
+assert.ok(/view\.showErrorsAlert/.test(onFinishedMatch[1]), 'errors alert must be gated by showErrorsAlert');
+const jobCompletedIdx = tabNCommanderJs.indexOf("EventsOn('nc:job_completed'");
+assert.ok(jobCompletedIdx >= 0 && tabNCommanderJs.slice(jobCompletedIdx, jobCompletedIdx + 600).includes('halt_code'),
+    'nc:job_completed handler must handle halt_code (halted job with more jobs queued)');
 
 // 4. No innerHTML for the dynamic halt text (XSS)
 const handlerMatch = tabNCommanderJs.match(/export function handleJobHaltedEvent\([^)]*\)\s*\{([\s\S]*?)\n\}/);

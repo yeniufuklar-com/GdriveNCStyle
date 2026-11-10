@@ -77,6 +77,8 @@ func TestClassify_Table(t *testing.T) {
 		{"flattened %v rate", fmt.Errorf("x: %v", apiErr(t, testutil.ReasonUserRateLimitExceeded, "")), retry(ClassRateLimited)},
 		{"text Too Many Requests", errors.New("Too Many Requests"), retry(ClassRateLimited)},
 		{"text quota exceeded (not storage)", errors.New("userRateLimitExceeded: quota exceeded"), retry(ClassRateLimited)},
+		{"text bare quotaExceeded", errors.New("googleapi: Error 403: Quota exceeded for quota metric 'Queries', quotaExceeded"), retry(ClassRateLimited)},
+		{"text storage wins over quotaExceeded", errors.New("x: storageQuotaExceeded"), perm(ClassStorageFull, "nc_halt_storage_full")},
 		// --- auth
 		{"oauth invalid_grant", &url.Error{Op: "Post", URL: "https://oauth2.googleapis.com/token", Err: &oauth2.RetrieveError{ErrorCode: "invalid_grant"}}, perm(ClassAuthInvalid, "nc_halt_auth")},
 		{"oauth invalid_client (config)", &oauth2.RetrieveError{ErrorCode: "invalid_client"}, perm(ClassUnknown, "")},
@@ -213,5 +215,30 @@ func TestJobHalter(t *testing.T) {
 	h2 := NewJobHalter()
 	if info, halt := h2.ObserveError(apiErr(t, testutil.ReasonStorageQuotaExceeded, "")); !halt || info.Class != ClassStorageFull {
 		t.Fatal("storage full must halt on the first error")
+	}
+}
+
+func TestJobHalter_AuthInvalid(t *testing.T) {
+	http401 := apiErr(t, testutil.ReasonAuthError, "")
+
+	// A plain HTTP 401 halts only on the second consecutive observation.
+	h := NewJobHalter()
+	if _, halt := h.ObserveError(http401); halt {
+		t.Fatal("first 401 must not halt")
+	}
+	h.ObserveSuccess() // a success in between resets the streak
+	if _, halt := h.ObserveError(http401); halt {
+		t.Fatal("401 after a success must not halt")
+	}
+	info, halt := h.ObserveError(http401)
+	if !halt || info.Class != ClassAuthInvalid || info.UserMessageKey != "nc_halt_auth" {
+		t.Fatalf("second consecutive 401: halt=%v info=%+v", halt, info)
+	}
+
+	// A definitive invalid_grant halts at once.
+	h2 := NewJobHalter()
+	grant := &url.Error{Op: "Post", URL: "https://oauth2.googleapis.com/token", Err: &oauth2.RetrieveError{ErrorCode: "invalid_grant"}}
+	if info, halt := h2.ObserveError(grant); !halt || info.Class != ClassAuthInvalid {
+		t.Fatalf("invalid_grant: halt=%v info=%+v", halt, info)
 	}
 }

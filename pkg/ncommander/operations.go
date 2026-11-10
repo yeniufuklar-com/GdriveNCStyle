@@ -52,6 +52,9 @@ type TransferJob struct {
 	ConflictPolicy string
 	WorkerCount    int
 	MaxSpeedMBps   int
+	// AlreadyCompleted holds source paths a previous (halted) run of this job
+	// already transferred; they are skipped and recorded COMPLETED again.
+	AlreadyCompleted map[string]struct{}
 }
 
 // TransferEngine manages multi-worker concurrent file transfers between any FileSource backends (Local, GDrive, FTP, SFTP)
@@ -939,6 +942,26 @@ func (e *TransferEngine) StartTransfer(
 	workerCount int,
 	maxSpeedMBps int,
 ) {
+	e.StartTransferSkipping(ctx, op, srcFs, items, tgtFs, targetDir, conflict, workerCount, maxSpeedMBps, nil)
+}
+
+// StartTransferSkipping is StartTransfer for resuming a halted job: source
+// paths in alreadyCompleted were transferred by the earlier run and are not
+// transferred again (no "(1)" copies under keep_both, no rewrite under
+// overwrite). They are recorded COMPLETED under the new job id so a further
+// halt/resume cycle still skips them.
+func (e *TransferEngine) StartTransferSkipping(
+	ctx context.Context,
+	op OperationType,
+	srcFs FileSource,
+	items []string,
+	tgtFs FileSource,
+	targetDir string,
+	conflict ConflictAction,
+	workerCount int,
+	maxSpeedMBps int,
+	alreadyCompleted map[string]struct{},
+) {
 	var details []QueueItemDetail
 	var cleanPaths []string
 
@@ -1027,18 +1050,19 @@ func (e *TransferEngine) StartTransfer(
 	}
 
 	job := TransferJob{
-		ID:             jobID,
-		Ctx:            ctx,
-		Op:             op,
-		SrcFs:          srcFs,
-		Items:          cleanPaths,
-		ItemsDetail:    details,
-		TgtFs:          tgtFs,
-		TargetDir:      targetDir,
-		Conflict:       conflict,
-		ConflictPolicy: string(conflict),
-		WorkerCount:    workerCount,
-		MaxSpeedMBps:   maxSpeedMBps,
+		ID:               jobID,
+		Ctx:              ctx,
+		Op:               op,
+		SrcFs:            srcFs,
+		Items:            cleanPaths,
+		ItemsDetail:      details,
+		TgtFs:            tgtFs,
+		TargetDir:        targetDir,
+		Conflict:         conflict,
+		ConflictPolicy:   string(conflict),
+		WorkerCount:      workerCount,
+		MaxSpeedMBps:     maxSpeedMBps,
+		AlreadyCompleted: alreadyCompleted,
 	}
 
 	opTitle := "Kopyalama"
@@ -1219,6 +1243,25 @@ func (e *TransferEngine) StartTransfer(
 	}()
 }
 
+// haltCodePermissionSource is the nc:job_halted code for a move whose source
+// deletions are denied (copies are on the target, sources were kept).
+const haltCodePermissionSource = "permission_denied_source"
+
+// sourceDeleteError marks a failure to delete the SOURCE of a move after the
+// copy succeeded. It is transparent: same message, and errors.Is/As (and so
+// gdrive.Classify) see the underlying error.
+type sourceDeleteError struct{ err error }
+
+func (e *sourceDeleteError) Error() string { return e.err.Error() }
+func (e *sourceDeleteError) Unwrap() error { return e.err }
+
+// isSourceSideError reports whether err came from deleting a move's source
+// (local/remote delete or the Drive server-side move cleanup).
+func isSourceSideError(err error) bool {
+	var sd *sourceDeleteError
+	return errors.As(err, &sd) || errors.Is(err, ErrSourceCleanupFailed)
+}
+
 // uploadConcurrencyHinter is implemented by sources that size upload chunks by
 // the expected number of concurrent uploads (GDriveFileSource).
 type uploadConcurrencyHinter interface {
@@ -1354,6 +1397,17 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 					return
 				}
 
+				if _, done := job.AlreadyCompleted[task.SourcePath]; done {
+					// Resumed job: transferred by the earlier (halted) run.
+					if e.queueDB != nil && job.ID != "" {
+						_ = e.queueDB.RecordItem(job.ID, task.SourcePath, task.TargetDir, task.Size, "COMPLETED", "")
+					}
+					e.processedBytes.Add(task.Size)
+					e.processedCount.Add(1)
+					e.emitProgressThrottled(false)
+					continue
+				}
+
 				if e.circuitBreaker != nil {
 					if err := e.circuitBreaker.BeforeTransfer(gateCtx); err != nil {
 						return
@@ -1409,6 +1463,13 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 							FailedFiles: firstFailed,
 							Processed:   e.processedCount.Load(),
 							Total:       e.totalTasks.Load(),
+						}
+						if info.Class == gdrive.ClassPermissionDenied && isSourceSideError(err) {
+							// The copy reached the target; only deleting the
+							// source (move) was denied: say so, not "check the
+							// target folder permissions".
+							ev.Code = haltCodePermissionSource
+							ev.MessageKey = "nc_halt_permission_source"
 						}
 						haltMu.Lock()
 						haltEvent = ev
@@ -2122,7 +2183,7 @@ func (e *TransferEngine) deleteSourceIfMove(ctx context.Context, task TransferTa
 	if delErr != nil {
 		e.log("WARNING", fmt.Sprintf("NCommander: Taşıma (%s) - Kaynak dosya silinemedi ('%s'): %v", reason, task.SourceName, delErr))
 		e.taintPath(task.SourceFs.Kind(), task.SourcePath)
-		return delErr
+		return &sourceDeleteError{err: delErr}
 	}
 	e.log("INFO", fmt.Sprintf("NCommander: Taşıma (%s) - Kaynak dosya silindi: '%s'", reason, task.SourceName))
 	return nil

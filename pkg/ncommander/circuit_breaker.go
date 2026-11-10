@@ -214,7 +214,8 @@ func (cb *CircuitBreaker) OnTransferSuccess() {
 //   - Permanent classes (StorageFull, DailyLimit, PermissionDenied, AuthInvalid) never trip the breaker:
 //     waiting cannot fix them, the transfer engine halts the job instead
 //   - In HALF_OPEN (Canary): a failure escalates backoff step (15 -> 30 -> 60) and trips back to OPEN,
-//     except a permanent-class failure, which closes the breaker (the rate limit is no longer the blocker)
+//     except StorageFull/DailyLimit/AuthInvalid, which close the breaker (the rate limit is no longer
+//     the blocker), and PermissionDenied/NotFound, which are neutral (the canary slot passes on)
 func (cb *CircuitBreaker) OnTransferError(err error) {
 	if err == nil {
 		return
@@ -226,7 +227,17 @@ func (cb *CircuitBreaker) OnTransferError(err error) {
 
 	// 1. Canary failure in HALF_OPEN
 	if cb.state == CircuitHalfOpen {
-		if info.Class.IsPermanent() {
+		// PermissionDenied / NotFound concern only that one file: they say
+		// nothing about the rate limit. Neutral: state and backoff step stay,
+		// the canary slot passes to the next task.
+		if info.Class == gdrive.ClassPermissionDenied || info.Class == gdrive.ClassNotFound {
+			cb.canaryInFlight = false
+			cb.notifyStateChangeLocked()
+			return
+		}
+		// Account-wide permanent classes: waiting cannot help and the rate
+		// limit is no longer the blocker; the engine halts the job.
+		if info.Class == gdrive.ClassStorageFull || info.Class == gdrive.ClassDailyLimit || info.Class == gdrive.ClassAuthInvalid {
 			cb.state = CircuitClosed
 			cb.canaryInFlight = false
 			cb.consecutiveNetErrors = 0

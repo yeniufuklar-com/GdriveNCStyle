@@ -230,8 +230,10 @@ func TestEngine_AuthInvalid_HaltsJob(t *testing.T) {
 
 	run := runHaltJob(t, NewLocalFileSource(), []string{tree.Root}, g, "/", workers, 10*time.Second)
 	assertHalt(t, run, "auth_invalid", "nc_halt_auth")
-	if a := uploadAttempts(m); a > workers {
-		t.Fatalf("upload requests = %d, want <= %d", a, workers)
+	// A plain 401 halts on the 2nd consecutive observation (review follow-up),
+	// plus at most workers-1 attempts already in flight.
+	if a := uploadAttempts(m); a < 2 || a > 2+workers-1 {
+		t.Fatalf("upload requests = %d, want within [2, %d]", a, 2+workers-1)
 	}
 }
 

@@ -402,5 +402,6 @@
   "nc_halt_storage_full": "Votre espace de stockage Google Drive est plein. L'opération a été arrêtée ; les fichiers non commencés n'ont pas été marqués comme échoués. Libérez de l'espace dans Drive, puis relancez la tâche.",
   "nc_halt_daily_limit": "La limite quotidienne d'envoi/de requêtes de Google Drive est atteinte. L'opération a été arrêtée ; les fichiers non commencés n'ont pas été marqués comme échoués. Réessayez après la réinitialisation de la limite (généralement sous 24 heures).",
   "nc_halt_permission": "L'accès à Google Drive a été refusé à plusieurs reprises. L'opération a été arrêtée ; les fichiers non commencés n'ont pas été marqués comme échoués. Vérifiez vos autorisations sur le dossier de destination.",
-  "nc_halt_auth": "La session du compte Google n'est pas valide ou a été révoquée. L'opération a été arrêtée ; reconnectez le compte, puis relancez la tâche."
+  "nc_halt_auth": "La session du compte Google n'est pas valide ou a été révoquée. L'opération a été arrêtée ; reconnectez le compte, puis relancez la tâche.",
+  "nc_halt_permission_source": "Vous n'avez pas l'autorisation de supprimer les fichiers source de ce déplacement (p. ex. des fichiers partagés dont vous n'êtes pas propriétaire). L'opération a été arrêtée ; les fichiers tentés ont été copiés vers la destination et laissés dans la source, et les fichiers non commencés n'ont pas été marqués comme échoués."
 }
