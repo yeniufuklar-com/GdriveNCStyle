@@ -555,6 +555,52 @@ func (s *GDriveFileSource) InvalidateFolderCache(virtualPath string) {
 	}
 }
 
+// invalidateFolderIfID drops the cache/index entries of virtualPath (and the
+// folders below it) only while they still point at folderID; the parent's
+// index entry for it is dropped under the same condition.
+func (s *GDriveFileSource) invalidateFolderIfID(virtualPath, folderID string) {
+	norm := normalizeVirtualPath(virtualPath)
+	if norm == "/" || folderID == "" || folderID == "root" {
+		return
+	}
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	matched := false
+	if e, ok := s.folderIDCache[norm]; ok && e.id == folderID {
+		delete(s.folderIDCache, norm)
+		matched = true
+	}
+	if idx, ok := s.folderIndices[norm]; ok && idx != nil && idx.folderID == folderID {
+		delete(s.folderIndices, norm)
+		matched = true
+	}
+	if pIdx, ok := s.folderIndices[path.Dir(norm)]; ok && pIdx != nil {
+		base := path.Base(norm)
+		if it, ok := pIdx.dirs[base]; ok && it != nil && it.id == folderID {
+			delete(pIdx.dirs, base)
+			matched = true
+		}
+		if it, ok := pIdx.files[base]; ok && it != nil && it.id == folderID {
+			delete(pIdx.files, base)
+			matched = true
+		}
+	}
+	if !matched {
+		return
+	}
+	prefix := norm + "/"
+	for k := range s.folderIDCache {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.folderIDCache, k)
+		}
+	}
+	for k := range s.folderIndices {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.folderIndices, k)
+		}
+	}
+}
+
 func (s *GDriveFileSource) ClearFolderCache() {
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
@@ -1127,6 +1173,9 @@ func (s *GDriveFileSource) Upload(ctx context.Context, source io.Reader, remoteP
 
 	parentID, err := s.ResolveFolderID(ctx, parentPath)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: %w", ErrTargetFolderMissing, err)
+		}
 		return err
 	}
 
@@ -1232,6 +1281,14 @@ func (s *GDriveFileSource) Upload(ctx context.Context, source io.Reader, remoteP
 	}
 
 	if err != nil {
+		var gErr *googleapi.Error
+		if existingID == "" && errors.As(err, &gErr) && gErr.Code == 404 {
+			// Create answered 404: the parent folder is gone (deleted during
+			// the job). Drop exactly that cached folder ID; a newer ID
+			// (already recreated by another worker) is kept, so no duplicate.
+			s.invalidateFolderIfID(parentPath, parentID)
+			return fmt.Errorf("Drive yükleme hatası (%s): %w: %w", baseName, ErrTargetFolderMissing, err)
+		}
 		return fmt.Errorf("Drive yükleme hatası (%s): %w", baseName, err)
 	}
 

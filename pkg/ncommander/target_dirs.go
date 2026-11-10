@@ -91,6 +91,10 @@ type jobTargetDirs struct {
 	entries   map[string]*targetDirEntry
 	created   map[string]CreatedDir // key -> directory this job created itself
 	protected map[string]bool       // key -> must survive any cleanup
+	filled    map[string]bool       // key -> received a file in this job (or an ancestor of one)
+	// track: ask a DirCreationTracker who created what (WP7). Off when the
+	// cleanup is disabled, so no extra round trip is paid (FTP: one CWD).
+	track bool
 }
 
 func newJobTargetDirs(kind FileSourceKind) *jobTargetDirs {
@@ -99,6 +103,8 @@ func newJobTargetDirs(kind FileSourceKind) *jobTargetDirs {
 		entries:   make(map[string]*targetDirEntry),
 		created:   make(map[string]CreatedDir),
 		protected: make(map[string]bool),
+		filled:    make(map[string]bool),
+		track:     true,
 	}
 }
 
@@ -179,7 +185,7 @@ func (d *jobTargetDirs) ensure(ctx context.Context, fs FileSource, dir string) e
 
 		var created []CreatedDir
 		var err error
-		if tr, ok := fs.(DirCreationTracker); ok {
+		if tr, ok := fs.(DirCreationTracker); ok && d.track {
 			created, err = tr.CreateDirectoryTracked(ctx, dir)
 		} else {
 			err = fs.CreateDirectory(ctx, dir)
@@ -248,13 +254,54 @@ func (d *jobTargetDirs) protect(dir string) {
 	d.mu.Unlock()
 }
 
+// markFilled records that a task of this job ended with its file in dir
+// (uploaded, skipped as already present, completed by an earlier run, or
+// copied but the move's source could not be deleted). dir and all of its
+// ancestors are then never cleanup candidates: a Drive listing may lag behind
+// a fresh upload, so emptiness checks alone are not trusted for them, and on
+// other backends the useless List/RMD round trips are saved.
+func (d *jobTargetDirs) markFilled(dir string) {
+	if d == nil {
+		return
+	}
+	key := targetDirKey(d.kind, dir)
+	d.mu.Lock()
+	for p := key; p != ""; p = parentDirKey(d.kind, p) {
+		if d.filled[p] {
+			break // its ancestors are marked already
+		}
+		d.filled[p] = true
+	}
+	d.mu.Unlock()
+}
+
+// forget drops the existence guarantee for dir and everything below it (the
+// folder vanished on the target, WP5 review): the next task ensures it again.
+// What the job created stays recorded.
+func (d *jobTargetDirs) forget(dir string) {
+	if d == nil {
+		return
+	}
+	key := targetDirKey(d.kind, dir)
+	d.mu.Lock()
+	for k, e := range d.entries {
+		if !e.ok {
+			continue // in flight: its own call settles it
+		}
+		if k == key || isStrictlyBelowKey(d.kind, key, k) {
+			delete(d.entries, k)
+		}
+	}
+	d.mu.Unlock()
+}
+
 // cleanupCandidates returns the directories this job created itself and that
-// are not protected, deepest first (children before parents).
+// are neither protected nor filled, deepest first (children before parents).
 func (d *jobTargetDirs) cleanupCandidates() []CreatedDir {
 	d.mu.Lock()
 	out := make([]CreatedDir, 0, len(d.created))
 	for k, c := range d.created {
-		if d.protected[k] {
+		if d.protected[k] || d.filled[k] {
 			continue
 		}
 		out = append(out, c)

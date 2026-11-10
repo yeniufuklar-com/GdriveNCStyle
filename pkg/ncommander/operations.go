@@ -67,6 +67,10 @@ type TransferEngine struct {
 	// noOrphanCleanup disables the WP7 orphan target folder cleanup (zero
 	// value: cleanup on, the §8-D3 default). See SetCleanupEmptyCreatedDirs.
 	noOrphanCleanup atomic.Bool
+	// afterDriveTrash (optional, set once at construction by the Manager) runs
+	// after the orphan cleanup moved Drive folders to the trash: other
+	// GDriveFileSource instances of the same account must drop cached IDs.
+	afterDriveTrash func()
 
 	processedCount atomic.Int64
 	totalTasks     atomic.Int64
@@ -1315,7 +1319,7 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 	// is ensured once per job instead of once per file task.
 	endJobScopes := beginJobScopes(srcFs, tgtFs)
 	defer endJobScopes()
-	targetDirs := newJobTargetDirs(tgtFs.Kind())
+	targetDirs := e.newJobTargetDirsFor(tgtFs.Kind())
 
 	// WP1: a permanent error class halts the job. gateCtx stops the scanner and
 	// every worker before its next task (including workers parked behind the
@@ -1399,6 +1403,7 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 
 				if _, done := job.AlreadyCompleted[task.SourcePath]; done {
 					// Resumed job: transferred by the earlier (halted) run.
+					targetDirs.markFilled(task.TargetDir) // WP7: holds that file
 					if e.queueDB != nil && job.ID != "" {
 						_ = e.queueDB.RecordItem(job.ID, task.SourcePath, task.TargetDir, task.Size, "COMPLETED", "")
 					}
@@ -1420,6 +1425,15 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 				e.currentFiles.Store(workerID, task.SourceName)
 
 				err := e.executeTaskWithDirs(transferCtx, workerID, task, conflict, targetDirs)
+				if err == nil || isSourceSideError(err) {
+					// WP7: the file is in its target folder (a move whose source
+					// could not be deleted included): never an orphan.
+					targetDirs.markFilled(task.TargetDir)
+				} else if errors.Is(err, ErrTargetFolderMissing) {
+					// WP5: the folder vanished on the target; the next task
+					// recreates it instead of failing against the stale one.
+					targetDirs.forget(task.TargetDir)
+				}
 				if err != nil {
 					info, haltNow := halter.ObserveError(err)
 					if e.circuitBreaker != nil {

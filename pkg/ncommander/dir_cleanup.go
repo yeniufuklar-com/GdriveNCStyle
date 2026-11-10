@@ -58,6 +58,12 @@ type CreatedDirCleaner interface {
 	RemoveCreatedEmptyDirectory(ctx context.Context, dir CreatedDir) error
 }
 
+// ErrTargetFolderMissing marks a write that failed because its target folder
+// no longer exists (e.g. deleted by someone else during the job; Drive 404 on
+// the parent). The engine then drops the folder from the job's index so the
+// next task recreates it (WP5 review).
+var ErrTargetFolderMissing = errors.New("hedef klasör artık mevcut değil")
+
 // ErrDirNotEmpty is returned when an orphan candidate is not empty (anymore).
 var ErrDirNotEmpty = errors.New("klasör boş değil")
 
@@ -119,6 +125,15 @@ func ensureDirTracked(dir string, parentOf func(string) string,
 // when a job ends, so a change applies to the running job too.
 func (e *TransferEngine) SetCleanupEmptyCreatedDirs(enabled bool) {
 	e.noOrphanCleanup.Store(!enabled)
+}
+
+// newJobTargetDirsFor builds a job's target folder index; creation tracking
+// follows the cleanup setting at job start (turning the setting on mid-job
+// therefore cleans nothing for that job: nothing was tracked).
+func (e *TransferEngine) newJobTargetDirsFor(kind FileSourceKind) *jobTargetDirs {
+	d := newJobTargetDirs(kind)
+	d.track = e.CleanupEmptyCreatedDirs()
+	return d
 }
 
 // CleanupEmptyCreatedDirs reports whether the orphan folder cleanup is on.
@@ -189,6 +204,9 @@ func (e *TransferEngine) cleanupOrphanTargetDirs(ctx context.Context, fs FileSou
 			kept++
 			e.log("WARNING", fmt.Sprintf("NCommander: Boş hedef klasör kaldırılamadı, korunuyor ('%s'): %v", cd.Path, err))
 		}
+	}
+	if removed > 0 && kind == SourceGDrive && e.afterDriveTrash != nil {
+		e.afterDriveTrash()
 	}
 	if removed > 0 {
 		e.log("INFO", fmt.Sprintf("NCommander: Tamamlanmayan işin oluşturduğu %d boş hedef klasör temizlendi (%d klasör korundu).", removed, kept))

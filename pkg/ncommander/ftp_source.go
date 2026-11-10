@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gdrive_mirror_wails/pkg/config"
@@ -368,20 +369,16 @@ func (s *FTPFileSource) Upload(ctx context.Context, source io.Reader, remotePath
 
 	partPath := fmt.Sprintf("%s.part.%d", cleanPath, time.Now().UnixNano())
 
-	cr := &countingReader{
-		reader:     &contextReader{ctx: ctx, r: source},
-		total:      totalBytes,
-		onProgress: progress,
-	}
+	upReader, cr, readCalled := newFTPUploadReader(ctx, source, totalBytes, progress)
 
-	bufferedCr := bufio.NewReaderSize(cr, 1024*1024)
+	bufferedCr := bufio.NewReaderSize(upReader, 1024*1024)
 	var ensureParent func() error
 	if parentDir != "/" && parentDir != "." {
 		ensureParent = func() error { return s.createDirRecursive(c, parentDir) }
 	}
 	storErr := storWithParentFallback(
 		func() error { return c.Stor(partPath, bufferedCr) },
-		func() bool { return cr.transferred > 0 },
+		readCalled,
 		ensureParent,
 	)
 	if storErr != nil {
@@ -473,9 +470,18 @@ var _ ftpDirClient = (*ftp.ServerConn)(nil)
 // byte of the source was consumed is the parent folder ensured and the store
 // retried once; then the reader is still intact. If the folder cannot be
 // ensured, the store error is returned together with the folder error.
+//
+// The retry happens only when (a) the source was never read (consumed
+// reports whether Read was called at all, even one returning 0 bytes and an
+// error) and (b) the STOR failed with an FTP 5xx reply (e.g. 550/553 for a
+// missing folder); any other failure is returned as is.
 func storWithParentFallback(stor func() error, consumed func() bool, ensureParent func() error) error {
 	err := stor()
 	if err == nil || ensureParent == nil || consumed() {
+		return err
+	}
+	var tp *textproto.Error
+	if !errors.As(err, &tp) || tp.Code < 500 || tp.Code > 599 {
 		return err
 	}
 	if ensErr := ensureParent(); ensErr != nil {
@@ -510,6 +516,12 @@ func ftpEnsureDirTracked(c ftpDirClient, dir string, onCreated func(string)) err
 		if onCreated != nil {
 			onCreated(dir)
 		}
+	}
+	if onCreated != nil && c.ChangeDir(dir) == nil {
+		// Tracked path only (one extra round trip): some servers (cloud/S3
+		// gateways) answer MKD on an existing folder with success, which
+		// would make a pre-existing folder look created by this job.
+		return nil
 	}
 	mkErr := c.MakeDir(dir)
 	if mkErr == nil {
@@ -682,4 +694,29 @@ func (s *FTPFileSource) OpenDefault(ctx context.Context, itemPath string) error 
 	return downloadToPrivateTempAndOpen(ctx, s.normalizeFTPPath(itemPath),
 		func(ctx context.Context, w io.Writer) error { return s.Download(ctx, itemPath, w, nil) },
 	)
+}
+
+// readProbe records whether Read was ever called on the wrapped reader.
+type readProbe struct {
+	r      io.Reader
+	called atomic.Bool
+}
+
+func (p *readProbe) Read(b []byte) (int, error) {
+	p.called.Store(true)
+	return p.r.Read(b)
+}
+
+// newFTPUploadReader builds the reader chain of an FTP upload and returns it,
+// its byte counter and a function reporting whether the source has been read
+// at all (WP5 review: "nothing consumed" must mean "Read never called", not
+// "0 bytes counted", or a retried STOR could commit an empty file).
+func newFTPUploadReader(ctx context.Context, source io.Reader, total int64, progress func(int64, int64)) (io.Reader, *countingReader, func() bool) {
+	probe := &readProbe{r: &contextReader{ctx: ctx, r: source}}
+	cr := &countingReader{
+		reader:     probe,
+		total:      total,
+		onProgress: progress,
+	}
+	return cr, cr, probe.called.Load
 }

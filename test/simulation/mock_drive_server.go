@@ -106,6 +106,44 @@ type MockDriveServer struct {
 	quotaLimit   int64 // 0 = unlimited
 	quotaBase    int64 // usage not represented by stored files
 	enforceQuota bool
+
+	// listFilter (optional) hides items from files.list results: return false
+	// to hide f for query q (models Drive's eventually consistent listing).
+	listFilter func(f *MockFile, q string) bool
+	// validateParents makes creates/uploads into a missing or trashed parent
+	// fail with 404 notFound, like Drive.
+	validateParents bool
+}
+
+// SetListFilter installs (nil: removes) a files.list visibility filter.
+func (m *MockDriveServer) SetListFilter(fn func(f *MockFile, q string) bool) {
+	m.mu.Lock()
+	m.listFilter = fn
+	m.mu.Unlock()
+}
+
+// SetValidateParents turns parent validation for creates/uploads on or off.
+func (m *MockDriveServer) SetValidateParents(on bool) {
+	m.mu.Lock()
+	m.validateParents = on
+	m.mu.Unlock()
+}
+
+// parentsMissingLocked reports whether validation is on and a parent of f
+// does not exist (or is trashed). Caller holds m.mu.
+func (m *MockDriveServer) parentsMissingLocked(parents []string) bool {
+	if !m.validateParents {
+		return false
+	}
+	for _, p := range parents {
+		if p == "root" {
+			continue
+		}
+		if pf, ok := m.files[p]; !ok || pf.Trashed {
+			return true
+		}
+	}
+	return false
 }
 
 type uploadSlot struct {
@@ -571,8 +609,12 @@ func (m *MockDriveServer) handleListFiles(w http.ResponseWriter, r *http.Request
 
 	m.mu.RLock()
 	var matched []*MockFile
+	filter := m.listFilter
 	for _, f := range m.files {
 		if f.ID == "root" {
+			continue
+		}
+		if filter != nil && !filter(f, query) {
 			continue
 		}
 		if matchQuery(f, query) {
@@ -701,6 +743,11 @@ func (m *MockDriveServer) handleCreateFileMetadata(w http.ResponseWriter, r *htt
 	}
 	if len(f.Parents) == 0 {
 		f.Parents = []string{"root"}
+	}
+	if m.parentsMissingLocked(f.Parents) {
+		m.mu.Unlock()
+		testutil.MustError(testutil.ReasonNotFound).WriteError(w, "")
+		return
 	}
 	stored := f.clone()
 	m.files[f.ID] = stored
@@ -957,6 +1004,9 @@ func (m *MockDriveServer) storeUpload(meta *MockFile, content []byte, updateID s
 	}
 	if add > 0 && m.quotaRejectsLocked(add) {
 		return nil, testutil.ReasonStorageQuotaExceeded
+	}
+	if target == nil && m.parentsMissingLocked(meta.Parents) {
+		return nil, testutil.ReasonNotFound
 	}
 
 	if target == nil {

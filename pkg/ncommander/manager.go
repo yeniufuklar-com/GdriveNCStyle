@@ -37,6 +37,9 @@ func NewManager(driveSrv *drive.Service, logger func(string, string), eventEmitt
 		logger:         logger,
 	}
 	m.transferEngine.SourceResolver = m.GetSource
+	// WP7 review: a trashed orphan folder may be cached by another Drive
+	// source instance of the same account (default source vs. per account).
+	m.transferEngine.afterDriveTrash = m.InvalidateAllGDriveCaches
 	return m
 }
 

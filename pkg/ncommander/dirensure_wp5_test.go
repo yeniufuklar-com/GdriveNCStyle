@@ -369,8 +369,11 @@ type fakeFTPDirClient struct {
 	transient map[string]int  // MKD here -> this 4xx code
 	existCode int             // reply code for MKD on an existing dir (default 550)
 	failCWD   map[string]bool // CWD here fails even if the dir exists
-	mkd, cwd  []string        // calls, in order
-	errs      map[string]*textproto.Error
+	// mkdExistOK: MKD on an existing dir replies success (some cloud/S3
+	// gateway FTP servers do this).
+	mkdExistOK bool
+	mkd, cwd   []string // calls, in order
+	errs       map[string]*textproto.Error
 }
 
 func newFakeFTP(existing ...string) *fakeFTPDirClient {
@@ -390,6 +393,9 @@ func (f *fakeFTPDirClient) MakeDir(p string) error {
 	}
 	if f.denied[p] {
 		return &textproto.Error{Code: 550, Msg: p + ": Permission denied"}
+	}
+	if f.dirs[p] && f.mkdExistOK {
+		return nil
 	}
 	if f.dirs[p] {
 		code := f.existCode
