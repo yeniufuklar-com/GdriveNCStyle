@@ -104,8 +104,111 @@ Function .onInit
     ${EndIf}
 FunctionEnd
 
+# ---------------------------------------------------------------------------
+# Eski MSI ("GDrive Tools") kurulumlarının temizliği
+#
+# MSI paketi aynı klasöre ($PROGRAMFILES64\GDriveTools) ayrı bir ürün olarak
+# kuruluyordu ve ikonsuz "advertised" kısayollar bırakıyordu. Windows aynı
+# exe'yi gösteren bu kısayolları görev çubuğu/Başlat ikonu için kullandığından
+# uygulama boş sayfa ikonuyla görünüyordu. Ayrıca bu kısayollar tıklandığında
+# Windows Installer "onarım" yapıp güncel exe'yi eski sürümle ezebiliyordu.
+# ---------------------------------------------------------------------------
+!define LEGACY_MSI_UPGRADE_CODE "{B6C81234-A71B-4C91-9EF3-E2D851F79A11}"
+!define LEGACY_MSI_DISPLAYNAME  "GDrive Tools"
+!define UNINSTALL_ROOT_KEY      "Software\Microsoft\Windows\CurrentVersion\Uninstall"
+
+# $R0 = MSI ürün kodu ({GUID}). Çıkış kodu $R1'e yazılır.
+Function RemoveLegacyMsiProduct
+    DetailPrint "Eski MSI kurulumu kaldırılıyor: $R0"
+    ExecWait '"$SYSDIR\msiexec.exe" /x $R0 /qn /norestart' $R1
+    DetailPrint "msiexec çıkış kodu: $R1"
+FunctionEnd
+
+# Uninstall anahtarında DisplayName="GDrive Tools" olan MSI kayıtlarını bulur ve kaldırır.
+!macro RemoveLegacyMsiByRegistry ROOT
+    StrCpy $R4 0
+    StrCpy $R5 0
+    ${Do}
+        EnumRegKey $R0 ${ROOT} "${UNINSTALL_ROOT_KEY}" $R4
+        ${If} $R0 == ""
+            ${ExitDo}
+        ${EndIf}
+        IntOp $R4 $R4 + 1
+        StrCpy $R6 $R0 1
+        ${If} $R6 == "{"
+            ReadRegStr $R7 ${ROOT} "${UNINSTALL_ROOT_KEY}\$R0" "DisplayName"
+            ReadRegDWORD $R8 ${ROOT} "${UNINSTALL_ROOT_KEY}\$R0" "WindowsInstaller"
+            ${If} $R7 == "${LEGACY_MSI_DISPLAYNAME}"
+            ${AndIf} $R8 == 1
+                Call RemoveLegacyMsiProduct
+                IntOp $R5 $R5 + 1
+                ${If} $R5 >= 10
+                    ${ExitDo}
+                ${EndIf}
+                # Başarılı kaldırmada anahtar silinir; numaralandırmayı baştan başlat.
+                ${If} $R1 == 0
+                    StrCpy $R4 0
+                ${EndIf}
+            ${EndIf}
+        ${EndIf}
+    ${Loop}
+!macroend
+
+Function RemoveLegacyMsiInstalls
+    # 1) Yükseltme koduna göre (tüm sürümler, makine ve kullanıcı kapsamı)
+    StrCpy $R5 0
+    StrCpy $R9 ""
+    ${Do}
+        StrCpy $R0 ""
+        System::Call 'msi::MsiEnumRelatedProductsW(w "${LEGACY_MSI_UPGRADE_CODE}", i 0, i 0, w .R0) i .R3'
+        ${If} $R3 != 0
+        ${OrIf} $R0 == ""
+        ${OrIf} $R0 == $R9
+            ${ExitDo}
+        ${EndIf}
+        StrCpy $R9 $R0
+        Call RemoveLegacyMsiProduct
+        IntOp $R5 $R5 + 1
+        ${If} $R5 >= 10
+            ${ExitDo}
+        ${EndIf}
+    ${Loop}
+
+    # 2) Yedek: kayıt defterindeki "GDrive Tools" MSI kayıtları
+    SetRegView 64
+    !insertmacro RemoveLegacyMsiByRegistry HKLM
+    SetRegView 32
+    !insertmacro RemoveLegacyMsiByRegistry HKLM
+    !insertmacro RemoveLegacyMsiByRegistry HKCU
+FunctionEnd
+
+# MSI'ın ve Türkçe karakter düzeltmesinden önceki NSIS sürümlerinin bıraktığı kısayolları siler.
+# (Bozuk adlar: UTF-8 "GDrive Araçları" metninin ANSI olarak yazılmış hali.)
+!macro DeleteLegacyShortcuts
+    Delete "$SMPROGRAMS\GDrive Tools.lnk"
+    Delete "$SMPROGRAMS\GDrive Tools Kaldir.lnk"
+    Delete "$DESKTOP\GDrive Tools.lnk"
+    Delete "$SMPROGRAMS\GDrive AraÃ§larÄ±.lnk"
+    Delete "$SMPROGRAMS\GDrive AraÃ§larÄ± KaldÄ±r.lnk"
+    Delete "$DESKTOP\GDrive AraÃ§larÄ±.lnk"
+!macroend
+
+!macro DeleteLegacyShortcutsAllContexts
+    SetShellVarContext current
+    !insertmacro DeleteLegacyShortcuts
+    SetShellVarContext all
+    !insertmacro DeleteLegacyShortcuts
+    !insertmacro wails.setShellContext
+!macroend
+
 Section
     !insertmacro wails.setShellContext
+
+    # Dosyalar kopyalanmadan ÖNCE: MSI kaldırılırken exe ve dil dosyalarını siler,
+    # ardından güncel dosyalar yazılır. Ayar/hesap/token dosyaları MSI'a ait değildir.
+    Call RemoveLegacyMsiInstalls
+    !insertmacro DeleteLegacyShortcutsAllContexts
+
     !insertmacro wails.webview2runtime
 
     SetOutPath $INSTDIR
@@ -120,14 +223,15 @@ Section
     SetOutPath $INSTDIR
 
     # Başlat Menüsü Kısayolu (Masaüstü kısayolu son ekrandaki onay tiki seçiliyse oluşturulur)
-    CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
+    # İkon açıkça verilir; Windows'un exe'den tahmin etmesine bırakılmaz.
+    CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}" "" "$INSTDIR\${PRODUCT_EXECUTABLE}" 0
 
     !insertmacro wails.associateFiles
     !insertmacro wails.associateCustomProtocols
     !insertmacro wails.writeUninstaller
 
     # Başlat Menüsü kaldırma kısayolu
-    CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME} Kaldır.lnk" "$INSTDIR\uninstall.exe"
+    CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME} Kaldır.lnk" "$INSTDIR\uninstall.exe" "" "$INSTDIR\uninstall.exe" 0
 
     # InstallLocation değerini kayıt defterine yaz (Gelecek güncellemeler otomatik bulsun)
     SetRegView 64
@@ -185,9 +289,9 @@ Section "uninstall"
 
         # Kısayolları sil
         Delete "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk"
-        Delete "$SMPROGRAMS\GDrive Tools.lnk"
+        Delete "$SMPROGRAMS\${INFO_PRODUCTNAME} Kaldır.lnk"
         Delete "$DESKTOP\${INFO_PRODUCTNAME}.lnk"
-        Delete "$DESKTOP\GDrive Tools.lnk"
+        !insertmacro DeleteLegacyShortcutsAllContexts
 
         !insertmacro wails.unassociateFiles
         !insertmacro wails.unassociateCustomProtocols
@@ -198,5 +302,5 @@ Section "uninstall"
 SectionEnd
 
 Function CreateDesktopShortcut
-    CreateShortCut "$DESKTOP\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
+    CreateShortCut "$DESKTOP\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}" "" "$INSTDIR\${PRODUCT_EXECUTABLE}" 0
 FunctionEnd

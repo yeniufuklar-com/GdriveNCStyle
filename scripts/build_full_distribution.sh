@@ -6,7 +6,8 @@ set -e
 #
 # Kapsam:
 # 1- Windows: Taşınabilir (Portable) Dizin ve .zip
-# 2- Windows: Setup Programı (.exe ve .msi)
+# 2- Windows: Setup Programı (.exe, NSIS). MSI artık dağıtılmaz: aynı klasöre ayrı ürün olarak
+#    kurulup ikonsuz kısayollar bırakıyordu (kurulum programı eski MSI kurulumlarını kaldırır).
 # 3- Windows: Klasik Derleme Dizininde .exe (build/bin/GDriveTools.exe)
 # 4- Linux: Debian/Ubuntu .deb paketi
 # 5- Linux: Taşınabilir .AppImage paketi
@@ -23,7 +24,7 @@ echo "   GDrive Araçları - Full Dağıtım Derlemesi (v$VERSION)"
 echo "====================================================================="
 echo "Hedef Çıktılar:"
 echo " 1. Windows Portable Dizin & ZIP"
-echo " 2. Windows Setup Programı (EXE + MSI)"
+echo " 2. Windows Setup Programı (EXE)"
 echo " 3. Windows Derleme Dizininde EXE (build/bin/GDriveTools.exe)"
 echo " 4. Linux DEB Paketi (.deb)"
 echo " 5. Linux AppImage Paketi (.AppImage)"
@@ -45,33 +46,28 @@ if [ -d "build/bin/tokens" ]; then
 fi
 
 # 1. Frontend Derlemesi
-echo "[1/6] Frontend Derleniyor (Vite Production Build)..."
+echo "[1/5] Frontend Derleniyor (Vite Production Build)..."
 (cd frontend && npm run build)
 
 # 2. Linux Çalıştırılabilir Dosyası (ELF Binary)
 echo ""
-echo "[2/6] Linux Çalıştırılabilir Dosyası Derleniyor..."
+echo "[2/5] Linux Çalıştırılabilir Dosyası Derleniyor..."
 bash scripts/build_linux.sh
 
 # 3. Linux .deb Paketi
 echo ""
-echo "[3/6] Linux Debian / Ubuntu (.deb) Paketi Paketleniyor..."
+echo "[3/5] Linux Debian / Ubuntu (.deb) Paketi Paketleniyor..."
 bash scripts/package_deb.sh
 
 # 4. Linux .AppImage Paketi
 echo ""
-echo "[4/6] Linux Portable (.AppImage) Paketi Paketleniyor..."
+echo "[4/5] Linux Portable (.AppImage) Paketi Paketleniyor..."
 bash scripts/package_appimage.sh
 
 # 5. Windows EXE ve NSIS Setup Installer
 echo ""
-echo "[5/6] Windows EXE ve NSIS Setup (.exe) Derleniyor..."
+echo "[5/5] Windows EXE ve NSIS Setup (.exe) Derleniyor..."
 bash scripts/build_windows.sh
-
-# 6. Windows MSI Installer Paketi
-echo ""
-echo "[6/6] Windows MSI (Microsoft Installer) Paketi Paketleniyor..."
-bash scripts/package_msi.sh
 
 # 7. Windows Portable Dizin ve ZIP
 echo ""
@@ -94,7 +90,7 @@ rm -rf "$BACKUP_DIR"
 
 # 9. Samba / Ağ Paylaşımı İzinleri (Windows üzerinden çalıştırabilmek için +x yetkisi)
 chmod a+rx build/bin/*.exe build/bin/GDriveTools build/bin/*.AppImage 2>/dev/null || true
-chmod a+r build/bin/*.msi build/bin/*.deb build/bin/*.zip 2>/dev/null || true
+chmod a+r build/bin/*.deb build/bin/*.zip 2>/dev/null || true
 
 # 10. Derleme Çıktılarını Google Drive'a Kopyala / Senkronize Et
 echo ""
@@ -110,9 +106,8 @@ echo "1. Windows Taşınabilir Dizin & ZIP:"
 echo "   - Dizin: build/bin/GDriveTools-v${VERSION}-portable-windows-amd64/"
 echo "   - ZIP:   build/bin/GDriveTools-v${VERSION}-portable-windows-amd64.zip ($(du -h build/bin/GDriveTools-v${VERSION}-portable-windows-amd64.zip 2>/dev/null | cut -f1))"
 echo ""
-echo "2. Windows Setup Programları (EXE + MSI):"
+echo "2. Windows Setup Programı (EXE):"
 echo "   - NSIS Setup EXE: build/bin/GDriveTools-x64-setup.exe ($(du -h build/bin/GDriveTools-x64-setup.exe 2>/dev/null | cut -f1))"
-echo "   - WiX Setup MSI:  build/bin/GDriveTools-x64-installer.msi ($(du -h build/bin/GDriveTools-x64-installer.msi 2>/dev/null | cut -f1))"
 echo ""
 echo "3. Windows Derleme Dizininde Klasik EXE:"
 echo "   - build/bin/GDriveTools.exe ($(du -h build/bin/GDriveTools.exe 2>/dev/null | cut -f1))"
