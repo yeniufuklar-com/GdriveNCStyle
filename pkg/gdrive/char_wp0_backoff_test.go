@@ -1,0 +1,127 @@
+package gdrive_test
+
+// WP0 characterization of BackoffTransport against the shared mock Drive
+// (docs/PLAN_TRANSFER_QUOTA_AND_FOLDER_OPTIMIZATION.md K1, K2). External test
+// package because test/simulation imports pkg/gdrive.
+//
+// These tests PIN TODAY'S BEHAVIOUR (v2.5.3). WP1 (403 reason handling) and
+// WP6 (non-idempotent POST) are expected to change the numbers below on
+// purpose and must update this file with the reason.
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"gdrive_mirror_wails/test/simulation"
+	"gdrive_mirror_wails/test/simulation/testutil"
+	"google.golang.org/api/drive/v3"
+	"google.golang.org/api/googleapi"
+)
+
+func newBackoffMock(t *testing.T) (*simulation.MockDriveServer, *drive.Service) {
+	t.Helper()
+	m := simulation.NewMockDriveServer(nil)
+	t.Cleanup(m.Close)
+	srv, err := m.DriveServiceWithBackoff(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m, srv
+}
+
+// K2: a folder-create POST whose outcome is ambiguous (server committed, then
+// 5xx or connection loss) is re-sent unconditionally -> duplicate folders.
+func TestChar_BackoffRetriesPOSTOnServerError(t *testing.T) {
+	cases := []struct {
+		name         string
+		mode         simulation.FaultMode
+		wantRequests int64 // POST /files requests seen by the server
+		wantFolders  int   // folders named "Dup" afterwards
+	}{
+		// Server rejected the first attempt without side effects: retry is harmless.
+		{"500_not_committed", simulation.FaultRespond, 2, 1},
+		// Server created the folder, then answered 500: retry creates a second one.
+		{"500_after_commit", simulation.FaultAfterCommit, 2, 2},
+		// Server created the folder, then the connection dropped: same duplicate.
+		{"drop_after_commit", simulation.FaultDropAfterCommit, 2, 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, srv := newBackoffMock(t)
+			m.InjectFault(simulation.Fault{
+				Endpoint: simulation.EndpointFilesCreate, Status: 500, Mode: tc.mode, Times: 1,
+			})
+			f, err := srv.Files.Create(&drive.File{Name: "Dup", MimeType: simulation.FolderMimeType, Parents: []string{"root"}}).
+				Context(context.Background()).Do()
+			if err != nil {
+				t.Fatalf("create should succeed after retry, got %v", err)
+			}
+			got := len(m.FindChildren("root", "Dup"))
+			t.Logf("%s: POST /files requests=%d, folders named Dup=%d, returned id=%s", tc.name, m.Calls(simulation.EndpointFilesCreate), got, f.Id)
+			if n := m.Calls(simulation.EndpointFilesCreate); n != tc.wantRequests {
+				t.Fatalf("POST /files requests = %d, want %d", n, tc.wantRequests)
+			}
+			if got != tc.wantFolders {
+				t.Fatalf("folders named Dup = %d, want %d", got, tc.wantFolders)
+			}
+		})
+	}
+
+	// Media upload (multipart POST): the body is not buffered for replay, so the
+	// retry re-sends a request whose body has already been consumed.
+	t.Run("multipart_upload_500_after_commit", func(t *testing.T) {
+		m, srv := newBackoffMock(t)
+		m.InjectFault(simulation.Fault{Endpoint: simulation.EndpointUploadCreate, Status: 500, Mode: simulation.FaultAfterCommit, Times: 1})
+		_, err := srv.Files.Create(&drive.File{Name: "f.txt", Parents: []string{"root"}}).
+			Media(strings.NewReader("hello world")).Context(context.Background()).Do()
+		files := m.FindChildren("root", "f.txt")
+		var sizes []int64
+		for _, f := range files {
+			sizes = append(sizes, f.Size)
+		}
+		t.Logf("upload POSTs=%d err=%v files named f.txt=%d sizes=%v",
+			m.Calls(simulation.EndpointUploadCreate), err, len(files), sizes)
+		if len(files) < 1 {
+			t.Fatalf("the committed first attempt must exist")
+		}
+		if n := m.Calls(simulation.EndpointUploadCreate); n != 2 {
+			t.Fatalf("upload POSTs = %d, want 2 (retried)", n)
+		}
+		if len(files) != 2 {
+			t.Fatalf("files named f.txt = %d, want 2 (duplicate reproduced today)", len(files))
+		}
+	})
+}
+
+// K1: which 403/429 reasons BackoffTransport retries today (MaxRetries = 5,
+// i.e. up to 6 requests). storageQuotaExceeded is NOT retried only because
+// the body check is case-sensitive ("quotaExceeded" vs "QuotaExceeded");
+// dailyLimitExceeded IS retried 5 times although it cannot succeed today.
+func TestChar_BackoffRetriesByGoogleReason(t *testing.T) {
+	want := map[string]int64{
+		testutil.ReasonRateLimitExceeded:     6,
+		testutil.ReasonRateLimitExceeded429:  6,
+		testutil.ReasonUserRateLimitExceeded: 6,
+		testutil.ReasonDailyLimitExceeded:    6, // K1: permanent for the day, still retried
+		testutil.ReasonStorageQuotaExceeded:  1,
+		testutil.ReasonForbidden:             1,
+	}
+	for reason, wantReq := range want {
+		reason, wantReq := reason, wantReq
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			m, srv := newBackoffMock(t)
+			m.InjectFault(simulation.Fault{Endpoint: simulation.EndpointFilesList, Reason: reason})
+			_, err := srv.Files.List().Context(context.Background()).Do()
+			var gErr *googleapi.Error
+			if !errors.As(err, &gErr) || gErr.Errors[0].Reason != testutil.MustError(reason).Reason {
+				t.Fatalf("want googleapi error with reason %s, got %v", reason, err)
+			}
+			if n := m.Calls(simulation.EndpointFilesList); n != wantReq {
+				t.Fatalf("%s: %d requests, want %d", reason, n, wantReq)
+			}
+		})
+	}
+}

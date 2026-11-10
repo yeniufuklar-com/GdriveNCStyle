@@ -1,6 +1,10 @@
-//go:build simulation || test
-
 package simulation
+
+// This file is intentionally built without the `simulation` tag: besides the
+// chaos simulation suite (simulation_harness_test.go, still tag-gated) it is
+// the shared in-memory Drive used by the plain `go test ./...` suites of
+// pkg/ncommander and pkg/gdrive (external test package). It only listens on
+// 127.0.0.1 via httptest and never touches real credentials.
 
 import (
 	"context"
@@ -10,17 +14,25 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gdrive_mirror_wails/pkg/gdrive"
+	"gdrive_mirror_wails/test/simulation/testutil"
 	"google.golang.org/api/drive/v3"
 	"google.golang.org/api/option"
 )
+
+// FolderMimeType is the Drive folder MIME type.
+const FolderMimeType = "application/vnd.google-apps.folder"
 
 // MockFile represents a virtual file or folder stored in-memory.
 type MockFile struct {
@@ -36,56 +48,139 @@ type MockFile struct {
 	Properties   map[string]string `json:"properties,omitempty"`
 }
 
-// MockDriveServer provides a full in-memory Google Drive v3 REST API simulation.
+// IsFolder reports whether the item is a Drive folder.
+func (f *MockFile) IsFolder() bool { return f.MimeType == FolderMimeType }
+
+func (f *MockFile) clone() *MockFile {
+	c := *f
+	c.Parents = append([]string(nil), f.Parents...)
+	return &c
+}
+
+// RequestRecord is one request seen by the mock (after classification).
+type RequestRecord struct {
+	Endpoint Endpoint
+	Method   string
+	Path     string
+	Query    string
+	At       time.Time
+}
+
+// MockDriveServer provides an in-memory Google Drive v3 REST API simulation.
+//
+// Measurement / fault features (WP0):
+//   - per-endpoint request counters (Calls, CallCounts, ResetCounters) and a
+//     request log (Requests);
+//   - reason-based Google error injection with realistic JSON bodies
+//     (InjectFault + testutil.Reason*), including "commit then fail" and
+//     "commit then drop the connection" modes;
+//   - artificial latency per endpoint (SetLatency);
+//   - an about/storageQuota endpoint with optional quota enforcement
+//     (SetStorageQuota);
+//   - an OnRequest hook that can block requests to build deterministic
+//     interleavings (e.g. two engines racing to create the same folder).
 type MockDriveServer struct {
 	mu          sync.RWMutex
 	files       map[string]*MockFile
 	server      *httptest.Server
 	chaos       *ChaosEngine
-	uploadSlots map[string]*MockFile
+	uploadSlots map[string]*uploadSlot
 	DebugLogs   bool
+
+	idSeq atomic.Int64
+
+	statsMu  sync.Mutex
+	counts   map[Endpoint]int64
+	requests []RequestRecord
+
+	faultsMu sync.Mutex
+	faults   []*FaultHandle
+
+	latencyMu      sync.RWMutex
+	latency        map[Endpoint]time.Duration
+	defaultLatency time.Duration
+
+	hookMu    sync.RWMutex
+	onRequest func(ep Endpoint, r *http.Request)
+
+	quotaLimit   int64 // 0 = unlimited
+	quotaBase    int64 // usage not represented by stored files
+	enforceQuota bool
+}
+
+type uploadSlot struct {
+	file     *MockFile
+	updateID string // non-empty for Files.Update media sessions
 }
 
 // NewMockDriveServer creates and starts an in-memory Google Drive API server.
+// chaos may be nil.
 func NewMockDriveServer(chaos *ChaosEngine) *MockDriveServer {
 	m := &MockDriveServer{
 		files:       make(map[string]*MockFile),
 		chaos:       chaos,
-		uploadSlots: make(map[string]*MockFile),
-		DebugLogs:   false,
+		uploadSlots: make(map[string]*uploadSlot),
+		counts:      make(map[Endpoint]int64),
+		latency:     make(map[Endpoint]time.Duration),
 	}
 
-	// Add root folder
 	m.files["root"] = &MockFile{
 		ID:           "root",
 		Name:         "My Drive",
-		MimeType:     "application/vnd.google-apps.folder",
+		MimeType:     FolderMimeType,
 		ModifiedTime: time.Now().UTC().Format(time.RFC3339),
 	}
 
-	m.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if m.DebugLogs {
-			log.Printf("[MockServer] Method: %s, Path: %s, RawQuery: %s", r.Method, r.URL.Path, r.URL.RawQuery)
-		}
-		if m.chaos != nil && m.chaos.Intercept(w, r) {
+	m.server = httptest.NewServer(http.HandlerFunc(m.serveHTTP))
+	return m
+}
+
+func (m *MockDriveServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	if m.DebugLogs {
+		log.Printf("[MockServer] Method: %s, Path: %s, RawQuery: %s", r.Method, r.URL.Path, r.URL.RawQuery)
+	}
+	ep := ClassifyRequest(r)
+	m.record(ep, r)
+
+	if d := m.latencyFor(ep); d > 0 {
+		t := time.NewTimer(d)
+		select {
+		case <-t.C:
+		case <-r.Context().Done():
+			t.Stop()
 			return
 		}
-		m.dispatch(w, r)
-	}))
+	}
 
-	return m
+	m.hookMu.RLock()
+	hook := m.onRequest
+	m.hookMu.RUnlock()
+	if hook != nil {
+		hook(ep, r)
+	}
+
+	if m.chaos != nil && m.chaos.Intercept(w, r) {
+		return
+	}
+
+	if f := m.matchFault(ep, r); f != nil {
+		m.applyFault(f, w, r)
+		return
+	}
+
+	m.dispatch(w, r)
 }
 
 func (m *MockDriveServer) dispatch(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 
-	// Normalise path (strip /drive/v3 or handle direct /files)
-	cleanPath := path
-	if strings.HasPrefix(cleanPath, "/drive/v3") {
-		cleanPath = strings.TrimPrefix(cleanPath, "/drive/v3")
-	}
+	cleanPath := strings.TrimPrefix(path, "/drive/v3")
 
 	switch {
+	case strings.HasPrefix(path, "/upload/"):
+		m.handleUploads(w, r)
+	case cleanPath == "/about":
+		m.handleAbout(w, r)
 	case cleanPath == "/files" || cleanPath == "/files/":
 		m.handleFiles(w, r)
 	case strings.HasPrefix(cleanPath, "/files/"):
@@ -94,8 +189,6 @@ func (m *MockDriveServer) dispatch(w http.ResponseWriter, r *http.Request) {
 		m.handleStartPageToken(w, r)
 	case cleanPath == "/changes":
 		m.handleChanges(w, r)
-	case strings.HasPrefix(path, "/upload/"):
-		m.handleUploads(w, r)
 	default:
 		http.NotFound(w, r)
 	}
@@ -118,7 +211,8 @@ func (m *MockDriveServer) Client() *http.Client {
 	return m.server.Client()
 }
 
-// DriveService creates an authenticated *drive.Service pointing directly to this mock server.
+// DriveService creates a *drive.Service pointing directly to this mock server
+// (no retries: every API call maps to exactly one HTTP request).
 func (m *MockDriveServer) DriveService(ctx context.Context) (*drive.Service, error) {
 	return drive.NewService(ctx,
 		option.WithEndpoint(m.server.URL),
@@ -126,21 +220,32 @@ func (m *MockDriveServer) DriveService(ctx context.Context) (*drive.Service, err
 	)
 }
 
-// DriveServiceWithBackoff creates an authenticated *drive.Service with BackoffTransport enabled.
+// DriveServiceWithBackoff creates a *drive.Service with the production
+// BackoffTransport (shortened intervals) between the client and the mock.
 func (m *MockDriveServer) DriveServiceWithBackoff(ctx context.Context, logger func(string, string)) (*drive.Service, error) {
+	return drive.NewService(ctx,
+		option.WithEndpoint(m.server.URL),
+		option.WithHTTPClient(&http.Client{Transport: m.BackoffTransport(logger)}),
+	)
+}
+
+// BackoffTransport returns the production gdrive.BackoffTransport wrapping
+// this server's transport, with intervals shortened for tests (the transport
+// still enforces its own 100 ms minimum retry delay).
+func (m *MockDriveServer) BackoffTransport(logger func(string, string)) *gdrive.BackoffTransport {
 	transport := gdrive.NewBackoffTransport(m.server.Client().Transport, logger)
 	transport.InitialInterval = 30 * time.Millisecond
 	transport.MaxInterval = 200 * time.Millisecond
-
-	client := &http.Client{
-		Transport: transport,
-	}
-
-	return drive.NewService(ctx,
-		option.WithEndpoint(m.server.URL),
-		option.WithHTTPClient(client),
-	)
+	return transport
 }
+
+func (m *MockDriveServer) newID(prefix string) string {
+	return fmt.Sprintf("%s%d", prefix, m.idSeq.Add(1))
+}
+
+// ---------------------------------------------------------------------------
+// State helpers
+// ---------------------------------------------------------------------------
 
 // AddFile adds a mock file or folder to the in-memory storage.
 func (m *MockDriveServer) AddFile(file *MockFile) {
@@ -157,12 +262,22 @@ func (m *MockDriveServer) AddFile(file *MockFile) {
 	m.files[file.ID] = file
 }
 
-// GetFile retrieves a mock file by ID.
+// AddFolder adds a folder under parentID and returns its ID.
+func (m *MockDriveServer) AddFolder(parentID, name string) string {
+	id := m.newID("seed_folder_")
+	m.AddFile(&MockFile{ID: id, Name: name, MimeType: FolderMimeType, Parents: []string{parentID}})
+	return id
+}
+
+// GetFile retrieves a mock file by ID (a copy; mutate through the API).
 func (m *MockDriveServer) GetFile(id string) (*MockFile, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	f, exists := m.files[id]
-	return f, exists
+	if !exists {
+		return nil, false
+	}
+	return f.clone(), true
 }
 
 // Count returns the number of active non-trashed files.
@@ -178,6 +293,264 @@ func (m *MockDriveServer) Count() int {
 	return c
 }
 
+// FolderCount returns the number of non-trashed folders (root excluded).
+func (m *MockDriveServer) FolderCount() int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	c := 0
+	for _, f := range m.files {
+		if !f.Trashed && f.ID != "root" && f.IsFolder() {
+			c++
+		}
+	}
+	return c
+}
+
+// Children returns copies of the non-trashed direct children of parentID,
+// sorted by name then ID.
+func (m *MockDriveServer) Children(parentID string) []*MockFile {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []*MockFile
+	for _, f := range m.files {
+		if f.Trashed || f.ID == "root" {
+			continue
+		}
+		for _, p := range f.Parents {
+			if p == parentID {
+				out = append(out, f.clone())
+				break
+			}
+		}
+	}
+	sortFiles(out)
+	return out
+}
+
+// FindChildren returns the non-trashed children of parentID named name. More
+// than one result means Drive holds duplicates (Drive allows equal names).
+func (m *MockDriveServer) FindChildren(parentID, name string) []*MockFile {
+	var out []*MockFile
+	for _, f := range m.Children(parentID) {
+		if f.Name == name {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// FindPath resolves a slash-separated path from root, following the FIRST
+// match at every level, and returns the items named like the last segment
+// under the resolved parent. It reports ok=false when an intermediate
+// segment does not exist.
+func (m *MockDriveServer) FindPath(p string) (matches []*MockFile, ok bool) {
+	parent := "root"
+	segs := strings.Split(strings.Trim(p, "/"), "/")
+	for i, seg := range segs {
+		found := m.FindChildren(parent, seg)
+		if i == len(segs)-1 {
+			return found, true
+		}
+		if len(found) == 0 {
+			return nil, false
+		}
+		parent = found[0].ID
+	}
+	return nil, false
+}
+
+// DuplicateNames returns, for every parent, names that occur more than once
+// among its non-trashed children ("parentID/name" -> count).
+func (m *MockDriveServer) DuplicateNames() map[string]int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	seen := make(map[string]int)
+	for _, f := range m.files {
+		if f.Trashed || f.ID == "root" {
+			continue
+		}
+		for _, p := range f.Parents {
+			seen[p+"/"+f.Name]++
+		}
+	}
+	out := make(map[string]int)
+	for k, v := range seen {
+		if v > 1 {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func sortFiles(fs []*MockFile) {
+	sort.Slice(fs, func(i, j int) bool {
+		if fs[i].Name != fs[j].Name {
+			return fs[i].Name < fs[j].Name
+		}
+		return fs[i].ID < fs[j].ID
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Counters, latency, hooks
+// ---------------------------------------------------------------------------
+
+func (m *MockDriveServer) record(ep Endpoint, r *http.Request) {
+	m.statsMu.Lock()
+	m.counts[ep]++
+	m.requests = append(m.requests, RequestRecord{
+		Endpoint: ep,
+		Method:   r.Method,
+		Path:     r.URL.Path,
+		Query:    r.URL.RawQuery,
+		At:       time.Now(),
+	})
+	m.statsMu.Unlock()
+}
+
+// Calls returns the number of requests received for the given endpoints
+// (summed). With no argument it returns the total of all requests.
+func (m *MockDriveServer) Calls(eps ...Endpoint) int64 {
+	m.statsMu.Lock()
+	defer m.statsMu.Unlock()
+	var n int64
+	if len(eps) == 0 {
+		for _, v := range m.counts {
+			n += v
+		}
+		return n
+	}
+	for _, ep := range eps {
+		n += m.counts[ep]
+	}
+	return n
+}
+
+// CallCounts returns a snapshot of all per-endpoint counters.
+func (m *MockDriveServer) CallCounts() map[Endpoint]int64 {
+	m.statsMu.Lock()
+	defer m.statsMu.Unlock()
+	out := make(map[Endpoint]int64, len(m.counts))
+	for k, v := range m.counts {
+		out[k] = v
+	}
+	return out
+}
+
+// Requests returns a copy of the request log.
+func (m *MockDriveServer) Requests() []RequestRecord {
+	m.statsMu.Lock()
+	defer m.statsMu.Unlock()
+	return append([]RequestRecord(nil), m.requests...)
+}
+
+// ResetCounters clears the counters and the request log (state is kept).
+func (m *MockDriveServer) ResetCounters() {
+	m.statsMu.Lock()
+	defer m.statsMu.Unlock()
+	m.counts = make(map[Endpoint]int64)
+	m.requests = nil
+}
+
+// SetLatency sets an artificial delay applied before the request is handled.
+// EndpointAny sets the default for endpoints without a specific value.
+func (m *MockDriveServer) SetLatency(ep Endpoint, d time.Duration) {
+	m.latencyMu.Lock()
+	defer m.latencyMu.Unlock()
+	if ep == EndpointAny {
+		m.defaultLatency = d
+		return
+	}
+	m.latency[ep] = d
+}
+
+func (m *MockDriveServer) latencyFor(ep Endpoint) time.Duration {
+	m.latencyMu.RLock()
+	defer m.latencyMu.RUnlock()
+	if d, ok := m.latency[ep]; ok {
+		return d
+	}
+	return m.defaultLatency
+}
+
+// SetOnRequest installs a hook called for every request after counting and
+// latency, before chaos/fault handling. The hook may block (honour
+// r.Context()) to force an interleaving. nil removes it.
+func (m *MockDriveServer) SetOnRequest(fn func(ep Endpoint, r *http.Request)) {
+	m.hookMu.Lock()
+	defer m.hookMu.Unlock()
+	m.onRequest = fn
+}
+
+// ---------------------------------------------------------------------------
+// Storage quota (about endpoint)
+// ---------------------------------------------------------------------------
+
+// SetStorageQuota configures about.storageQuota. limit 0 means unlimited.
+// baseUsage is usage not represented by stored files. When enforce is true,
+// uploads/copies that would exceed limit fail with 403 storageQuotaExceeded
+// (realistic body) before anything is stored.
+func (m *MockDriveServer) SetStorageQuota(limit, baseUsage int64, enforce bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.quotaLimit = limit
+	m.quotaBase = baseUsage
+	m.enforceQuota = enforce
+}
+
+// StorageUsage returns baseUsage + the size of every non-trashed stored file.
+func (m *MockDriveServer) StorageUsage() int64 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.storageUsageLocked()
+}
+
+func (m *MockDriveServer) storageUsageLocked() int64 {
+	u := m.quotaBase
+	for _, f := range m.files {
+		if !f.Trashed {
+			u += f.Size
+		}
+	}
+	return u
+}
+
+// quotaRejectsLocked reports whether storing add more bytes would exceed an
+// enforced quota.
+func (m *MockDriveServer) quotaRejectsLocked(add int64) bool {
+	return m.enforceQuota && m.quotaLimit > 0 && m.storageUsageLocked()+add > m.quotaLimit
+}
+
+func (m *MockDriveServer) handleAbout(w http.ResponseWriter, r *http.Request) {
+	m.mu.RLock()
+	usage := m.storageUsageLocked()
+	limit := m.quotaLimit
+	m.mu.RUnlock()
+
+	quota := map[string]string{
+		"usage":             strconv.FormatInt(usage, 10),
+		"usageInDrive":      strconv.FormatInt(usage, 10),
+		"usageInDriveTrash": "0",
+	}
+	if limit > 0 {
+		quota["limit"] = strconv.FormatInt(limit, 10)
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"kind": "drive#about",
+		"user": map[string]interface{}{
+			"kind":         "drive#user",
+			"displayName":  "Mock User",
+			"emailAddress": "mock-user@example.test",
+			"me":           true,
+		},
+		"storageQuota": quota,
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Files
+// ---------------------------------------------------------------------------
+
 func (m *MockDriveServer) handleFiles(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -190,32 +563,33 @@ func (m *MockDriveServer) handleFiles(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *MockDriveServer) handleListFiles(w http.ResponseWriter, r *http.Request) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
 	query := r.URL.Query().Get("q")
-	pageSizeStr := r.URL.Query().Get("pageSize")
 	pageSize := 100
-	if ps, err := strconv.Atoi(pageSizeStr); err == nil && ps > 0 {
+	if ps, err := strconv.Atoi(r.URL.Query().Get("pageSize")); err == nil && ps > 0 {
 		pageSize = ps
 	}
 
+	m.mu.RLock()
 	var matched []*MockFile
 	for _, f := range m.files {
 		if f.ID == "root" {
 			continue
 		}
 		if matchQuery(f, query) {
-			matched = append(matched, f)
+			matched = append(matched, f.clone())
 		}
 	}
+	m.mu.RUnlock()
 
-	pageTokenStr := r.URL.Query().Get("pageToken")
+	// Stable order so that page tokens (offsets) stay valid across pages.
+	sortFiles(matched)
+
 	offset := 0
-	if pageTokenStr != "" {
-		if off, err := strconv.Atoi(pageTokenStr); err == nil {
-			offset = off
-		}
+	if off, err := strconv.Atoi(r.URL.Query().Get("pageToken")); err == nil && off > 0 {
+		offset = off
+	}
+	if offset > len(matched) {
+		offset = len(matched)
 	}
 
 	end := offset + pageSize
@@ -230,14 +604,11 @@ func (m *MockDriveServer) handleListFiles(w http.ResponseWriter, r *http.Request
 	if resultFiles == nil {
 		resultFiles = []*MockFile{}
 	}
-	resp := map[string]interface{}{
+	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"kind":          "drive#fileList",
 		"files":         resultFiles,
 		"nextPageToken": nextPageToken,
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(resp)
+	})
 }
 
 func matchQuery(f *MockFile, q string) bool {
@@ -276,10 +647,23 @@ func matchQuery(f *MockFile, q string) bool {
 	if strings.Contains(q, "name = '") {
 		parts := strings.Split(q, "name = '")
 		if len(parts) > 1 {
-			endQuote := strings.Index(parts[1], "'")
+			// Find the closing quote, skipping escaped quotes (\').
+			rest := parts[1]
+			endQuote := -1
+			for i := 0; i < len(rest); i++ {
+				if rest[i] == '\\' {
+					i++
+					continue
+				}
+				if rest[i] == '\'' {
+					endQuote = i
+					break
+				}
+			}
 			if endQuote != -1 {
-				name := parts[1][:endQuote]
+				name := rest[:endQuote]
 				name = strings.ReplaceAll(name, "\\'", "'")
+				name = strings.ReplaceAll(name, "\\\\", "\\")
 				if f.Name != name {
 					return false
 				}
@@ -287,13 +671,13 @@ func matchQuery(f *MockFile, q string) bool {
 		}
 	}
 
-	if strings.Contains(q, "mimeType = 'application/vnd.google-apps.folder'") {
-		if f.MimeType != "application/vnd.google-apps.folder" {
+	if strings.Contains(q, "mimeType = '"+FolderMimeType+"'") {
+		if f.MimeType != FolderMimeType {
 			return false
 		}
 	}
-	if strings.Contains(q, "mimeType != 'application/vnd.google-apps.folder'") {
-		if f.MimeType == "application/vnd.google-apps.folder" {
+	if strings.Contains(q, "mimeType != '"+FolderMimeType+"'") {
+		if f.MimeType == FolderMimeType {
 			return false
 		}
 	}
@@ -302,24 +686,28 @@ func matchQuery(f *MockFile, q string) bool {
 }
 
 func (m *MockDriveServer) handleCreateFileMetadata(w http.ResponseWriter, r *http.Request) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	var f MockFile
-	if err := json.NewDecoder(r.Body).Decode(&f); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := json.NewDecoder(r.Body).Decode(&f); err != nil && err != io.EOF {
+		testutil.MustError(testutil.ReasonBadRequest).WriteError(w, "")
 		return
 	}
 
+	m.mu.Lock()
 	if f.ID == "" {
-		f.ID = fmt.Sprintf("mock_file_%d", time.Now().UnixNano())
+		f.ID = m.newID("mock_file_")
 	}
-	f.ModifiedTime = time.Now().UTC().Format(time.RFC3339)
-	m.files[f.ID] = &f
+	if f.ModifiedTime == "" {
+		f.ModifiedTime = time.Now().UTC().Format(time.RFC3339)
+	}
+	if len(f.Parents) == 0 {
+		f.Parents = []string{"root"}
+	}
+	stored := f.clone()
+	m.files[f.ID] = stored
+	resp := stored.clone()
+	m.mu.Unlock()
 
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(f)
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (m *MockDriveServer) handleFileOperations(w http.ResponseWriter, r *http.Request, relPath string) {
@@ -328,31 +716,42 @@ func (m *MockDriveServer) handleFileOperations(w http.ResponseWriter, r *http.Re
 
 	m.mu.RLock()
 	file, exists := m.files[fileID]
+	var snap *MockFile
+	if exists {
+		snap = file.clone()
+		snap.Content = file.Content
+	}
 	m.mu.RUnlock()
 
 	if !exists {
-		http.Error(w, `{"error":{"code":404,"message":"File not found"}}`, http.StatusNotFound)
+		testutil.MustError(testutil.ReasonNotFound).WriteError(w, "")
 		return
 	}
 
-	// /files/{id}/export
-	if len(parts) > 1 && parts[1] == "export" {
-		m.handleExport(w, r, file)
-		return
+	if len(parts) > 1 {
+		switch parts[1] {
+		case "export":
+			m.handleExport(w, r, snap)
+			return
+		case "copy":
+			if r.Method == http.MethodPost {
+				m.handleCopy(w, r, fileID)
+				return
+			}
+		}
 	}
 
-	// ?alt=media
-	if r.URL.Query().Get("alt") == "media" {
-		m.handleDownloadMedia(w, r, file)
+	if r.Method == http.MethodGet && r.URL.Query().Get("alt") == "media" {
+		m.handleDownloadMedia(w, r, snap)
 		return
 	}
 
 	switch r.Method {
 	case http.MethodGet:
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(file)
+		snap.Content = nil
+		writeJSON(w, http.StatusOK, snap)
 	case http.MethodPatch:
-		m.handlePatchFile(w, r, file)
+		m.handlePatchFile(w, r, fileID)
 	case http.MethodDelete:
 		m.mu.Lock()
 		delete(m.files, fileID)
@@ -363,33 +762,100 @@ func (m *MockDriveServer) handleFileOperations(w http.ResponseWriter, r *http.Re
 	}
 }
 
-func (m *MockDriveServer) handlePatchFile(w http.ResponseWriter, r *http.Request, file *MockFile) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
+func (m *MockDriveServer) handlePatchFile(w http.ResponseWriter, r *http.Request, fileID string) {
 	var patch map[string]interface{}
-	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil && err != io.EOF {
+		testutil.MustError(testutil.ReasonBadRequest).WriteError(w, "")
 		return
 	}
 
+	m.mu.Lock()
+	file, ok := m.files[fileID]
+	if !ok {
+		m.mu.Unlock()
+		testutil.MustError(testutil.ReasonNotFound).WriteError(w, "")
+		return
+	}
+	applyPatchLocked(file, patch, r)
+	resp := file.clone()
+	m.mu.Unlock()
+
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// applyPatchLocked applies metadata fields and addParents/removeParents.
+func applyPatchLocked(file *MockFile, patch map[string]interface{}, r *http.Request) {
 	if name, ok := patch["name"].(string); ok {
 		file.Name = name
 	}
 	if trashed, ok := patch["trashed"].(bool); ok {
 		file.Trashed = trashed
 	}
-	file.ModifiedTime = time.Now().UTC().Format(time.RFC3339)
+	if mt, ok := patch["modifiedTime"].(string); ok && mt != "" {
+		file.ModifiedTime = mt
+	} else {
+		file.ModifiedTime = time.Now().UTC().Format(time.RFC3339)
+	}
+	if rm := r.URL.Query().Get("removeParents"); rm != "" {
+		drop := make(map[string]bool)
+		for _, p := range strings.Split(rm, ",") {
+			drop[p] = true
+		}
+		var kept []string
+		for _, p := range file.Parents {
+			if !drop[p] {
+				kept = append(kept, p)
+			}
+		}
+		file.Parents = kept
+	}
+	if add := r.URL.Query().Get("addParents"); add != "" {
+		file.Parents = append(file.Parents, strings.Split(add, ",")...)
+	}
+}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(file)
+func (m *MockDriveServer) handleCopy(w http.ResponseWriter, r *http.Request, srcID string) {
+	var meta MockFile
+	if err := json.NewDecoder(r.Body).Decode(&meta); err != nil && err != io.EOF {
+		testutil.MustError(testutil.ReasonBadRequest).WriteError(w, "")
+		return
+	}
+
+	m.mu.Lock()
+	src, ok := m.files[srcID]
+	if !ok {
+		m.mu.Unlock()
+		testutil.MustError(testutil.ReasonNotFound).WriteError(w, "")
+		return
+	}
+	if m.quotaRejectsLocked(src.Size) {
+		m.mu.Unlock()
+		testutil.MustError(testutil.ReasonStorageQuotaExceeded).WriteError(w, "")
+		return
+	}
+	cp := src.clone()
+	cp.Content = append([]byte(nil), src.Content...)
+	cp.ID = m.newID("copy_")
+	cp.Trashed = false
+	if meta.Name != "" {
+		cp.Name = meta.Name
+	}
+	if len(meta.Parents) > 0 {
+		cp.Parents = append([]string(nil), meta.Parents...)
+	}
+	cp.ModifiedTime = time.Now().UTC().Format(time.RFC3339)
+	m.files[cp.ID] = cp
+	resp := cp.clone()
+	m.mu.Unlock()
+
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (m *MockDriveServer) handleDownloadMedia(w http.ResponseWriter, r *http.Request, file *MockFile) {
 	w.Header().Set("Content-Type", file.MimeType)
 	w.Header().Set("Content-Length", strconv.FormatInt(int64(len(file.Content)), 10))
 	w.WriteHeader(http.StatusOK)
-	w.Write(file.Content)
+	_, _ = w.Write(file.Content)
 }
 
 func (m *MockDriveServer) handleExport(w http.ResponseWriter, r *http.Request, file *MockFile) {
@@ -402,129 +868,212 @@ func (m *MockDriveServer) handleExport(w http.ResponseWriter, r *http.Request, f
 	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("Content-Length", strconv.Itoa(len(simulatedExport)))
 	w.WriteHeader(http.StatusOK)
-	w.Write(simulatedExport)
+	_, _ = w.Write(simulatedExport)
 }
+
+// ---------------------------------------------------------------------------
+// Uploads
+// ---------------------------------------------------------------------------
+
+const resumableSessionPrefix = "/upload/drive/v3/resumable/"
 
 func (m *MockDriveServer) handleUploads(w http.ResponseWriter, r *http.Request) {
-	uploadType := r.URL.Query().Get("uploadType")
-	if uploadType == "resumable" {
-		m.handleInitiateResumableUpload(w, r)
+	if strings.HasPrefix(r.URL.Path, resumableSessionPrefix) {
+		m.handleResumableUpload(w, r)
 		return
 	}
 
-	m.handleMultipartUpload(w, r)
+	// PATCH /upload/drive/v3/files/{id}: Files.Update with media.
+	updateID := ""
+	if rest := strings.TrimPrefix(r.URL.Path, "/upload/drive/v3/files"); rest != r.URL.Path {
+		updateID = strings.Trim(rest, "/")
+	}
+
+	switch r.URL.Query().Get("uploadType") {
+	case "resumable":
+		m.handleInitiateResumableUpload(w, r, updateID)
+	default:
+		m.handleMultipartUpload(w, r, updateID)
+	}
 }
 
-func (m *MockDriveServer) handleMultipartUpload(w http.ResponseWriter, r *http.Request) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	mr, err := r.MultipartReader()
-	if err != nil {
-		body, _ := io.ReadAll(r.Body)
-		f := &MockFile{
-			ID:           fmt.Sprintf("uploaded_%d", time.Now().UnixNano()),
-			Name:         "uploaded_file",
-			MimeType:     "application/octet-stream",
-			Content:      body,
-			Size:         int64(len(body)),
-			ModifiedTime: time.Now().UTC().Format(time.RFC3339),
-		}
-		hash := md5.Sum(body)
-		f.Md5Checksum = hex.EncodeToString(hash[:])
-		m.files[f.ID] = f
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(f)
-		return
-	}
-
+func (m *MockDriveServer) handleMultipartUpload(w http.ResponseWriter, r *http.Request, updateID string) {
 	var newFile MockFile
 	var content []byte
 
-	for {
-		part, err := mr.NextPart()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-
-		pType := part.Header.Get("Content-Type")
-		if strings.Contains(pType, "application/json") {
-			json.NewDecoder(part).Decode(&newFile)
-		} else {
-			content, _ = io.ReadAll(part)
+	// Drive clients send multipart/related, which http.Request.MultipartReader
+	// rejects (it only accepts form-data/mixed), so parse the boundary here.
+	var mr *multipart.Reader
+	if mt, params, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err == nil &&
+		strings.HasPrefix(mt, "multipart/") && params["boundary"] != "" {
+		mr = multipart.NewReader(r.Body, params["boundary"])
+	}
+	if mr == nil {
+		// uploadType=media: raw body, no metadata.
+		content, _ = io.ReadAll(r.Body)
+		newFile.Name = "uploaded_file"
+		newFile.MimeType = "application/octet-stream"
+	} else {
+		for {
+			part, err := mr.NextPart()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				testutil.MustError(testutil.ReasonBadRequest).WriteError(w, "")
+				return
+			}
+			if strings.Contains(part.Header.Get("Content-Type"), "application/json") {
+				_ = json.NewDecoder(part).Decode(&newFile)
+			} else {
+				content, _ = io.ReadAll(part)
+			}
 		}
 	}
 
-	if newFile.ID == "" {
-		newFile.ID = fmt.Sprintf("uploaded_%d", time.Now().UnixNano())
-	}
-	newFile.Content = content
-	newFile.Size = int64(len(content))
-	hash := md5.Sum(content)
-	newFile.Md5Checksum = hex.EncodeToString(hash[:])
-	newFile.ModifiedTime = time.Now().UTC().Format(time.RFC3339)
-
-	m.files[newFile.ID] = &newFile
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(newFile)
-}
-
-func (m *MockDriveServer) handleInitiateResumableUpload(w http.ResponseWriter, r *http.Request) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	var newFile MockFile
-	json.NewDecoder(r.Body).Decode(&newFile)
-
-	uploadID := fmt.Sprintf("session_%d", time.Now().UnixNano())
-	if newFile.ID == "" {
-		newFile.ID = fmt.Sprintf("uploaded_%d", time.Now().UnixNano())
-	}
-	m.uploadSlots[uploadID] = &newFile
-
-	location := fmt.Sprintf("%s/upload/drive/v3/files/%s", m.server.URL, uploadID)
-	w.Header().Set("Location", location)
-	w.WriteHeader(http.StatusOK)
-}
-
-func (m *MockDriveServer) handleResumableUpload(w http.ResponseWriter, r *http.Request) {
-	uploadID := strings.TrimPrefix(r.URL.Path, "/upload/drive/v3/files/")
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	file, exists := m.uploadSlots[uploadID]
-	if !exists {
-		http.Error(w, "Upload session not found", http.StatusNotFound)
+	resp, errReason := m.storeUpload(&newFile, content, updateID)
+	if errReason != "" {
+		testutil.MustError(errReason).WriteError(w, "")
 		return
 	}
+	writeJSON(w, http.StatusOK, resp)
+}
 
-	body, _ := io.ReadAll(r.Body)
-	file.Content = append(file.Content, body...)
-	file.Size = int64(len(file.Content))
-	hash := md5.Sum(file.Content)
-	file.Md5Checksum = hex.EncodeToString(hash[:])
-	file.ModifiedTime = time.Now().UTC().Format(time.RFC3339)
+// storeUpload commits an uploaded file (create, or content update when
+// updateID is set). It returns a Google error reason key on failure.
+func (m *MockDriveServer) storeUpload(meta *MockFile, content []byte, updateID string) (*MockFile, string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
-	m.files[file.ID] = file
-	delete(m.uploadSlots, uploadID)
+	var add int64 = int64(len(content))
+	var target *MockFile
+	if updateID != "" {
+		existing, ok := m.files[updateID]
+		if !ok {
+			return nil, testutil.ReasonNotFound
+		}
+		add -= existing.Size
+		target = existing
+	}
+	if add > 0 && m.quotaRejectsLocked(add) {
+		return nil, testutil.ReasonStorageQuotaExceeded
+	}
 
-	w.Header().Set("Content-Type", "application/json")
+	if target == nil {
+		target = meta.clone()
+		if target.ID == "" {
+			target.ID = m.newID("uploaded_")
+		}
+		if len(target.Parents) == 0 {
+			target.Parents = []string{"root"}
+		}
+		if target.MimeType == "" {
+			target.MimeType = "application/octet-stream"
+		}
+		m.files[target.ID] = target
+	} else if meta.Name != "" {
+		target.Name = meta.Name
+	}
+
+	target.Content = content
+	target.Size = int64(len(content))
+	hash := md5.Sum(content)
+	target.Md5Checksum = hex.EncodeToString(hash[:])
+	if meta.ModifiedTime != "" {
+		target.ModifiedTime = meta.ModifiedTime
+	} else {
+		target.ModifiedTime = time.Now().UTC().Format(time.RFC3339)
+	}
+	return target.clone(), ""
+}
+
+func (m *MockDriveServer) handleInitiateResumableUpload(w http.ResponseWriter, r *http.Request, updateID string) {
+	var newFile MockFile
+	_ = json.NewDecoder(r.Body).Decode(&newFile)
+
+	m.mu.Lock()
+	if updateID == "" {
+		if n, err := strconv.ParseInt(r.Header.Get("X-Upload-Content-Length"), 10, 64); err == nil && m.quotaRejectsLocked(n) {
+			m.mu.Unlock()
+			testutil.MustError(testutil.ReasonStorageQuotaExceeded).WriteError(w, "")
+			return
+		}
+	}
+	uploadID := m.newID("session_")
+	m.uploadSlots[uploadID] = &uploadSlot{file: &newFile, updateID: updateID}
+	m.mu.Unlock()
+
+	w.Header().Set("Location", m.server.URL+resumableSessionPrefix+uploadID)
 	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(file)
+}
+
+// handleResumableUpload accepts one chunk (Content-Range: bytes a-b/total or
+// bytes */total). Incomplete uploads answer 308 with a Range header.
+func (m *MockDriveServer) handleResumableUpload(w http.ResponseWriter, r *http.Request) {
+	uploadID := strings.TrimPrefix(r.URL.Path, resumableSessionPrefix)
+	body, _ := io.ReadAll(r.Body)
+
+	m.mu.Lock()
+	slot, exists := m.uploadSlots[uploadID]
+	if !exists {
+		m.mu.Unlock()
+		testutil.MustError(testutil.ReasonNotFound).WriteError(w, "")
+		return
+	}
+	slot.file.Content = append(slot.file.Content, body...)
+	received := int64(len(slot.file.Content))
+	// Content-Range: "bytes a-b/total", "bytes a-b/*" (more chunks follow,
+	// total unknown) or "bytes */total" (final / status query).
+	incomplete := false
+	if cr := r.Header.Get("Content-Range"); cr != "" {
+		if i := strings.LastIndex(cr, "/"); i >= 0 {
+			if tot := cr[i+1:]; tot == "*" {
+				incomplete = true
+			} else if n, err := strconv.ParseInt(tot, 10, 64); err == nil && received < n {
+				incomplete = true
+			}
+		}
+	}
+	if incomplete {
+		m.mu.Unlock()
+		if received > 0 {
+			w.Header().Set("Range", fmt.Sprintf("bytes=0-%d", received-1))
+		}
+		// Real Google behaviour: clients send "X-GUploader-No-308: yes" and
+		// get 200 + "X-Http-Status-Code-Override: 308" instead of a bare 308.
+		if strings.EqualFold(r.Header.Get("X-GUploader-No-308"), "yes") {
+			w.Header().Set("X-Http-Status-Code-Override", "308")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusPermanentRedirect)
+		return
+	}
+	delete(m.uploadSlots, uploadID)
+	content := slot.file.Content
+	slot.file.Content = nil
+	m.mu.Unlock()
+
+	resp, errReason := m.storeUpload(slot.file, content, slot.updateID)
+	if errReason != "" {
+		testutil.MustError(errReason).WriteError(w, "")
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (m *MockDriveServer) handleStartPageToken(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	fmt.Fprintf(w, `{"kind":"drive#startPageToken","startPageToken":"1"}`)
+	fmt.Fprint(w, `{"kind":"drive#startPageToken","startPageToken":"1"}`)
 }
 
 func (m *MockDriveServer) handleChanges(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	fmt.Fprintf(w, `{"kind":"drive#changeList","newStartPageToken":"2","changes":[]}`)
+	fmt.Fprint(w, `{"kind":"drive#changeList","newStartPageToken":"2","changes":[]}`)
+}
+
+func writeJSON(w http.ResponseWriter, status int, v interface{}) {
+	w.Header().Set("Content-Type", "application/json; charset=UTF-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
 }

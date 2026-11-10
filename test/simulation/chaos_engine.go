@@ -1,5 +1,3 @@
-//go:build simulation || test
-
 package simulation
 
 import (
@@ -74,7 +72,9 @@ func (c *ChaosEngine) Intercept(w http.ResponseWriter, r *http.Request) bool {
 		var d time.Duration
 		if cfg.LatencyMax > cfg.LatencyMin {
 			diff := cfg.LatencyMax - cfg.LatencyMin
+			c.mu.Lock() // *rand.Rand is not goroutine-safe
 			d = cfg.LatencyMin + time.Duration(c.rnd.Int63n(int64(diff)))
+			c.mu.Unlock()
 		} else {
 			d = cfg.LatencyMin
 		}
@@ -128,7 +128,9 @@ func (c *ChaosEngine) Intercept(w http.ResponseWriter, r *http.Request) bool {
 		if roll < cfg.ErrorRate {
 			c.totalFaults.Add(1)
 			codes := []int{http.StatusServiceUnavailable, http.StatusBadGateway, http.StatusInternalServerError}
+			c.mu.Lock()
 			code := codes[c.rnd.Intn(len(codes))]
+			c.mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(code)
 			fmt.Fprintf(w, `{"error":{"code":%d,"message":"Chaos fault injected","status":"INTERNAL"}}`, code)

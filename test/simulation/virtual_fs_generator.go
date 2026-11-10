@@ -1,5 +1,3 @@
-//go:build simulation || test
-
 package simulation
 
 import (
