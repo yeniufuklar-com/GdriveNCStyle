@@ -84,6 +84,8 @@ export function NCDelete(arg1:string,arg2:Array<string>):Promise<void>;
 
 export function NCDeleteRemoteProfile(arg1:string):Promise<void>;
 
+export function NCForgetKnownHost(arg1:string):Promise<void>;
+
 export function NCGetContent(arg1:string,arg2:string):Promise<string>;
 
 export function NCGetDrives():Promise<Array<ncommander.FileEntry>>;
@@ -93,6 +95,8 @@ export function NCGetFailedItems(arg1:string):Promise<Array<ncommander.QueueItem
 export function NCGetItemProperties(arg1:string,arg2:Array<string>):Promise<ncommander.ItemProperties>;
 
 export function NCGetJobPreview(arg1:string):Promise<ncommander.QueuePreviewResult>;
+
+export function NCGetKnownHost(arg1:string):Promise<ncommander.KnownHostInfo>;
 
 export function NCGetPendingJobs():Promise<Array<ncommander.TransferJobRecord>>;
 
@@ -135,6 +139,8 @@ export function NCStartMove(arg1:string,arg2:Array<string>,arg3:string,arg4:stri
 export function NCStopTransfer():Promise<void>;
 
 export function NCTestRemoteConnection(arg1:config.RemoteServerProfile):Promise<boolean>;
+
+export function NCTrustKnownHost(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function OpenGoogleCloudConsole():Promise<void>;
 

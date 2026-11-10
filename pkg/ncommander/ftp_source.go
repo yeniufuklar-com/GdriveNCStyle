@@ -2,16 +2,12 @@ package ncommander
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/tls"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path"
-	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -36,6 +32,10 @@ type FTPFileSource struct {
 	maxConns int
 	curConns int
 	closed   bool
+	// gen is bumped by ResetConnections; connections dialed under an older
+	// generation are closed instead of being returned to the pool.
+	gen     uint64
+	connGen map[*ftp.ServerConn]uint64
 }
 
 func NewFTPFileSource(profile config.RemoteServerProfile) *FTPFileSource {
@@ -68,14 +68,28 @@ func (s *FTPFileSource) dialNewConn() (*ftp.ServerConn, error) {
 		ftp.DialWithDisabledEPSV(!s.profile.Passive),
 	}
 
+	var pin *ftpsPinVerifier
 	if s.profile.TLS || strings.EqualFold(s.profile.Protocol, "ftps") {
+		pin = newFTPSPinVerifier(s.profile.Host, s.profile.Port)
 		opts = append(opts, ftp.DialWithTLS(&tls.Config{
-			InsecureSkipVerify: true,
+			// Go's built-in check is replaced (not dropped) by
+			// VerifyPeerCertificate: system-root x509 verification first,
+			// TOFU certificate pinning (known_hosts.json) as fallback.
+			// No ClientSessionCache: every handshake (control and data
+			// connections) runs the verification.
+			InsecureSkipVerify:    true,
+			ServerName:            s.profile.Host,
+			VerifyPeerCertificate: pin.verify,
 		}))
 	}
 
 	c, err := ftp.Dial(addr, opts...)
 	if err != nil {
+		if pin != nil {
+			if pinErr := pin.lastErr(); pinErr != nil {
+				return nil, fmt.Errorf("FTPS sunucu sertifikası doğrulanamadı (%s): %w", addr, pinErr)
+			}
+		}
 		return nil, fmt.Errorf("FTP bağlantı hatası (%s): %w", addr, err)
 	}
 
@@ -113,6 +127,7 @@ func (s *FTPFileSource) acquireConn(ctx context.Context) (*ftp.ServerConn, error
 			_ = c.Quit()
 			s.mu.Lock()
 			s.curConns--
+			delete(s.connGen, c)
 			s.mu.Unlock()
 			continue
 		default:
@@ -126,6 +141,7 @@ func (s *FTPFileSource) acquireConn(ctx context.Context) (*ftp.ServerConn, error
 
 		if s.curConns < s.maxConns {
 			s.curConns++
+			gen := s.gen
 			s.mu.Unlock()
 
 			c, err := s.dialNewConn()
@@ -135,6 +151,12 @@ func (s *FTPFileSource) acquireConn(ctx context.Context) (*ftp.ServerConn, error
 				s.mu.Unlock()
 				return nil, err
 			}
+			s.mu.Lock()
+			if s.connGen == nil {
+				s.connGen = make(map[*ftp.ServerConn]uint64)
+			}
+			s.connGen[c] = gen
+			s.mu.Unlock()
 			return c, nil
 		}
 		s.mu.Unlock()
@@ -149,6 +171,7 @@ func (s *FTPFileSource) acquireConn(ctx context.Context) (*ftp.ServerConn, error
 			_ = c.Quit()
 			s.mu.Lock()
 			s.curConns--
+			delete(s.connGen, c)
 			s.mu.Unlock()
 		}
 	}
@@ -162,9 +185,10 @@ func (s *FTPFileSource) releaseConn(c *ftp.ServerConn, opErr error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.closed || opErr != nil {
+	if s.closed || opErr != nil || s.connGen[c] != s.gen {
 		_ = c.Quit()
 		s.curConns--
+		delete(s.connGen, c)
 		return
 	}
 
@@ -173,6 +197,7 @@ func (s *FTPFileSource) releaseConn(c *ftp.ServerConn, opErr error) {
 	default:
 		_ = c.Quit()
 		s.curConns--
+		delete(s.connGen, c)
 	}
 }
 
@@ -180,13 +205,27 @@ func (s *FTPFileSource) Close() {
 	s.mu.Lock()
 	s.closed = true
 	s.mu.Unlock()
+	s.drainPool()
+}
 
+// ResetConnections closes the pooled connections and retires the ones in use
+// (they are closed when released), so the next operation dials again and
+// re-verifies the server certificate. Unlike Close the source stays usable.
+func (s *FTPFileSource) ResetConnections() {
+	s.mu.Lock()
+	s.gen++
+	s.mu.Unlock()
+	s.drainPool()
+}
+
+func (s *FTPFileSource) drainPool() {
 	for {
 		select {
 		case c := <-s.pool:
 			_ = c.Quit()
 			s.mu.Lock()
 			s.curConns--
+			delete(s.connGen, c)
 			s.mu.Unlock()
 		default:
 			return
@@ -351,13 +390,14 @@ func (s *FTPFileSource) Upload(ctx context.Context, source io.Reader, remotePath
 	}
 
 	// Rename .part to destination
-	if rErr := c.Rename(partPath, cleanPath); rErr != nil {
-		_ = c.Delete(cleanPath)
-		if rErr2 := c.Rename(partPath, cleanPath); rErr2 != nil {
+	keepPart, commitErr := commitPartUpload(partPath, cleanPath,
+		[]func(from, to string) error{c.Rename}, c.Delete)
+	if commitErr != nil {
+		if !keepPart {
 			_ = c.Delete(partPath)
-			err = fmt.Errorf("FTP geçici dosya adlandırılamadı (%s -> %s): %w", partPath, cleanPath, rErr2)
-			return err
 		}
+		err = fmt.Errorf("FTP: %w", commitErr)
+		return err
 	}
 
 	return nil
@@ -514,6 +554,9 @@ func (s *FTPFileSource) Stat(ctx context.Context, itemPath string) (entry *FileE
 }
 
 func (s *FTPFileSource) Rename(ctx context.Context, oldPath string, newName string) (err error) {
+	if vErr := validateRenameName(SourceFTP, newName); vErr != nil {
+		return vErr
+	}
 	c, acqErr := s.acquireConn(ctx)
 	if acqErr != nil {
 		return acqErr
@@ -529,12 +572,10 @@ func (s *FTPFileSource) Rename(ctx context.Context, oldPath string, newName stri
 }
 
 func (s *FTPFileSource) GetContent(ctx context.Context, itemPath string) (string, error) {
-	var buf bytes.Buffer
-	err := s.Download(ctx, itemPath, &buf, nil)
-	if err != nil {
-		return "", err
-	}
-	return buf.String(), nil
+	return fetchRemoteContentLimited(ctx,
+		func(ctx context.Context) (*FileEntry, error) { return s.Stat(ctx, itemPath) },
+		func(ctx context.Context, w io.Writer) error { return s.Download(ctx, itemPath, w, nil) },
+	)
 }
 
 func (s *FTPFileSource) SaveContent(ctx context.Context, itemPath string, content string) error {
@@ -543,23 +584,7 @@ func (s *FTPFileSource) SaveContent(ctx context.Context, itemPath string, conten
 }
 
 func (s *FTPFileSource) OpenDefault(ctx context.Context, itemPath string) error {
-	tempFile := filepath.Join(os.TempDir(), path.Base(itemPath))
-	f, err := os.Create(tempFile)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	if err := s.Download(ctx, itemPath, f, nil); err != nil {
-		return err
-	}
-
-	switch runtime.GOOS {
-	case "windows":
-		return exec.Command("rundll32", "url.dll,FileProtocolHandler", tempFile).Start()
-	case "darwin":
-		return exec.Command("open", tempFile).Start()
-	default:
-		return exec.Command("xdg-open", tempFile).Start()
-	}
+	return downloadToPrivateTempAndOpen(ctx, s.normalizeFTPPath(itemPath),
+		func(ctx context.Context, w io.Writer) error { return s.Download(ctx, itemPath, w, nil) },
+	)
 }

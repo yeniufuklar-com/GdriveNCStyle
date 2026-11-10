@@ -158,6 +158,10 @@ export function NCDeleteRemoteProfile(arg1) {
   return window['go']['main']['App']['NCDeleteRemoteProfile'](arg1);
 }
 
+export function NCForgetKnownHost(arg1) {
+  return window['go']['main']['App']['NCForgetKnownHost'](arg1);
+}
+
 export function NCGetContent(arg1, arg2) {
   return window['go']['main']['App']['NCGetContent'](arg1, arg2);
 }
@@ -176,6 +180,10 @@ export function NCGetItemProperties(arg1, arg2) {
 
 export function NCGetJobPreview(arg1) {
   return window['go']['main']['App']['NCGetJobPreview'](arg1);
+}
+
+export function NCGetKnownHost(arg1) {
+  return window['go']['main']['App']['NCGetKnownHost'](arg1);
 }
 
 export function NCGetPendingJobs() {
@@ -260,6 +268,10 @@ export function NCStopTransfer() {
 
 export function NCTestRemoteConnection(arg1) {
   return window['go']['main']['App']['NCTestRemoteConnection'](arg1);
+}
+
+export function NCTrustKnownHost(arg1, arg2, arg3) {
+  return window['go']['main']['App']['NCTrustKnownHost'](arg1, arg2, arg3);
 }
 
 export function OpenGoogleCloudConsole() {

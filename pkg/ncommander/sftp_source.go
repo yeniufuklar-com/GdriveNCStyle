@@ -1,17 +1,13 @@
 package ncommander
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path"
-	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -97,22 +93,69 @@ func (s *SFTPFileSource) connect() (*sftp.Client, error) {
 		authMethods = append(authMethods, ssh.Password(s.profile.Password))
 	}
 
-	sshConfig := &ssh.ClientConfig{
-		User:            s.profile.Username,
-		Auth:            authMethods,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // Allow connecting to remote SSH servers
-		Timeout:         10 * time.Second,
+	// Host key pinning (TOFU, known_hosts.json): the first key seen for
+	// host:port is recorded, a different key later is rejected. When a key is
+	// recorded, only its algorithm is offered (OpenSSH behaviour), so a server
+	// adding another key type does not look like a changed key.
+	var (
+		hostKeyMu  sync.Mutex
+		hostKeyErr error
+	)
+	pin := sftpHostKeyCallback(s.profile.Host, s.profile.Port)
+	newConfig := func(hostKeyAlgos []string) *ssh.ClientConfig {
+		return &ssh.ClientConfig{
+			User: s.profile.Username,
+			Auth: authMethods,
+			HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+				err := pin(hostname, remote, key)
+				if err != nil {
+					hostKeyMu.Lock()
+					hostKeyErr = err
+					hostKeyMu.Unlock()
+				}
+				return err
+			},
+			HostKeyAlgorithms: hostKeyAlgos,
+			Timeout:           10 * time.Second,
+		}
 	}
 
 	addr := net.JoinHostPort(s.profile.Host, fmt.Sprintf("%d", s.profile.Port))
-	conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
-	if err != nil {
-		return nil, fmt.Errorf("SFTP sunucusuna ulaşılamadı (%s): %w", addr, err)
+	dialFailed := false
+	handshake := func(cfg *ssh.ClientConfig) (ssh.Conn, <-chan ssh.NewChannel, <-chan *ssh.Request, error) {
+		conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
+		if err != nil {
+			dialFailed = true
+			return nil, nil, nil, fmt.Errorf("SFTP sunucusuna ulaşılamadı (%s): %w", addr, err)
+		}
+		dialFailed = false
+		c, ch, rq, err := ssh.NewClientConn(conn, addr, cfg)
+		if err != nil {
+			_ = conn.Close()
+		}
+		return c, ch, rq, err
 	}
 
-	sshConn, chans, reqs, err := ssh.NewClientConn(conn, addr, sshConfig)
+	recordedAlgos := recordedSFTPHostKeyAlgorithms(s.profile.Host, s.profile.Port)
+	sshConn, chans, reqs, err := handshake(newConfig(recordedAlgos))
+	if err != nil && recordedAlgos != nil && strings.Contains(err.Error(), "no common algorithm for host key") {
+		// The server no longer offers the recorded key type: connect without
+		// the restriction so the pin check reports a [HOSTKEY_MISMATCH] the
+		// user can act on, instead of an opaque negotiation error.
+		sshConn, chans, reqs, err = handshake(newConfig(nil))
+	}
 	if err != nil {
-		_ = conn.Close()
+		hostKeyMu.Lock()
+		hkErr := hostKeyErr
+		hostKeyMu.Unlock()
+		if hkErr != nil {
+			// Surface the pinning error itself (errors.Is / [HOSTKEY_MISMATCH]),
+			// not a misleading "authentication failed".
+			return nil, fmt.Errorf("SFTP sunucu kimliği doğrulanamadı (%s): %w", addr, hkErr)
+		}
+		if dialFailed {
+			return nil, err
+		}
 		return nil, fmt.Errorf("SFTP/SSH kimlik doğrulama başarısız (%s): %w", s.profile.Username, err)
 	}
 
@@ -144,6 +187,12 @@ func (s *SFTPFileSource) Close() {
 		_ = s.sshConn.Close()
 		s.sshConn = nil
 	}
+}
+
+// ResetConnections drops the cached SSH/SFTP connection so the next operation
+// dials again and re-verifies the host key. The source stays usable.
+func (s *SFTPFileSource) ResetConnections() {
+	s.Close()
 }
 
 func (s *SFTPFileSource) normalizeSFTPPath(p string) string {
@@ -326,14 +375,14 @@ func (s *SFTPFileSource) Upload(ctx context.Context, source io.Reader, remotePat
 		return err
 	}
 
-	// Rename part file to cleanPath
-	if rErr := c.PosixRename(partPath, cleanPath); rErr != nil {
-		if rErr2 := c.Rename(partPath, cleanPath); rErr2 != nil {
-			_ = c.Remove(cleanPath)
-			if rErr3 := c.Rename(partPath, cleanPath); rErr3 != nil {
-				return fmt.Errorf("SFTP geçici dosya adlandırılamadı (%s -> %s): %w", partPath, cleanPath, rErr3)
-			}
+	// Rename part file to cleanPath (posix-rename@openssh.com first: atomic replace)
+	keepPart, commitErr := commitPartUpload(partPath, cleanPath,
+		[]func(from, to string) error{c.PosixRename, c.Rename}, c.Remove)
+	if commitErr != nil {
+		if keepPart {
+			success = true // the .part is now the only copy of the data: never delete it
 		}
+		return fmt.Errorf("SFTP: %w", commitErr)
 	}
 	success = true
 
@@ -458,6 +507,9 @@ func (s *SFTPFileSource) Stat(ctx context.Context, itemPath string) (*FileEntry,
 }
 
 func (s *SFTPFileSource) Rename(ctx context.Context, oldPath string, newName string) error {
+	if err := validateRenameName(SourceSFTP, newName); err != nil {
+		return err
+	}
 	c, err := s.connect()
 	if err != nil {
 		return err
@@ -469,12 +521,10 @@ func (s *SFTPFileSource) Rename(ctx context.Context, oldPath string, newName str
 }
 
 func (s *SFTPFileSource) GetContent(ctx context.Context, itemPath string) (string, error) {
-	var buf bytes.Buffer
-	err := s.Download(ctx, itemPath, &buf, nil)
-	if err != nil {
-		return "", err
-	}
-	return buf.String(), nil
+	return fetchRemoteContentLimited(ctx,
+		func(ctx context.Context) (*FileEntry, error) { return s.Stat(ctx, itemPath) },
+		func(ctx context.Context, w io.Writer) error { return s.Download(ctx, itemPath, w, nil) },
+	)
 }
 
 func (s *SFTPFileSource) SaveContent(ctx context.Context, itemPath string, content string) error {
@@ -483,23 +533,7 @@ func (s *SFTPFileSource) SaveContent(ctx context.Context, itemPath string, conte
 }
 
 func (s *SFTPFileSource) OpenDefault(ctx context.Context, itemPath string) error {
-	tempFile := filepath.Join(os.TempDir(), path.Base(itemPath))
-	f, err := os.Create(tempFile)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	if err := s.Download(ctx, itemPath, f, nil); err != nil {
-		return err
-	}
-
-	switch runtime.GOOS {
-	case "windows":
-		return exec.Command("rundll32", "url.dll,FileProtocolHandler", tempFile).Start()
-	case "darwin":
-		return exec.Command("open", tempFile).Start()
-	default:
-		return exec.Command("xdg-open", tempFile).Start()
-	}
+	return downloadToPrivateTempAndOpen(ctx, s.normalizeSFTPPath(itemPath),
+		func(ctx context.Context, w io.Writer) error { return s.Download(ctx, itemPath, w, nil) },
+	)
 }

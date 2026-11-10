@@ -860,6 +860,26 @@ export namespace ncommander {
 		    return a;
 		}
 	}
+	export class KnownHostInfo {
+	    protocol: string;
+	    host_port: string;
+	    algorithm: string;
+	    fingerprint: string;
+	    first_seen: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new KnownHostInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.protocol = source["protocol"];
+	        this.host_port = source["host_port"];
+	        this.algorithm = source["algorithm"];
+	        this.fingerprint = source["fingerprint"];
+	        this.first_seen = source["first_seen"];
+	    }
+	}
 	export class MergeFoldersResult {
 	    merged_folders_count: number;
 	    moved_files_count: number;

@@ -39,11 +39,23 @@ func dialFXPControl(ctx context.Context, profile config.RemoteServerProfile) (*F
 	}
 
 	if profile.TLS || strings.EqualFold(profile.Protocol, "ftps") {
+		// Same policy as FTPFileSource: system-root x509 verification first,
+		// TOFU certificate pinning (known_hosts.json) as fallback.
+		pin := newFTPSPinVerifier(profile.Host, port)
 		tlsConfig := &tls.Config{
-			InsecureSkipVerify: true,
-			ServerName:         profile.Host,
+			InsecureSkipVerify:    true,
+			ServerName:            profile.Host,
+			VerifyPeerCertificate: pin.verify,
 		}
-		rawConn = tls.Client(rawConn, tlsConfig)
+		tlsConn := tls.Client(rawConn, tlsConfig)
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			_ = tlsConn.Close()
+			if pinErr := pin.lastErr(); pinErr != nil {
+				return nil, fmt.Errorf("FTPS sunucu sertifikası doğrulanamadı (%s): %w", addr, pinErr)
+			}
+			return nil, fmt.Errorf("FTPS TLS el sıkışma hatası (%s): %w", addr, err)
+		}
+		rawConn = tlsConn
 	}
 
 	tp := textproto.NewConn(rawConn)

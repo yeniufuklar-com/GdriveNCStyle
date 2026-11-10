@@ -1243,6 +1243,116 @@ function showRemoteStatus(msg, isSuccess = true) {
     statusEl.textContent = (isSuccess ? '✅ ' : '❌ ') + msg;
 }
 
+/**
+ * SFTP host key / FTPS certificate pinning (TOFU) — mismatch handling.
+ * The backend rejects a server whose identity differs from the one recorded on
+ * first connection; its error contains HOSTKEY_MISMATCH_MARKER and
+ * "target=<proto>|<host:port> stored_alg=.. stored_fp=.. new_alg=.. new_fp=..".
+ */
+const HOSTKEY_MISMATCH_MARKER = '[HOSTKEY_MISMATCH]';
+const hostKeyPrompts = new Map(); // profileId -> Promise<boolean> (one dialog per profile)
+
+function ncErrorText(err) {
+    if (err && typeof err === 'object' && err.message) return String(err.message);
+    return String(err ?? '');
+}
+
+export function isHostKeyMismatchError(err) {
+    return ncErrorText(err).includes(HOSTKEY_MISMATCH_MARKER);
+}
+
+export function parseHostKeyMismatch(err) {
+    const msg = ncErrorText(err);
+    const pick = (name) => {
+        const m = msg.match(new RegExp(`(?:^|\\s)${name}=(\\S+)`));
+        return m ? m[1] : '';
+    };
+    const target = pick('target');
+    const sep = target.indexOf('|');
+    return {
+        protocol: sep >= 0 ? target.slice(0, sep) : '',
+        hostPort: sep >= 0 ? target.slice(sep + 1) : target,
+        storedAlg: pick('stored_alg'),
+        storedFp: pick('stored_fp'),
+        newAlg: pick('new_alg'),
+        newFp: pick('new_fp')
+    };
+}
+
+/**
+ * Shows the "server identity changed" warning. Only if the user explicitly
+ * confirms, exactly the fingerprint shown in the dialog is pinned
+ * (NCTrustKnownHost) and true is returned so the caller retries. If the retry
+ * meets yet another key, the backend refuses it and this dialog appears again
+ * (no automatic second trust). Cancel changes nothing. The dialog sets the message with textContent, so the
+ * dynamic values (host, fingerprints) are never interpreted as HTML.
+ */
+function promptHostKeyMismatch(err, profileId) {
+    const key = profileId || '__unsaved__';
+    if (hostKeyPrompts.has(key)) return hostKeyPrompts.get(key);
+    const p = runHostKeyMismatchDialog(err, profileId).finally(() => hostKeyPrompts.delete(key));
+    hostKeyPrompts.set(key, p);
+    return p;
+}
+
+async function runHostKeyMismatchDialog(err, profileId) {
+    const info = parseHostKeyMismatch(err);
+    const profile = profileId ? (ncState.remoteProfiles || []).find(p => p && p.id === profileId) : null;
+    const serverName = profile
+        ? `${profile.name || profile.host} (${info.hostPort || `${profile.host}:${profile.port}`})`
+        : (info.hostPort || '?');
+    const proto = (info.protocol || (profile && profile.protocol) || '').toUpperCase();
+    const title = t('nc_hostkey_mismatch_title', '⚠️ Sunucu Kimliği Değişti');
+
+    const lines = [
+        t('nc_hostkey_mismatch_intro', 'UYARI: Sunucunun kimliği (anahtar/sertifika) ilk bağlantıda kaydedilenden farklı! Bağlantı güvenlik nedeniyle reddedildi.'),
+        '',
+        `${t('nc_hostkey_server', 'Sunucu')}: ${serverName}${proto ? ` [${proto}]` : ''}`,
+        `${t('nc_hostkey_stored_fp', 'Kayıtlı parmak izi')}: ${info.storedAlg} ${info.storedFp}`.trim(),
+        `${t('nc_hostkey_new_fp', 'Yeni parmak izi')}: ${info.newAlg} ${info.newFp}`.trim(),
+        '',
+        t('nc_hostkey_attack_warning', 'Sunucu yeniden kurulmuş veya anahtarı/sertifikası yenilenmiş olabilir; ancak bu durum bağlantınızı dinleyen bir ortadaki adam (MITM) saldırısının da işareti olabilir. Değişikliği sunucu yöneticisiyle doğrulamadan devam etmeyin.')
+    ];
+
+    if (!profileId) {
+        lines.push('', t('nc_hostkey_save_profile_first', 'Yeni anahtarı kabul edebilmek için önce profili kaydedin ve ardından tekrar deneyin.'));
+        await showAppAlert(lines.join('\n'), title);
+        return false;
+    }
+
+    if (!info.newAlg || !info.newFp) {
+        // Without the presented fingerprint there is nothing the user could verify and trust.
+        lines.push('', t('nc_hostkey_trust_failed', 'Yeni sunucu anahtarı kaydedilemedi'));
+        await showAppAlert(lines.join('\n'), title);
+        return false;
+    }
+
+    lines.push('', t('nc_hostkey_confirm_question', 'Yukarıda gösterilen yeni parmak izini kaydedip bu sunucuya güvenmek ve yeniden bağlanmak istiyor musunuz?'));
+    const accepted = await showAppConfirm(lines.join('\n'), title, { dangerous: true });
+    if (!accepted) return false;
+
+    try {
+        await callApp('NCTrustKnownHost', profileId, info.newAlg, info.newFp);
+        logAction('WARNING', `NCommander: ${serverName} için yeni sunucu anahtarı kullanıcı onayıyla kaydedildi: ${info.newAlg} ${info.newFp}`);
+        return true;
+    } catch (trustErr) {
+        await showAppAlert(`${t('nc_hostkey_trust_failed', 'Yeni sunucu anahtarı kaydedilemedi')}: ${ncErrorText(trustErr)}`, title);
+        return false;
+    }
+}
+
+function isRemoteProfileSource(source) {
+    return !!source && (ncState.remoteProfiles || []).some(p => p && p.id === source);
+}
+
+async function retryPanelAfterHostKeyMismatch(panelId, source, targetPath, keepSelection, err) {
+    const accepted = await promptHostKeyMismatch(err, source);
+    // Retry only if the panel still shows the same source (user may have navigated away).
+    if (accepted && ncState.panels[panelId]?.source === source) {
+        loadPanel(panelId, targetPath, keepSelection);
+    }
+}
+
 export async function testRemoteConnection() {
     const profile = getRemoteFormData();
     if (!profile.host) {
@@ -1261,6 +1371,23 @@ export async function testRemoteConnection() {
         }
     } catch (err) {
         showRemoteStatus(`${t('nc_remote_test_failed', 'Bağlantı başarısız')}: ${err.message || String(err)}`, false);
+        if (isHostKeyMismatchError(err)) {
+            // Trusting works on the saved profile, so it is offered only when the
+            // form still targets the saved server (same protocol/host/port).
+            const saved = (selectedRemoteProfileId && selectedRemoteProfileId !== 'new')
+                ? (ncState.remoteProfiles || []).find(p => p && p.id === selectedRemoteProfileId) : null;
+            const savedProto = String(saved?.protocol || '').toLowerCase();
+            const savedPort = Number(saved?.port) || (savedProto === 'sftp' ? 22 : 21);
+            const sameTarget = !!saved
+                && String(saved.host || '').trim().toLowerCase() === String(profile.host || '').toLowerCase()
+                && savedPort === Number(profile.port)
+                && savedProto === profile.protocol;
+            const savedId = sameTarget ? saved.id : '';
+            // Each retry needs a fresh explicit confirmation if the key changes again.
+            if (await promptHostKeyMismatch(err, savedId)) {
+                return testRemoteConnection();
+            }
+        }
     }
 }
 
@@ -1418,6 +1545,11 @@ export async function loadPanel(panelId, targetPath, keepSelection = false) {
             tbody.innerHTML = `<tr><td colspan="${getVisibleColumnCount()}" class="nc-error-cell">⚠️ Hata: ${escapeHtml(err.message || String(err))}</td></tr>`;
         }
         updatePanelFooter(panelId);
+        // Changed SFTP host key / FTPS certificate: ask the user (not awaited, so
+        // the panel leaves its loading state); retry after an explicit trust.
+        if (isHostKeyMismatchError(err) && isRemoteProfileSource(panel.source)) {
+            retryPanelAfterHostKeyMismatch(panelId, panel.source, targetPath, keepSelection, err);
+        }
     } finally {
         panel.isLoading = false;
     }
