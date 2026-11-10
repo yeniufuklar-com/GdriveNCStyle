@@ -3,6 +3,39 @@
 Bu projedeki tüm önemli değişiklikler bu dosyada belgelenecektir.
 Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve [SemVer](https://semver.org/lang/tr/) sürümleme modeline dayanır.
 
+## [2.5.0] - 2026-11-10
+
+### Added
+- **SFTP/FTPS Sunucu Kimliği Sabitleme (TOFU)**: İlk bağlantıda SFTP sunucu anahtarı veya FTPS sertifikası `known_hosts.json` dosyasına kaydedilir (uyarı loglanır); sonradan değişirse bağlantı `[HOSTKEY_MISMATCH]` ile reddedilir. CA ile doğrulanan FTPS sunucuları da kaydedilir; sonradan self-signed sertifikaya düşüş saldırı olarak işaretlenir. SSH anahtar türü kayıtlı türe sabitlenir.
+- **Anahtar Değişti Uyarısı**: Arayüzde eski/yeni parmak izini gösteren onay penceresi; Enter onaylamaz, odak İptal'dedir ve yalnızca kullanıcının gördüğü parmak izi kaydedilir. Yeni bağlı metotlar: `NCGetKnownHost`, `NCForgetKnownHost`, `NCTrustKnownHost`. 9 dil güncellendi.
+
+### Changed
+- **Taşımada MD5 Zorunluluğu**: NCommander taşıma işleminde kaynak dosya yalnızca hedefle MD5 eşitliği kanıtlandıktan sonra silinir (akıllı atla, akış, tampon, FXP ve hesaplar arası Drive taşıma dahil). Ek maliyet: Drive hedefte ~0, yerel hedefte bir kez yeniden okuma, FTP/SFTP hedefte dosyanın geri indirilmesi; FXP taşımada "0 KB internet" avantajı kalmaz. Kopyalama etkilenmez.
+- **Google Docs Hesaplar Arası Taşıma**: MD5 değeri olmayan Google yerel dosyaları hesaplar arası taşınırken kopyalanır, kaynak silinmez (uyarı loglanır).
+- **Mükerrer Dosya Temizliği**: Tarihleri farklı olsa da yalnızca MD5'i aynı olan kopyalar silinir; içerik farklıysa dosya numaralandırılır.
+- **Motor Başlatma**: Tüm aktarım motorları uygulama açılışında oluşturulur; hesap değişiminde ve yeniden yetkilendirmede yeni servise geçirilir.
+
+### Fixed
+- **Token Kaybı**: OAuth token dosyası yalnızca kesin `invalid_grant` yanıtında ve yalnızca varsayılan hesabın kendi token'ı için silinir. Ağ hatası, 5xx, 400/401 istemci hataları, dosya bazlı yetki hataları ve eksik Gmail izni artık token silmez. Okunamayan veya bozuk `accounts.json` üzerine yazılmaz (bozuk dosya yedeklenir); eski token taşıma işlemi taşınmamış token'ları silmez.
+- **Yanlış Hesaba Aktarım**: Varsayılan hesap değiştirildiğinde indirme/yükleme/birleştirme/Gmail motorları eski hesabın servisini kullanmaya devam ediyordu.
+- **Sahipsiz Çalışan Motor**: Kimlik doğrulama sırasında çalışan bir aktarım motoru yenisiyle değiştirilebiliyor, durdurulamaz hale geliyordu.
+- **Veri Yarışları**: Kimlik doğrulama ve servis/motor alanları kilitlerle korundu (`authMu → engineMu → stateMu`); `ctx` boşken olay gönderimi çökmez.
+- **Klasör Birleştirme**: Drive mükerrer klasörü yalnızca gerçekten boşaldıysa çöpe atılır; yazma yetkisi olmayan alt klasöre gidecek dosya artık sessizce üst klasöre yüklenmez.
+- **Eksik İndirme**: Uzak→yerel indirmede yazılan bayt beyan edilen boyutla eşleşmezse (yeniden stat sonrası) dosya hedefe konmaz.
+- **Windows Yeniden Adlandırma**: Rename öncesi hedef silinmesi kaldırıldı; FTP/SFTP üzerine yazmada başarısız rename sonrası yeni veri (`.part`) silinmez.
+- **Uzak Profiller**: `remote_profiles.json` okunamazsa kayıt sırasında tüm profillerin üzerine yazılması engellendi.
+- **Atomik Yazım**: `config.json`, `remote_profiles.json`, `favorites.json`, `.master_key`, `accounts.json`, token dosyaları ve F4 düzenleme kaydı atomik yazılır (0600). Şifreleme başarısız olursa parola düz metin kaydedilmez; bozuk `.master_key` üzerine yazılmaz.
+
+### Security
+- OAuth geri dönüş adresi yalnızca doğru `state` ile `/` isteğini işler, hata parametresi HTML'e kaçışlanır, sunucu kapanışı zaman aşımlıdır.
+- Yol doğrulama: dil kodu (`GetLanguageFile`), karşılaştırma indirme hedefleri (kök dışına çıkış) ve yeniden adlandırma adları.
+- Boyut sınırları: FTP/SFTP/Drive önizleme 10 MB, zip girişleri 8 MB (zip bombası koruması).
+- Uzak dosya açma özel geçici klasörde yapılır; arşiv aracı çağrılarında `--` ayracı ve 30 sn zaman aşımı.
+- `tokens/` dizini 0700 ile oluşturulur.
+
+### Repository
+- `build/deb_package/usr/bin/GDriveTools` ikilisi git takibinden çıkarıldı (paketlemede yeniden üretilir); `known_hosts.json` yok sayılır.
+
 ## [2.4.2] - 2026-11-09
 
 ### Fixed & Hardened (NCommander Architecture & Concurrency)

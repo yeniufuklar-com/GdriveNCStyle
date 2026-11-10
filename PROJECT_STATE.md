@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v2.4.2**
+- **Güncel Sürüm:** **v2.5.0**
 - **Sürümleme Kuralı:** `2.0.XX` biçiminde 2 haneli patch sürümleme; her derlemede +1 artar (örn. `2.0.15` -> `2.0.16`). Yeni özellik eklenmesi durumunda derleme öncesi kullanıcıya hatırlatılır.
 - **Çalışma Alanı:** `/media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama`
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,15 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 30. Kapsamlı Sertleştirme: Veri Kaybı, Token Güvenliği, Eşzamanlılık ve SFTP/FTPS Kimlik Sabitleme (v2.5.0)
+- **Atomik Yazım ve Parola Şifreleme (A):** Yeni `pkg/fsutil.WriteFileAtomic`; tüm yapılandırma, hesap ve token dosyaları atomik ve 0600 yazılıyor. Şifreleme hatasında parola düz metne düşmüyor, bozuk `.master_key` korunuyor.
+- **OAuth ve Token Güvenliği (B, D2):** Token yalnızca kesin `invalid_grant` yanıtında, yalnızca varsayılan hesabın token'ı için siliniyor; motorlar ve Gmail motoru hiçbir koşulda token silmiyor. OAuth geri dönüş adresi sertleştirildi; bozuk/okunamayan `accounts.json` korunuyor.
+- **NCommander Veri Güvenliği (C):** Taşımada kaynak yalnızca MD5 eşitliği kanıtlanınca siliniyor; mükerrer dosya temizliği MD5'siz silmiyor; eksik indirme reddediliyor; rename ad doğrulaması, atomik F4 kaydı, önizleme ve zip boyut sınırları, özel geçici açma klasörü, arşiv CLI `--` ayracı.
+- **App Eşzamanlılık ve Hesap Değişimi (D):** `authMu → engineMu → stateMu` kilit düzeni; çalışan motor asla değiştirilmiyor; hesap değişiminde/yeniden yetkilendirmede tüm motorlar yeni servise geçiyor (`UpdateService`); güvenli `emit`; Drive klasör birleştirme yalnızca boş klasörü çöpe atıyor.
+- **SFTP/FTPS TOFU (E):** `known_hosts.json`; ilk bağlantıda kayıt, değişimde `[HOSTKEY_MISMATCH]` reddi; CA→self-signed düşüşü engelleniyor; arayüzde güvenli onay penceresi (Enter onaylamaz) ve `NCTrustKnownHost` ile yalnızca gösterilen parmak izine güven.
+- **Depo Hijyeni (F):** Deb paket ikilisi git takibinden çıkarıldı.
+- **Kalite Güvencesi:** Her paket önce-kırmızı-sonra-yeşil testlerle uygulandı; kök paket testleri gerçek kimlik bilgilerinden izole (`TestMain`). `go test -race -count=3 ./...` yeşil; 7 sertleştirme commit'inin her biri tek başına derleniyor ve testleri geçiyor. Bağımsız son incelemede bulunan 15 bulgu düzeltildi.
 
 ### 29. NCommander Mimari Sertleştirme, Veri Güvenliği ve Yarış Durumu (Race Condition) Gidermeleri (v2.4.2)
 - **LocalFileSource Güvenli Silme (R1):** `LocalFileSource.Delete` içindeki `os.RemoveAll` kaldırılarak `isRootOrVolume` sınır koruması, `os.Lstat` ve özyinelemesiz `os.Remove` mekanizmasına geçildi; tek dosya silme sırasında dolu klasör veya kök disklerin silinmesi kesin olarak engellendi.
