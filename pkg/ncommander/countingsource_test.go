@@ -272,6 +272,19 @@ func (c *CountingSource) CreateDirectory(ctx context.Context, p string) error {
 	return c.Inner.CreateDirectory(ctx, p)
 }
 
+// CreateDirectoryTracked forwards DirCreationTracker (WP7), counted as
+// CreateDirectory. When Inner cannot report creation, it calls
+// CreateDirectory and reports nothing (like an untracked source).
+func (c *CountingSource) CreateDirectoryTracked(ctx context.Context, p string) ([]CreatedDir, error) {
+	if err := c.enter(ctx, CallCreateDirectory, p); err != nil {
+		return nil, err
+	}
+	if tr, ok := c.Inner.(DirCreationTracker); ok {
+		return tr.CreateDirectoryTracked(ctx, p)
+	}
+	return nil, c.Inner.CreateDirectory(ctx, p)
+}
+
 func (c *CountingSource) RemoveEmptyDirectory(ctx context.Context, p string) error {
 	if err := c.enter(ctx, CallRemoveEmptyDirectory, p); err != nil {
 		return err
@@ -330,6 +343,7 @@ func (c *CountingSource) BeginJobScope() func() {
 
 var _ FileSource = (*CountingSource)(nil)
 var _ JobScopedCache = (*CountingSource)(nil)
+var _ DirCreationTracker = (*CountingSource)(nil)
 var _ NameReserver = countingReserver{}
 
 // ---------------------------------------------------------------------------

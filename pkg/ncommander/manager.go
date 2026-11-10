@@ -407,6 +407,15 @@ func (m *Manager) GetQueuedJobCount() int {
 	return 0
 }
 
+// SetCleanupEmptyCreatedDirs turns the WP7 orphan target folder cleanup on
+// or off (config "cleanup_empty_created_dirs", default on).
+func (m *Manager) SetCleanupEmptyCreatedDirs(enabled bool) {
+	if m == nil || m.transferEngine == nil {
+		return
+	}
+	m.transferEngine.SetCleanupEmptyCreatedDirs(enabled)
+}
+
 // SetMaxSpeedMBps dynamically updates the transfer rate limiter (0 = unlimited)
 func (m *Manager) SetMaxSpeedMBps(maxSpeedMBps int) {
 	if m == nil || m.transferEngine == nil {

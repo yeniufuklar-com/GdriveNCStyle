@@ -496,11 +496,24 @@ func (s *FTPFileSource) createDirRecursive(c ftpDirClient, dirPath string) error
 }
 
 func ftpEnsureDir(c ftpDirClient, dir string) error {
+	return ftpEnsureDirTracked(c, dir, nil)
+}
+
+// ftpEnsureDirTracked is ftpEnsureDir that also reports (WP7) every level a
+// successful MKD of this call created. A level confirmed by CWD after a
+// failed MKD existed already and is not reported.
+func ftpEnsureDirTracked(c ftpDirClient, dir string, onCreated func(string)) error {
 	if dir == "/" || dir == "." || dir == "" {
 		return nil
 	}
+	created := func() {
+		if onCreated != nil {
+			onCreated(dir)
+		}
+	}
 	mkErr := c.MakeDir(dir)
 	if mkErr == nil {
+		created()
 		return nil
 	}
 	if c.ChangeDir(dir) == nil {
@@ -515,10 +528,11 @@ func ftpEnsureDir(c ftpDirClient, dir string) error {
 	}
 	parent := path.Dir(dir)
 	if parent != dir && parent != "/" && parent != "." {
-		if pErr := ftpEnsureDir(c, parent); pErr != nil {
+		if pErr := ftpEnsureDirTracked(c, parent, onCreated); pErr != nil {
 			return pErr
 		}
 		if mkErr = c.MakeDir(dir); mkErr == nil {
+			created()
 			return nil
 		}
 		if c.ChangeDir(dir) == nil {
@@ -538,6 +552,24 @@ func (s *FTPFileSource) CreateDirectory(ctx context.Context, dirPath string) (er
 	}()
 
 	return s.createDirRecursive(c, dirPath)
+}
+
+// CreateDirectoryTracked implements DirCreationTracker (WP7): a level is
+// reported only when this call's MKD for it succeeded. A failed MKD whose
+// outcome is unclear (connection lost, 4xx) returns an error and the level is
+// not reported, so it is never cleaned up.
+func (s *FTPFileSource) CreateDirectoryTracked(ctx context.Context, dirPath string) (created []CreatedDir, err error) {
+	c, acqErr := s.acquireConn(ctx)
+	if acqErr != nil {
+		return nil, acqErr
+	}
+	defer func() {
+		s.releaseConn(c, err)
+	}()
+	err = ftpEnsureDirTracked(c, s.normalizeFTPPath(dirPath), func(p string) {
+		created = append(created, CreatedDir{Path: p})
+	})
+	return created, err
 }
 
 func (s *FTPFileSource) Exists(ctx context.Context, itemPath string) (exists bool, err error) {

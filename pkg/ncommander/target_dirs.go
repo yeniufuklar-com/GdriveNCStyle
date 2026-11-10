@@ -40,10 +40,8 @@ func beginJobScopes(sources ...FileSource) (end func()) {
 }
 
 // targetDirOrigin records how a job came to know a target directory exists.
-// WP7 (orphan folder cleanup) needs "did THIS job create it?"; today
-// FileSource.CreateDirectory does not say, so ensured directories are
-// dirOriginEnsured and their ancestors dirOriginImplied. A source that can
-// report creation would refine dirOriginEnsured into created/pre-existing.
+// It says nothing about who created a directory: WP7 records that separately
+// (jobTargetDirs.created, filled from DirCreationTracker reports only).
 type targetDirOrigin int
 
 const (
@@ -83,14 +81,25 @@ type targetDirEntry struct {
 //
 // It lives exactly as long as one executeTransferJob call, so directories
 // removed by someone else between jobs are recreated by the next job.
+//
+// WP7: when the target implements DirCreationTracker, the index also records
+// which directories this job really created (created) and which ones an
+// empty-folder task created on purpose (protected); see cleanupCandidates.
 type jobTargetDirs struct {
-	kind    FileSourceKind
-	mu      sync.Mutex
-	entries map[string]*targetDirEntry
+	kind      FileSourceKind
+	mu        sync.Mutex
+	entries   map[string]*targetDirEntry
+	created   map[string]CreatedDir // key -> directory this job created itself
+	protected map[string]bool       // key -> must survive any cleanup
 }
 
 func newJobTargetDirs(kind FileSourceKind) *jobTargetDirs {
-	return &jobTargetDirs{kind: kind, entries: make(map[string]*targetDirEntry)}
+	return &jobTargetDirs{
+		kind:      kind,
+		entries:   make(map[string]*targetDirEntry),
+		created:   make(map[string]CreatedDir),
+		protected: make(map[string]bool),
+	}
 }
 
 // targetDirKey normalizes a target directory path for the index.
@@ -168,9 +177,20 @@ func (d *jobTargetDirs) ensure(ctx context.Context, fs FileSource, dir string) e
 		d.entries[key] = e
 		d.mu.Unlock()
 
-		err := fs.CreateDirectory(ctx, dir)
+		var created []CreatedDir
+		var err error
+		if tr, ok := fs.(DirCreationTracker); ok {
+			created, err = tr.CreateDirectoryTracked(ctx, dir)
+		} else {
+			err = fs.CreateDirectory(ctx, dir)
+		}
 
 		d.mu.Lock()
+		for _, c := range created { // recorded even when a deeper level failed
+			if c.Path != "" {
+				d.created[targetDirKey(d.kind, c.Path)] = c
+			}
+		}
 		e.err = err
 		if err == nil {
 			e.ok = true
@@ -211,6 +231,46 @@ func (d *jobTargetDirs) snapshot() []EnsuredTargetDir {
 	sort.Slice(out, func(i, j int) bool {
 		if len(out[i].Path) != len(out[j].Path) {
 			return len(out[i].Path) > len(out[j].Path)
+		}
+		return out[i].Path < out[j].Path
+	})
+	return out
+}
+
+// protect marks dir as created on purpose (an empty-folder task mirrored an
+// empty source folder): it is never an orphan cleanup candidate.
+func (d *jobTargetDirs) protect(dir string) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	d.protected[targetDirKey(d.kind, dir)] = true
+	d.mu.Unlock()
+}
+
+// cleanupCandidates returns the directories this job created itself and that
+// are not protected, deepest first (children before parents).
+func (d *jobTargetDirs) cleanupCandidates() []CreatedDir {
+	d.mu.Lock()
+	out := make([]CreatedDir, 0, len(d.created))
+	for k, c := range d.created {
+		if d.protected[k] {
+			continue
+		}
+		out = append(out, c)
+	}
+	d.mu.Unlock()
+	depth := func(c CreatedDir) int {
+		n := 0
+		for p := parentDirKey(d.kind, targetDirKey(d.kind, c.Path)); p != ""; p = parentDirKey(d.kind, p) {
+			n++
+		}
+		return n
+	}
+	sort.Slice(out, func(i, j int) bool {
+		di, dj := depth(out[i]), depth(out[j])
+		if di != dj {
+			return di > dj
 		}
 		return out[i].Path < out[j].Path
 	})

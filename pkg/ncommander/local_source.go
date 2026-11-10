@@ -290,6 +290,26 @@ func (s *LocalFileSource) CreateDirectory(ctx context.Context, path string) erro
 	return os.MkdirAll(path, 0755)
 }
 
+// CreateDirectoryTracked implements DirCreationTracker (WP7): like
+// CreateDirectory, but one level at a time with os.Mkdir, so every level this
+// call created is known exactly (Mkdir success = created here; an existing
+// level is never reported).
+func (s *LocalFileSource) CreateDirectoryTracked(ctx context.Context, path string) ([]CreatedDir, error) {
+	clean := filepath.Clean(path)
+	return ensureDirTracked(clean,
+		filepath.Dir,
+		func(p string) (bool, error) {
+			fi, err := os.Stat(p)
+			if err != nil {
+				return false, err
+			}
+			return fi.IsDir(), nil
+		},
+		func(p string) error { return os.Mkdir(p, 0755) },
+		func(p string) error { return os.MkdirAll(p, 0755) },
+	)
+}
+
 func (s *LocalFileSource) Exists(ctx context.Context, path string) (bool, error) {
 	_, err := os.Stat(path)
 	if err == nil {

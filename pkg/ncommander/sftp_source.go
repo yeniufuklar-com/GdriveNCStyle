@@ -461,6 +461,39 @@ func (s *SFTPFileSource) CreateDirectory(ctx context.Context, dirPath string) er
 	return c.MkdirAll(cleanPath)
 }
 
+// CreateDirectoryTracked implements DirCreationTracker (WP7): the missing
+// levels are found with Stat and created one by one with Mkdir (success =
+// created by this call). When Stat cannot tell (e.g. permission denied on an
+// ancestor) it falls back to MkdirAll and reports nothing.
+func (s *SFTPFileSource) CreateDirectoryTracked(ctx context.Context, dirPath string) ([]CreatedDir, error) {
+	c, err := s.connect()
+	if err != nil {
+		return nil, err
+	}
+	cleanPath := s.normalizeSFTPPath(dirPath)
+	if cleanPath == "/" {
+		return nil, nil
+	}
+	return ensureDirTracked(cleanPath,
+		func(p string) string {
+			parent := path.Dir(p)
+			if parent == "/" || parent == "." {
+				return "" // the server root always exists
+			}
+			return parent
+		},
+		func(p string) (bool, error) {
+			fi, err := c.Stat(p)
+			if err != nil {
+				return false, err
+			}
+			return fi.IsDir(), nil
+		},
+		c.Mkdir,
+		c.MkdirAll,
+	)
+}
+
 func (s *SFTPFileSource) Exists(ctx context.Context, itemPath string) (bool, error) {
 	c, err := s.connect()
 	if err != nil {

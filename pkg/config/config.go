@@ -76,6 +76,34 @@ type AppConfig struct {
 	NCConflictMode             string                          `json:"nc_conflict_mode,omitempty"`
 	DriveTreeSortOrder         string                          `json:"drive_tree_sort_order,omitempty"`
 	LogHeight                  int                             `json:"log_height,omitempty"`
+	// CleanupEmptyCreatedDirs (WP7, plan §8-D3): when an NCommander job ends
+	// cancelled, halted or with errors, remove the still-empty target folders
+	// the job itself created (Drive: to the trash). Default ON. A pointer so
+	// "absent" (old config.json, or a frontend that does not manage this
+	// backend-only setting) is told apart from an explicit false; read it with
+	// CleanupEmptyCreatedDirsEnabled.
+	CleanupEmptyCreatedDirs *bool `json:"cleanup_empty_created_dirs,omitempty"`
+}
+
+// CleanupEmptyCreatedDirsEnabled reports the WP7 orphan folder cleanup
+// setting; absent (nil) means the default, ON.
+func (c *AppConfig) CleanupEmptyCreatedDirsEnabled() bool {
+	return c == nil || c.CleanupEmptyCreatedDirs == nil || *c.CleanupEmptyCreatedDirs
+}
+
+// KeepBackendOnlySettings copies settings that the frontend does not manage
+// (it builds its config object from scratch, so such fields arrive absent)
+// from onDisk into cfg when cfg does not carry them. Today:
+// cleanup_empty_created_dirs. Without this every auto-save from the UI would
+// drop a value the user set in config.json.
+func KeepBackendOnlySettings(cfg *AppConfig, onDisk *AppConfig) {
+	if cfg == nil {
+		return
+	}
+	if cfg.CleanupEmptyCreatedDirs == nil {
+		v := onDisk.CleanupEmptyCreatedDirsEnabled()
+		cfg.CleanupEmptyCreatedDirs = &v
+	}
 }
 
 const ConfigFileName = "config.json"
@@ -118,6 +146,7 @@ func LoadConfigFromPath(configPath string) (*AppConfig, error) {
 		GmailNDaysBefore:           30,
 		GmailEmailFilter:           "",
 		GmailProcessLabelName:      "Drive'a Kaydedildi",
+		CleanupEmptyCreatedDirs:    boolPtr(true),
 	}
 
 	if _, err := os.Stat(configPath); os.IsNotExist(err) {
@@ -170,9 +199,14 @@ func LoadConfigFromPath(configPath string) (*AppConfig, error) {
 	if cfg.MaxSpeedMBps < 0 {
 		cfg.MaxSpeedMBps = 0
 	}
+	if cfg.CleanupEmptyCreatedDirs == nil { // explicit null
+		cfg.CleanupEmptyCreatedDirs = boolPtr(true)
+	}
 
 	return cfg, nil
 }
+
+func boolPtr(v bool) *bool { return &v }
 
 func SaveConfig(cfg *AppConfig) error {
 	return SaveConfigToPath(cfg, getConfigFilePath())

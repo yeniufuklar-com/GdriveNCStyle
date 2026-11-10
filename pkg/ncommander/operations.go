@@ -61,6 +61,9 @@ type TransferEngine struct {
 	isPaused      atomic.Bool
 	stopRequested atomic.Bool
 	scanningDone  atomic.Bool
+	// noOrphanCleanup disables the WP7 orphan target folder cleanup (zero
+	// value: cleanup on, the §8-D3 default). See SetCleanupEmptyCreatedDirs.
+	noOrphanCleanup atomic.Bool
 
 	processedCount atomic.Int64
 	totalTasks     atomic.Int64
@@ -1515,6 +1518,20 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 		}
 	}
 
+	// 4. WP7: the job did not complete (cancelled, halted or with errors):
+	// remove the target folders it created and never filled. Every worker has
+	// returned (wg.Wait above), so no task of this job writes any more. A
+	// completed job keeps everything (empty-folder tasks create empty folders
+	// on purpose). A halted job resumed later simply recreates its folders.
+	errorsMu.Lock()
+	jobHadErrors := len(transferErrors) > 0
+	errorsMu.Unlock()
+	if (stopped || halt != nil || jobHadErrors) && e.CleanupEmptyCreatedDirs() {
+		cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(baseCtx), orphanCleanupTimeout)
+		e.cleanupOrphanTargetDirs(cleanupCtx, tgtFs, targetDir, targetDirs)
+		cancelCleanup()
+	}
+
 	e.emitProgressThrottled(true)
 
 	finalProcessed := e.processedCount.Load()
@@ -2136,6 +2153,10 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 	if task.IsDir {
 		if err := ensureTargetDir(ctx, dirs, task.TargetFs, task.TargetDir); err != nil {
 			return fmt.Errorf("hedef klasör oluşturulamadı (%s): %w", task.TargetDir, err)
+		}
+		// WP7: an empty source folder is mirrored on purpose; never an orphan.
+		if dirs != nil && dirs.kind == task.TargetFs.Kind() {
+			dirs.protect(task.TargetDir)
 		}
 		e.log("INFO", fmt.Sprintf("NCommander: Klasör oluşturuldu -> '%s'", task.TargetDir))
 		return nil

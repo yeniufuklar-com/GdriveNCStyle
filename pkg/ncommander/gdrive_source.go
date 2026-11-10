@@ -1319,6 +1319,14 @@ func (s *GDriveFileSource) Delete(ctx context.Context, virtualPath string) error
 }
 
 func (s *GDriveFileSource) EnsureDirectory(ctx context.Context, virtualPath string) (string, error) {
+	return s.ensureDirectory(ctx, virtualPath, nil)
+}
+
+// ensureDirectory is EnsureDirectory; onCreated (optional, WP7) is called for
+// every folder a Files.Create of THIS call created (leaf and ancestors). A
+// folder found in the cache/index/remote, or created by a concurrent caller
+// whose single-flight result this call shared, is not reported.
+func (s *GDriveFileSource) ensureDirectory(ctx context.Context, virtualPath string, onCreated func(CreatedDir)) (string, error) {
 	srv := s.Service()
 	if srv == nil {
 		return "", fmt.Errorf("Google Drive servisi bağlı değil")
@@ -1355,7 +1363,7 @@ func (s *GDriveFileSource) EnsureDirectory(ctx context.Context, virtualPath stri
 	s.cacheMu.RUnlock()
 
 	// 2. Ensure parent exists first
-	parentID, pErr := s.EnsureDirectory(ctx, parentPath)
+	parentID, pErr := s.ensureDirectory(ctx, parentPath, onCreated)
 	if pErr != nil {
 		return "", pErr
 	}
@@ -1424,6 +1432,9 @@ func (s *GDriveFileSource) EnsureDirectory(ctx context.Context, virtualPath stri
 		s.SetFolderCache(norm, created.Id, driveIndexTTL)
 		s.commitFileInIndex(parentPath, &drive.File{Id: created.Id, Name: dirName, MimeType: FolderMimeType})
 		s.initAuthoritativeFolder(norm, created.Id)
+		if onCreated != nil {
+			onCreated(CreatedDir{Path: norm, ID: created.Id})
+		}
 		return created.Id, nil
 	})
 
@@ -1436,6 +1447,66 @@ func (s *GDriveFileSource) EnsureDirectory(ctx context.Context, virtualPath stri
 func (s *GDriveFileSource) CreateDirectory(ctx context.Context, virtualPath string) error {
 	_, err := s.EnsureDirectory(ctx, virtualPath)
 	return err
+}
+
+// CreateDirectoryTracked implements DirCreationTracker (WP7): the folders a
+// Files.Create of this call created, with their IDs (so cleanup acts on that
+// exact folder, never on a same-named one found by path).
+func (s *GDriveFileSource) CreateDirectoryTracked(ctx context.Context, virtualPath string) ([]CreatedDir, error) {
+	var created []CreatedDir
+	_, err := s.ensureDirectory(ctx, virtualPath, func(c CreatedDir) {
+		created = append(created, c)
+	})
+	return created, err
+}
+
+// RemoveCreatedEmptyDirectory implements CreatedDirCleaner (WP7): the folder
+// with dir.ID is moved to the TRASH (recoverable; never Files.Delete) when a
+// live query shows it is still a folder, not trashed, and has no non-trashed
+// children. Caches/indices for dir.Path are dropped so a resumed job creates
+// the folder again instead of writing into the trashed one.
+func (s *GDriveFileSource) RemoveCreatedEmptyDirectory(ctx context.Context, dir CreatedDir) error {
+	srv := s.Service()
+	if srv == nil {
+		return fmt.Errorf("Google Drive servisi bağlı değil")
+	}
+	id := strings.TrimSpace(dir.ID)
+	if id == "" || id == "root" {
+		return fmt.Errorf("klasör kimliği yok veya kök: %q", dir.Path)
+	}
+	meta, err := srv.Files.Get(id).Context(ctx).Fields("id, mimeType, trashed").SupportsAllDrives(true).Do()
+	if err != nil {
+		var gErr *googleapi.Error
+		if errors.As(err, &gErr) && gErr.Code == 404 {
+			return errDirGone
+		}
+		return fmt.Errorf("Drive klasörü kontrol edilirken hata: %w", err)
+	}
+	if meta.Trashed {
+		return errDirGone
+	}
+	if meta.MimeType != FolderMimeType {
+		return fmt.Errorf("öğe bir klasör değil: %s", dir.Path)
+	}
+	q := fmt.Sprintf("'%s' in parents and trashed = false", id)
+	res, err := srv.Files.List().Context(ctx).Q(q).Fields("files(id)").SupportsAllDrives(true).IncludeItemsFromAllDrives(true).PageSize(1).Do()
+	if err != nil {
+		return fmt.Errorf("Drive klasörü kontrol edilirken hata: %w", err)
+	}
+	if len(res.Files) > 0 {
+		return ErrDirNotEmpty
+	}
+	if _, err := srv.Files.Update(id, &drive.File{Trashed: true}).Context(ctx).Fields("id").SupportsAllDrives(true).Do(); err != nil {
+		return fmt.Errorf("Drive klasörü çöp kutusuna taşınamadı: %w", err)
+	}
+	if dir.Path != "" && !strings.HasPrefix(dir.Path, "id:") {
+		norm := normalizeVirtualPath(dir.Path)
+		s.InvalidateFolderCache(norm)
+		s.removeFileFromIndex(path.Dir(norm), path.Base(norm))
+	} else {
+		s.ClearFolderCache()
+	}
+	return nil
 }
 
 func (s *GDriveFileSource) RemoveEmptyDirectory(ctx context.Context, virtualPath string) error {

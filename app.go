@@ -668,6 +668,8 @@ func NewApp() *App {
 	ncommander.SetKnownHostsLogger(app.LogToUI)
 	if app.ncManager != nil {
 		app.ncManager.SetRateLimiter(app.globalRateLimiter)
+		// WP7: orphan target folder cleanup (config.json only, default on).
+		app.ncManager.SetCleanupEmptyCreatedDirs(cfg.CleanupEmptyCreatedDirsEnabled())
 	}
 	app.minimizeToTray.Store(minToTray)
 	app.enableNotifications.Store(enableNotif)
@@ -1163,6 +1165,15 @@ func (a *App) SaveConfig(cfg config.AppConfig) error {
 	a.minimizeToTray.Store(cfg.MinimizeToTray)
 	a.enableNotifications.Store(cfg.EnableNotifications)
 	cfg.RemoteProfiles = nil
+
+	// Settings the UI does not manage arrive absent: keep the stored value.
+	if cfg.CleanupEmptyCreatedDirs == nil {
+		onDisk, _ := config.LoadConfig()
+		config.KeepBackendOnlySettings(&cfg, onDisk)
+	}
+	if a.ncManager != nil {
+		a.ncManager.SetCleanupEmptyCreatedDirs(cfg.CleanupEmptyCreatedDirsEnabled())
+	}
 
 	if cfg.LogLevel == "" {
 		cfg.LogLevel = "normal"
