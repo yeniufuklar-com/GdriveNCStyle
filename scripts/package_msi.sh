@@ -84,18 +84,22 @@ cat << EOF > "$WXS_FILE"
 
     <Media Id='1' Cabinet='product.cab' EmbedCab='yes' />
 
+    <!-- Kısayol ve Programlar ve Özellikler ikonu (advertised kısayollar Icon olmadan boş sayfa gösterir) -->
+    <Icon Id='AppIcon.ico' SourceFile='build/windows/icon.ico' />
+    <Property Id='ARPPRODUCTICON' Value='AppIcon.ico' />
+
     <Directory Id='TARGETDIR' Name='SourceDir'>
       <Directory Id='ProgramFiles64Folder'>
         <Directory Id='INSTALLDIR' Name='GDriveTools'>
           <Component Id='MainExecutable' Guid='*' Win64='yes'>
             <File Id='AppExe' Name='GDriveTools.exe' Source='build/bin/GDriveTools.exe' KeyPath='yes'>
-              <Shortcut Id='StartMenuShortcut' Directory='ProgramMenuFolder' Name='GDrive Tools' WorkingDirectory='INSTALLDIR' Advertise='yes' />
-              <Shortcut Id='DesktopShortcut' Directory='DesktopFolder' Name='GDrive Tools' WorkingDirectory='INSTALLDIR' Advertise='yes' />
+              <Shortcut Id='StartMenuShortcut' Directory='ProgramMenuFolder' Name='GDrive Tools' WorkingDirectory='INSTALLDIR' Advertise='yes' Icon='AppIcon.ico' IconIndex='0' />
+              <Shortcut Id='DesktopShortcut' Directory='DesktopFolder' Name='GDrive Tools' WorkingDirectory='INSTALLDIR' Advertise='yes' Icon='AppIcon.ico' IconIndex='0' />
             </File>
           </Component>
           <Component Id='UninstallerComponent' Guid='*' Win64='yes'>
             <File Id='UninstExe' Name='Uninstall.exe' Source='build/bin/Uninstall.exe' KeyPath='yes'>
-              <Shortcut Id='StartMenuUninstall' Directory='ProgramMenuFolder' Name='GDrive Tools Kaldir' WorkingDirectory='INSTALLDIR' Advertise='yes' />
+              <Shortcut Id='StartMenuUninstall' Directory='ProgramMenuFolder' Name='GDrive Tools Kaldir' WorkingDirectory='INSTALLDIR' Advertise='yes' Icon='AppIcon.ico' IconIndex='0' />
             </File>
           </Component>
           <Directory Id='LANGDIR' Name='lang'>
