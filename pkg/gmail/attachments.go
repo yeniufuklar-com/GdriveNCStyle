@@ -287,9 +287,8 @@ func (e *GmailAttachmentEngine) StartSaveAttachments(ctx context.Context, cfg Gm
 			resp, err := call.Do()
 			if err != nil {
 				if isScopeError(err) {
-					_ = gdrive.RemoveTokenFile()
 					e.log("ERROR", "❌ Google Yetkilendirme Hatası: Mevcut OAuth oturumunuzda Gmail erişim izinleri eksik!")
-					e.log("WARNING", "⚠️ Eski token.json otomatik olarak silindi. Lütfen 'Ekleri Drive'a Kaydetmeye Başla' butonuna tekrar tıklayın. Açılacak tarayıcı ekranında Gmail izinlerini verin.")
+					e.log("WARNING", "⚠️ Gmail izni eksik; hesabı Hesaplar bölümünden yeniden bağlayıp (aynı e-posta ile 'Hesap Ekle') tarayıcıda Gmail izinlerini verin. Mevcut oturum (token) silinmedi.")
 				} else {
 					e.log("ERROR", fmt.Sprintf("Gmail mesaj listeleme hatası: %v", err))
 				}
@@ -1152,8 +1151,7 @@ func (e *GmailAttachmentEngine) getOrCreateGmailLabel(labelName string) (string,
 			}
 		}
 	} else if isScopeError(err) {
-		_ = gdrive.RemoveTokenFile()
-		return "", fmt.Errorf("OAuth izinleri yetersiz (Gmail izni eksik). token.json silindi, lütfen tekrar deneyin: %w", err)
+		return "", fmt.Errorf("OAuth izinleri yetersiz (Gmail izni eksik); hesabı Hesaplar bölümünden yeniden bağlayıp (aynı e-posta ile 'Hesap Ekle') tarayıcıda Gmail izinlerini verin: %w", err)
 	}
 
 	newLabel := &gmail.Label{
@@ -1165,7 +1163,7 @@ func (e *GmailAttachmentEngine) getOrCreateGmailLabel(labelName string) (string,
 	created, createErr := e.gmailSrv.Users.Labels.Create("me", newLabel).Do()
 	if createErr != nil {
 		if isScopeError(createErr) {
-			_ = gdrive.RemoveTokenFile()
+			return "", fmt.Errorf("OAuth izinleri yetersiz (Gmail izni eksik); hesabı Hesaplar bölümünden yeniden bağlayıp (aynı e-posta ile 'Hesap Ekle') tarayıcıda Gmail izinlerini verin: %w", createErr)
 		}
 		return "", createErr
 	}
