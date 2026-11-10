@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"gdrive_mirror_wails/pkg/fsutil"
 )
 
 const (
@@ -29,11 +31,21 @@ func getMasterKeyFilePath() string {
 	return MasterKeyFile
 }
 
+// masterKeyPathFn is a test hook for the master key file location.
+var masterKeyPathFn = getMasterKeyFilePath
+
 // getOrCreateDeviceKey loads or creates a cryptographically secure 32-byte master key with 0600 permissions.
 func getOrCreateDeviceKey() ([]byte, error) {
-	keyPath := getMasterKeyFilePath()
-	if data, err := os.ReadFile(keyPath); err == nil && len(data) == 32 {
+	keyPath := masterKeyPathFn()
+	data, err := os.ReadFile(keyPath)
+	if err == nil {
+		if len(data) != 32 {
+			return nil, fmt.Errorf("master key file %s is invalid (expected 32 bytes, got %d); refusing to overwrite it, restore or remove it manually", keyPath, len(data))
+		}
 		return data, nil
+	}
+	if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("failed to read master key file %s: %w", keyPath, err)
 	}
 
 	key := make([]byte, 32)
@@ -45,20 +57,24 @@ func getOrCreateDeviceKey() ([]byte, error) {
 	if dir != "" && dir != "." {
 		_ = os.MkdirAll(dir, 0700)
 	}
-	if err := os.WriteFile(keyPath, key, 0600); err != nil {
-		// If cannot write to disk, still return the generated in-memory key
-		return key, nil
+	if err := fsutil.WriteFileAtomic(keyPath, key, 0600); err != nil {
+		return nil, fmt.Errorf("failed to persist master key file %s: %w", keyPath, err)
 	}
 	return key, nil
 }
 
-// getMasterKeys returns device key (primary) and legacy fallback keys.
-func getMasterKeys() ([][]byte, error) {
-	var keys [][]byte
-
+// getMasterKeys returns device key (primary, if available), legacy fallback keys, and the device key error (if any).
+// Callers that encrypt must require deviceErr == nil; decryption may use legacy keys regardless.
+func getMasterKeys() (keys [][]byte, deviceErr error) {
 	// 1. Primary: Device-unique cryptographically secure 32-byte key
-	if devKey, err := getOrCreateDeviceKey(); err == nil && len(devKey) == 32 {
+	devKey, err := getOrCreateDeviceKey()
+	if err == nil && len(devKey) == 32 {
 		keys = append(keys, devKey)
+	} else {
+		if err == nil {
+			err = errors.New("invalid device key length")
+		}
+		deviceErr = err
 	}
 
 	// 2. Legacy machine-bound fallback
@@ -76,7 +92,7 @@ func getMasterKeys() ([][]byte, error) {
 	hFallback.Write([]byte(appMasterSalt))
 	keys = append(keys, hFallback.Sum(nil))
 
-	return keys, nil
+	return keys, deviceErr
 }
 
 // EncryptPassword encrypts plain text password using AES-256-GCM.
@@ -126,12 +142,10 @@ func DecryptPassword(cipherText string) (string, error) {
 		return "", fmt.Errorf("base64 decode error: %w", err)
 	}
 
-	keys, err := getMasterKeys()
-	if err != nil {
-		return "", fmt.Errorf("master key derivation failed: %w", err)
-	}
+	// Device key errors are tolerated here: legacy keys are still tried.
+	keys, devErr := getMasterKeys()
 
-	var lastErr error
+	var lastErr error = devErr
 	for _, key := range keys {
 		block, err := aes.NewCipher(key)
 		if err != nil {

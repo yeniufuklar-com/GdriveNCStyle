@@ -2,9 +2,12 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
+
+	"gdrive_mirror_wails/pkg/fsutil"
 )
 
 const RemoteProfilesFileName = "remote_profiles.json"
@@ -27,9 +30,10 @@ func saveRemoteProfilesToPathUnlocked(profiles []RemoteServerProfile, targetPath
 		toSave[i] = p
 		if p.Password != "" {
 			enc, err := EncryptPassword(p.Password)
-			if err == nil {
-				toSave[i].Password = enc
+			if err != nil {
+				return fmt.Errorf("failed to encrypt password for profile %q: %w", p.Name, err)
 			}
+			toSave[i].Password = enc
 		}
 	}
 
@@ -43,7 +47,7 @@ func saveRemoteProfilesToPathUnlocked(profiles []RemoteServerProfile, targetPath
 		_ = os.MkdirAll(dir, 0755)
 	}
 
-	return os.WriteFile(targetPath, data, 0600)
+	return fsutil.WriteFileAtomic(targetPath, data, 0600)
 }
 
 // LoadRemoteProfiles loads remote server profiles from remote_profiles.json,

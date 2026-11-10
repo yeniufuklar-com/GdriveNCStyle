@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+
+	"gdrive_mirror_wails/pkg/fsutil"
 )
 
 type PathSelectionSummary struct {
@@ -185,5 +187,5 @@ func SaveConfigToPath(cfg *AppConfig, configPath string) error {
 		_ = os.MkdirAll(dir, 0755)
 	}
 
-	return os.WriteFile(configPath, data, 0600)
+	return fsutil.WriteFileAtomic(configPath, data, 0600)
 }

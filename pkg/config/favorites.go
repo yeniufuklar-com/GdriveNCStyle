@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"gdrive_mirror_wails/pkg/fsutil"
 )
 
 const FavoritesFileName = "favorites.json"
@@ -118,13 +120,13 @@ func SaveFavorites(data *FavoritesData) error {
 		_ = os.MkdirAll(dir, 0755)
 	}
 
-	writeErr := os.WriteFile(targetPath, jsonData, 0600)
+	writeErr := fsutil.WriteFileAtomic(targetPath, jsonData, 0600)
 	if writeErr != nil && os.IsPermission(writeErr) {
 		// Fallback to UserConfigDir
 		if uDir, uErr := os.UserConfigDir(); uErr == nil {
 			fallbackDir := filepath.Join(uDir, "GDriveTools")
 			_ = os.MkdirAll(fallbackDir, 0755)
-			return os.WriteFile(filepath.Join(fallbackDir, FavoritesFileName), jsonData, 0600)
+			return fsutil.WriteFileAtomic(filepath.Join(fallbackDir, FavoritesFileName), jsonData, 0600)
 		}
 	}
 
