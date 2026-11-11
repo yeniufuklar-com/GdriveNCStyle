@@ -421,5 +421,6 @@
   "nc_quota_preflight_storage": "فضای آزاد کافی در Google Drive مقصد نیست: {free} آزاد، حدود {required} لازم است. کار پیش از پر شدن فضا متوقف می‌شود.",
   "nc_quota_preflight_full": "Google Drive مقصد تقریباً پر است ({free} آزاد). کار پیش از پر شدن فضا متوقف می‌شود.",
   "nc_quota_preflight_daily": "این حساب در ۲۴ ساعت گذشته {used} بارگذاری کرده است (سقف نرم روزانه {limit}). با رسیدن به سقف، کار متوقف می‌شود و بعداً می‌توان آن را از همان جایی که ماند ادامه داد.",
-  "nc_quota_preflight_continue": "با این حال شروع شود؟"
+  "nc_quota_preflight_continue": "با این حال شروع شود؟",
+  "drive_throttle_waiting": "{account}: محدودیت نرخ Google، انتظار {n} ثانیه"
 }

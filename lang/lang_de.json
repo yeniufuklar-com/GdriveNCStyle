@@ -421,5 +421,6 @@
   "nc_quota_preflight_storage": "Im Ziel-Google-Drive ist nicht genug Speicher frei: {free} frei, etwa {required} benötigt. Der Auftrag wird angehalten, bevor der Speicher voll ist.",
   "nc_quota_preflight_full": "Das Ziel-Google-Drive ist fast voll ({free} frei). Der Auftrag wird angehalten, bevor der Speicher voll ist.",
   "nc_quota_preflight_daily": "Dieses Konto hat in den letzten 24 Stunden {used} hochgeladen (tägliches weiches Limit {limit}). Bei Erreichen des Limits wird der Auftrag angehalten und kann später dort fortgesetzt werden, wo er stoppte.",
-  "nc_quota_preflight_continue": "Trotzdem starten?"
+  "nc_quota_preflight_continue": "Trotzdem starten?",
+  "drive_throttle_waiting": "{account}: Google-Ratenlimit, Wartezeit {n} s"
 }

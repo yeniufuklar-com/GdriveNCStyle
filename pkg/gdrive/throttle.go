@@ -448,9 +448,10 @@ func deliver(subs []func(ThrottleEvent), ev ThrottleEvent) {
 
 // ThrottleRegistry owns one AccountThrottle per account key.
 type ThrottleRegistry struct {
-	opts ThrottleOptions
-	mu   sync.Mutex
-	m    map[string]*AccountThrottle
+	opts  ThrottleOptions
+	mu    sync.Mutex
+	m     map[string]*AccountThrottle
+	hooks []func(*AccountThrottle) // OnCreate (WP10)
 }
 
 // NewThrottleRegistry creates a registry whose throttles use opts.
@@ -470,6 +471,9 @@ func (r *ThrottleRegistry) For(key string) *AccountThrottle {
 	if !ok {
 		th = NewAccountThrottle(key, r.opts)
 		r.m[key] = th
+		for _, h := range r.hooks {
+			h(th)
+		}
 	}
 	return th
 }

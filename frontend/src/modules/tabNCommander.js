@@ -4355,6 +4355,91 @@ export function handleCircuitBreakerEvent(data) {
     banners.forEach(b => { if (b) b.style.display = 'flex'; });
 }
 
+// WP10-BEGIN
+// Google rate-limit wait visibility: "drive:throttle" {account, state:
+// "paused"|"resumed", paused_until (RFC3339), wait_seconds, reason}. The
+// notice reuses the circuit-breaker banner (when no breaker wait is showing)
+// and the upload/download status line; the countdown ticks once a second.
+// Dynamic values are only ever written with textContent.
+const driveThrottleStates = new Map(); // account -> { endMs }
+let driveThrottleTimer = null;
+let driveThrottleStatus = null;   // { prev, written } while this notice owns #sync-status
+let driveThrottleYielded = false; // another writer took #sync-status: leave it alone
+
+function driveThrottleText() {
+    const now = Date.now();
+    for (const [k, st] of Array.from(driveThrottleStates.entries())) {
+        if (st.endMs <= now) driveThrottleStates.delete(k);
+    }
+    if (driveThrottleStates.size === 0) return '';
+    const entries = Array.from(driveThrottleStates.entries()); // most recent last
+    const [account, st] = entries[entries.length - 1];
+    const n = Math.max(1, Math.ceil((st.endMs - now) / 1000));
+    const label = circuitBreakerAccountLabel(account) || 'Google';
+    let text = '⏳ ' + t('drive_throttle_waiting', '{account}: Google hız sınırı, {n} sn bekleniyor')
+        .replace('{account}', () => label)
+        .replace('{n}', () => String(n));
+    if (entries.length > 1) text += ` (+${entries.length - 1})`;
+    return text;
+}
+
+function writeDriveThrottleStatus(text) {
+    const el = document.getElementById('sync-status');
+    if (!el) return;
+    if (text) {
+        if (driveThrottleYielded) return;
+        if (!driveThrottleStatus) {
+            driveThrottleStatus = { prev: el.textContent, written: '' };
+        } else if (el.textContent !== driveThrottleStatus.written) {
+            driveThrottleStatus = null;
+            driveThrottleYielded = true;
+            return;
+        }
+        el.textContent = text;
+        driveThrottleStatus.written = text;
+    } else {
+        if (driveThrottleStatus && el.textContent === driveThrottleStatus.written) {
+            el.textContent = driveThrottleStatus.prev;
+        }
+        driveThrottleStatus = null;
+        driveThrottleYielded = false;
+    }
+}
+
+function renderDriveThrottleNotice() {
+    const text = driveThrottleText();
+    if (!text && driveThrottleTimer) {
+        clearInterval(driveThrottleTimer);
+        driveThrottleTimer = null;
+    } else if (text && !driveThrottleTimer) {
+        driveThrottleTimer = setInterval(renderDriveThrottleNotice, 1000);
+    }
+    writeDriveThrottleStatus(text);
+    // A circuit-breaker wait owns the banner; its event handler re-renders us when it ends.
+    if (circuitBreakerStates.size > 0) return;
+    const banners = [document.getElementById('nc-circuit-breaker-banner'), document.getElementById('nc-drawer-cb-banner')];
+    const msgEls = [document.getElementById('nc-cb-message'), document.getElementById('nc-drawer-cb-message')];
+    if (text) msgEls.forEach(el => { if (el) el.textContent = text; });
+    banners.forEach(b => { if (b) b.style.display = text ? 'flex' : 'none'; });
+}
+
+export function handleDriveThrottleEvent(data) {
+    if (!data) return;
+    const key = String(data.account || '');
+    if (data.state === 'paused') {
+        let endMs = Date.parse(data.paused_until);
+        if (!Number.isFinite(endMs)) endMs = Date.now() + (Number(data.wait_seconds) || 0) * 1000;
+        driveThrottleStates.delete(key);
+        driveThrottleStates.set(key, { endMs });
+    } else if (data.state === 'resumed') {
+        driveThrottleStates.delete(key);
+    } else {
+        return;
+    }
+    renderDriveThrottleNotice();
+}
+// WP10-END
+
 /**
  * WP1: builds the plain-text message for a job halted by a permanent error
  * (Drive full, daily limit, permission, revoked auth). The i18n key is chosen
@@ -5773,6 +5858,13 @@ function setupWailsEventListeners() {
 
     EventsOn('nc:circuit_breaker', (cbData) => {
         handleCircuitBreakerEvent(cbData);
+        // WP10: the breaker may just have hidden the banner while a Google
+        // rate-limit notice is still active: show it again.
+        renderDriveThrottleNotice();
+    });
+
+    EventsOn('drive:throttle', (thData) => {
+        handleDriveThrottleEvent(thData);
     });
 
     EventsOn('nc:job_halted', (haltData) => {

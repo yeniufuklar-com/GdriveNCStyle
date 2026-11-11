@@ -289,6 +289,8 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 		workerCount = clampWorkerCount(workerCount)
 		gate, endGate := u.beginRun(workerCount, ThrottleForService(u.service()), u.log, "Yükleme")
 		defer endGate()
+		// WP10: run summary (Drive requests / rate limits / waits) at the end.
+		defer BeginRunStats(ThrottleForService(u.service()), u.log, "Yükleme")()
 
 		speedLog := "Sınırsız"
 		if maxSpeedMBps > 0 {
@@ -425,6 +427,8 @@ func (u *UploadEngine) StartUploadExplicitTasks(ctx context.Context, tasks []Upl
 		workerCount = clampWorkerCount(workerCount)
 		gate, endGate := u.beginRun(workerCount, ThrottleForService(u.service()), u.log, "Yükleme")
 		defer endGate()
+		// WP10: run summary (Drive requests / rate limits / waits) at the end.
+		defer BeginRunStats(ThrottleForService(u.service()), u.log, "Yükleme")()
 
 		speedLog := "Sınırsız"
 		if maxSpeedMBps > 0 {

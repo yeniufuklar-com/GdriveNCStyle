@@ -421,5 +421,6 @@
   "nc_quota_preflight_storage": "The target Google Drive does not have enough free space: {free} free, about {required} needed. The job will be paused before the space runs out.",
   "nc_quota_preflight_full": "The target Google Drive is almost full ({free} free). The job will be paused before the space runs out.",
   "nc_quota_preflight_daily": "This account uploaded {used} in the last 24 hours (daily soft limit {limit}). When the limit is reached the job will be paused and can be resumed later from where it stopped.",
-  "nc_quota_preflight_continue": "Start anyway?"
+  "nc_quota_preflight_continue": "Start anyway?",
+  "drive_throttle_waiting": "{account}: Google rate limit, waiting {n} s"
 }

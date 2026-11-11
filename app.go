@@ -697,6 +697,8 @@ func NewApp() *App {
 		app.ncManager.SetConcurrencyMode(concurrencyModeOf(cfg, nil))
 		app.ncManager.SetDailyUploadTracker(app.quotaTracker) // WP4
 	}
+	// WP10: Google rate-limit pauses are shown in the UI (drive:throttle).
+	app.attachThrottleEvents(gdrive.DefaultThrottles)
 	app.minimizeToTray.Store(minToTray)
 	app.enableNotifications.Store(enableNotif)
 	return app

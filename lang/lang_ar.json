@@ -421,5 +421,6 @@
   "nc_quota_preflight_storage": "لا توجد مساحة كافية في Google Drive الهدف: المتاح {free}، والمطلوب نحو {required}. سيتم إيقاف المهمة مؤقتًا قبل نفاد المساحة.",
   "nc_quota_preflight_full": "Google Drive الهدف ممتلئ تقريبًا (المتاح {free}). سيتم إيقاف المهمة مؤقتًا قبل نفاد المساحة.",
   "nc_quota_preflight_daily": "رفع هذا الحساب {used} خلال آخر 24 ساعة (الحد اليومي المرن {limit}). عند بلوغ الحد سيتم إيقاف المهمة مؤقتًا ويمكن استئنافها لاحقًا من حيث توقفت.",
-  "nc_quota_preflight_continue": "هل تريد البدء على أي حال؟"
+  "nc_quota_preflight_continue": "هل تريد البدء على أي حال؟",
+  "drive_throttle_waiting": "{account}: حدّ معدل Google، الانتظار {n} ثانية"
 }

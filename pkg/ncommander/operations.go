@@ -1425,6 +1425,9 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 	// fixed mode: every call below is a no-op and the job runs as before).
 	gate, gateErrSignal, endGate := e.beginJobGate(workerCount, jobCBs)
 	defer endGate()
+	// WP10: per-account request / rate-limit / wait summary when the job ends.
+	jobStatsRec := beginJobStats(jobCBs, gate)
+	defer func() { jobStatsRec.finish(e.log, gate) }()
 	concurrencyMode := gdrive.ConcurrencyModeFixed
 	if gate != nil {
 		concurrencyMode = gdrive.ConcurrencyModeAuto

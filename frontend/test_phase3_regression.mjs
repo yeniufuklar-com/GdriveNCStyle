@@ -1258,8 +1258,50 @@ for (const key of quotaKeys) {
 
 console.log('✅ Suite 18 passed: Quota pre-flight, paused queue cards, resume prompt and 9-language keys verified.');
 
+// ---------------------------------------------------------------------------
+console.log('\n--- Suite 19: Google Rate-Limit Wait Visibility (drive:throttle) ---');
+
+const throttleKey = 'drive_throttle_waiting';
+const bridgeGo = fs.readFileSync(path.join(rootDir, 'throttle_bridge.go'), 'utf8');
+
+// 1. Backend contract: the event and its fields
+assert.ok(bridgeGo.includes('"drive:throttle"'), 'throttle_bridge.go must emit drive:throttle');
+for (const f of ['account', 'state', 'paused_until', 'wait_seconds', 'reason']) {
+    assert.ok(bridgeGo.includes(`"${f}"`), `drive:throttle payload must carry ${f}`);
+}
+
+// 2. The event is listened to and handled without innerHTML
+const ncJs19 = fs.readFileSync(path.join(__dirname, 'src', 'modules', 'tabNCommander.js'), 'utf8');
+assert.ok(ncJs19.includes("EventsOn('drive:throttle'"), 'tabNCommander.js must listen to drive:throttle');
+const thrM = ncJs19.match(/\/\/ WP10-BEGIN([\s\S]*?)\/\/ WP10-END/);
+assert.ok(thrM, 'WP10 throttle block must be delimited by WP10-BEGIN / WP10-END');
+const thrBlock = thrM[1];
+assert.ok(/export function handleDriveThrottleEvent\(/.test(thrBlock), 'handleDriveThrottleEvent must be exported');
+assert.ok(!thrBlock.includes('innerHTML'), 'rate-limit text must never go through innerHTML');
+assert.ok(thrBlock.includes('textContent'), 'rate-limit text is written with textContent');
+assert.ok(thrBlock.includes(`t('${throttleKey}'`), `the text comes from the ${throttleKey} i18n key`);
+assert.ok(thrBlock.includes('nc-cb-message') && thrBlock.includes('sync-status'),
+    'text is shown in the account banner and in the upload/download status line');
+assert.ok(/resumed/.test(thrBlock) && /\.delete\(/.test(thrBlock), 'a "resumed" event removes the notice');
+assert.ok(/setInterval|setTimeout/.test(thrBlock) && /clearInterval|clearTimeout/.test(thrBlock),
+    'countdown timer must start and stop');
+assert.ok(/circuitBreakerStates\.size/.test(thrBlock) && /handleCircuitBreakerEvent\(cbData\);\s*(\/\/[^\n]*\n\s*)*renderDriveThrottleNotice\(\)/.test(ncJs19),
+    'banner must stay consistent with the circuit-breaker states (re-rendered after every breaker event)');
+
+// 3. Key exists in all 9 languages, placeholders kept, translated
+const thrSeen = new Set();
+for (const lang of supportedLangs) {
+    const dict = JSON.parse(fs.readFileSync(path.join(rootDir, 'lang', `lang_${lang}.json`), 'utf8'));
+    assert.ok(typeof dict[throttleKey] === 'string' && dict[throttleKey].trim().length > 0, `lang_${lang}.json must define ${throttleKey}`);
+    assert.ok(dict[throttleKey].includes('{account}') && dict[throttleKey].includes('{n}'), `lang_${lang}.json ${throttleKey} must keep {account} and {n}`);
+    thrSeen.add(dict[throttleKey]);
+}
+assert.ok(thrSeen.size >= 8, `${throttleKey} must be translated (not copied) across languages`);
+
+console.log('✅ Suite 19 passed: drive:throttle event, textContent-only notice and 9-language key verified.');
+
 console.log('\n=======================================================');
-console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED (18/18)!');
+console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED (19/19)!');
 console.log('=======================================================\n');
 
 

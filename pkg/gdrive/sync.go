@@ -304,6 +304,8 @@ func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, loca
 		workerCount = clampWorkerCount(workerCount)
 		gate, endGate := s.beginRun(workerCount, ThrottleForService(s.service()), s.log, "İndirme")
 		defer endGate()
+		// WP10: run summary (Drive requests / rate limits / waits) at the end.
+		defer BeginRunStats(ThrottleForService(s.service()), s.log, "İndirme")()
 
 		speedLog := "Sınırsız"
 		if maxSpeedMBps > 0 {
@@ -483,6 +485,8 @@ func (s *SyncEngine) StartDownloadExplicitTasks(ctx context.Context, tasks []Dow
 		workerCount = clampWorkerCount(workerCount)
 		gate, endGate := s.beginRun(workerCount, ThrottleForService(s.service()), s.log, "İndirme")
 		defer endGate()
+		// WP10: run summary (Drive requests / rate limits / waits) at the end.
+		defer BeginRunStats(ThrottleForService(s.service()), s.log, "İndirme")()
 
 		speedLog := "Sınırsız"
 		if maxSpeedMBps > 0 {
