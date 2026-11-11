@@ -116,7 +116,10 @@ export namespace config {
 	    nc_conflict_mode?: string;
 	    drive_tree_sort_order?: string;
 	    log_height?: number;
+	    cleanup_empty_created_dirs?: boolean;
 	    concurrency_mode: string;
+	    daily_upload_soft_limit_gb?: number;
+	    storage_space_guard?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new AppConfig(source);
@@ -159,7 +162,10 @@ export namespace config {
 	        this.nc_conflict_mode = source["nc_conflict_mode"];
 	        this.drive_tree_sort_order = source["drive_tree_sort_order"];
 	        this.log_height = source["log_height"];
+	        this.cleanup_empty_created_dirs = source["cleanup_empty_created_dirs"];
 	        this.concurrency_mode = source["concurrency_mode"];
+	        this.daily_upload_soft_limit_gb = source["daily_upload_soft_limit_gb"];
+	        this.storage_space_guard = source["storage_space_guard"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
