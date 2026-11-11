@@ -9,7 +9,7 @@ import { autoSaveConfig, getEffectiveMaxSpeedMBps, formatConcurrencyStatus } fro
 import { renderCompareResults, saveCompareHistory } from './tabCompare.js';
 import { logAction } from './logger.js';
 import { matchWildcard } from './filterUtils.js';
-import { formatQuotaTime, formatPausedJobStatus, quotaPreflightWarning, estimateSelectionBytes } from './quota.js';
+import { formatQuotaTime, formatQuotaBytes, formatPausedJobStatus, quotaPreflightWarning, estimateSelectionBytes } from './quota.js';
 
 // Safe wrapper for Wails App methods
 const callApp = (method, ...args) => {
@@ -3487,8 +3487,20 @@ export function describeTransferFinish(finishData) {
     let label;
     let fileText;
     if (halted) {
-        label = t('nc_halt_title', 'İşlem kalıcı bir hata nedeniyle durduruldu');
-        fileText = `⛔ ${haltMessageFor({ code: d.halt_code })}`;
+        // WP4: a paused job (daily limit / Drive full) is resumable: "İş
+        // duraklatıldı" with the pause reason, not "kalıcı hata".
+        const paused = !!d.halt_paused;
+        label = paused
+            ? t('nc_pause_title', 'İş duraklatıldı')
+            : t('nc_halt_title', 'İşlem kalıcı bir hata nedeniyle durduruldu');
+        fileText = `${paused ? '⏸' : '⛔'} ${haltMessageFor({
+            code: d.halt_code,
+            reason: d.halt_reason,
+            paused,
+            resume_after: d.halt_resume_after,
+            daily_used: d.halt_daily_used,
+            daily_limit: d.halt_daily_limit
+        }).split('\n').join(' ')}`;
     } else if (stopped) {
         label = t('msg_sync_stopped', 'Durduruldu');
         fileText = t('msg_sync_stopped', 'İşlem kullanıcı tarafından durduruldu.');
@@ -3612,12 +3624,16 @@ export function renderActiveJobCard(status) {
     const activeCard = document.getElementById('nc-queue-active-card');
     if (!activeCard) return;
 
+    // The NCGetTransferStatus summary carries is_running: it is authoritative.
+    // A paused (PAUSED_QUOTA) or halted job leaves total > processed behind
+    // with is_running=false; the progress heuristic below would then show an
+    // empty "AKTİF İŞLEM" card although nothing runs. The heuristic is only
+    // for progress events / op metadata, which have no is_running field.
     const isRunning = Boolean(
-        status && (
-            status.is_running ||
-            (status.total && !status.stopped && (status.processed < status.total || status.processed_bytes < status.total_bytes)) ||
-            (status.opType && !status.isFinished)
-        )
+        status && (typeof status.is_running === 'boolean'
+            ? status.is_running
+            : ((status.total && !status.stopped && (status.processed < status.total || status.processed_bytes < status.total_bytes)) ||
+                (status.opType && !status.isFinished)))
     );
 
     if (!isRunning) {
@@ -4456,21 +4472,45 @@ export function haltMessageFor(data) {
         permission_denied: ['nc_halt_permission', 'Google Drive erişim izni art arda reddedildi. İşlem durduruldu; başlamamış dosyalar başarısız sayılmadı. Hedef klasördeki yetkilerinizi kontrol edin.'],
         auth_invalid: ['nc_halt_auth', 'Google hesabının oturumu geçersiz veya iptal edilmiş. İşlem durduruldu; hesabı yeniden bağladıktan sonra işi yeniden başlatın.']
     };
-    const entry = keyByCode[String(data.code || '')];
-    const lines = [entry ? t(entry[0], entry[1]) : t('nc_halt_title', 'İşlem kalıcı bir hata nedeniyle durduruldu')];
+    // WP4: a paused (PAUSED_QUOTA, resumable) job is not a permanent error.
+    // The app's own daily soft limit (reason daily_soft_limit) is told apart
+    // from a limit Google reported: Google refused nothing in that case.
+    const paused = !!data.paused;
+    const softLimit = paused && String(data.code || '') === 'daily_limit' && String(data.reason || '') === 'daily_soft_limit';
+    const pausedByCode = {
+        storage_full: ['nc_halt_storage_full_paused', 'Hedef Google Drive\'da bir sonraki dosya için yeterli boş alan yok. İş duraklatıldı (kalıcı bir hata değil); başlamamış dosyalar başarısız sayılmadı.'],
+        daily_limit: ['nc_halt_daily_limit_paused', 'Google Drive, bu hesabın günlük yükleme sınırına ulaşıldığını bildirdi. İş duraklatıldı (kalıcı bir hata değil); başlamamış dosyalar başarısız sayılmadı.']
+    };
+    let first;
+    if (softLimit) {
+        const used = Number(data.daily_used);
+        const limit = Number(data.daily_limit);
+        first = (limit > 0 && Number.isFinite(used) && used >= 0)
+            ? t('nc_halt_daily_soft_limit', 'Uygulamanın bu hesap için ayarlı günlük yükleme limitine ulaşıldı (son 24 saat: {used}, limit: {limit}). Google hiçbir yüklemeyi reddetmedi; başlamamış dosyalar başarısız sayılmadı.')
+                .replace('{used}', () => formatQuotaBytes(used))
+                .replace('{limit}', () => formatQuotaBytes(limit))
+            : t('nc_halt_daily_soft_limit_nousage', 'Uygulamanın bu hesap için ayarlı günlük yükleme limitine ulaşıldı. Google hiçbir yüklemeyi reddetmedi; başlamamış dosyalar başarısız sayılmadı.');
+    } else {
+        const entry = (paused && pausedByCode[String(data.code || '')]) || keyByCode[String(data.code || '')];
+        first = entry ? t(entry[0], entry[1]) : t('nc_halt_title', 'İşlem kalıcı bir hata nedeniyle durduruldu');
+    }
+    const lines = [first];
     const failed = Number(data.failed);
     if (Number.isFinite(failed) && failed > 0) {
         lines.push(`✖ ${failed}`);
     }
-    if (data.error) {
+    if (data.error && !softLimit) {
         lines.push(String(data.error));
     }
     // WP4: Drive full / daily limit pause the job; it can be resumed later.
-    if (data.paused) {
+    if (paused) {
         const when = formatQuotaTime(data.resume_after);
         lines.push(when
             ? t('nc_quota_paused_until', 'İş duraklatıldı ve kaldığı yerden devam ettirilebilir. {time} sonrasında devam etmek isteyip istemediğiniz sorulacak.').replace('{time}', () => when)
             : t('nc_quota_paused_manual', 'İş duraklatıldı. Drive\'da yer açtıktan sonra kuyruk panelinden "Devam et" ile kaldığı yerden sürdürebilirsiniz.'));
+        if (softLimit) {
+            lines.push(t('nc_quota_soft_limit_hint', 'Beklemek istemiyorsanız programı kapatıp config.json dosyasındaki daily_upload_soft_limit_gb değerini yükseltin (0 = limit kapalı), ardından kuyruk panelinden "Devam et" ile sürdürün.'));
+        }
     }
     return lines.join('\n');
 }
@@ -4485,7 +4525,9 @@ export function handleJobHaltedEvent(data) {
     handleCircuitBreakerEvent({ state: 'CLOSED' });
     const text = haltMessageFor(data);
     console.warn('[NCommander] job halted:', data.code, data.reason || '');
-    showAppAlert(text, t('nc_halt_title', 'İşlem kalıcı bir hata nedeniyle durduruldu'));
+    showAppAlert(text, data.paused
+        ? t('nc_pause_title', 'İş duraklatıldı')
+        : t('nc_halt_title', 'İşlem kalıcı bir hata nedeniyle durduruldu'));
 }
 
 /** WP4: resume one paused job from where it stopped (user's request). */

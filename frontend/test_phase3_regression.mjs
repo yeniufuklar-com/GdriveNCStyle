@@ -1311,8 +1311,138 @@ assert.ok(thrSeen.size >= 8, `${throttleKey} must be translated (not copied) acr
 
 console.log('✅ Suite 19 passed: drive:throttle event, textContent-only notice and 9-language key verified.');
 
+// ---------------------------------------------------------------------------
+// TEST SUITE 20: v2.6.0 field report: paused queue card layout, pause vs
+// permanent-halt wording, no empty "AKTİF İŞLEM" card
+// ---------------------------------------------------------------------------
+console.log('\n--- Suite 20: Paused Card Layout, Pause Wording & Idle Active Card ---');
+
+// 1. Layout cause: the resume button carries .btn-compact (width: 100%). In
+//    the .nc-queue-item-main flex row that width became the button's flex
+//    basis and squeezed .nc-queue-item-info (flex: 1, min-width: 0) to 0 px:
+//    the paused text rendered one character per line and the route / button
+//    went out of view. The paused card must size the button to its content.
+const css20 = fs.readFileSync(path.join(__dirname, 'src', 'style.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+const cssRule20 = (selector) => {
+    const esc = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+    const re = new RegExp(`(^|[}\\s])${esc}\\s*\\{([^}]*)\\}`, 'g');
+    const bodies = [];
+    let mm;
+    while ((mm = re.exec(css20)) !== null) bodies.push(mm[2]);
+    return bodies.join(';');
+};
+const decl20 = (body, prop) => {
+    const all = [...body.matchAll(new RegExp(`(?:^|[;{\\s])${prop}\\s*:\\s*([^;]+)`, 'g'))];
+    return all.length ? all[all.length - 1][1].trim() : null;
+};
+const renderBody20 = tabNCommanderJs.match(/export function renderPendingQueue\(([^)]*)\)\s*\{([\s\S]*?)\n\}/)[2];
+const resumeBtnMarkup = renderBody20.match(/<button[^>]*nc-resume-job-btn[^>]*>/);
+assert.ok(resumeBtnMarkup, 'paused card renders a resume button');
+const compactWidth = decl20(cssRule20('.btn-compact'), 'width');
+if (resumeBtnMarkup[0].includes('btn-compact') && compactWidth && compactWidth !== 'auto') {
+    const resumeRule = cssRule20('.nc-queue-item-paused .nc-resume-job-btn');
+    assert.equal(decl20(resumeRule, 'width'), 'auto',
+        `.btn-compact sets width: ${compactWidth}; the paused card resume button must override it with width: auto (else the info column collapses to 0 px)`);
+    assert.ok(/^0\s+0\s+auto$/.test(decl20(resumeRule, 'flex') || ''), 'resume button must not grow or shrink in the card row (flex: 0 0 auto)');
+}
+const mainRule20 = cssRule20('.nc-queue-item-main');
+assert.equal(decl20(mainRule20, 'display'), 'flex', 'card row is a flex row');
+const infoRule20 = cssRule20('.nc-queue-item-info');
+assert.ok(/^1/.test(decl20(infoRule20, 'flex') || '') && decl20(infoRule20, 'min-width') === '0',
+    'info column takes the free width of the row');
+assert.ok(decl20(cssRule20('.nc-queue-item-paused .nc-cancel-job-btn'), 'flex') === '0 0 auto', 'cancel button is never squeezed out');
+const pausedStatusRule = cssRule20('.nc-queue-paused-status');
+assert.notEqual(decl20(pausedStatusRule, 'overflow-wrap'), 'anywhere', 'paused status wraps by words, not per character');
+assert.ok(!/word-break\s*:\s*break-all/.test(pausedStatusRule), 'paused status must not break inside words');
+// No other paused-card rule may give a row child a full-row basis again.
+for (const sel of ['.nc-queue-item-paused .nc-resume-job-btn', '.nc-queue-item-paused .nc-cancel-job-btn', '.nc-queue-item-paused .nc-paused-icon']) {
+    assert.ok(!/(^|;)\s*width\s*:\s*100%/.test(cssRule20(sel)), `${sel} must not be width: 100%`);
+}
+
+// 2. Idle drawer: NCGetTransferStatus says is_running=false after a pause /
+//    halt (total > processed). No empty "AKTİF İŞLEM" card then.
+const activeM20 = tabNCommanderJs.match(/export function renderActiveJobCard\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(activeM20, 'renderActiveJobCard must exist');
+const fakeEls20 = {};
+const fakeDoc20 = { getElementById: (id) => (fakeEls20[id] = fakeEls20[id] || { style: {}, textContent: '', className: '' }) };
+const renderActive20 = new Function('document', 't', 'getSourceLabel', 'ensureActiveCardLiveStreamUI', 'ncState', activeM20[1], activeM20[2])
+    .bind(null, fakeDoc20, (k, d) => d || k, (k) => String(k), () => {}, { panels: { left: { source: 'local' }, right: { source: 'gdrive' } } });
+renderActive20({ is_running: false, is_paused: false, processed: 0, total: 1, processed_bytes: 0, total_bytes: 1632087572, op_type: 'copy' });
+assert.equal(fakeEls20['nc-queue-active-card'].style.display, 'none', 'idle status summary (paused job) must hide the active card');
+renderActive20({ is_running: true, processed: 0, total: 1, op_type: 'copy' });
+assert.equal(fakeEls20['nc-queue-active-card'].style.display, 'flex', 'a running job shows the active card');
+renderActive20({ total_files: 3, total: 3, processed: 1, op_type: 'copy', current_file: 'a.txt' });
+assert.equal(fakeEls20['nc-queue-active-card'].style.display, 'flex', 'progress events (no is_running field) still show the card');
+renderActive20(null);
+assert.equal(fakeEls20['nc-queue-active-card'].style.display, 'none', 'no status: hidden');
+
+// 3. Pause wording: soft limit (app) vs Google daily limit vs permanent halt.
+const haltM20 = tabNCommanderJs.match(/export function haltMessageFor\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+const fmtBytes20 = (n) => `${n}B`;
+const haltMsg20 = new Function('t', 'formatQuotaTime', 'formatQuotaBytes', haltM20[1], haltM20[2])
+    .bind(null, (k, d) => `T(${k})${d && d.includes('{') ? ' ' + (d.match(/\{[a-z]+\}/g) || []).join(' ') : ''}`, (iso) => (iso ? '12.11.2026 08:30' : ''), fmtBytes20);
+const soft = haltMsg20({ code: 'daily_limit', reason: 'daily_soft_limit', paused: true, resume_after: '2026-11-12T08:30:00Z',
+    daily_used: 700, daily_limit: 750, error: 'günlük yükleme yumuşak limitine ulaşıldı (son 24 saat: x, limit: y)' });
+assert.ok(soft.includes('T(nc_halt_daily_soft_limit)') && soft.includes('700B') && soft.includes('750B'), `soft limit text with usage: ${soft}`);
+assert.ok(!soft.includes('T(nc_halt_daily_limit)') && !soft.includes('nc_halt_title'), 'soft limit must not use the Google / permanent text');
+assert.ok(soft.includes('T(nc_quota_paused_until)') && soft.includes('T(nc_quota_soft_limit_hint)'), 'soft limit says resumable after {time} or after raising the limit');
+assert.ok(!soft.includes('yumuşak limitine'), 'the raw backend error is not repeated under the soft-limit text');
+const softNoUsage = haltMsg20({ code: 'daily_limit', reason: 'daily_soft_limit', paused: true });
+assert.ok(softNoUsage.includes('T(nc_halt_daily_soft_limit_nousage)') && !softNoUsage.includes('{used}'), 'no usage numbers: text without placeholders');
+const google = haltMsg20({ code: 'daily_limit', reason: 'dailyLimitExceeded', paused: true, resume_after: '2026-11-12T08:30:00Z' });
+assert.ok(google.includes('T(nc_halt_daily_limit_paused)') && google.includes('T(nc_quota_paused_until)'), `Google limit pause: ${google}`);
+assert.ok(!google.includes('T(nc_quota_soft_limit_hint)') && !google.includes('T(nc_halt_daily_limit)'), 'Google limit pause is not the soft limit / permanent text');
+const fullPaused = haltMsg20({ code: 'storage_full', paused: true });
+assert.ok(fullPaused.includes('T(nc_halt_storage_full_paused)') && fullPaused.includes('T(nc_quota_paused_manual)'), `Drive full pause: ${fullPaused}`);
+assert.ok(haltMsg20({ code: 'auth_invalid' }).includes('T(nc_halt_auth)'), 'permanent halts keep their text');
+assert.ok(haltMsg20({ code: 'daily_limit' }).includes('T(nc_halt_daily_limit)'), 'a non-paused daily limit (upload tab) keeps its text');
+const softEvil = haltMsg20({ code: 'daily_limit', reason: 'daily_soft_limit', paused: true, daily_used: '<img src=x>', daily_limit: 5 });
+assert.ok(!softEvil.includes('<img'), 'only numbers reach the soft-limit text');
+
+// Titles: "İş duraklatıldı" for a pause, "kalıcı" only for permanent halts.
+const haltedHandler20 = tabNCommanderJs.match(/export function handleJobHaltedEvent\(([^)]*)\)\s*\{([\s\S]*?)\n\}/)[2];
+assert.ok(/data\.paused\s*\?\s*t\('nc_pause_title'/.test(haltedHandler20), 'nc:job_halted alert title is nc_pause_title for a pause');
+const finishM20 = tabNCommanderJs.match(/export function describeTransferFinish\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+const describe20 = new Function('t', 'haltMessageFor', finishM20[1], finishM20[2]).bind(null, (k) => `T(${k})`, haltMsg20);
+const pausedView = describe20({ stopped: false, halt_code: 'daily_limit', halt_reason: 'daily_soft_limit', halt_paused: true,
+    halt_resume_after: '2026-11-12T08:30:00Z', halt_daily_used: 700, halt_daily_limit: 750, processed: 0, total: 1 });
+assert.ok(pausedView.percentText.startsWith('T(nc_pause_title)') && !pausedView.percentText.includes('nc_halt_title'), `paused status bar title: ${pausedView.percentText}`);
+assert.ok(pausedView.fileText.includes('T(nc_halt_daily_soft_limit)') && pausedView.fileText.includes('700B') && !pausedView.fileText.includes('\n'),
+    `paused status bar text: ${pausedView.fileText}`);
+const permView = describe20({ stopped: false, halt_code: 'auth_invalid', processed: 0, total: 1 });
+assert.ok(permView.percentText.startsWith('T(nc_halt_title)'), 'permanent halt keeps the "kalıcı" title');
+
+// 4. Backend contract: the fields the UI reads.
+for (const f of ['halt_reason', 'halt_paused', 'halt_daily_used', 'halt_daily_limit', 'daily_used', 'daily_limit']) {
+    assert.ok(modelsGo.includes(`json:"${f},omitempty"`), `models.go must carry ${f}`);
+}
+
+// 5. New keys: all 9 languages, translated, placeholders kept; identical key sets.
+const pauseKeys20 = ['nc_pause_title', 'nc_halt_daily_soft_limit', 'nc_halt_daily_soft_limit_nousage', 'nc_halt_daily_limit_paused',
+    'nc_halt_storage_full_paused', 'nc_quota_soft_limit_hint'];
+const seen20 = {};
+let keySet20 = null;
+for (const lang of supportedLangs) {
+    const dict = JSON.parse(fs.readFileSync(path.join(rootDir, 'lang', `lang_${lang}.json`), 'utf8'));
+    const keys = Object.keys(dict).sort().join('\n');
+    if (keySet20 === null) keySet20 = keys;
+    assert.equal(keys, keySet20, `lang_${lang}.json must have the same key set as lang_${supportedLangs[0]}.json`);
+    for (const key of pauseKeys20) {
+        assert.ok(typeof dict[key] === 'string' && dict[key].trim().length > 0, `lang_${lang}.json must define ${key}`);
+        (seen20[key] = seen20[key] || new Set()).add(dict[key]);
+    }
+    assert.ok(dict.nc_halt_daily_soft_limit.includes('{used}') && dict.nc_halt_daily_soft_limit.includes('{limit}'),
+        `lang_${lang}.json nc_halt_daily_soft_limit must keep {used} and {limit}`);
+    assert.ok(!/kalıcı hata nedeniyle/.test(dict.nc_pause_title), 'pause title is not the permanent-error title');
+}
+for (const key of pauseKeys20) {
+    assert.ok(seen20[key].size >= 8, `${key} must be translated (not copied) across languages`);
+}
+
+console.log('✅ Suite 20 passed: paused card layout, pause vs permanent wording, idle active card and 9-language keys verified.');
+
 console.log('\n=======================================================');
-console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED (19/19)!');
+console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED (20/20)!');
 console.log('=======================================================\n');
 
 

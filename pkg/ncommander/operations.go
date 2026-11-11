@@ -1243,9 +1243,9 @@ func (e *TransferEngine) startTransfer(
 			if len(jobErrors) > 0 {
 				cumulativeErrors = append(cumulativeErrors, jobErrors...)
 			}
-			var haltCode, haltKey, haltResume string
+			var finishHalt *JobHaltedEvent
 			if halt != nil && !stopped {
-				haltCode, haltKey, haltResume = halt.Code, halt.MessageKey, halt.ResumeAfter
+				finishHalt = halt
 			}
 
 			var jobFinalStatus string
@@ -1326,19 +1326,16 @@ func (e *TransferEngine) startTransfer(
 				finalBytes := e.processedBytes.Load()
 				totalBytes := e.totalBytes.Load()
 
-				e.emit("nc:finished", TransferFinishEvent{
-					Processed:       finalProcessed,
-					Total:           finalTotal,
-					ProcessedBytes:  finalBytes,
-					TotalBytes:      totalBytes,
-					Stopped:         stopped,
-					OpType:          string(currentJob.Op),
-					Errors:          cumulativeErrors,
-					QueuedJobs:      0,
-					HaltCode:        haltCode,
-					HaltMessageKey:  haltKey,
-					HaltResumeAfter: haltResume,
-				})
+				e.emit("nc:finished", withHaltFields(TransferFinishEvent{
+					Processed:      finalProcessed,
+					Total:          finalTotal,
+					ProcessedBytes: finalBytes,
+					TotalBytes:     totalBytes,
+					Stopped:        stopped,
+					OpType:         string(currentJob.Op),
+					Errors:         cumulativeErrors,
+					QueuedJobs:     0,
+				}, finishHalt))
 				return
 			}
 
@@ -1349,19 +1346,16 @@ func (e *TransferEngine) startTransfer(
 			e.activeJobID = nextJob.ID
 			e.mu.Unlock()
 
-			e.emit("nc:job_completed", TransferFinishEvent{
-				Processed:       e.processedCount.Load(),
-				Total:           e.totalTasks.Load(),
-				ProcessedBytes:  e.processedBytes.Load(),
-				TotalBytes:      e.totalBytes.Load(),
-				Stopped:         stopped,
-				OpType:          string(currentJob.Op),
-				Errors:          jobErrors,
-				QueuedJobs:      remainingQueue,
-				HaltCode:        haltCode,
-				HaltMessageKey:  haltKey,
-				HaltResumeAfter: haltResume,
-			})
+			e.emit("nc:job_completed", withHaltFields(TransferFinishEvent{
+				Processed:      e.processedCount.Load(),
+				Total:          e.totalTasks.Load(),
+				ProcessedBytes: e.processedBytes.Load(),
+				TotalBytes:     e.totalBytes.Load(),
+				Stopped:        stopped,
+				OpType:         string(currentJob.Op),
+				Errors:         jobErrors,
+				QueuedJobs:     remainingQueue,
+			}, finishHalt))
 
 			currentJob, srcLabel, tgtLabel = e.prepareJobState(nextJob)
 			if e.queueDB != nil && currentJob.ID != "" {
@@ -1401,6 +1395,40 @@ func setUploadConcurrencyHint(fs FileSource, n int) {
 	if h, ok := fs.(uploadConcurrencyHinter); ok && h != nil {
 		h.SetUploadConcurrencyHint(n)
 	}
+}
+
+// withHaltFields copies the halt fields of a halted (not user-stopped) job
+// into a finish event; halt nil leaves ev unchanged.
+func withHaltFields(ev TransferFinishEvent, halt *JobHaltedEvent) TransferFinishEvent {
+	if halt == nil {
+		return ev
+	}
+	ev.HaltCode = halt.Code
+	ev.HaltMessageKey = halt.MessageKey
+	ev.HaltResumeAfter = halt.ResumeAfter
+	ev.HaltReason = halt.Reason
+	ev.HaltPaused = halt.Paused
+	ev.HaltDailyUsed = halt.DailyUsed
+	ev.HaltDailyLimit = halt.DailyLimit
+	return ev
+}
+
+// haltFinalLogLine is the end-of-job log line of a halted job. A paused job
+// (daily limit / Drive full, PAUSED_QUOTA) is resumable and is logged as a
+// pause, never as a permanent error.
+func haltFinalLogLine(opTitle string, halt *JobHaltedEvent, completed, total int64) string {
+	if halt.Paused {
+		return fmt.Sprintf("NCommander: %s işlemi duraklatıldı [%s/%s]. (%d / %d işlem tamamlandı; kalanlar bekleyen, iş kuyruk panelinden devam ettirilebilir)",
+			opTitle, halt.Code, halt.Reason, completed, total)
+	}
+	return fmt.Sprintf("NCommander: %s işlemi kalıcı hata (%s) nedeniyle durdu. (%d / %d işlem tamamlandı; kalanlar bekleyen)", opTitle, halt.Code, completed, total)
+}
+
+// isUserStopError reports whether a task error is only the cancellation of
+// the job's context by the user (Durdur / cancel job / cancel all), not a
+// transfer failure. A halt never cancels the job context (only its gate).
+func isUserStopError(jobCtx context.Context, err error) bool {
+	return err != nil && jobCtx.Err() != nil && errors.Is(err, context.Canceled)
 }
 
 // executeTransferJob executes a single TransferJob and returns (stopped,
@@ -1470,6 +1498,10 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 	}
 	var haltMu sync.Mutex
 	var haltEvent *JobHaltedEvent
+	// Tasks of this job that really finished (transferred, or carried over
+	// from an earlier run). processedCount also counts failed tasks; the
+	// stop / halt log lines report completed work only.
+	var completedTasks atomic.Int64
 	// WP4: daily soft limit + free space guard of a Drive target (nil for
 	// other targets). Same-account Drive moves change parents only: they
 	// neither consume storage nor upload bytes, so they are not counted.
@@ -1489,6 +1521,10 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 			FailedFiles: firstFailed,
 			Processed:   e.processedCount.Load(),
 			Total:       e.totalTasks.Load(),
+		}
+		var softErr *gdrive.DailySoftLimitError
+		if errors.As(err, &softErr) {
+			ev.DailyUsed, ev.DailyLimit = softErr.Used, softErr.Limit
 		}
 		if info.Class == gdrive.ClassStorageFull || info.Class == gdrive.ClassDailyLimit {
 			ev.Paused = true
@@ -1591,6 +1627,7 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 					}
 					e.processedBytes.Add(task.Size)
 					e.processedCount.Add(1)
+					completedTasks.Add(1)
 					e.emitProgressThrottled(false)
 					continue
 				}
@@ -1672,6 +1709,7 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 					// recreates it instead of failing against the stale one.
 					targetDirs.forget(task.TargetDir)
 				}
+				userStopped := false
 				if err != nil {
 					info, haltNow := halter.ObserveError(err)
 					breakersError(jobCBs, canaries, err, taskStarted)
@@ -1702,7 +1740,15 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 						firstFailed = append([]string(nil), transferErrors[:n]...)
 					}
 					errorsMu.Unlock()
-					e.log("ERROR", fmt.Sprintf("NCommander aktarım hatası (%s): %v", task.SourceName, err))
+					userStopped = isUserStopError(transferCtx, err)
+					if userStopped {
+						// The user stopped the job: the file was interrupted,
+						// not failed by the transfer. Its accounting (error
+						// list, FAILED item, move taint) stays as before.
+						e.log("WARNING", fmt.Sprintf("NCommander: '%s' aktarımı durdurma isteğiyle yarıda kaldı; dosya tamamlanmadı.", task.SourceName))
+					} else {
+						e.log("ERROR", fmt.Sprintf("NCommander aktarım hatası (%s): %v", task.SourceName, err))
+					}
 
 					if e.queueDB != nil && job.ID != "" {
 						_ = e.queueDB.RecordItem(job.ID, task.SourcePath, task.TargetDir, task.Size, "FAILED", errMsg)
@@ -1721,8 +1767,15 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 						haltEvent = ev
 						haltMu.Unlock()
 						closeGate()
-						e.log("ERROR", fmt.Sprintf("NCommander: %s işlemi kalıcı bir hata nedeniyle durduruldu [%s/%s]: %v. Yeni görev başlatılmayacak; çalışan aktarımlar tamamlanınca iş sonlanır, başlamamış görevler bekleyen (PENDING) olarak kalır.",
-							opTitle, ev.Code, ev.Reason, err))
+						if ev.Paused {
+							// WP4: daily limit / Drive full reported by Google:
+							// the job pauses and can be resumed (PAUSED_QUOTA).
+							e.log("WARNING", fmt.Sprintf("NCommander: %s işlemi duraklatıldı [%s/%s]: %v. Yeni görev başlatılmayacak; başlamamış dosyalar bekleyen olarak kaldı, iş kaldığı yerden devam ettirilebilir.",
+								opTitle, ev.Code, ev.Reason, err))
+						} else {
+							e.log("ERROR", fmt.Sprintf("NCommander: %s işlemi kalıcı bir hata nedeniyle durduruldu [%s/%s]: %v. Yeni görev başlatılmayacak; çalışan aktarımlar tamamlanınca iş sonlanır, başlamamış görevler bekleyen (PENDING) olarak kalır.",
+								opTitle, ev.Code, ev.Reason, err))
+						}
 						e.emit("nc:job_halted", *ev)
 					}
 				} else {
@@ -1732,6 +1785,7 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 					if e.queueDB != nil && job.ID != "" {
 						_ = e.queueDB.RecordItem(job.ID, task.SourcePath, task.TargetDir, task.Size, "COMPLETED", "")
 					}
+					completedTasks.Add(1)
 				}
 				// WP3: free the slot only now, after a halt was recorded and the
 				// gate context closed: a waiting worker must not start a doomed
@@ -1739,7 +1793,11 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 				holdingSlot = false
 				gate.Release()
 
-				e.processedCount.Add(1)
+				// A file interrupted by the user's stop is not processed: the
+				// progress / finish counts must not report it as done.
+				if !userStopped {
+					e.processedCount.Add(1)
+				}
 				e.currentFiles.Delete(workerID)
 				e.emitProgressThrottled(false)
 			}
@@ -1852,9 +1910,9 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 	if finalTotal == 0 && scanErr == nil {
 		e.log("INFO", "NCommander: Aktarılacak dosya veya klasör bulunamadı.")
 	} else if stopped {
-		e.log("WARNING", fmt.Sprintf("NCommander: %s işlemi durduruldu. (%d / %d işlem tamamlandı)", opTitle, finalProcessed, finalTotal))
+		e.log("WARNING", fmt.Sprintf("NCommander: %s işlemi durduruldu. (%d / %d işlem tamamlandı)", opTitle, completedTasks.Load(), finalTotal))
 	} else if halt != nil {
-		e.log("WARNING", fmt.Sprintf("NCommander: %s işlemi kalıcı hata (%s) nedeniyle durdu. (%d / %d işlem tamamlandı; kalanlar bekleyen)", opTitle, halt.Code, finalProcessed, finalTotal))
+		e.log("WARNING", haltFinalLogLine(opTitle, halt, completedTasks.Load(), finalTotal))
 	} else {
 		e.log("INFO", fmt.Sprintf("NCommander: %s işlemi başarıyla tamamlandı! (%d işlem, %s)", opTitle, finalProcessed, FormatSizeDisplay(finalBytes, false)))
 	}

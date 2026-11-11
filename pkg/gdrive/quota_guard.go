@@ -57,6 +57,20 @@ var (
 	ErrStorageWouldFill = errors.New("Google Drive boş alanı bir sonraki dosya için yetersiz")
 )
 
+// DailySoftLimitError is the ErrDailySoftLimit returned by RunQuota.Before
+// with the account's last-24h upload total and the configured limit, so the
+// pause message can show them. errors.Is(err, ErrDailySoftLimit) holds.
+type DailySoftLimitError struct {
+	Used  int64
+	Limit int64
+}
+
+func (e *DailySoftLimitError) Error() string {
+	return fmt.Sprintf("%v (son 24 saat: %s, limit: %s)", ErrDailySoftLimit, formatBytes(e.Used), formatBytes(e.Limit))
+}
+
+func (e *DailySoftLimitError) Unwrap() error { return ErrDailySoftLimit }
+
 // ---------------------------------------------------------------------------
 // Daily upload counter
 // ---------------------------------------------------------------------------
@@ -596,7 +610,7 @@ func (q *RunQuota) Before(ctx context.Context, size int64) error {
 	inFlight := q.inFlight
 	q.mu.Unlock()
 	if c := q.tracker.Check(q.account, inFlight+size); !c.OK {
-		return fmt.Errorf("%w (son 24 saat: %s, limit: %s)", ErrDailySoftLimit, formatBytes(c.Used), formatBytes(c.Limit))
+		return &DailySoftLimitError{Used: c.Used, Limit: c.Limit}
 	}
 	if err := q.guard.Reserve(ctx, size); err != nil {
 		return err

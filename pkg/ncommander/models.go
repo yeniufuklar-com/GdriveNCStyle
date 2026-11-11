@@ -217,6 +217,14 @@ type TransferFinishEvent struct {
 	// HaltResumeAfter (WP4): RFC3339 time from which a job paused by a daily
 	// limit may be resumed; empty otherwise.
 	HaltResumeAfter string `json:"halt_resume_after,omitempty"`
+	// HaltReason / HaltPaused / HaltDailyUsed / HaltDailyLimit mirror the
+	// JobHaltedEvent fields so the finished card can tell the app's own daily
+	// soft limit (reason daily_soft_limit) from a limit Google reported, and
+	// a resumable pause from a permanent halt.
+	HaltReason     string `json:"halt_reason,omitempty"`
+	HaltPaused     bool   `json:"halt_paused,omitempty"`
+	HaltDailyUsed  int64  `json:"halt_daily_used,omitempty"`
+	HaltDailyLimit int64  `json:"halt_daily_limit,omitempty"`
 }
 
 // JobHaltedEvent is emitted as "nc:job_halted" when a permanent error class
@@ -240,7 +248,12 @@ type JobHaltedEvent struct {
 	// the user will be asked to resume it; empty for Drive full (manual).
 	Paused      bool   `json:"paused,omitempty"`
 	ResumeAfter string `json:"resume_after,omitempty"`
-	resumeAt    time.Time
+	// DailyUsed / DailyLimit: the account's last-24h upload total and the
+	// configured soft limit when the app's own daily soft limit paused the
+	// job (Reason daily_soft_limit); zero otherwise.
+	DailyUsed  int64 `json:"daily_used,omitempty"`
+	DailyLimit int64 `json:"daily_limit,omitempty"`
+	resumeAt   time.Time
 }
 
 // TransferStatusSummary represents active state for polling/status inspection

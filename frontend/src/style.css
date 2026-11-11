@@ -3901,13 +3901,41 @@ kbd {
     font-weight: 600;
     color: #f59e0b;
     margin-top: 2px;
-    overflow-wrap: anywhere;
+    /* wrap by words; only an unbreakable token may be split */
+    overflow-wrap: break-word;
+    white-space: normal;
 }
 
+/* The resume button also carries .btn-compact, whose `width: 100%` made it a
+   full-row flex basis in .nc-queue-item-main: the info column shrank to 0 px
+   (status one character per line, route hidden, button pushed out of view).
+   Size it to its content and never let the row squeeze it or the cancel
+   button. */
 .nc-queue-item-paused .nc-resume-job-btn {
+    width: auto;
+    flex: 0 0 auto;
     padding: 2px 8px;
     font-size: 0.7rem;
     font-weight: 700;
+    white-space: nowrap;
+}
+
+.nc-queue-item-paused .nc-cancel-job-btn {
+    flex: 0 0 auto;
+}
+
+/* Narrow windows: a long file name is cut with an ellipsis (full text in
+   the title) instead of running over the resume / cancel buttons. */
+.nc-queue-item-paused .nc-queue-item-count {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.nc-queue-item-paused .nc-queue-conflict-badge,
+.nc-queue-item-paused .nc-queue-item-time {
+    flex-shrink: 0;
     white-space: nowrap;
 }
 
