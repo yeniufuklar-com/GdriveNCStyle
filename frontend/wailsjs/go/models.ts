@@ -120,6 +120,7 @@ export namespace config {
 	    concurrency_mode: string;
 	    daily_upload_soft_limit_gb?: number;
 	    storage_space_guard?: boolean;
+	    strict_idempotent_create?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new AppConfig(source);
@@ -166,6 +167,7 @@ export namespace config {
 	        this.concurrency_mode = source["concurrency_mode"];
 	        this.daily_upload_soft_limit_gb = source["daily_upload_soft_limit_gb"];
 	        this.storage_space_guard = source["storage_space_guard"];
+	        this.strict_idempotent_create = source["strict_idempotent_create"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
