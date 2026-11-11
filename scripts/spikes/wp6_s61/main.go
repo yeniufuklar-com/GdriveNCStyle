@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"sync"
@@ -109,7 +110,7 @@ func record(c Call) Call {
 	defer mu.Unlock()
 	res.Calls = append(res.Calls, c)
 	res.TotalRequests++
-	if c.Status == 200 && (c.Op == "create_folder" || c.Op == "create_file") {
+	if (c.Status == 200 && (c.Op == "create_folder" || c.Op == "create_file" || c.Op == "copy")) || (c.Op == "resumable_put" && (c.Status == 200 || c.Status == 201)) {
 		res.CreatedOK++
 	}
 	fmt.Printf("%-28s %-14s status=%d reason=%s id=%s %dms %s\n", c.Step, c.Op, c.Status, c.Reason, c.ID, c.ElapsedMs, c.ErrClass)
@@ -168,6 +169,154 @@ func now() int64               { return ms(time.Since(start)) }
 type spike struct {
 	ctx context.Context
 	srv *drive.Service
+	hc  *http.Client
+}
+
+func (s *spike) copyFile(step, srcID, name, parent, id string) Call {
+	paceWait()
+	f := &drive.File{Name: name, Parents: []string{parent}}
+	if id != "" {
+		f.Id = id
+	}
+	t := time.Now()
+	c := Call{Step: step, Op: "copy", Name: name, AtMs: now()}
+	got, err := s.srv.Files.Copy(srcID, f).Context(s.ctx).SupportsAllDrives(true).Fields("id,name,md5Checksum,mimeType").Do()
+	c.ElapsedMs = ms(time.Since(t))
+	fillErr(&c, err)
+	if got != nil {
+		c.ID = got.Id
+		c.MD5 = got.Md5Checksum
+	}
+	authFatal(c)
+	return record(c)
+}
+
+// rawCall records a raw HTTP call (used for the manual resumable session).
+func (s *spike) rawCall(step, op string, req *http.Request) (Call, *http.Response, []byte) {
+	paceWait()
+	t := time.Now()
+	c := Call{Step: step, Op: op, AtMs: now()}
+	resp, err := s.hc.Do(req)
+	c.ElapsedMs = ms(time.Since(t))
+	var body []byte
+	if err != nil {
+		fillErr(&c, err)
+		authFatal(c)
+		return record(c), nil, nil
+	}
+	defer resp.Body.Close()
+	body, _ = io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	c.Status = resp.StatusCode
+	if resp.StatusCode >= 400 {
+		var e struct {
+			Error struct {
+				Message string `json:"message"`
+				Errors  []struct {
+					Reason string `json:"reason"`
+				} `json:"errors"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(body, &e) == nil {
+			c.Message = e.Error.Message
+			if len(e.Error.Errors) > 0 {
+				c.Reason = e.Error.Errors[0].Reason
+			}
+		}
+	} else if resp.StatusCode == 200 || resp.StatusCode == 201 {
+		var f struct {
+			ID  string `json:"id"`
+			MD5 string `json:"md5Checksum"`
+		}
+		if json.Unmarshal(body, &f) == nil {
+			c.ID, c.MD5 = f.ID, f.MD5
+		}
+	} else if resp.StatusCode == 308 {
+		c.Message = "Range: " + resp.Header.Get("Range")
+	}
+	if c.Status == 401 {
+		authFatal(c)
+	}
+	return record(c), resp, body
+}
+
+func (s *spike) runB(rootID string) {
+	base := s.createFolder("B", "copy-S61b", rootID, "")
+	if base.Status != 200 {
+		return
+	}
+	b := base.ID
+	res.Summary["B_folder"] = b
+	src := s.createFile("B-src", "src.txt", b, "", []byte("spike S6.1b copy source\n"), "media")
+	if src.Status != 200 {
+		return
+	}
+	_, ids := s.generateIDs("B-ids", 5, "drive", "files")
+	if len(ids) < 4 {
+		fmt.Println("not enough ids")
+		return
+	}
+
+	// Q1: copy with pre-generated id, twice.
+	c1 := s.copyFile("B1-copy-id-first", src.ID, "copy-id.txt", b, ids[0])
+	c2 := s.copyFile("B1-copy-id-repeat", src.ID, "copy-id.txt", b, ids[0])
+	c3 := s.copyFile("B1-copy-id-repeat-othername", src.ID, "copy-id-other.txt", b, ids[0])
+	_, kids := s.listChildren("B1-count", b, "copy-id.txt", true)
+	_, kids2 := s.listChildren("B1-count-other", b, "copy-id-other.txt", true)
+	res.Summary["B1_copy_with_id"] = fmt.Sprintf("first=%d id_kept=%v md5_eq_src=%v repeat=%d %s repeat_othername=%d %s objects=%d objects_othername=%d",
+		c1.Status, c1.ID == ids[0], c1.MD5 == src.MD5, c2.Status, c2.Reason, c3.Status, c3.Reason, len(kids), len(kids2))
+
+	// Q1b: copy a folder (normally not allowed).
+	sf := s.createFolder("B1b-src-folder", "src-folder", b, "")
+	if sf.Status == 200 {
+		cf := s.copyFile("B1b-copy-folder-id", sf.ID, "src-folder-copy", b, ids[1])
+		res.Summary["B1b_copy_folder"] = fmt.Sprintf("%d %s %s", cf.Status, cf.Reason, cf.Message)
+	}
+
+	// Q2: copy without id, twice.
+	n1 := s.copyFile("B2-copy-noid-1", src.ID, "copy-noid.txt", b, "")
+	n2 := s.copyFile("B2-copy-noid-2", src.ID, "copy-noid.txt", b, "")
+	_, nk := s.listChildren("B2-count", b, "copy-noid.txt", true)
+	res.Summary["B2_copy_without_id"] = fmt.Sprintf("%d / %d objects=%d distinct_ids=%v", n1.Status, n2.Status, len(nk), n1.ID != n2.ID)
+
+	// Q3: resumable session with id, abandoned after first chunk, then a fresh Create with the same id.
+	id := ids[2]
+	const total = 600 * 1024
+	const chunk = 256 * 1024
+	payload := bytes.Repeat([]byte("S61b-resumable-abandon-payload\n"), total/31+1)[:total]
+	meta, _ := json.Marshal(map[string]any{"id": id, "name": "abandoned.bin", "parents": []string{b}})
+	req, _ := http.NewRequestWithContext(s.ctx, "POST",
+		"https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id,md5Checksum",
+		bytes.NewReader(meta))
+	req.Header.Set("Content-Type", "application/json; charset=UTF-8")
+	req.Header.Set("X-Upload-Content-Type", "application/octet-stream")
+	req.Header.Set("X-Upload-Content-Length", fmt.Sprint(total))
+	ic, iresp, _ := s.rawCall("B3-session-init", "resumable_init", req)
+	if ic.Status != 200 || iresp == nil {
+		res.Summary["B3"] = fmt.Sprintf("init failed %d %s", ic.Status, ic.Reason)
+		return
+	}
+	loc := iresp.Header.Get("Location") // session URI: never printed or saved
+	put := func(step string, from, to int) Call {
+		r, _ := http.NewRequestWithContext(s.ctx, "PUT", loc, bytes.NewReader(payload[from:to]))
+		r.ContentLength = int64(to - from)
+		r.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, to-1, total))
+		c, _, _ := s.rawCall(step, "resumable_put", r)
+		return c
+	}
+	p1 := put("B3-chunk1", 0, chunk)
+	// Session is now open and unfinished. Fresh Create with the same id.
+	fc := s.createFile("B3-fresh-create-same-id", "abandoned-fresh.txt", b, id, []byte("fresh create while session open\n"), "media")
+	// Now try to finish the abandoned session (what an old, late retry would do).
+	p2 := put("B3-finish-old-session", chunk, total)
+	g, _ := s.get("B3-get", id)
+	_, ak := s.listChildren("B3-count-abandoned", b, "abandoned.bin", true)
+	_, fk := s.listChildren("B3-count-fresh", b, "abandoned-fresh.txt", true)
+	res.Summary["B3_abandoned_session"] = fmt.Sprintf("init=%d chunk1=%d(%s) fresh_create=%d %s finish_old=%d %s %s get=%d name=%s md5=%s objects_abandoned=%d objects_fresh=%d",
+		ic.Status, p1.Status, p1.Message, fc.Status, fc.Reason, p2.Status, p2.Reason, p2.Message, g.Status, g.Name, g.MD5, len(ak), len(fk))
+
+	_, all := s.listChildren("B-inventory", b, "", true)
+	res.Summary["B_inventory_objects_in_copy-S61b"] = len(all)
+	fmt.Printf("DONE-B folder=%s created_ok=%d requests=%d inventory=%d\n", b, res.CreatedOK, res.TotalRequests, len(all))
 }
 
 func (s *spike) createFolder(step, name, parent, id string) Call {
@@ -329,9 +478,21 @@ func main() {
 		fmt.Println("drive.NewService failed (class):", fmt.Sprintf("%T", err))
 		os.Exit(2)
 	}
-	_ = http.StatusOK
-	s := &spike{ctx: ctx, srv: srv}
+	s := &spike{ctx: ctx, srv: srv, hc: httpClient}
 	defer save()
+
+	// Follow-up S6.1b: files.copy with ids + abandoned resumable session.
+	// Requires the existing spike root (GDT_SPIKE_ROOT); never creates a new root.
+	if os.Getenv("GDT_SPIKE_MODE") == "b" {
+		rootID := os.Getenv("GDT_SPIKE_ROOT")
+		if rootID == "" {
+			fmt.Println("GDT_SPIKE_MODE=b requires GDT_SPIKE_ROOT")
+			os.Exit(2)
+		}
+		res.SpikeRootID = rootID
+		s.runB(rootID)
+		return
+	}
 
 	// ---- Spike root ------------------------------------------------------
 	rootID := os.Getenv("GDT_SPIKE_ROOT")

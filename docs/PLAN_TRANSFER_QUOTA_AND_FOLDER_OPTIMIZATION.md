@@ -198,9 +198,24 @@ Boyut: S ≈ ≤1 gün, M ≈ 2-3 gün, L ≈ 4+ gün (ajan destekli, test ve in
 3. `400 fileIdNotUsable` → kimlik havuzu bozuk/uygunsuz demektir: havuz boşaltılır, kimliksiz (b) yoluna düşülür; döngü yok.
 4. (a) taşıma sınıflandırması kalır, ama kimlikli `Create` artık idempotent sayılır ve 5xx/belirsiz ağ hatasında normal yeniden denenir; `ErrOutcomeUnknown` yalnızca kimliksiz POST'lar (ör. `Copy`, havuz boşken) için gerekir.
 5. (b) yedek yol olarak kalır (kimliksiz Copy, havuz kullanılamazken); okuma-yazma gecikmesi gözlenmediğinden ek bekleme gerekmez, yine de "bulunamadı" sonrası tek bir kısa (≈1 sn) tekrar sorgu ucuz bir emniyet payıdır.
-6. `Copy` (sunucu tarafı kopya) için kimlikli davranış bu spike'ta **denenmedi**; uygulamadan önce aynı betiğe küçük bir ek denemeyle doğrulanmalı.
+6. `Copy` (sunucu tarafı kopya) için kimlikli davranış S6.1b'de doğrulandı (aşağıda): `Copy` de kimlikle yapılmalı.
 
-**Doğrulanmadı:** paylaşılan sürücüde (Shared Drive) kimlikli oluşturma; kimliklerin saatler/günler sonra geçerliliği; `files.copy` + kimlik; resumable oturum **yarıda** kesilip aynı kimlikle yeni oturum açılması (kimlik oturum sırasında rezerve mi); yüksek yükte/başka istemciden `list` görünürlüğü; Google'ın resmi belgelerindeki ifade (yalnızca gözlem).
+**Doğrulanmadı:** paylaşılan sürücüde (Shared Drive) kimlikli oluşturma; kimliklerin saatler/günler sonra geçerliliği; yüksek yükte/başka istemciden `list` görünürlüğü; Google'ın resmi belgelerindeki ifade (yalnızca gözlem).
+
+#### S6.1b ek spike: `files.copy` ve yarıda bırakılmış resumable oturum (gerçek Drive, 11 Kasım 2026)
+Aynı test hesabı ve kurallar; aynı betik `GDT_SPIKE_MODE=b GDT_SPIKE_ROOT=<kök>` ile (ilk çalıştırma tekrarlanmaz). Tüm nesneler mevcut spike kökü altındaki `copy-S61b/` klasöründe (`<spike-folder-id>`). 21 istek, ~19 sn; 7 nesne oluşturuldu (klasör dahil); hiçbir şey silinmedi.
+
+| # | Deneme | Sonuç (gerçek Drive) |
+|---|---|---|
+| B1 | `files.copy` gövdede hazır kimlikle (`File{Id, Name, Parents}`), küçük dosya | **200**; kopya **verilen kimliği aldı**, md5 kaynakla aynı (~1,1 sn). |
+| B1 | Aynı kimlikle aynı kopya tekrar; ayrıca farklı adla | İkisi de **409 `fileIdInUse`** ("A file already exists with the provided ID."). Sonuç: **1** kopya; farklı adlı nesne oluşmadı. |
+| B1b | Klasör kopyalama (kimlikle) | **403 `cannotCopyFile`** ("This file cannot be copied by the user.") — API klasör kopyalamaz; beklendiği gibi. |
+| B2 | Kimliksiz `files.copy`, iki kez | İkisi de **200**; **2** kopya, farklı kimlikler. `Copy` için de çift öğe önkoşulu doğrulandı. |
+| B3 | Hazır kimlikle resumable oturum (600 KiB, 256 KiB parça), yalnızca ilk parça gönderildi (**308**, `Range: bytes=0-262143`), oturum açık bırakıldı; ardından **aynı kimlikle** yeni tek istekli `Create` | Yeni `Create` **200** — açık oturum kimliği **rezerve etmiyor**. Ardından eski oturumun kalanı gönderildi: **409 `fileIdInUse`** (sonlandırma anında). Sonuç: kimlikte **1** nesne (yeni oluşturulan), yarım oturumdan nesne yok. |
+
+**Sonuç (S6.1b):**
+- `Copy` için de (c) yolu geçerli: kimlikli `Copy` idempotenttir, tekrar 409 verir, çift kopya oluşmaz. WP6'da `Copy` da kimlik havuzundan kimlikle çağrılmalı; (b) doğrulama yolu yalnızca havuz kullanılamazken gerekir.
+- Kimlik, resumable oturum açılınca değil **sonlandırmada** bağlanır. Yarım kalmış eski bir oturumun geç tamamlanması çift üretmez (409 alır). Tasarım notları: (1) yeniden denemede yeni oturum açmak güvenli, eski oturum zararsız; (2) eski oturumun sonlandırma 409'u "başkası yazdı" anlamına gelir, `get` ile ad/üst/md5 doğrulanarak benimsenmeli; (3) aynı kimlikle iki farklı içerik yarışırsa **önce sonlanan kazanır** — içerik eşleşmesi md5 ile kontrol edilmeli.
 
 ### WP7 — Yetim klasör temizliği (M)
 **Amaç:** F4.
@@ -335,7 +350,7 @@ Dal: `feature/transfer-quota-and-folder-optimization` (tek dal; paket başına c
 Aşağıdakiler bu planda **bilgiye dayalı varsayım** olarak geçer; ilgili pakette Google'ın güncel belgelerinden ve gerçek hesapta doğrulanır:
 1. Günlük yükleme sınırı (yaygın bilgi: 750 GB/gün) ve sunucu tarafı kopyaların buna sayılıp sayılmadığı; sıfırlama saati.
 2. Kullanıcı başına istek sınırı (yaygın bilgi: 60 sn'de 12.000 sorgu) ve oluşturma işlemlerinin ayrıca daha düşük sürdürülebilir hızı.
-3. `files.generateIds` ve aynı kimlikle ikinci `Create`'in 409 dönmesi. — **Gerçek Drive'da doğrulandı (S6.1):** 409 `fileIdInUse`, klasör ve dosyada (tek istek ve resumable), tek nesne kalır; uydurma kimlik 400 `fileIdNotUsable`. Paylaşılan sürücü ve `Copy` doğrulanmadı.
+3. `files.generateIds` ve aynı kimlikle ikinci `Create`'in 409 dönmesi. — **Gerçek Drive'da doğrulandı (S6.1):** 409 `fileIdInUse`, klasör ve dosyada (tek istek ve resumable), tek nesne kalır; uydurma kimlik 400 `fileIdNotUsable`. `files.copy` kimlikle de aynı (S6.1b). Paylaşılan sürücü doğrulanmadı.
 4. Hata `reason` değerlerinin tam listesi (`storageQuotaExceeded`, `dailyLimitExceeded`, yükleme sınırı vb.) ve JSON biçimleri.
 5. Hizmete özgü toplu istek ucunun (`/batch/drive/v3`) güncel durumu (meta veri işlemleri için olası ek optimizasyon; bu planda **yok**, ölçüm sonrası değerlendirilir).
 6. Yeni yaratılan klasörün `files.list` içinde gecikmeli görünme olasılığı. — **Gerçek Drive'da gözlenmedi (S6.1):** 15 klasör + 5 dosyada, oluşturmadan ~220–320 ms sonraki ilk `list` her seferinde buldu; `get` her seferinde 200. Tek hesap/tek istemci/düşük yükte ölçüldü.
