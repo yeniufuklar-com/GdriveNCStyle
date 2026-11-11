@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v2.6.0**
+- **Güncel Sürüm:** **v2.6.1**
 - **Sürümleme Kuralı:** `2.0.XX` biçiminde 2 haneli patch sürümleme; her derlemede +1 artar (örn. `2.0.15` -> `2.0.16`). Yeni özellik eklenmesi durumunda derleme öncesi kullanıcıya hatırlatılır.
 - **Çalışma Alanı:** `/media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama`
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,13 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 35. Linux Veri Klasörü (Salt Okunur Program Klasörü) ve Duraklatılmış İş Düzeltmeleri (v2.6.1)
+- **Veri klasörü (`pkg/appdir`):** Tek çözümleyici; Windows'ta her zaman program klasörü, AppImage içinde her zaman `~/.config/GDriveTools/` (`XDG_CONFIG_HOME` dikkate alınır, 0700), diğer durumlarda program klasörü (içinde zaten uygulama verisi varsa ya da gerçekten yazılabiliyorsa; yazma yoklamasıyla), aksi halde `~/.config/GDriveTools/`. `config`, `logger`, `gdrive`, `gmail`, `ncommander`, `app.go` bu çözümleyiciyi kullanır. Kurulu (kullanıcı yapılandırma) düzeninde çalışma klasöründeki `credentials.json`, `accounts.json`, `token.json`, `tokens/`, `lang/` yedek aramaları kapalıdır; `lang/` bu düzende diske açılmaz (sözlükler binary'den, kullanıcı dosyası öncelikli). Başlangıç logu veri klasörünü ve nedenini yazar; "çalışma klasörünü aç" bu klasörü açar. Test `TestMain`'leri veri klasörünü sabitler.
+- **Kuyruk çekmecesi:** Duraklatılmış iş kartı "Devam et" düğmesinin `width:100%` miras almasıyla sıfır genişliğe sıkışıyordu (CSS düzeltildi). `renderActiveJobCard` artık `is_running` alanına güvenir; çalışan iş yokken boş "AKTİF İŞLEM" kartı çıkmaz.
+- **Duraklatma metinleri/log:** Kota duraklatması (`halt_paused`) "kalıcı hata" olarak gösterilmez ve loglanmaz (WARNING, "duraklatıldı"). Uygulamanın günlük yumuşak limiti (`daily_soft_limit`) için ayrı mesaj: son 24 saat kullanımı, limit, devam zamanı ve `daily_upload_soft_limit_gb` ipucu (`DailySoftLimitError`, `HaltReason/HaltPaused/HaltDailyUsed/HaltDailyLimit` alanları). "Durdur" ile kesilen dosya tamamlanmış sayılmaz (`processedCount`, `completedTasks`) ve ERROR yerine WARNING loglanır; hata listesi ve FAILED kuyruk öğesi eskisi gibi kalır. 9 dilde 6 yeni metin, frontend regresyon paketi genişletildi.
+- **Bilinen sınırlar:** Veri taşınmaz (kurulu Linux kopyası boş başlar); `sudo` ile çalıştırılan kurulu kopya yazılabilir `/usr/bin` içine yazar; kurulu düzende "lang klasörünü aç" boş klasör gösterir; günlük yumuşak limit dosya başlamadan önce denetlenip tamamlanınca sayıldığından uçuştaki dosyalar kadar aşılabilir.
+- **Doğrulama sınırı:** Arayüz düzeltmeleri başsız Chrome ve otomatik testlerle doğrulandı; gerçek Windows/Linux penceresinde denenmedi.
 
 ### 34. Kopyalama/Taşıma: Google Kota Dayanıklılığı ve Klasör Akışı Optimizasyonu, Faz A + Faz B (v2.6.0)
 - **Plan ve dal:** `docs/PLAN_TRANSFER_QUOTA_AND_FOLDER_OPTIMIZATION.md`; dal `feature/transfer-quota-and-folder-optimization` (paket başına commit). Uygulama durumu ve ölçümler planın §11'inde.

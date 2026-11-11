@@ -3,6 +3,21 @@
 Bu projedeki tüm önemli değişiklikler bu dosyada belgelenecektir.
 Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve [SemVer](https://semver.org/lang/tr/) sürümleme modeline dayanır.
 
+## [2.6.1] - 2026-11-11
+
+### Fixed
+- **Linux .deb ve AppImage'de ayarlar kaydedilemiyordu**: Program klasörü salt okunur olduğundan (`/usr/bin`, AppImage bağlama noktası) ayarlar, hesaplar, jetonlar ve kuyruk (`queue.db`) saklanamıyordu. Program klasörü yazılabilir değilse veri artık `~/.config/GDriveTools/` altına yazılır (`XDG_CONFIG_HOME` dikkate alınır, izin 0700); AppImage içinde her zaman bu klasör kullanılır. Windows, taşınabilir zip ve yazılabilir program klasörü (geliştirici düzeni, `build/bin`) değişmedi; içinde zaten uygulama verisi bulunan program klasörü kullanılmaya devam eder. Kurulu düzende uygulama artık çalışma klasöründeki `credentials.json`, `accounts.json`, `token.json`, `tokens/` ve `lang/` dosyalarını kullanmaz. Başlangıç logu veri klasörünü yazar; "çalışma klasörünü aç" bu klasörü açar.
+- **Kuyruk çekmecesinde duraklatılmış iş kartı**: Kota nedeniyle duraklatılmış işin kartı sıfır genişliğe sıkışıyordu (durum metni satırda tek karakter, "Devam et" düğmesi görünmüyordu); giderildi.
+- **Duraklatma metinleri ve sayımlar**: Kota duraklatması artık "kalıcı hata" olarak gösterilmez ve loglanmaz (iş duraklatıldı, kaldığı yerden devam ettirilebilir). Uygulamanın kendi günlük yumuşak limiti, Google'ın bildirdiği limitten ayrı bir mesaj alır: son 24 saatlik kullanım, limit, devam zamanı ve limitin nasıl değiştirileceği (`daily_upload_soft_limit_gb`) yazılır; Google'ın bir yüklemeyi reddetmediği belirtilir. Hiçbir iş çalışmıyorken "AKTİF İŞLEM" kartı boş görünmez. "Durdur" ile yarıda kesilen dosya tamamlanmış sayılmaz ve ERROR olarak loglanmaz (WARNING olarak yazılır; hata listesinde ve kuyrukta başarısız öğe olarak kalmaya devam eder).
+- Dokuz dilde yeni arayüz metinleri; arayüz regresyon paketi genişletildi.
+
+### Notes
+- **Veri taşınmaz**: Kurulu bir Linux kopyası `~/.config/GDriveTools` içinde sıfırdan başlar; program klasöründeki eski veriler (varsa) kopyalanmaz.
+- Kurulu düzende "lang klasörünü aç" boş bir klasör gösterir: sözlükler programın içinden okunur; isteyen kendi `lang_xx.json` dosyasını bu klasöre koyarak geçersiz kılabilir.
+- Kurulu kopyayı `sudo` ile çalıştırmak, program klasörü yazılabilir olacağından verileri yine `/usr/bin` içine yazar.
+- Günlük yumuşak limit her dosya başlamadan önce denetlenir ve dosya tamamlanınca sayılır: yüklenmekte olan dosya biter, limit uçuştaki dosyalar kadar aşılabilir.
+- **Doğrulama Notu**: Arayüz düzeltmeleri başsız (headless) Chrome ve otomatik testlerle doğrulandı; gerçek Windows/Linux penceresinde henüz denenmedi.
+
 ## [2.6.0] - 2026-11-11
 
 ### Added
