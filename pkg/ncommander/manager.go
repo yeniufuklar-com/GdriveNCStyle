@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"path"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"gdrive_mirror_wails/pkg/config"
 	"gdrive_mirror_wails/pkg/gdrive"
@@ -25,6 +25,12 @@ type Manager struct {
 	transferEngine *TransferEngine
 	logger         func(string, string)
 	mu             sync.RWMutex
+	// now is the clock for pause/resume decisions (nil = time.Now; tests).
+	now func() time.Time
+	// resumeMu serializes resumes; resumedIDs: job records this session
+	// already resumed (replaced), so a late duplicate request is a no-op.
+	resumeMu   sync.Mutex
+	resumedIDs map[string]bool
 }
 
 func NewManager(driveSrv *drive.Service, logger func(string, string), eventEmitter func(string, interface{})) *Manager {
@@ -37,6 +43,9 @@ func NewManager(driveSrv *drive.Service, logger func(string, string), eventEmitt
 		logger:         logger,
 	}
 	m.transferEngine.SourceResolver = m.GetSource
+	// WP7 review: a trashed orphan folder may be cached by another Drive
+	// source instance of the same account (default source vs. per account).
+	m.transferEngine.afterDriveTrash = m.InvalidateAllGDriveCaches
 	return m
 }
 
@@ -302,13 +311,14 @@ func (m *Manager) GetQueueDB() *QueueDB {
 	return m.transferEngine.GetQueueDB()
 }
 
-// GetPendingJobs returns all jobs currently marked as PENDING in SQLite
+// GetPendingJobs returns the jobs of the queue drawer: PENDING jobs, then
+// PAUSED_QUOTA jobs (WP4) with their reason and resume time.
 func (m *Manager) GetPendingJobs() ([]TransferJobRecord, error) {
 	qdb := m.GetQueueDB()
 	if qdb == nil {
 		return nil, nil
 	}
-	return qdb.GetPendingJobs()
+	return qdb.GetQueueJobs()
 }
 
 // GetJobPreview retrieves an ephemeral shallow preview of items for a pending or running transfer job
@@ -337,16 +347,22 @@ func (m *Manager) GetUnfinishedJobs() ([]TransferJobRecord, error) {
 	return qdb.GetUnfinishedJobs()
 }
 
-// ClearUnfinishedJobs clears all jobs from the persistent SQLite queue database
+// ClearUnfinishedJobs clears the jobs of the persistent SQLite queue
+// database, except PAUSED_QUOTA jobs whose resume time is still ahead (WP4:
+// the user has not been asked about them yet).
 func (m *Manager) ClearUnfinishedJobs() error {
 	qdb := m.GetQueueDB()
 	if qdb == nil {
 		return nil
 	}
-	return qdb.ClearAllJobs()
+	return qdb.ClearJobsExceptScheduled(m.clock())
 }
 
-// ResumeUnfinishedJobs iterates through unfinished jobs from SQLite and enqueues them for execution
+// ResumeUnfinishedJobs resumes the unfinished jobs found in SQLite (the user
+// agreed at startup): PENDING/RUNNING jobs and PAUSED_QUOTA jobs that are due
+// or wait for a manual resume (Drive full). PAUSED_QUOTA jobs whose resume
+// time is still ahead stay paused (WP4). Each job keeps its original worker
+// count, speed limit and conflict policy and skips its completed files.
 func (m *Manager) ResumeUnfinishedJobs(ctx context.Context) error {
 	qdb := m.GetQueueDB()
 	if qdb == nil {
@@ -358,39 +374,17 @@ func (m *Manager) ResumeUnfinishedJobs(ctx context.Context) error {
 		return err
 	}
 
+	now := m.clock()
 	for _, j := range jobs {
-		details, items := ParseQueueItemsJSON(j.ItemsJSON)
-		if len(items) == 0 {
-			if m.logger != nil {
-				m.logger("ERROR", fmt.Sprintf("NCommander: Kurtarılan iş JSON ayrıştırılamadı (İş ID: %s)", j.ID))
-			}
+		if j.IsScheduledPause(now) {
 			continue
 		}
-
-		// Delete old record so StartTransfer creates a clean new record
-		_ = qdb.DeleteJob(j.ID)
-
-		op := OpCopy
-		if strings.EqualFold(j.OpType, string(OpMove)) {
-			op = OpMove
+		// A job of this session (running or queued) is not a leftover.
+		if m.transferEngine.HasJob(j.ID) {
+			continue
 		}
-
-		conflict := ConflictAction(j.ConflictPolicy)
-		if conflict == "" {
-			conflict = ConflictSmartSkip
-		}
-
-		itemsPayload := make([]string, len(details))
-		for idx, d := range details {
-			b, _ := json.Marshal(d)
-			itemsPayload[idx] = string(b)
-		}
-
-		err = m.StartTransfer(ctx, op, j.SrcKind, itemsPayload, j.TgtKind, j.TargetDir, conflict, 4, 0)
-		if err != nil {
-			if m.logger != nil {
-				m.logger("ERROR", fmt.Sprintf("NCommander: Kurtarılan iş başlatılamadı (İş ID: %s): %v", j.ID, err))
-			}
+		if err := m.resumeRecord(ctx, qdb, j, []string{JobStatusPending, JobStatusRunning, JobStatusPausedQuota}); err != nil && m.logger != nil {
+			m.logger("ERROR", fmt.Sprintf("NCommander: Kurtarılan iş başlatılamadı (İş ID: %s): %v", j.ID, err))
 		}
 	}
 	return nil
@@ -405,6 +399,15 @@ func (m *Manager) GetQueuedJobCount() int {
 		return m.transferEngine.GetQueuedJobCount()
 	}
 	return 0
+}
+
+// SetCleanupEmptyCreatedDirs turns the WP7 orphan target folder cleanup on
+// or off (config "cleanup_empty_created_dirs", default on).
+func (m *Manager) SetCleanupEmptyCreatedDirs(enabled bool) {
+	if m == nil || m.transferEngine == nil {
+		return
+	}
+	m.transferEngine.SetCleanupEmptyCreatedDirs(enabled)
 }
 
 // SetMaxSpeedMBps dynamically updates the transfer rate limiter (0 = unlimited)

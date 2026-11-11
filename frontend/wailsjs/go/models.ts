@@ -116,6 +116,13 @@ export namespace config {
 	    nc_conflict_mode?: string;
 	    drive_tree_sort_order?: string;
 	    log_height?: number;
+	    cleanup_empty_created_dirs?: boolean;
+	    concurrency_mode: string;
+	    daily_upload_soft_limit_gb?: number;
+	    storage_space_guard?: boolean;
+	    strict_idempotent_create?: boolean;
+	    api_max_retries?: number;
+	    api_max_backoff_seconds?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new AppConfig(source);
@@ -158,6 +165,13 @@ export namespace config {
 	        this.nc_conflict_mode = source["nc_conflict_mode"];
 	        this.drive_tree_sort_order = source["drive_tree_sort_order"];
 	        this.log_height = source["log_height"];
+	        this.cleanup_empty_created_dirs = source["cleanup_empty_created_dirs"];
+	        this.concurrency_mode = source["concurrency_mode"];
+	        this.daily_upload_soft_limit_gb = source["daily_upload_soft_limit_gb"];
+	        this.storage_space_guard = source["storage_space_guard"];
+	        this.strict_idempotent_create = source["strict_idempotent_create"];
+	        this.api_max_retries = source["api_max_retries"];
+	        this.api_max_backoff_seconds = source["api_max_backoff_seconds"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -516,6 +530,44 @@ export namespace gdrive {
 	        this.storage_total = source["storage_total"];
 	        this.is_default = source["is_default"];
 	        this.token_path = source["token_path"];
+	    }
+	}
+	export class QuotaPreflightResult {
+	    checked: boolean;
+	    unlimited: boolean;
+	    limit: number;
+	    usage: number;
+	    free: number;
+	    required: number;
+	    size_known: boolean;
+	    storage_insufficient: boolean;
+	    daily_used: number;
+	    daily_limit: number;
+	    daily_would_exceed: boolean;
+	    shared_drive: boolean;
+	    warn: boolean;
+	    error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new QuotaPreflightResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.checked = source["checked"];
+	        this.unlimited = source["unlimited"];
+	        this.limit = source["limit"];
+	        this.usage = source["usage"];
+	        this.free = source["free"];
+	        this.required = source["required"];
+	        this.size_known = source["size_known"];
+	        this.storage_insufficient = source["storage_insufficient"];
+	        this.daily_used = source["daily_used"];
+	        this.daily_limit = source["daily_limit"];
+	        this.daily_would_exceed = source["daily_would_exceed"];
+	        this.shared_drive = source["shared_drive"];
+	        this.warn = source["warn"];
+	        this.error = source["error"];
 	    }
 	}
 
@@ -1048,6 +1100,11 @@ export namespace ncommander {
 	    // Go type: time
 	    updated_at: any;
 	    priority: number;
+	    worker_count: number;
+	    max_speed_mbps: number;
+	    pause_reason?: string;
+	    // Go type: time
+	    resume_after?: any;
 	
 	    static createFrom(source: any = {}) {
 	        return new TransferJobRecord(source);
@@ -1066,6 +1123,10 @@ export namespace ncommander {
 	        this.created_at = this.convertValues(source["created_at"], null);
 	        this.updated_at = this.convertValues(source["updated_at"], null);
 	        this.priority = source["priority"];
+	        this.worker_count = source["worker_count"];
+	        this.max_speed_mbps = source["max_speed_mbps"];
+	        this.pause_reason = source["pause_reason"];
+	        this.resume_after = this.convertValues(source["resume_after"], null);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

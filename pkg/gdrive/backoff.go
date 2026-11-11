@@ -3,14 +3,16 @@ package gdrive
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
 	"math/rand"
 	"net/http"
-	"strconv"
+	"net/http/httptrace"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -28,7 +30,123 @@ type BackoffTransport struct {
 	lastRequestMu   sync.Mutex
 	lastRequestTime time.Time
 	Logger          func(level string, msg string)
+	// Throttle (WP2) is the shared rate-limit state of the account this
+	// transport belongs to. Every attempt waits while the account is paused;
+	// a rate-limited response (429 / 403 rate reasons) pauses the whole
+	// account for Retry-After (or the computed backoff), so every worker of
+	// every engine using the account stops together. nil = per-request
+	// backoff only (pre-WP2 behaviour).
+	Throttle *AccountThrottle
+	// MaxRetryAfter caps a server-supplied Retry-After (default
+	// DefaultMaxRetryAfter = 5 min).
+	MaxRetryAfter time.Duration
+	// MaxRateLimitWait (WP2, only with a Throttle): while a request keeps
+	// getting rate limited, it is retried after each shared pause without
+	// consuming MaxRetries, until this much time has passed since its first
+	// rate-limited response (default DefaultMaxRateLimitWait = 60 s; a
+	// negative value disables it: every rate-limited attempt then counts
+	// against MaxRetries as before WP2). Only
+	// the post-pause probe is sent during a rate-limit episode, so waiting
+	// requests are not burnt one by one (no per-file error flood); after the
+	// budget the rate limit is returned to the caller (NCommander's breaker,
+	// engines' error handling).
+	MaxRateLimitWait time.Duration
+	// followAPILimits (WP9) is set by NewBackoffTransport: while MaxRetries /
+	// MaxInterval still hold the built-in defaults, every request uses the
+	// configured limits (SetAPIRetryLimits) instead, so a SaveConfig change
+	// reaches already cached services. A value set explicitly on the field
+	// (tests, the simulation server) wins. Struct literals never follow.
+	followAPILimits bool
 }
+
+// WP9: configurable retry limits (config.json "api_max_retries" and
+// "api_max_backoff_seconds"; advanced, no UI). The defaults are the
+// pre-WP9 hard-coded values, so behaviour at the defaults is unchanged.
+const (
+	DefaultAPIMaxRetries = 5
+	MinAPIMaxRetries     = 0
+	MaxAPIMaxRetries     = 10
+	DefaultAPIMaxBackoff = 32 * time.Second
+	MinAPIMaxBackoff     = 1 * time.Second
+	MaxAPIMaxBackoff     = 300 * time.Second
+)
+
+var (
+	apiMaxRetries atomic.Int64 // read via APIRetryLimits
+	apiMaxBackoff atomic.Int64 // nanoseconds
+)
+
+func init() {
+	apiMaxRetries.Store(DefaultAPIMaxRetries)
+	apiMaxBackoff.Store(int64(DefaultAPIMaxBackoff))
+}
+
+// SetAPIRetryLimits sets the retry count and the exponential backoff cap
+// used by every BackoffTransport built with NewBackoffTransport (Drive and
+// Gmail). Values are clamped to [MinAPIMaxRetries, MaxAPIMaxRetries] and
+// [MinAPIMaxBackoff, MaxAPIMaxBackoff]; a negative retry count or a
+// non-positive backoff means the default. The shared Retry-After pause
+// (MaxRetryAfter) and the rate-limit wait budget (MaxRateLimitWait) are
+// separate and not affected.
+func SetAPIRetryLimits(maxRetries int, maxBackoff time.Duration) {
+	switch {
+	case maxRetries < MinAPIMaxRetries:
+		maxRetries = DefaultAPIMaxRetries
+	case maxRetries > MaxAPIMaxRetries:
+		maxRetries = MaxAPIMaxRetries
+	}
+	switch {
+	case maxBackoff <= 0:
+		maxBackoff = DefaultAPIMaxBackoff
+	case maxBackoff < MinAPIMaxBackoff:
+		maxBackoff = MinAPIMaxBackoff
+	case maxBackoff > MaxAPIMaxBackoff:
+		maxBackoff = MaxAPIMaxBackoff
+	}
+	apiMaxRetries.Store(int64(maxRetries))
+	apiMaxBackoff.Store(int64(maxBackoff))
+}
+
+// APIRetryLimits reports the configured retry count and backoff cap.
+func APIRetryLimits() (maxRetries int, maxBackoff time.Duration) {
+	return int(apiMaxRetries.Load()), time.Duration(apiMaxBackoff.Load())
+}
+
+// retryLimits returns the limits of one RoundTrip (see followAPILimits).
+func (t *BackoffTransport) retryLimits() (int, time.Duration) {
+	maxRetries, maxInterval := t.MaxRetries, t.MaxInterval
+	if t.followAPILimits {
+		cfgRetries, cfgBackoff := APIRetryLimits()
+		if maxRetries == DefaultAPIMaxRetries {
+			maxRetries = cfgRetries
+		}
+		if maxInterval == DefaultAPIMaxBackoff {
+			maxInterval = cfgBackoff
+		}
+	}
+	return maxRetries, maxInterval
+}
+
+// backoffDelay is the exponential backoff (±JitterFraction, at least
+// 100 ms) before retry number retries+1, capped at maxInterval.
+func (t *BackoffTransport) backoffDelay(retries int, maxInterval time.Duration) time.Duration {
+	baseDelay := float64(t.InitialInterval) * math.Pow(t.Multiplier, float64(retries))
+	if baseDelay > float64(maxInterval) {
+		baseDelay = float64(maxInterval)
+	}
+	// Add ±JitterFraction random fluctuation
+	jitter := (rand.Float64()*2 - 1) * t.JitterFraction * baseDelay
+	delay := time.Duration(baseDelay + jitter)
+	if delay < 100*time.Millisecond {
+		delay = 100 * time.Millisecond
+	}
+	return delay
+}
+
+// DefaultMaxRateLimitWait is the default BackoffTransport.MaxRateLimitWait.
+// 60 s covers Google's per-user per-minute quota window; a longer episode is
+// handed to the caller (NCommander's circuit breaker shows it to the user).
+const DefaultMaxRateLimitWait = 60 * time.Second
 
 // NewBackoffTransport creates a new BackoffTransport wrapping the given base transport.
 func NewBackoffTransport(base http.RoundTripper, logger func(string, string)) *BackoffTransport {
@@ -37,13 +155,18 @@ func NewBackoffTransport(base http.RoundTripper, logger func(string, string)) *B
 	}
 	return &BackoffTransport{
 		Base:            base,
-		MaxRetries:      5,
+		MaxRetries:      DefaultAPIMaxRetries,
 		InitialInterval: 1 * time.Second,
-		MaxInterval:     32 * time.Second,
+		MaxInterval:     DefaultAPIMaxBackoff,
 		Multiplier:      2.0,
 		JitterFraction:  0.2,
 		MinInterval:     25 * time.Millisecond,
 		Logger:          logger,
+		MaxRetryAfter:   DefaultMaxRetryAfter,
+		// WP2: only used with a Throttle.
+		MaxRateLimitWait: DefaultMaxRateLimitWait,
+		// WP9: api_max_retries / api_max_backoff_seconds.
+		followAPILimits: true,
 	}
 }
 
@@ -102,7 +225,8 @@ func isRetryableStatus(code int) bool {
 
 // RoundTrip executes a single HTTP transaction, retrying upon transient errors, 429/5xx status codes, or 403 rate limits.
 func (t *BackoffTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	maxAttempts := t.MaxRetries + 1
+	maxRetries, maxInterval := t.retryLimits()
+	maxAttempts := maxRetries + 1
 	if maxAttempts < 1 {
 		maxAttempts = 1
 	}
@@ -122,6 +246,13 @@ func (t *BackoffTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		}
 	}
 
+	// WP6: a non-idempotent POST (create/copy without a pre-generated ID) is
+	// re-sent only when the server certainly did not process it.
+	strict := StrictIdempotentCreate() && requiresCertainRetry(req)
+
+	th := t.Throttle
+	retries := 0                   // retries done so far (backoff exponent)
+	var rateLimitedSince time.Time // first rate-limited response of this request
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		// Respect context cancellation before issuing the request
 		if err := req.Context().Err(); err != nil {
@@ -129,7 +260,7 @@ func (t *BackoffTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		}
 
 		// Rewind request body on retries if GetBody is available
-		if attempt > 1 && req.GetBody != nil {
+		if retries > 0 && req.GetBody != nil {
 			body, err := req.GetBody()
 			if err != nil {
 				t.log("ERROR", fmt.Sprintf("Yeniden deneme sırasında request body okunamadı: %v", err))
@@ -138,64 +269,145 @@ func (t *BackoffTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			req.Body = body
 		}
 
-		// Smooth burst rate (media upload/download streams are exempt from the 25ms pace barrier)
-		isMediaStream := req.URL != nil && (strings.Contains(req.URL.Path, "/upload/") || req.URL.Query().Get("alt") == "media")
-		if !isMediaStream {
-			if pErr := t.pace(req.Context()); pErr != nil {
-				return nil, pErr
-			}
+		// WP2: wait while the account is paused (shared Retry-After), then
+		// pace. The pause is checked again after pacing so a request never
+		// leaves while its account is paused.
+		ticket, err := t.admit(req)
+		if err != nil {
+			return nil, err
+		}
+		if th != nil {
+			th.noteRequest()
 		}
 
-		resp, err := t.Base.RoundTrip(req)
-
-		// If this is the last attempt, return whatever we got
-		if attempt >= maxAttempts {
-			return resp, err
+		attemptReq := req
+		var wrote atomic.Bool
+		if strict {
+			attemptReq = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+				WroteRequest: func(info httptrace.WroteRequestInfo) {
+					if info.Err == nil {
+						wrote.Store(true)
+					}
+				},
+			}))
 		}
+		resp, err := t.baseRoundTrip(attemptReq, th, ticket)
 
 		// Check if error or status is retryable
 		shouldRetry := false
+		rateLimited := false
 		var reason string
 		var retryAfterDuration time.Duration
+		var info ErrorInfo
 
 		if err != nil {
-			// Don't retry if the context itself was canceled
 			if req.Context().Err() != nil {
+				// Don't retry if the context itself was canceled
+				if th != nil {
+					th.Release(ticket)
+				}
+				if attempt >= maxAttempts {
+					return resp, err
+				}
 				return nil, req.Context().Err()
 			}
-			shouldRetry = true
-			reason = fmt.Sprintf("Ağ/Bağlantı Hatası: %v", err)
+			// A definitive invalid_grant from the token endpoint can never
+			// succeed on retry (WP1 error classes). Every other transport
+			// error keeps the pre-WP1 retry policy (WP6 owns that policy).
+			if Classify(err).Class != ClassAuthInvalid {
+				shouldRetry = true
+				reason = fmt.Sprintf("Ağ/Bağlantı Hatası: %v", err)
+			}
 		} else if resp != nil {
-			if isRetryableStatus(resp.StatusCode) {
+			switch {
+			case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests:
+				// 403/429: decide by the Google error class (WP1). Only
+				// RateLimited/Transient are retried; StorageFull, DailyLimit,
+				// PermissionDenied and unknown 403 reasons return at once.
+				// Peek at the first 4 KiB for the Google reason; the caller
+				// still gets the complete body.
+				bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
+				resp.Body = readCloser{io.MultiReader(bytes.NewReader(bodyBytes), resp.Body), resp.Body}
+				if readErr == nil {
+					info = ClassifyResponse(resp.StatusCode, bodyBytes)
+				} else {
+					info = ClassifyResponse(resp.StatusCode, nil)
+				}
+				if info.Class == ClassRateLimited || info.Class == ClassTransient {
+					shouldRetry = true
+					rateLimited = info.Class == ClassRateLimited
+					reason = fmt.Sprintf("HTTP %d (Google İstek Hız Sınırı: %s)", resp.StatusCode, reasonOr(info.Reason, http.StatusText(resp.StatusCode)))
+					retryAfterDuration = t.capRetryAfter(ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now()))
+				}
+			case isRetryableStatus(resp.StatusCode):
 				shouldRetry = true
 				reason = fmt.Sprintf("HTTP %d (%s)", resp.StatusCode, http.StatusText(resp.StatusCode))
-
-				// Check Retry-After header if returned by Google API
-				if ra := resp.Header.Get("Retry-After"); ra != "" {
-					if seconds, parseErr := strconv.Atoi(strings.TrimSpace(ra)); parseErr == nil && seconds > 0 {
-						retryAfterDuration = time.Duration(seconds) * time.Second
-					}
-				}
-			} else if resp.StatusCode == http.StatusForbidden {
-				// Google Drive API returns HTTP 403 for rate limits: userRateLimitExceeded, rateLimitExceeded, quotaExceeded
-				bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
-				_ = resp.Body.Close()
-				bodyStr := string(bodyBytes)
-				resp.Body = io.NopCloser(bytes.NewReader(bodyBytes))
-
-				if readErr == nil && (strings.Contains(bodyStr, "userRateLimitExceeded") ||
-					strings.Contains(bodyStr, "rateLimitExceeded") ||
-					strings.Contains(bodyStr, "quotaExceeded") ||
-					strings.Contains(bodyStr, "dailyLimitExceeded") ||
-					strings.Contains(bodyStr, "resourceExhausted")) {
-					shouldRetry = true
-					reason = "HTTP 403 (Google İstek Hız Sınırı: userRateLimitExceeded)"
-				}
+				// Retry-After (delta-seconds or HTTP-date) if returned by Google API
+				retryAfterDuration = t.capRetryAfter(ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now()))
 			}
 		}
 
-		if !shouldRetry {
+		// WP6: an uncertain failure of a non-idempotent POST is not retried:
+		// the server may have created the item already (a 429 / rate-limited
+		// 403 is a refusal, and a transport error before the request was
+		// fully written cannot have been processed).
+		if shouldRetry && strict && !rateLimited && (err == nil || wrote.Load()) {
+			status := 0
+			if resp != nil {
+				status = resp.StatusCode
+				if resp.Body != nil {
+					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+					_ = resp.Body.Close()
+				}
+			}
+			if th != nil {
+				th.Release(ticket)
+			}
+			t.log("WARNING", fmt.Sprintf("⚠️ Google API isteğinin sonucu belirsiz [%s] (İstek: %s %s); yinelenen öğe oluşmaması için yeniden gönderilmiyor, doğrulanacak.", reason, req.Method, req.URL.Path))
+			return nil, &OutcomeUnknownError{Method: req.Method, Path: req.URL.Path, Status: status, Cause: err}
+		}
+
+		// Backoff delay of this attempt (Retry-After wins).
+		var delay time.Duration
+		if retryAfterDuration > 0 {
+			delay = retryAfterDuration
+		} else {
+			delay = t.backoffDelay(retries, maxInterval)
+		}
+
+		// WP2: a rate limit is account-wide: pause every request of the
+		// account (also on the last attempt, for the other workers).
+		if th != nil {
+			if rateLimited {
+				applied := th.Pause(delay, resp.StatusCode, info.Reason, retryAfterDuration)
+				if applied >= time.Second || attempt == 1 {
+					t.log("WARNING", fmt.Sprintf("⏸️ Google hesabı hız sınırında (%s): bu hesabın tüm istekleri %v bekletiliyor.", reasonOr(info.Reason, http.StatusText(resp.StatusCode)), applied.Round(time.Millisecond)))
+				}
+			}
+			th.Release(ticket)
+		}
+
+		// WP2: a coordinated rate limit does not burn the retry budget
+		// while the request is within MaxRateLimitWait.
+		withinRateLimitBudget := false
+		if rateLimited && th != nil {
+			now := time.Now()
+			if rateLimitedSince.IsZero() {
+				rateLimitedSince = now
+			}
+			withinRateLimitBudget = now.Sub(rateLimitedSince) < t.maxRateLimitWait()
+		}
+
+		// If this is the last attempt, return whatever we got
+		if !shouldRetry || (attempt >= maxAttempts && !withinRateLimitBudget) {
 			return resp, err
+		}
+		if withinRateLimitBudget {
+			attempt-- // the loop's attempt++ keeps the MaxRetries budget intact
+		}
+		retries++
+		if th != nil {
+			th.noteRetry()
 		}
 
 		// Drain and close previous response body to avoid connection leaks
@@ -204,25 +416,13 @@ func (t *BackoffTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			_ = resp.Body.Close()
 		}
 
-		// Calculate backoff duration with jitter
-		var delay time.Duration
-		if retryAfterDuration > 0 {
-			delay = retryAfterDuration
-		} else {
-			baseDelay := float64(t.InitialInterval) * math.Pow(t.Multiplier, float64(attempt-1))
-			if baseDelay > float64(t.MaxInterval) {
-				baseDelay = float64(t.MaxInterval)
-			}
-			// Add ±JitterFraction random fluctuation
-			jitter := (rand.Float64()*2 - 1) * t.JitterFraction * baseDelay
-			delay = time.Duration(baseDelay + jitter)
-			if delay < 100*time.Millisecond {
-				delay = 100 * time.Millisecond
-			}
-		}
-
 		t.log("WARNING", fmt.Sprintf("⚠️ Google API Geçici Hata [%s] (İstek: %s %s). %v sonra yeniden denenecek (Deneme: %d/%d)...",
-			reason, req.Method, req.URL.Path, delay.Round(time.Millisecond), attempt, t.MaxRetries))
+			reason, req.Method, req.URL.Path, delay.Round(time.Millisecond), attempt, maxRetries))
+
+		if rateLimited && th != nil {
+			// The shared pause (Acquire at the top of the loop) is the wait.
+			continue
+		}
 
 		// Wait with context cancellation support
 		timer := time.NewTimer(delay)
@@ -234,7 +434,82 @@ func (t *BackoffTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		}
 	}
 
-	return nil, fmt.Errorf("maksimum yeniden deneme sayısı (%d) aşıldı", t.MaxRetries)
+	return nil, fmt.Errorf("maksimum yeniden deneme sayısı (%d) aşıldı", maxRetries)
+}
+
+func (t *BackoffTransport) maxRateLimitWait() time.Duration {
+	switch {
+	case t.MaxRateLimitWait < 0:
+		return 0
+	case t.MaxRateLimitWait == 0:
+		return DefaultMaxRateLimitWait
+	}
+	return t.MaxRateLimitWait
+}
+
+type readCloser struct {
+	io.Reader
+	io.Closer
+}
+
+// capRetryAfter bounds a server-supplied Retry-After (MaxRetryAfter, default
+// DefaultMaxRetryAfter).
+func (t *BackoffTransport) capRetryAfter(d time.Duration) time.Duration {
+	limit := t.MaxRetryAfter
+	if limit <= 0 {
+		limit = DefaultMaxRetryAfter
+	}
+	if d > limit {
+		return limit
+	}
+	return d
+}
+
+// admit waits for the account throttle (if any) and paces non-media
+// requests. When the account got paused while this request was pacing, the
+// ticket is handed back and the request waits again.
+// baseRoundTrip calls Base.RoundTrip; if it panics, the throttle ticket
+// (possibly the account's probe after a pause) is handed back before the
+// panic goes on, so the other requests of the account are not held until the
+// probe timeout. Release is a no-op for a ticket already released.
+func (t *BackoffTransport) baseRoundTrip(req *http.Request, th *AccountThrottle, ticket ThrottleTicket) (*http.Response, error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if th != nil {
+				th.Release(ticket)
+			}
+			panic(r)
+		}
+	}()
+	return t.Base.RoundTrip(req)
+}
+
+func (t *BackoffTransport) admit(req *http.Request) (ThrottleTicket, error) {
+	// Smooth burst rate (media upload/download streams are exempt from the 25ms pace barrier)
+	isMediaStream := req.URL != nil && (strings.Contains(req.URL.Path, "/upload/") || req.URL.Query().Get("alt") == "media")
+	th := t.Throttle
+	for {
+		var ticket ThrottleTicket
+		if th != nil {
+			tk, err := th.Acquire(req.Context())
+			if err != nil {
+				return ThrottleTicket{}, err
+			}
+			ticket = tk
+		}
+		if !isMediaStream {
+			if err := t.pace(req.Context()); err != nil {
+				if th != nil {
+					th.Release(ticket)
+				}
+				return ThrottleTicket{}, err
+			}
+		}
+		if th == nil || !th.Paused() {
+			return ticket, nil
+		}
+		th.Release(ticket)
+	}
 }
 
 // RetryWithBackoff is a general-purpose retry helper for arbitrary Go operations with exponential backoff.
@@ -281,4 +556,45 @@ func RetryWithBackoff(ctx context.Context, maxAttempts int, initialInterval time
 		}
 	}
 	return nil
+}
+
+// idempotentPOSTSuffixes are POST endpoints that do not create a new item
+// (re-sending them cannot leave a duplicate): Gmail label changes and trash,
+// Drive permission create (Drive keeps one permission per grantee), watch /
+// stop channels.
+var idempotentPOSTSuffixes = []string{"/modify", "/batchModify", "/trash", "/untrash", "/batchDelete", "/permissions", "/watch", "/stop"}
+
+// requiresCertainRetry reports whether req is a non-idempotent POST: any POST
+// except the idempotent endpoints above and a create/copy carrying a
+// pre-generated file ID (WithPresetFileID marker, or an "id" in a buffered
+// JSON body).
+func requiresCertainRetry(req *http.Request) bool {
+	if req == nil || req.Method != http.MethodPost {
+		return false
+	}
+	if presetFileID(req.Context()) != "" {
+		return false
+	}
+	p := ""
+	if req.URL != nil {
+		p = strings.TrimRight(req.URL.Path, "/")
+	}
+	for _, suf := range idempotentPOSTSuffixes {
+		if strings.HasSuffix(p, suf) {
+			return false
+		}
+	}
+	if req.GetBody != nil && strings.Contains(req.Header.Get("Content-Type"), "application/json") {
+		if body, err := req.GetBody(); err == nil {
+			b, _ := io.ReadAll(io.LimitReader(body, 64*1024))
+			_ = body.Close()
+			var probe struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal(b, &probe) == nil && probe.ID != "" {
+				return false
+			}
+		}
+	}
+	return true
 }

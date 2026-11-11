@@ -52,6 +52,12 @@ type TransferJob struct {
 	ConflictPolicy string
 	WorkerCount    int
 	MaxSpeedMBps   int
+	// AlreadyCompleted holds source paths a previous (halted) run of this job
+	// already transferred; they are skipped and recorded COMPLETED again
+	// unless CompletedCarried (their COMPLETED items were moved to this job
+	// when its record was created).
+	AlreadyCompleted map[string]struct{}
+	CompletedCarried bool
 }
 
 // TransferEngine manages multi-worker concurrent file transfers between any FileSource backends (Local, GDrive, FTP, SFTP)
@@ -61,6 +67,13 @@ type TransferEngine struct {
 	isPaused      atomic.Bool
 	stopRequested atomic.Bool
 	scanningDone  atomic.Bool
+	// noOrphanCleanup disables the WP7 orphan target folder cleanup (zero
+	// value: cleanup on, the §8-D3 default). See SetCleanupEmptyCreatedDirs.
+	noOrphanCleanup atomic.Bool
+	// afterDriveTrash (optional, set once at construction by the Manager) runs
+	// after the orphan cleanup moved Drive folders to the trash: other
+	// GDriveFileSource instances of the same account must drop cached IDs.
+	afterDriveTrash func()
 
 	processedCount atomic.Int64
 	totalTasks     atomic.Int64
@@ -86,8 +99,18 @@ type TransferEngine struct {
 	inFlightMu    sync.Mutex
 	inFlightNames map[string]struct{}
 
-	circuitBreaker *CircuitBreaker
+	// breakers: one circuit breaker per Google account / source (WP2).
+	breakers *breakerSet
+	// conc: WP3 adaptive concurrency (mode, AIMD tuning, the job's gate).
+	conc           jobConcurrency
 	SourceResolver func(kind string) (FileSource, error)
+
+	// WP4: per-account daily upload counter (shared with the upload tab; nil
+	// = not counted) and the clock (nil = time.Now; tests inject a fake).
+	quotaTracker atomic.Pointer[gdrive.DailyUploadTracker]
+	now          func() time.Time
+	// noSpaceGuard: config "storage_space_guard" is off (zero value: on).
+	noSpaceGuard atomic.Bool
 
 	lastEmitTime    time.Time
 	lastBytes       int64
@@ -110,10 +133,23 @@ func NewTransferEngine(logger func(string, string), eventEmitter func(string, in
 		taskQueueSize: 131072,
 		inFlightNames: make(map[string]struct{}),
 	}
-	e.circuitBreaker = NewCircuitBreaker(func(evt CircuitBreakerEvent) {
-		e.emit("nc:circuit_breaker", evt)
+	e.breakers = newBreakerSet(func(label string) *CircuitBreaker {
+		cb := NewCircuitBreaker(func(evt CircuitBreakerEvent) {
+			e.emit("nc:circuit_breaker", evt)
+		})
+		cb.setAccount(label)
+		return cb
 	})
 	return e
+}
+
+// breakerFor returns the circuit breaker of key (created on first use, with
+// the account label carried by its nc:circuit_breaker events).
+func (e *TransferEngine) breakerFor(key, label string) *CircuitBreaker {
+	if e.breakers == nil {
+		return nil
+	}
+	return e.breakers.get(key, label)
 }
 
 func (e *TransferEngine) log(level string, msg string) {
@@ -126,6 +162,34 @@ func (e *TransferEngine) emit(event string, data interface{}) {
 	if e.EventEmitter != nil {
 		e.EventEmitter(event, data)
 	}
+}
+
+// SetDailyUploadTracker attaches the per-account daily upload counter (WP4).
+func (e *TransferEngine) SetDailyUploadTracker(t *gdrive.DailyUploadTracker) {
+	e.quotaTracker.Store(t)
+}
+
+func (e *TransferEngine) clockNow() time.Time {
+	if e.now != nil {
+		return e.now()
+	}
+	return time.Now()
+}
+
+// HasJob reports whether jobID is the active job or waits in the in-memory
+// queue.
+func (e *TransferEngine) HasJob(jobID string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if jobID != "" && e.activeJobID == jobID {
+		return true
+	}
+	for _, j := range e.jobQueue {
+		if j.ID == jobID {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *TransferEngine) IsRunning() bool {
@@ -238,8 +302,10 @@ func (e *TransferEngine) CancelAllJobs() {
 		}
 	}
 
-	if e.circuitBreaker != nil {
-		e.circuitBreaker.Reset()
+	if e.breakers != nil {
+		for _, cb := range e.breakers.all() {
+			cb.Reset()
+		}
 	}
 }
 
@@ -648,22 +714,40 @@ func (e *TransferEngine) GetStatus() TransferStatusSummary {
 	}
 }
 
-// GetCircuitBreaker returns the active CircuitBreaker instance
+// GetCircuitBreaker returns a representative CircuitBreaker (WP2: breakers
+// are per account/source): the one set by SetCircuitBreaker, else the first
+// breaker that is not CLOSED, else an idle CLOSED breaker. Never nil.
 func (e *TransferEngine) GetCircuitBreaker() *CircuitBreaker {
-	return e.circuitBreaker
+	return e.breakers.representative()
 }
 
-// SetCircuitBreaker overrides the circuit breaker (e.g. for testing)
+// CircuitBreakers returns every per-account/source breaker created so far.
+func (e *TransferEngine) CircuitBreakers() []*CircuitBreaker {
+	return e.breakers.all()
+}
+
+// SetCircuitBreaker routes every account/source to the single breaker cb
+// (legacy single-breaker mode, e.g. for testing); nil restores per-account
+// breakers.
 func (e *TransferEngine) SetCircuitBreaker(cb *CircuitBreaker) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.circuitBreaker = cb
+	if e.breakers == nil {
+		// zero-value engine (tests): plain breakers without events
+		e.breakers = newBreakerSet(func(label string) *CircuitBreaker {
+			b := NewCircuitBreaker(nil)
+			b.setAccount(label)
+			return b
+		})
+	}
+	e.breakers.setOverride(cb)
 }
 
-// ResumeCircuitBreaker manually skips remaining cooldown and immediately enters HALF_OPEN Canary mode
+// ResumeCircuitBreaker manually skips the remaining cooldown of every OPEN
+// breaker (all accounts) and switches it to HALF_OPEN Canary mode.
 func (e *TransferEngine) ResumeCircuitBreaker() {
-	if e.circuitBreaker != nil {
-		e.circuitBreaker.ResumeCircuitBreaker()
+	for _, cb := range e.breakers.all() {
+		cb.ResumeCircuitBreaker()
 	}
 }
 
@@ -686,6 +770,7 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 	var op OperationType = OpCopy
 	var srcKind, tgtKind, targetDir, conflictPolicy string
 	conflict := ConflictSmartSkip
+	workers, maxSpeed := 4, 0
 
 	if jobID != "" {
 		origJob, err := e.queueDB.GetJob(jobID)
@@ -699,6 +784,12 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 			conflictPolicy = origJob.ConflictPolicy
 			if conflictPolicy != "" {
 				conflict = ConflictAction(conflictPolicy)
+			}
+			if origJob.WorkerCount > 0 { // WP4: original settings when known
+				workers = origJob.WorkerCount
+			}
+			if origJob.MaxSpeedMBps > 0 {
+				maxSpeed = origJob.MaxSpeedMBps
 			}
 		}
 	}
@@ -737,7 +828,7 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 
 	e.log("INFO", fmt.Sprintf("NCommander: %d adet başarısız dosya yeniden kuyruğa ekleniyor (Orijinal İş: %s)...", len(items), jobID))
 
-	e.StartTransfer(context.Background(), op, srcFs, items, tgtFs, targetDir, conflict, 4, 0)
+	e.StartTransfer(context.Background(), op, srcFs, items, tgtFs, targetDir, conflict, workers, maxSpeed)
 	return nil
 }
 
@@ -936,6 +1027,47 @@ func (e *TransferEngine) StartTransfer(
 	workerCount int,
 	maxSpeedMBps int,
 ) {
+	e.StartTransferSkipping(ctx, op, srcFs, items, tgtFs, targetDir, conflict, workerCount, maxSpeedMBps, nil)
+}
+
+// StartTransferSkipping is StartTransfer for resuming a halted job: source
+// paths in alreadyCompleted were transferred by the earlier run and are not
+// transferred again (no "(1)" copies under keep_both, no rewrite under
+// overwrite). They are recorded COMPLETED under the new job id so a further
+// halt/resume cycle still skips them.
+func (e *TransferEngine) StartTransferSkipping(
+	ctx context.Context,
+	op OperationType,
+	srcFs FileSource,
+	items []string,
+	tgtFs FileSource,
+	targetDir string,
+	conflict ConflictAction,
+	workerCount int,
+	maxSpeedMBps int,
+	alreadyCompleted map[string]struct{},
+) {
+	_ = e.startTransfer(ctx, op, srcFs, items, tgtFs, targetDir, conflict, workerCount, maxSpeedMBps, alreadyCompleted, "")
+}
+
+// startTransfer is StartTransferSkipping that, with replacesJobID set,
+// creates the job record by ReplaceJobForResume: the record of the job being
+// resumed is replaced and its COMPLETED items move to the new job in one
+// transaction. On a database error nothing is started and the old record
+// stays (the error is returned).
+func (e *TransferEngine) startTransfer(
+	ctx context.Context,
+	op OperationType,
+	srcFs FileSource,
+	items []string,
+	tgtFs FileSource,
+	targetDir string,
+	conflict ConflictAction,
+	workerCount int,
+	maxSpeedMBps int,
+	alreadyCompleted map[string]struct{},
+	replacesJobID string,
+) error {
 	var details []QueueItemDetail
 	var cleanPaths []string
 
@@ -1017,25 +1149,38 @@ func (e *TransferEngine) StartTransfer(
 		ConflictPolicy: string(conflict),
 		Status:         "PENDING",
 		Priority:       0,
+		// WP4: kept so a resumed job runs with its original settings.
+		WorkerCount:  workerCount,
+		MaxSpeedMBps: maxSpeedMBps,
 	}
 
+	carried := false
 	if e.queueDB != nil {
-		_ = e.queueDB.EnqueueJob(rec)
+		if replacesJobID != "" {
+			if err := e.queueDB.ReplaceJobForResume(replacesJobID, rec); err != nil {
+				return fmt.Errorf("devam ettirilen iş kaydı oluşturulamadı (İş ID: %s): %w", replacesJobID, err)
+			}
+			carried = true
+		} else {
+			_ = e.queueDB.EnqueueJob(rec)
+		}
 	}
 
 	job := TransferJob{
-		ID:             jobID,
-		Ctx:            ctx,
-		Op:             op,
-		SrcFs:          srcFs,
-		Items:          cleanPaths,
-		ItemsDetail:    details,
-		TgtFs:          tgtFs,
-		TargetDir:      targetDir,
-		Conflict:       conflict,
-		ConflictPolicy: string(conflict),
-		WorkerCount:    workerCount,
-		MaxSpeedMBps:   maxSpeedMBps,
+		ID:               jobID,
+		Ctx:              ctx,
+		Op:               op,
+		SrcFs:            srcFs,
+		Items:            cleanPaths,
+		ItemsDetail:      details,
+		TgtFs:            tgtFs,
+		TargetDir:        targetDir,
+		Conflict:         conflict,
+		ConflictPolicy:   string(conflict),
+		WorkerCount:      workerCount,
+		MaxSpeedMBps:     maxSpeedMBps,
+		AlreadyCompleted: alreadyCompleted,
+		CompletedCarried: carried,
 	}
 
 	opTitle := "Kopyalama"
@@ -1058,7 +1203,7 @@ func (e *TransferEngine) StartTransfer(
 			"target_dir":  targetDir,
 		})
 		e.emitProgressThrottled(true)
-		return
+		return nil
 	}
 	e.isPaused.Store(false)
 	e.stopRequested.Store(false)
@@ -1094,21 +1239,37 @@ func (e *TransferEngine) StartTransfer(
 		var cumulativeErrors []string
 
 		for {
-			stopped, jobErrors := e.executeTransferJob(currentJob, srcLabel, tgtLabel)
+			stopped, jobErrors, halt := e.executeTransferJob(currentJob, srcLabel, tgtLabel)
 			if len(jobErrors) > 0 {
 				cumulativeErrors = append(cumulativeErrors, jobErrors...)
+			}
+			var finishHalt *JobHaltedEvent
+			if halt != nil && !stopped {
+				finishHalt = halt
 			}
 
 			var jobFinalStatus string
 			if stopped {
 				jobFinalStatus = "CANCELLED"
+			} else if halt != nil && halt.Paused {
+				// WP4 (§8-D2): daily limit / Drive full: paused, resumable from
+				// where it stopped once the user agrees.
+				jobFinalStatus = JobStatusPausedQuota
+			} else if halt != nil {
+				// WP1: halted by a permanent error class. The tasks that never
+				// ran are not failures: keep the job PENDING (resumable).
+				jobFinalStatus = "PENDING"
 			} else if len(jobErrors) > 0 {
 				jobFinalStatus = "FAILED"
 			} else {
 				jobFinalStatus = "COMPLETED"
 			}
 			if e.queueDB != nil && currentJob.ID != "" {
-				_ = e.queueDB.UpdateJobStatus(currentJob.ID, jobFinalStatus)
+				if jobFinalStatus == JobStatusPausedQuota {
+					_ = e.queueDB.UpdateJobPause(currentJob.ID, halt.Code, halt.resumeAt)
+				} else {
+					_ = e.queueDB.UpdateJobStatus(currentJob.ID, jobFinalStatus)
+				}
 			}
 
 			e.mu.Lock()
@@ -1165,7 +1326,7 @@ func (e *TransferEngine) StartTransfer(
 				finalBytes := e.processedBytes.Load()
 				totalBytes := e.totalBytes.Load()
 
-				e.emit("nc:finished", TransferFinishEvent{
+				e.emit("nc:finished", withHaltFields(TransferFinishEvent{
 					Processed:      finalProcessed,
 					Total:          finalTotal,
 					ProcessedBytes: finalBytes,
@@ -1174,7 +1335,7 @@ func (e *TransferEngine) StartTransfer(
 					OpType:         string(currentJob.Op),
 					Errors:         cumulativeErrors,
 					QueuedJobs:     0,
-				})
+				}, finishHalt))
 				return
 			}
 
@@ -1185,7 +1346,7 @@ func (e *TransferEngine) StartTransfer(
 			e.activeJobID = nextJob.ID
 			e.mu.Unlock()
 
-			e.emit("nc:job_completed", TransferFinishEvent{
+			e.emit("nc:job_completed", withHaltFields(TransferFinishEvent{
 				Processed:      e.processedCount.Load(),
 				Total:          e.totalTasks.Load(),
 				ProcessedBytes: e.processedBytes.Load(),
@@ -1194,7 +1355,7 @@ func (e *TransferEngine) StartTransfer(
 				OpType:         string(currentJob.Op),
 				Errors:         jobErrors,
 				QueuedJobs:     remainingQueue,
-			})
+			}, finishHalt))
 
 			currentJob, srcLabel, tgtLabel = e.prepareJobState(nextJob)
 			if e.queueDB != nil && currentJob.ID != "" {
@@ -1202,10 +1363,78 @@ func (e *TransferEngine) StartTransfer(
 			}
 		}
 	}()
+	return nil
 }
 
-// executeTransferJob executes a single TransferJob and returns (stopped, errors)
-func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tgtLabel string) (bool, []string) {
+// haltCodePermissionSource is the nc:job_halted code for a move whose source
+// deletions are denied (copies are on the target, sources were kept).
+const haltCodePermissionSource = "permission_denied_source"
+
+// sourceDeleteError marks a failure to delete the SOURCE of a move after the
+// copy succeeded. It is transparent: same message, and errors.Is/As (and so
+// gdrive.Classify) see the underlying error.
+type sourceDeleteError struct{ err error }
+
+func (e *sourceDeleteError) Error() string { return e.err.Error() }
+func (e *sourceDeleteError) Unwrap() error { return e.err }
+
+// isSourceSideError reports whether err came from deleting a move's source
+// (local/remote delete or the Drive server-side move cleanup).
+func isSourceSideError(err error) bool {
+	var sd *sourceDeleteError
+	return errors.As(err, &sd) || errors.Is(err, ErrSourceCleanupFailed)
+}
+
+// uploadConcurrencyHinter is implemented by sources that size upload chunks by
+// the expected number of concurrent uploads (GDriveFileSource).
+type uploadConcurrencyHinter interface {
+	SetUploadConcurrencyHint(n int)
+}
+
+func setUploadConcurrencyHint(fs FileSource, n int) {
+	if h, ok := fs.(uploadConcurrencyHinter); ok && h != nil {
+		h.SetUploadConcurrencyHint(n)
+	}
+}
+
+// withHaltFields copies the halt fields of a halted (not user-stopped) job
+// into a finish event; halt nil leaves ev unchanged.
+func withHaltFields(ev TransferFinishEvent, halt *JobHaltedEvent) TransferFinishEvent {
+	if halt == nil {
+		return ev
+	}
+	ev.HaltCode = halt.Code
+	ev.HaltMessageKey = halt.MessageKey
+	ev.HaltResumeAfter = halt.ResumeAfter
+	ev.HaltReason = halt.Reason
+	ev.HaltPaused = halt.Paused
+	ev.HaltDailyUsed = halt.DailyUsed
+	ev.HaltDailyLimit = halt.DailyLimit
+	return ev
+}
+
+// haltFinalLogLine is the end-of-job log line of a halted job. A paused job
+// (daily limit / Drive full, PAUSED_QUOTA) is resumable and is logged as a
+// pause, never as a permanent error.
+func haltFinalLogLine(opTitle string, halt *JobHaltedEvent, completed, total int64) string {
+	if halt.Paused {
+		return fmt.Sprintf("NCommander: %s işlemi duraklatıldı [%s/%s]. (%d / %d işlem tamamlandı; kalanlar bekleyen, iş kuyruk panelinden devam ettirilebilir)",
+			opTitle, halt.Code, halt.Reason, completed, total)
+	}
+	return fmt.Sprintf("NCommander: %s işlemi kalıcı hata (%s) nedeniyle durdu. (%d / %d işlem tamamlandı; kalanlar bekleyen)", opTitle, halt.Code, completed, total)
+}
+
+// isUserStopError reports whether a task error is only the cancellation of
+// the job's context by the user (Durdur / cancel job / cancel all), not a
+// transfer failure. A halt never cancels the job context (only its gate).
+func isUserStopError(jobCtx context.Context, err error) bool {
+	return err != nil && jobCtx.Err() != nil && errors.Is(err, context.Canceled)
+}
+
+// executeTransferJob executes a single TransferJob and returns (stopped,
+// errors, halt). halt is non-nil when a permanent error class stopped the job
+// (WP1); the event has already been emitted as "nc:job_halted".
+func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tgtLabel string) (bool, []string, *JobHaltedEvent) {
 	baseCtx := job.Ctx
 	if baseCtx == nil {
 		baseCtx = context.Background()
@@ -1234,6 +1463,83 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 
 	e.log("INFO", fmt.Sprintf("NCommander: %s başlatılıyor (%s ➔ %s, %d iş parçacığı)...", opTitle, srcFs.Kind(), tgtFs.Kind(), workerCount))
 
+	// Size Drive upload chunks for this job's real concurrency (memory budget).
+	setUploadConcurrencyHint(tgtFs, workerCount)
+	setUploadConcurrencyHint(srcFs, workerCount)
+
+	// WP5: folder metadata used or created by this job does not expire while
+	// it runs (no periodic re-listing in long jobs), and every target folder
+	// is ensured once per job instead of once per file task.
+	endJobScopes := beginJobScopes(srcFs, tgtFs)
+	defer endJobScopes()
+	targetDirs := e.newJobTargetDirsFor(tgtFs.Kind())
+
+	// WP1: a permanent error class halts the job. gateCtx stops the scanner and
+	// every worker before its next task (including workers parked behind the
+	// circuit breaker); tasks already in flight keep transferCtx and finish or
+	// fail on their own, so nothing is interrupted half-way (moves included).
+	halter := gdrive.NewJobHalter()
+	// WP2: the breakers of the accounts/sources this job touches; a rate limit
+	// on another account never gates this job.
+	jobCBs := e.jobBreakers(srcFs, tgtFs)
+	gateCtx, closeGate := context.WithCancel(transferCtx)
+	defer closeGate()
+	// WP3: in auto mode the job's workers pass an AIMD concurrency gate fed
+	// by the rate-limit events of the accounts this job touches (nil gate in
+	// fixed mode: every call below is a no-op and the job runs as before).
+	gate, gateErrSignal, endGate := e.beginJobGate(workerCount, jobCBs)
+	defer endGate()
+	// WP10: per-account request / rate-limit / wait summary when the job ends.
+	jobStatsRec := beginJobStats(jobCBs, gate)
+	defer func() { jobStatsRec.finish(e.log, gate) }()
+	concurrencyMode := gdrive.ConcurrencyModeFixed
+	if gate != nil {
+		concurrencyMode = gdrive.ConcurrencyModeAuto
+	}
+	var haltMu sync.Mutex
+	var haltEvent *JobHaltedEvent
+	// Tasks of this job that really finished (transferred, or carried over
+	// from an earlier run). processedCount also counts failed tasks; the
+	// stop / halt log lines report completed work only.
+	var completedTasks atomic.Int64
+	// WP4: daily soft limit + free space guard of a Drive target (nil for
+	// other targets). Same-account Drive moves change parents only: they
+	// neither consume storage nor upload bytes, so they are not counted.
+	jobQuota, sameAccountMove := e.newJobQuota(job)
+	quotaCounts := func(task TransferTask) bool {
+		return jobQuota != nil && !task.IsDir && !sameAccountMove
+	}
+	newHaltEvent := func(info gdrive.ErrorInfo, err error, failedSoFar int, firstFailed []string, nextSize int64) *JobHaltedEvent {
+		ev := &JobHaltedEvent{
+			JobID:       job.ID,
+			OpType:      string(op),
+			Code:        info.Class.String(),
+			MessageKey:  info.UserMessageKey,
+			Reason:      info.Reason,
+			Error:       err.Error(),
+			Failed:      failedSoFar,
+			FailedFiles: firstFailed,
+			Processed:   e.processedCount.Load(),
+			Total:       e.totalTasks.Load(),
+		}
+		var softErr *gdrive.DailySoftLimitError
+		if errors.As(err, &softErr) {
+			ev.DailyUsed, ev.DailyLimit = softErr.Used, softErr.Limit
+		}
+		if info.Class == gdrive.ClassStorageFull || info.Class == gdrive.ClassDailyLimit {
+			ev.Paused = true
+			if jobQuota != nil {
+				ev.resumeAt = jobQuota.ResumeAfter(info, nextSize)
+			} else if info.Class == gdrive.ClassDailyLimit {
+				ev.resumeAt = e.clockNow().Add(gdrive.DailyLimitRetryDelay).UTC()
+			}
+			if !ev.resumeAt.IsZero() {
+				ev.ResumeAfter = ev.resumeAt.Format(time.RFC3339)
+			}
+		}
+		return ev
+	}
+
 	e.emit("nc:start", map[string]interface{}{
 		"job_id":       job.ID,
 		"total_files":  int64(0),
@@ -1244,6 +1550,8 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 		"tgt_kind":     tgtLabel,
 		"target_dir":   targetDir,
 		"queued_jobs":  e.GetQueuedJobCount(),
+		// WP3: "fixed" or "auto" (worker_count is then the cap).
+		"concurrency_mode": concurrencyMode,
 	})
 
 	// Bounded task channel (default capacity 131072)
@@ -1267,7 +1575,10 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 			e.emitProgressThrottled(true)
 			close(taskChan)
 		}()
-		err := e.streamScanAndEnqueue(transferCtx, job.ID, op, srcFs, items, tgtFs, targetDir, taskChan, &sourceFolders, &sourceFoldersMu)
+		err := e.streamScanAndEnqueue(gateCtx, job.ID, op, srcFs, items, tgtFs, targetDir, taskChan, &sourceFolders, &sourceFoldersMu)
+		if err != nil && halter.IsHalted() && errors.Is(err, context.Canceled) {
+			err = nil // scan stopped by the halt, not a scan failure
+		}
 		if err != nil {
 			scanErrMu.Lock()
 			scanErr = err
@@ -1292,24 +1603,122 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 			}()
 			e.activeWorkers.Add(1)
 			defer e.activeWorkers.Add(-1)
+			// WP3: the gate slot this worker holds (released on a panic too).
+			holdingSlot := false
+			defer func() {
+				if holdingSlot {
+					gate.Release()
+				}
+			}()
 
 			for task := range taskChan {
+				if halter.IsHalted() {
+					return
+				}
 				if e.checkPauseAndStop(transferCtx) {
 					return
 				}
 
-				if e.circuitBreaker != nil {
-					if err := e.circuitBreaker.BeforeTransfer(transferCtx); err != nil {
-						return
+				if _, done := job.AlreadyCompleted[task.SourcePath]; done {
+					// Resumed job: transferred by the earlier (halted) run.
+					targetDirs.markFilled(task.TargetDir) // WP7: holds that file
+					if e.queueDB != nil && job.ID != "" && !job.CompletedCarried {
+						_ = e.queueDB.RecordItem(job.ID, task.SourcePath, task.TargetDir, task.Size, "COMPLETED", "")
+					}
+					e.processedBytes.Add(task.Size)
+					e.processedCount.Add(1)
+					completedTasks.Add(1)
+					e.emitProgressThrottled(false)
+					continue
+				}
+
+				// WP3: wait for a slot of the auto-mode gate (a halt or a
+				// cancel closes gateCtx and releases the waiters).
+				if gate.Acquire(gateCtx) != nil {
+					return
+				}
+				holdingSlot = true
+				canaries, cbErr := breakersBefore(gateCtx, jobCBs)
+				if cbErr != nil {
+					return // the deferred release frees the slot
+				}
+				if halter.IsHalted() {
+					releaseCanaries(jobCBs, canaries)
+					return
+				}
+
+				// WP4: pause BEFORE the daily soft limit is passed or the Drive
+				// is full. The task never ran: it is not a failure and stays
+				// pending for the resume.
+				counted := quotaCounts(task)
+				if counted {
+					if qerr := jobQuota.Before(transferCtx, task.Size); qerr != nil {
+						releaseCanaries(jobCBs, canaries)
+						info, haltNow := halter.ObserveError(qerr)
+						if haltNow {
+							errorsMu.Lock()
+							failedSoFar := len(transferErrors)
+							firstFailed := append([]string(nil), transferErrors[:min(failedSoFar, 10)]...)
+							errorsMu.Unlock()
+							ev := newHaltEvent(info, qerr, failedSoFar, firstFailed, task.Size)
+							haltMu.Lock()
+							haltEvent = ev
+							haltMu.Unlock()
+							closeGate()
+							e.log("WARNING", fmt.Sprintf("NCommander: %s işlemi duraklatıldı [%s/%s]: %v. Başlamamış dosyalar bekleyen olarak kaldı; iş kaldığı yerden devam ettirilebilir.",
+								opTitle, ev.Code, ev.Reason, qerr))
+							e.emit("nc:job_halted", *ev)
+						}
+						return // the deferred release frees the gate slot
 					}
 				}
 
 				e.currentFiles.Store(workerID, task.SourceName)
 
-				err := e.executeTask(transferCtx, workerID, task, conflict)
+				taskStarted := time.Now()
+				outcome := &taskOutcome{}
+				// Review: a panicking task still gives back its breaker canary
+				// and its quota reservation (the worker's recover then ends
+				// the worker; the gate slot is released by its defer).
+				err := func() (err error) {
+					defer func() {
+						if r := recover(); r != nil {
+							releaseCanaries(jobCBs, canaries)
+							if counted {
+								jobQuota.After(task.Size, outcome.written.Load())
+							}
+							panic(r)
+						}
+					}()
+					if hook := testHookBeforeTask.Load(); hook != nil {
+						if herr := (*hook)(task); herr != nil {
+							return herr
+						}
+					}
+					return e.executeTaskWithDirs(withTaskOutcome(transferCtx, outcome), workerID, task, conflict, targetDirs)
+				}()
+				if counted {
+					jobQuota.After(task.Size, outcome.written.Load())
+				}
+				if err == nil || isSourceSideError(err) {
+					// WP7: the file is in its target folder (a move whose source
+					// could not be deleted included): never an orphan.
+					targetDirs.markFilled(task.TargetDir)
+				} else if errors.Is(err, ErrTargetFolderMissing) {
+					// WP5: the folder vanished on the target; the next task
+					// recreates it instead of failing against the stale one.
+					targetDirs.forget(task.TargetDir)
+				}
+				userStopped := false
 				if err != nil {
-					if e.circuitBreaker != nil {
-						e.circuitBreaker.OnTransferError(err)
+					info, haltNow := halter.ObserveError(err)
+					breakersError(jobCBs, canaries, err, taskStarted)
+					if gateErrSignal && info.Class == gdrive.ClassRateLimited {
+						// No account throttle to watch: the task error is the
+						// rate-limit signal (WP3).
+						gate.OnRateLimited("", time.Now(), time.Time{})
+					} else {
+						gate.OnFailure()
 					}
 					if task.Op == OpMove {
 						if task.IsDir {
@@ -1321,22 +1730,74 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 					errMsg := fmt.Sprintf("%s: %v", task.SourceName, err)
 					errorsMu.Lock()
 					transferErrors = append(transferErrors, errMsg)
+					failedSoFar := len(transferErrors)
+					var firstFailed []string
+					if haltNow {
+						n := failedSoFar
+						if n > 10 {
+							n = 10
+						}
+						firstFailed = append([]string(nil), transferErrors[:n]...)
+					}
 					errorsMu.Unlock()
-					e.log("ERROR", fmt.Sprintf("NCommander aktarım hatası (%s): %v", task.SourceName, err))
+					userStopped = isUserStopError(transferCtx, err)
+					if userStopped {
+						// The user stopped the job: the file was interrupted,
+						// not failed by the transfer. Its accounting (error
+						// list, FAILED item, move taint) stays as before.
+						e.log("WARNING", fmt.Sprintf("NCommander: '%s' aktarımı durdurma isteğiyle yarıda kaldı; dosya tamamlanmadı.", task.SourceName))
+					} else {
+						e.log("ERROR", fmt.Sprintf("NCommander aktarım hatası (%s): %v", task.SourceName, err))
+					}
 
 					if e.queueDB != nil && job.ID != "" {
 						_ = e.queueDB.RecordItem(job.ID, task.SourcePath, task.TargetDir, task.Size, "FAILED", errMsg)
 					}
-				} else {
-					if e.circuitBreaker != nil {
-						e.circuitBreaker.OnTransferSuccess()
+
+					if haltNow {
+						ev := newHaltEvent(info, err, failedSoFar, firstFailed, task.Size)
+						if info.Class == gdrive.ClassPermissionDenied && isSourceSideError(err) {
+							// The copy reached the target; only deleting the
+							// source (move) was denied: say so, not "check the
+							// target folder permissions".
+							ev.Code = haltCodePermissionSource
+							ev.MessageKey = "nc_halt_permission_source"
+						}
+						haltMu.Lock()
+						haltEvent = ev
+						haltMu.Unlock()
+						closeGate()
+						if ev.Paused {
+							// WP4: daily limit / Drive full reported by Google:
+							// the job pauses and can be resumed (PAUSED_QUOTA).
+							e.log("WARNING", fmt.Sprintf("NCommander: %s işlemi duraklatıldı [%s/%s]: %v. Yeni görev başlatılmayacak; başlamamış dosyalar bekleyen olarak kaldı, iş kaldığı yerden devam ettirilebilir.",
+								opTitle, ev.Code, ev.Reason, err))
+						} else {
+							e.log("ERROR", fmt.Sprintf("NCommander: %s işlemi kalıcı bir hata nedeniyle durduruldu [%s/%s]: %v. Yeni görev başlatılmayacak; çalışan aktarımlar tamamlanınca iş sonlanır, başlamamış görevler bekleyen (PENDING) olarak kalır.",
+								opTitle, ev.Code, ev.Reason, err))
+						}
+						e.emit("nc:job_halted", *ev)
 					}
+				} else {
+					halter.ObserveSuccess()
+					breakersSuccess(jobCBs)
+					gate.OnSuccess() // WP3: additive increase
 					if e.queueDB != nil && job.ID != "" {
 						_ = e.queueDB.RecordItem(job.ID, task.SourcePath, task.TargetDir, task.Size, "COMPLETED", "")
 					}
+					completedTasks.Add(1)
 				}
+				// WP3: free the slot only now, after a halt was recorded and the
+				// gate context closed: a waiting worker must not start a doomed
+				// task in between.
+				holdingSlot = false
+				gate.Release()
 
-				e.processedCount.Add(1)
+				// A file interrupted by the user's stop is not processed: the
+				// progress / finish counts must not report it as done.
+				if !userStopped {
+					e.processedCount.Add(1)
+				}
 				e.currentFiles.Delete(workerID)
 				e.emitProgressThrottled(false)
 			}
@@ -1355,8 +1816,13 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 
 	stopped := e.stopRequested.Load() || (transferCtx.Err() != nil)
 
+	haltMu.Lock()
+	halt := haltEvent
+	haltMu.Unlock()
+
 	// 3. If Move operation succeeded and not stopped, delete empty source directories from deepest to root
-	if op == OpMove && !stopped && scanErr == nil && len(sourceFolders) > 0 {
+	// (not after a halt: the untransferred remainder is still in the source folders)
+	if op == OpMove && !stopped && halt == nil && scanErr == nil && len(sourceFolders) > 0 {
 		sourceFoldersMu.Lock()
 		foldersCopy := make([]string, len(sourceFolders))
 		copy(foldersCopy, sourceFolders)
@@ -1421,6 +1887,20 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 		}
 	}
 
+	// 4. WP7: the job did not complete (cancelled, halted or with errors):
+	// remove the target folders it created and never filled. Every worker has
+	// returned (wg.Wait above), so no task of this job writes any more. A
+	// completed job keeps everything (empty-folder tasks create empty folders
+	// on purpose). A halted job resumed later simply recreates its folders.
+	errorsMu.Lock()
+	jobHadErrors := len(transferErrors) > 0
+	errorsMu.Unlock()
+	if (stopped || halt != nil || jobHadErrors) && e.CleanupEmptyCreatedDirs() {
+		cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(baseCtx), orphanCleanupTimeout)
+		e.cleanupOrphanTargetDirs(cleanupCtx, tgtFs, targetDir, targetDirs)
+		cancelCleanup()
+	}
+
 	e.emitProgressThrottled(true)
 
 	finalProcessed := e.processedCount.Load()
@@ -1430,12 +1910,14 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 	if finalTotal == 0 && scanErr == nil {
 		e.log("INFO", "NCommander: Aktarılacak dosya veya klasör bulunamadı.")
 	} else if stopped {
-		e.log("WARNING", fmt.Sprintf("NCommander: %s işlemi durduruldu. (%d / %d işlem tamamlandı)", opTitle, finalProcessed, finalTotal))
+		e.log("WARNING", fmt.Sprintf("NCommander: %s işlemi durduruldu. (%d / %d işlem tamamlandı)", opTitle, completedTasks.Load(), finalTotal))
+	} else if halt != nil {
+		e.log("WARNING", haltFinalLogLine(opTitle, halt, completedTasks.Load(), finalTotal))
 	} else {
 		e.log("INFO", fmt.Sprintf("NCommander: %s işlemi başarıyla tamamlandı! (%d işlem, %s)", opTitle, finalProcessed, FormatSizeDisplay(finalBytes, false)))
 	}
 
-	return stopped, transferErrors
+	return stopped, transferErrors, halt
 }
 
 // streamScanAndEnqueue scans source items and enqueues TransferTasks into taskChan in streaming fashion
@@ -2009,7 +2491,7 @@ func (e *TransferEngine) deleteSourceIfMove(ctx context.Context, task TransferTa
 	if delErr != nil {
 		e.log("WARNING", fmt.Sprintf("NCommander: Taşıma (%s) - Kaynak dosya silinemedi ('%s'): %v", reason, task.SourceName, delErr))
 		e.taintPath(task.SourceFs.Kind(), task.SourcePath)
-		return delErr
+		return &sourceDeleteError{err: delErr}
 	}
 	e.log("INFO", fmt.Sprintf("NCommander: Taşıma (%s) - Kaynak dosya silindi: '%s'", reason, task.SourceName))
 	return nil
@@ -2017,21 +2499,42 @@ func (e *TransferEngine) deleteSourceIfMove(ctx context.Context, task TransferTa
 
 // executeTask handles single file transfer, conflict resolution, progress piping, and move deletion
 func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task TransferTask, conflict ConflictAction) error {
+	return e.executeTaskWithDirs(ctx, workerID, task, conflict, nil)
+}
+
+// ensureTargetDir guarantees dir exists on the task's target: through the
+// job's index when the task runs inside a job (once per folder per job),
+// directly otherwise (single tasks, merge).
+func ensureTargetDir(ctx context.Context, dirs *jobTargetDirs, fs FileSource, dir string) error {
+	if dirs != nil && dirs.kind == fs.Kind() {
+		return dirs.ensure(ctx, fs, dir)
+	}
+	return fs.CreateDirectory(ctx, dir)
+}
+
+// executeTaskWithDirs is executeTask with the job's target directory index
+// (nil: no index, CreateDirectory is called for the task).
+func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, task TransferTask, conflict ConflictAction, dirs *jobTargetDirs) error {
 	finalTargetDir := task.TargetDir
 	finalTargetName := task.SourceName
 
 	// 1. Directory task: create lazily on target and return
 	if task.IsDir {
-		if err := task.TargetFs.CreateDirectory(ctx, task.TargetDir); err != nil {
+		if err := ensureTargetDir(ctx, dirs, task.TargetFs, task.TargetDir); err != nil {
 			return fmt.Errorf("hedef klasör oluşturulamadı (%s): %w", task.TargetDir, err)
+		}
+		// WP7: an empty source folder is mirrored on purpose; never an orphan.
+		if dirs != nil && dirs.kind == task.TargetFs.Kind() {
+			dirs.protect(task.TargetDir)
 		}
 		e.log("INFO", fmt.Sprintf("NCommander: Klasör oluşturuldu -> '%s'", task.TargetDir))
 		return nil
 	}
 
 	// 2. File task (!task.IsDir):
-	// Create target directory FIRST before Stat so the authoritative folder index is initialized!
-	if err := task.TargetFs.CreateDirectory(ctx, finalTargetDir); err != nil {
+	// Ensure the target directory FIRST before Stat so the authoritative folder
+	// index is initialized (once per folder per job, WP5).
+	if err := ensureTargetDir(ctx, dirs, task.TargetFs, finalTargetDir); err != nil {
 		return fmt.Errorf("hedef klasör oluşturulamadı (%s): %w", finalTargetDir, err)
 	}
 
@@ -2218,6 +2721,7 @@ func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task Tra
 			}
 
 			if cloudErr == nil {
+				markTaskWritten(ctx)
 				e.processedBytes.Add(task.Size)
 				e.emitProgressThrottled(true)
 				duration := time.Since(startTime).Round(time.Millisecond)
@@ -2228,6 +2732,7 @@ func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task Tra
 
 			if errors.Is(cloudErr, errMoveUnverified) {
 				// Copy succeeded on the target, but equality was not proven: keep source.
+				markTaskWritten(ctx)
 				e.processedBytes.Add(task.Size)
 				e.emitProgressThrottled(true)
 				e.log("WARNING", fmt.Sprintf("[Worker #%d] ⚠️ '%s' hedefe kopyalandı ancak MD5 ile doğrulanamadığı için kaynak silinmedi: %v", workerID, task.SourceName, cloudErr))
@@ -2236,6 +2741,7 @@ func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task Tra
 			}
 
 			if errors.Is(cloudErr, ErrSourceCleanupFailed) {
+				markTaskWritten(ctx) // the copy reached the target
 				e.log("ERROR", fmt.Sprintf("[Worker #%d] ❌ Hedefe kopyalandı fakat kaynak silinemedi: %v. Mükerrer kopyayı engellemek için Yöntem B iptal edildi.", workerID, cloudErr))
 				e.taintPath(task.SourceFs.Kind(), task.SourcePath)
 				return cloudErr
@@ -2292,6 +2798,8 @@ func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task Tra
 		}
 		return err
 	}
+
+	markTaskWritten(ctx) // WP4: the bytes reached the target
 
 	// Ensure accurate remainder
 	remainder := task.Size - taskTransferred.Load()
@@ -2686,6 +3194,7 @@ func (e *TransferEngine) emitProgressThrottled(force bool) {
 		return true
 	})
 
+	concMode, concLimit, concMax := e.concurrencyProgress()
 	e.emit("nc:progress", TransferProgress{
 		BytesTransferred: curBytes,
 		TotalBytes:       totBytes,
@@ -2700,6 +3209,9 @@ func (e *TransferEngine) emitProgressThrottled(force bool) {
 		SrcKind:          srcKind,
 		TgtKind:          tgtKind,
 		QueuedJobs:       queuedJobs,
+		ConcurrencyMode:  concMode,
+		ConcurrencyLimit: concLimit,
+		ConcurrencyMax:   concMax,
 	})
 }
 

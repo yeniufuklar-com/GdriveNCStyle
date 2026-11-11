@@ -40,13 +40,14 @@ type AccountManager struct {
 	logger   func(string, string)
 }
 
+// GetAccountsFilePath returns accounts.json in the application data
+// directory. In the exe-dir layout, existing copies in the working directory
+// and in ./build/bin (developer runs) are still honoured when the data
+// directory has none; in the user-config layout only the data dir is used.
 func GetAccountsFilePath() string {
-	exe, err := executablePath()
-	if err == nil {
-		p := filepath.Join(filepath.Dir(exe), AccountsFileName)
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
+	p := filepath.Join(dataDir(), AccountsFileName)
+	if _, err := os.Stat(p); err == nil || !legacyLookups() {
+		return p
 	}
 	if _, err := os.Stat(AccountsFileName); err == nil {
 		return AccountsFileName
@@ -55,20 +56,16 @@ func GetAccountsFilePath() string {
 	if _, err := os.Stat(binP); err == nil {
 		return binP
 	}
-	if err == nil {
-		return filepath.Join(filepath.Dir(exe), AccountsFileName)
-	}
-	return AccountsFileName
+	return p
 }
 
+// GetTokensDirPath returns tokens/ in the application data directory (or, in
+// the exe-dir layout, an existing ./build/bin/tokens for developer runs),
+// creating it 0700.
 func GetTokensDirPath() string {
-	exe, err := executablePath()
-	baseDir := "."
-	if err == nil {
-		baseDir = filepath.Dir(exe)
-	}
-	tokensDir := filepath.Join(baseDir, "tokens")
-	if _, err := os.Stat(tokensDir); err == nil {
+	tokensDir := filepath.Join(dataDir(), "tokens")
+	if _, err := os.Stat(tokensDir); err == nil || !legacyLookups() {
+		_ = os.MkdirAll(tokensDir, 0700)
 		return tokensDir
 	}
 	devTokensDir := filepath.Join("build", "bin", "tokens")
@@ -103,13 +100,12 @@ func (m *AccountManager) loadOrMigrate() {
 	tokensDir := GetTokensDirPath()
 	legacyDefaultToken := filepath.Join(tokensDir, "token_default.json")
 
-	exe, errExe := executablePath()
-	baseDir := "."
-	if errExe == nil {
-		baseDir = filepath.Dir(exe)
-	}
+	baseDir := dataDir()
 	legacyRootToken := filepath.Join(baseDir, "token.json")
-	if _, err := os.Stat(legacyRootToken); os.IsNotExist(err) {
+	// ./token.json in the working directory is only adopted in the exe-dir
+	// layout; in the user-config layout the working directory is usually
+	// $HOME and its files must never be moved.
+	if _, err := os.Stat(legacyRootToken); os.IsNotExist(err) && legacyLookups() {
 		if _, err2 := os.Stat("token.json"); err2 == nil {
 			legacyRootToken = "token.json"
 		}
@@ -468,6 +464,9 @@ func (m *AccountManager) AddNewAccount(ctx context.Context) (*GDriveAccountProfi
 			m.profiles[i].StorageUsed = storageUsed
 			m.profiles[i].StorageTotal = storageTotal
 			m.services[p.ID] = srv
+			if th := ThrottleForService(srv); th != nil {
+				th.SetAccountID(p.ID)
+			}
 			_ = m.saveProfilesLocked()
 			m.log("INFO", fmt.Sprintf("Mevcut Google hesabı yetkisi yenilendi: %s", email))
 			cp := m.profiles[i]
@@ -489,6 +488,9 @@ func (m *AccountManager) AddNewAccount(ctx context.Context) (*GDriveAccountProfi
 
 	m.profiles = append(m.profiles, newProfile)
 	m.services[accountID] = srv
+	if th := ThrottleForService(srv); th != nil {
+		th.SetAccountID(accountID)
+	}
 	_ = m.saveProfilesLocked()
 
 	m.log("INFO", fmt.Sprintf("Yeni Google Drive hesabı başarıyla eklendi: %s (%s)", email, displayName))
@@ -555,12 +557,43 @@ func (m *AccountManager) GetServiceForAccount(ctx context.Context, accountID str
 	if err != nil {
 		return nil, nil, err
 	}
+	// WP2: label the account's shared throttle with the profile ID.
+	if th := ThrottleForService(srv); th != nil {
+		th.SetAccountID(targetProfile.ID)
+	}
 
 	m.mu.Lock()
 	m.services[targetProfile.ID] = srv
 	m.mu.Unlock()
 
 	return srv, targetProfile, nil
+}
+
+// ThrottleForAccount returns the shared rate-limit state (WP2) of an account:
+// the same AccountThrottle every service built from the account's token file
+// uses (default service, account list service, NCommander source, engines).
+// It is labelled with the profile ID. "" / "default" mean the default
+// account; unknown IDs give nil. WP3 (adaptive concurrency) and WP10
+// (statistics) subscribe to / read it.
+func (m *AccountManager) ThrottleForAccount(accountID string) *AccountThrottle {
+	m.mu.RLock()
+	var prof *GDriveAccountProfile
+	for i := range m.profiles {
+		p := m.profiles[i]
+		if p.ID == accountID || ((accountID == "" || accountID == "default") && p.IsDefault) {
+			prof = &p
+			break
+		}
+	}
+	m.mu.RUnlock()
+	if prof == nil || strings.TrimSpace(prof.TokenPath) == "" {
+		return nil
+	}
+	th := ThrottleForTokenFile(ResolveTokenPath(prof.TokenPath))
+	if th != nil {
+		th.SetAccountID(prof.ID)
+	}
+	return th
 }
 
 // RefreshQuota updates storage usage for an account

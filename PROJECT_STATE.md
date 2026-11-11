@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v2.5.3**
+- **Güncel Sürüm:** **v2.7.0**
 - **Sürümleme Kuralı:** `2.0.XX` biçiminde 2 haneli patch sürümleme; her derlemede +1 artar (örn. `2.0.15` -> `2.0.16`). Yeni özellik eklenmesi durumunda derleme öncesi kullanıcıya hatırlatılır.
 - **Çalışma Alanı:** `/media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama`
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,31 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 37. İdempotent Drive Oluşturma, Çift Öğe Önleme ve Günlük Limit Düzeltmesi (v2.7.0)
+- **Çift öğe önleme (WP6):** Klasör/dosya oluşturma ve sunucu kopyası hesap başına kimlik havuzundan (`files.generateIds`) alınan kimlikle yapılır; kimlik mantıksal işlemin tüm yeniden denemelerinde korunur, `409 fileIdInUse` yalnızca ad/üst/tür/boyut-MD5 eşleşirse benimsenir. Kimliksiz POST 5xx/belirsiz ağ hatasında yeniden gönderilmez (`ErrOutcomeUnknown`), önce ad ile doğrulanır; birden fazla eşleşmede `ErrAmbiguousTarget` ve birleştirme aracı önerisi. Ortak `FolderResolver` (yükleme sekmesi + NCommander, hesap başına tek). Ayar: `strict_idempotent_create` (`config.json`, varsayılan açık).
+- **WP4 düzeltmesi:** `RunQuota.Before` kontrol+rezervasyonu atomik yapar (eşzamanlı işçiler günlük yumuşak limiti aşabiliyordu).
+- **Faz C durumu:** Faz C tamamlandı; yalnızca WP8 (hibrit klasör ön hazırlığı) bilerek atlandı, çünkü ölçümler küçük işlerde kazanç göstermedi.
+- **Doğrulama sınırı:** Gerçek Drive test hesabında uygulamanın kod yollarıyla doğrulandı (plan §11.6); paylaşılan sürücü, parça ortasında kesilen büyük yükleme, saatler sonra kimlik ve iki ayrı süreç doğrulanmadı.
+
+### 36. Kuyruk "Göz At" Düğmesi ve Duraklatma Durum Metni Düzeltmeleri (v2.6.2)
+- **Arayüz:** `.nc-queue-btn-preview` `.btn-compact`'ten gelen `width:100%` değerini `width:auto; flex:0 0 auto` ile geçersiz kılar (düğme artık kartı doldurmaz). Duraklatma/durdurma mesajı `setNcStatusText` ile `.nc-op-halt-text` sınıfını alır: en fazla 2 satır (`line-clamp`), tam metin `title` içinde; normal metinde `setProgressFileText` sınıfı kaldırır. Regresyon paketine ilgili denetimler eklendi.
+- **Doğrulama sınırı:** Başsız Chrome ve otomatik testlerle doğrulandı; gerçek Windows penceresinde denenmedi.
+
+### 35. Linux Veri Klasörü (Salt Okunur Program Klasörü) ve Duraklatılmış İş Düzeltmeleri (v2.6.1)
+- **Veri klasörü (`pkg/appdir`):** Tek çözümleyici; Windows'ta her zaman program klasörü, AppImage içinde her zaman `~/.config/GDriveTools/` (`XDG_CONFIG_HOME` dikkate alınır, 0700), diğer durumlarda program klasörü (içinde zaten uygulama verisi varsa ya da gerçekten yazılabiliyorsa; yazma yoklamasıyla), aksi halde `~/.config/GDriveTools/`. `config`, `logger`, `gdrive`, `gmail`, `ncommander`, `app.go` bu çözümleyiciyi kullanır. Kurulu (kullanıcı yapılandırma) düzeninde çalışma klasöründeki `credentials.json`, `accounts.json`, `token.json`, `tokens/`, `lang/` yedek aramaları kapalıdır; `lang/` bu düzende diske açılmaz (sözlükler binary'den, kullanıcı dosyası öncelikli). Başlangıç logu veri klasörünü ve nedenini yazar; "çalışma klasörünü aç" bu klasörü açar. Test `TestMain`'leri veri klasörünü sabitler.
+- **Kuyruk çekmecesi:** Duraklatılmış iş kartı "Devam et" düğmesinin `width:100%` miras almasıyla sıfır genişliğe sıkışıyordu (CSS düzeltildi). `renderActiveJobCard` artık `is_running` alanına güvenir; çalışan iş yokken boş "AKTİF İŞLEM" kartı çıkmaz.
+- **Duraklatma metinleri/log:** Kota duraklatması (`halt_paused`) "kalıcı hata" olarak gösterilmez ve loglanmaz (WARNING, "duraklatıldı"). Uygulamanın günlük yumuşak limiti (`daily_soft_limit`) için ayrı mesaj: son 24 saat kullanımı, limit, devam zamanı ve `daily_upload_soft_limit_gb` ipucu (`DailySoftLimitError`, `HaltReason/HaltPaused/HaltDailyUsed/HaltDailyLimit` alanları). "Durdur" ile kesilen dosya tamamlanmış sayılmaz (`processedCount`, `completedTasks`) ve ERROR yerine WARNING loglanır; hata listesi ve FAILED kuyruk öğesi eskisi gibi kalır. 9 dilde 6 yeni metin, frontend regresyon paketi genişletildi.
+- **Bilinen sınırlar:** Veri taşınmaz (kurulu Linux kopyası boş başlar); `sudo` ile çalıştırılan kurulu kopya yazılabilir `/usr/bin` içine yazar; kurulu düzende "lang klasörünü aç" boş klasör gösterir; günlük yumuşak limit dosya başlamadan önce denetlenip tamamlanınca sayıldığından uçuştaki dosyalar kadar aşılabilir.
+- **Doğrulama sınırı:** Arayüz düzeltmeleri başsız Chrome ve otomatik testlerle doğrulandı; gerçek Windows/Linux penceresinde denenmedi.
+
+### 34. Kopyalama/Taşıma: Google Kota Dayanıklılığı ve Klasör Akışı Optimizasyonu, Faz A + Faz B (v2.6.0)
+- **Plan ve dal:** `docs/PLAN_TRANSFER_QUOTA_AND_FOLDER_OPTIMIZATION.md`; dal `feature/transfer-quota-and-folder-optimization` (paket başına commit). Uygulama durumu ve ölçümler planın §11'inde.
+- **Faz A (WP0, WP1, WP5, WP7, WP9):** Ölçüm altyapısı ve karakterizasyon testleri (`CountingSource`, genişletilmiş mock Drive, `TestChar_*`). `pkg/gdrive/errclass.go` ile tek hata sınıflandırması; Drive dolu/günlük limit/geçersiz kimlik/art arda 5 yetki hatasında iş temizce durur (`nc:job_halted`), devre kesiciyi yalnızca hız sınırı ve ağ hataları açar. İş ömürlü hedef klasör indeksi (5.000 dosya / 500 klasörde `CreateDirectory` 5.000 → 500), FTP hata yutmanın ve FTP/SFTP dosya başına klasör işleminin kaldırılması. İşin yarattığı boş klasörlerin iptal/hata sonrası temizliği (`cleanup_empty_created_dirs`, Drive'da çöp kutusu). İşçi sınırı 32'ye hizalandı (`>16 → 6` sıfırlaması kalktı), yığın bütçesi eşzamanlılık ipucuna bağlandı.
+- **Faz B (WP2, WP3, WP4, WP10):** Hesap bazlı `AccountThrottle` ve ortak `Retry-After` (en çok 5 dk), hesap/kaynak başına devre kesiciler (Gmail ayrı kısıtlayıcı). İsteğe bağlı otomatik eşzamanlılık (AIMD, `concurrency_mode`, varsayılan `fixed`). Kota ön kontrolü, `storage_space_guard` (paylaşılan sürücü hedeflerinde kapalı), kalıcı kayan 24 saatlik `DailyUploadTracker` (`daily_upload_soft_limit_gb`, varsayılan 700), `PAUSED_QUOTA` ile duraklat ve kaldığı yerden devam et. `queue.db` şeması sürüm 1'e otomatik yükselir (yedek: `queue.db.v0-<zaman>.bak`, otomatik silinmez). İş sonu istek istatistikleri logu ve `drive:throttle` bekleme göstergesi; 9 dil, frontend regresyon paketi 19.
+- **Düzeltme:** "Başarısız olanları yeniden dene" düğmesi başarıda bile hata gösteriyordu.
+- **Doğrulama sınırı:** Yalnızca mock Drive sunucusu ve otomatik testlerle doğrulandı; gerçek Google Drive'da, gerçek uygulama arayüzünde ve Windows'ta denenmedi.
+- **Yapılmadı (Faz C):** WP6 (idempotent oluşturma / çift öğe önleme, `files.generateIds` spike'ı, ortak klasör çözümleyici) ve WP8 (isteğe bağlı klasör ön hazırlığı) başlanmadı.
 
 ### 33. Linux .deb: Kurulumla Masaüstü Kısayolu (v2.5.3)
 - **Betikler:** `scripts/deb/postinst` (ilk kurulumda `desktop-shortcut.sh add`, menü/ikon önbelleği yenileme), `prerm` (kaldırmada `remove`), `desktop-shortcut.sh` (kullanıcıları `getent` ile bulur, `XDG_DESKTOP_DIR`'i okur, dosya işlemlerini `runuser` ile kullanıcı olarak yapar). `package_deb.sh` bunları pakete koyar.

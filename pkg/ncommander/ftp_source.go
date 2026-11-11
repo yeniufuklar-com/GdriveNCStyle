@@ -4,13 +4,16 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
+	"net/textproto"
 	"os"
 	"path"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gdrive_mirror_wails/pkg/config"
@@ -363,20 +366,21 @@ func (s *FTPFileSource) Upload(ctx context.Context, source io.Reader, remotePath
 
 	cleanPath := s.normalizeFTPPath(remotePath)
 	parentDir := path.Dir(cleanPath)
-	if parentDir != "/" && parentDir != "." {
-		_ = s.createDirRecursive(c, parentDir)
-	}
 
 	partPath := fmt.Sprintf("%s.part.%d", cleanPath, time.Now().UnixNano())
 
-	cr := &countingReader{
-		reader:     &contextReader{ctx: ctx, r: source},
-		total:      totalBytes,
-		onProgress: progress,
-	}
+	upReader, cr, readCalled := newFTPUploadReader(ctx, source, totalBytes, progress)
 
-	bufferedCr := bufio.NewReaderSize(cr, 1024*1024)
-	storErr := c.Stor(partPath, bufferedCr)
+	bufferedCr := bufio.NewReaderSize(upReader, 1024*1024)
+	var ensureParent func() error
+	if parentDir != "/" && parentDir != "." {
+		ensureParent = func() error { return s.createDirRecursive(c, parentDir) }
+	}
+	storErr := storWithParentFallback(
+		func() error { return c.Stor(partPath, bufferedCr) },
+		readCalled,
+		ensureParent,
+	)
 	if storErr != nil {
 		_ = c.Delete(partPath)
 		err = fmt.Errorf("FTP yükleme hatası (%s): %w", cleanPath, storErr)
@@ -450,19 +454,104 @@ func (s *FTPFileSource) RemoveEmptyDir(ctx context.Context, dirPath string) erro
 	return s.RemoveEmptyDirectory(ctx, dirPath)
 }
 
-func (s *FTPFileSource) createDirRecursive(c *ftp.ServerConn, dirPath string) error {
-	clean := s.normalizeFTPPath(dirPath)
-	parts := strings.Split(strings.Trim(clean, "/"), "/")
-	current := ""
+// ftpDirClient is the part of *ftp.ServerConn that directory creation needs
+// (WP5): a seam so "already exists" vs "permission denied / transient" can be
+// tested without an FTP server.
+type ftpDirClient interface {
+	MakeDir(path string) error
+	ChangeDir(path string) error
+}
 
-	for _, p := range parts {
-		if p == "" {
-			continue
-		}
-		current += "/" + p
-		_ = c.MakeDir(current)
+var _ ftpDirClient = (*ftp.ServerConn)(nil)
+
+// storWithParentFallback stores a file without creating its parent folder
+// first (WP5: no per-file MKD round trips; the TransferEngine already ensures
+// every target folder once per job). Only when the store fails before a single
+// byte of the source was consumed is the parent folder ensured and the store
+// retried once; then the reader is still intact. If the folder cannot be
+// ensured, the store error is returned together with the folder error.
+//
+// The retry happens only when (a) the source was never read (consumed
+// reports whether Read was called at all, even one returning 0 bytes and an
+// error) and (b) the STOR failed with an FTP 5xx reply (e.g. 550/553 for a
+// missing folder); any other failure is returned as is.
+func storWithParentFallback(stor func() error, consumed func() bool, ensureParent func() error) error {
+	err := stor()
+	if err == nil || ensureParent == nil || consumed() {
+		return err
 	}
-	return nil
+	var tp *textproto.Error
+	if !errors.As(err, &tp) || tp.Code < 500 || tp.Code > 599 {
+		return err
+	}
+	if ensErr := ensureParent(); ensErr != nil {
+		return errors.Join(err, ensErr)
+	}
+	return stor()
+}
+
+// createDirRecursive ensures dirPath exists (WP5, plan F1). It works leaf
+// first: when the parent already exists (the common case inside a job) one
+// MKD is enough. A failed MKD is "already exists" only if CWD confirms the
+// directory; a 4xx reply (transient) or a non-FTP error (connection) is
+// returned as is; a 5xx reply is retried once after ensuring the parent
+// (missing parent) and otherwise returned (e.g. permission denied). Errors are
+// never swallowed.
+func (s *FTPFileSource) createDirRecursive(c ftpDirClient, dirPath string) error {
+	return ftpEnsureDir(c, s.normalizeFTPPath(dirPath))
+}
+
+func ftpEnsureDir(c ftpDirClient, dir string) error {
+	return ftpEnsureDirTracked(c, dir, nil)
+}
+
+// ftpEnsureDirTracked is ftpEnsureDir that also reports (WP7) every level a
+// successful MKD of this call created. A level confirmed by CWD after a
+// failed MKD existed already and is not reported.
+func ftpEnsureDirTracked(c ftpDirClient, dir string, onCreated func(string)) error {
+	if dir == "/" || dir == "." || dir == "" {
+		return nil
+	}
+	created := func() {
+		if onCreated != nil {
+			onCreated(dir)
+		}
+	}
+	if onCreated != nil && c.ChangeDir(dir) == nil {
+		// Tracked path only (one extra round trip): some servers (cloud/S3
+		// gateways) answer MKD on an existing folder with success, which
+		// would make a pre-existing folder look created by this job.
+		return nil
+	}
+	mkErr := c.MakeDir(dir)
+	if mkErr == nil {
+		created()
+		return nil
+	}
+	if c.ChangeDir(dir) == nil {
+		return nil // already exists
+	}
+	var tp *textproto.Error
+	if !errors.As(mkErr, &tp) {
+		return fmt.Errorf("FTP klasörü oluşturulamadı (%s): %w", dir, mkErr)
+	}
+	if tp.Code < 500 {
+		return fmt.Errorf("FTP klasörü oluşturulamadı, geçici sunucu hatası (%s): %w", dir, mkErr)
+	}
+	parent := path.Dir(dir)
+	if parent != dir && parent != "/" && parent != "." {
+		if pErr := ftpEnsureDirTracked(c, parent, onCreated); pErr != nil {
+			return pErr
+		}
+		if mkErr = c.MakeDir(dir); mkErr == nil {
+			created()
+			return nil
+		}
+		if c.ChangeDir(dir) == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("FTP klasörü oluşturulamadı (%s): %w", dir, mkErr)
 }
 
 func (s *FTPFileSource) CreateDirectory(ctx context.Context, dirPath string) (err error) {
@@ -475,6 +564,24 @@ func (s *FTPFileSource) CreateDirectory(ctx context.Context, dirPath string) (er
 	}()
 
 	return s.createDirRecursive(c, dirPath)
+}
+
+// CreateDirectoryTracked implements DirCreationTracker (WP7): a level is
+// reported only when this call's MKD for it succeeded. A failed MKD whose
+// outcome is unclear (connection lost, 4xx) returns an error and the level is
+// not reported, so it is never cleaned up.
+func (s *FTPFileSource) CreateDirectoryTracked(ctx context.Context, dirPath string) (created []CreatedDir, err error) {
+	c, acqErr := s.acquireConn(ctx)
+	if acqErr != nil {
+		return nil, acqErr
+	}
+	defer func() {
+		s.releaseConn(c, err)
+	}()
+	err = ftpEnsureDirTracked(c, s.normalizeFTPPath(dirPath), func(p string) {
+		created = append(created, CreatedDir{Path: p})
+	})
+	return created, err
 }
 
 func (s *FTPFileSource) Exists(ctx context.Context, itemPath string) (exists bool, err error) {
@@ -587,4 +694,29 @@ func (s *FTPFileSource) OpenDefault(ctx context.Context, itemPath string) error 
 	return downloadToPrivateTempAndOpen(ctx, s.normalizeFTPPath(itemPath),
 		func(ctx context.Context, w io.Writer) error { return s.Download(ctx, itemPath, w, nil) },
 	)
+}
+
+// readProbe records whether Read was ever called on the wrapped reader.
+type readProbe struct {
+	r      io.Reader
+	called atomic.Bool
+}
+
+func (p *readProbe) Read(b []byte) (int, error) {
+	p.called.Store(true)
+	return p.r.Read(b)
+}
+
+// newFTPUploadReader builds the reader chain of an FTP upload and returns it,
+// its byte counter and a function reporting whether the source has been read
+// at all (WP5 review: "nothing consumed" must mean "Read never called", not
+// "0 bytes counted", or a retried STOR could commit an empty file).
+func newFTPUploadReader(ctx context.Context, source io.Reader, total int64, progress func(int64, int64)) (io.Reader, *countingReader, func() bool) {
+	probe := &readProbe{r: &contextReader{ctx: ctx, r: source}}
+	cr := &countingReader{
+		reader:     probe,
+		total:      total,
+		onProgress: progress,
+	}
+	return cr, cr, probe.called.Load
 }

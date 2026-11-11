@@ -33,7 +33,9 @@ import {
     checkAndShowInitialSetupGuide,
     sliderPosToSpeedMBps,
     speedMBpsToSliderPos,
-    getEffectiveMaxSpeedMBps
+    getEffectiveMaxSpeedMBps,
+    normalizeConcurrencyMode,
+    formatConcurrencyStatus
 } from './modules/settings.js';
 
 import {
@@ -65,7 +67,8 @@ import {
     initTheme,
     initColumnConfig,
     initFavoritesFromFile,
-    ncState
+    ncState,
+    haltMessageFor
 } from './modules/tabNCommander.js';
 
 /**
@@ -184,7 +187,9 @@ function setupWailsEvents() {
             const percent = Math.min(100, Math.round((processed / total) * 100));
             const bytesFormatted = formatBytesProgress(procBytes, totBytes);
             if (downloadProgressBarFill) downloadProgressBarFill.style.width = `${percent}%`;
-            if (downloadProgressPercent) downloadProgressPercent.textContent = `${percent}% (${processed} / ${total} Dosya)${bytesFormatted}`;
+            const concText = formatConcurrencyStatus(data); // WP3: auto mode only
+            const concSuffix = concText ? ` | ⚙️ ${concText}` : '';
+            if (downloadProgressPercent) downloadProgressPercent.textContent = `${percent}% (${processed} / ${total} Dosya)${bytesFormatted}${concSuffix}`;
             if (currentFile && downloadProgressCurrentFile) {
                 setProgressFileText(downloadProgressCurrentFile, currentFile);
             }
@@ -208,7 +213,12 @@ function setupWailsEvents() {
         if (downloadProgressBarFill) downloadProgressBarFill.style.width = '100%';
         if (downloadProgressPercent) downloadProgressPercent.textContent = `100% (${data.processed || total} / ${total} Dosya)${bytesFormatted}`;
         if (btnCloseDownloadProgress) btnCloseDownloadProgress.style.display = 'inline-flex';
-        showAppAlert(data.stopped ? t('msg_sync_stopped') : t('msg_sync_finished'));
+        if (data.halt_code && !data.stopped) {
+            // WP1: stopped by a permanent error (Drive full, daily limit...): show why (textContent only).
+            showAppAlert(haltMessageFor({ code: data.halt_code, message_key: data.halt_message_key }), t('nc_halt_title'));
+        } else {
+            showAppAlert(data.stopped ? t('msg_sync_stopped') : t('msg_sync_finished'));
+        }
     });
 
     // --- UPLOAD EVENTS ---
@@ -260,7 +270,9 @@ function setupWailsEvents() {
             const percent = Math.min(100, Math.round((processed / total) * 100));
             const bytesFormatted = formatBytesProgress(procBytes, totBytes);
             if (uploadProgressBarFill) uploadProgressBarFill.style.width = `${percent}%`;
-            if (uploadProgressPercent) uploadProgressPercent.textContent = `${percent}% (${processed} / ${total} Dosya)${bytesFormatted}`;
+            const concText = formatConcurrencyStatus(data); // WP3: auto mode only
+            const concSuffix = concText ? ` | ⚙️ ${concText}` : '';
+            if (uploadProgressPercent) uploadProgressPercent.textContent = `${percent}% (${processed} / ${total} Dosya)${bytesFormatted}${concSuffix}`;
             if (currentFile && uploadProgressCurrentFile) {
                 setProgressFileText(uploadProgressCurrentFile, currentFile);
             }
@@ -284,7 +296,12 @@ function setupWailsEvents() {
         if (uploadProgressBarFill) uploadProgressBarFill.style.width = '100%';
         if (uploadProgressPercent) uploadProgressPercent.textContent = `100% (${data.processed || total} / ${total} Dosya)${bytesFormatted}`;
         if (btnCloseUploadProgress) btnCloseUploadProgress.style.display = 'inline-flex';
-        showAppAlert(data.stopped ? t('msg_upload_stopped') : t('msg_upload_finished'));
+        if (data.halt_code && !data.stopped) {
+            // WP1: stopped by a permanent error (Drive full, daily limit...): show why (textContent only).
+            showAppAlert(haltMessageFor({ code: data.halt_code, message_key: data.halt_message_key }), t('nc_halt_title'));
+        } else {
+            showAppAlert(data.stopped ? t('msg_upload_stopped') : t('msg_upload_finished'));
+        }
     });
 
     // --- GMAIL EVENTS ---
@@ -577,6 +594,11 @@ async function loadInitialData() {
             }
             if (typeof cfg.enable_notifications !== 'undefined' && enableNotificationsCheckbox) {
                 enableNotificationsCheckbox.checked = cfg.enable_notifications;
+            }
+            const concurrencyModeSelect = document.getElementById('concurrency-mode-select');
+            if (concurrencyModeSelect) {
+                // WP3: absent in an old config.json -> "fixed"
+                concurrencyModeSelect.value = normalizeConcurrencyMode(cfg.concurrency_mode);
             }
             if (cfg.concurrent_workers && concurrentWorkersSlider) {
                 concurrentWorkersSlider.value = cfg.concurrent_workers;

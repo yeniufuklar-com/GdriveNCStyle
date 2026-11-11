@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,6 +37,21 @@ type UploadEngine struct {
 
 	lastEmitTime time.Time
 	lastLogTime  time.Time
+
+	// WP1: per-run permanent-error tracking (see JobHalter).
+	halter atomic.Pointer[JobHalter]
+	halted atomic.Bool
+
+	// WP3: adaptive concurrency ("auto" mode); promotes SetConcurrencyMode,
+	// SetAIMDTuning and ConcurrencyStats.
+	engineConcurrency
+
+	// WP4: per-account daily upload counter (shared with NCommander; nil =
+	// not counted) and the quota state of the current run (soft limit + free
+	// space guard).
+	quotaTracker atomic.Pointer[DailyUploadTracker]
+	runQuota     atomic.Pointer[RunQuota]
+	noSpaceGuard atomic.Bool // config "storage_space_guard" off
 
 	Logger       func(level string, msg string)
 	EventEmitter func(event string, data interface{})
@@ -105,6 +121,34 @@ func (u *UploadEngine) service() *drive.Service {
 	return u.srv
 }
 
+// SetDailyUploadTracker attaches the per-account daily upload counter (WP4).
+// The upload tab writes with the App's default Drive service: it counts under
+// the empty account, which the tracker resolves to the default account.
+func (u *UploadEngine) SetDailyUploadTracker(t *DailyUploadTracker) {
+	u.quotaTracker.Store(t)
+}
+
+// SetStorageSpaceGuard turns the free space guard on or off (config
+// "storage_space_guard", default on).
+func (u *UploadEngine) SetStorageSpaceGuard(on bool) { u.noSpaceGuard.Store(!on) }
+
+// beginRunQuota installs the quota state of a new run (WP4). The free space
+// guard is off for a Shared Drive target folder and when the setting is off.
+func (u *UploadEngine) beginRunQuota(rootFolderID string) {
+	srv := u.service()
+	var guard *StorageSpaceGuard
+	if !u.noSpaceGuard.Load() {
+		query := SharedDriveAwareQuota(func(ctx context.Context) (bool, error) {
+			return FolderInSharedDrive(ctx, srv, rootFolderID)
+		}, func(ctx context.Context) (int64, int64, error) {
+			return DriveStorageQuota(ctx, srv)
+		}, u.log)
+		guard = NewStorageSpaceGuard(query, nil)
+		guard.SetLogger(u.log)
+	}
+	u.runQuota.Store(NewRunQuota("", u.quotaTracker.Load(), guard, nil))
+}
+
 func (u *UploadEngine) IsRunning() bool {
 	return u.isRunning.Load()
 }
@@ -155,11 +199,34 @@ func (u *UploadEngine) Stop() {
 }
 
 // checkPauseAndStop blocks while isPaused is true, and returns true immediately if stopRequested is set.
+// It also returns true once the run is halted by a permanent error (WP1).
 func (u *UploadEngine) checkPauseAndStop() bool {
-	for u.isPaused.Load() && !u.stopRequested.Load() {
+	for u.isPaused.Load() && !u.stopRequested.Load() && !u.halted.Load() {
 		time.Sleep(100 * time.Millisecond)
 	}
-	return u.stopRequested.Load()
+	return u.stopRequested.Load() || u.halted.Load()
+}
+
+// observeFailure records a failed Drive call; on a halting failure it logs
+// the reason once. Workers then stop taking new tasks (checkPauseAndStop).
+func (u *UploadEngine) observeFailure(err error) {
+	u.noteFailure(err) // WP3
+	if info, halt := observeRunFailure(&u.halter, &u.halted, err); halt {
+		u.log("ERROR", fmt.Sprintf("Yükleme işlemi kalıcı bir hata nedeniyle durduruldu [%s/%s]: %v. Kalan dosyalar başlatılmayacak (başarısız sayılmaz).", info.Class, info.Reason, err))
+	}
+}
+
+func (u *UploadEngine) finishEvent() SyncFinishEvent {
+	code, key := runHaltFields(&u.halter)
+	return SyncFinishEvent{
+		Processed:      u.processedCount.Load(),
+		Total:          u.totalTasks.Load(),
+		ProcessedBytes: u.processedBytes.Load(),
+		TotalBytes:     u.totalBytes.Load(),
+		Stopped:        u.stopRequested.Load(),
+		HaltCode:       code,
+		HaltMessageKey: key,
+	}
 }
 
 func (u *UploadEngine) log(level string, msg string) {
@@ -170,6 +237,9 @@ func (u *UploadEngine) log(level string, msg string) {
 
 func (u *UploadEngine) emit(event string, data interface{}) {
 	if u.EventEmitter != nil {
+		if event == "upload:progress" {
+			u.addProgressFields(data) // WP3: auto mode only
+		}
 		u.EventEmitter(event, data)
 	}
 }
@@ -179,6 +249,8 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 		u.log("WARNING", "Yükleme işlemi zaten çalışıyor.")
 		return
 	}
+	beginRunHalter(&u.halter, &u.halted)
+	u.beginRunQuota(rootTargetDriveFolderID)
 
 	u.isPaused.Store(false)
 	u.stopRequested.Store(false)
@@ -224,18 +296,14 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 			cancel()
 			u.isRunning.Store(false)
 			u.isPaused.Store(false)
-			u.emit("upload:finished", SyncFinishEvent{
-				Processed:      u.processedCount.Load(),
-				Total:          u.totalTasks.Load(),
-				ProcessedBytes: u.processedBytes.Load(),
-				TotalBytes:     u.totalBytes.Load(),
-				Stopped:        u.stopRequested.Load(),
-			})
+			u.emit("upload:finished", u.finishEvent())
 		}()
 
-		if workerCount <= 0 || workerCount > 16 {
-			workerCount = 6
-		}
+		workerCount = clampWorkerCount(workerCount)
+		gate, endGate := u.beginRun(workerCount, ThrottleForService(u.service()), u.log, "Yükleme")
+		defer endGate()
+		// WP10: run summary (Drive requests / rate limits / waits) at the end.
+		defer BeginRunStats(ThrottleForService(u.service()), u.log, "Yükleme")()
 
 		speedLog := "Sınırsız"
 		if maxSpeedMBps > 0 {
@@ -257,10 +325,24 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 				defer wg.Done()
 				u.log("DEBUG", fmt.Sprintf("[Upload Worker #%d] Yükleme iş parçacığı başlatıldı.", workerID))
 				for task := range taskChan {
+					if u.halted.Load() {
+						continue // halted: drain without processing so the scanner never blocks
+					}
 					if u.checkPauseAndStop() || cancelCtx.Err() != nil {
 						return // Exit worker thread immediately on Stop request
 					}
+					// WP2: do not start a new file while the account is paused by
+					// a rate limit (shared Retry-After of the account throttle).
+					if WaitForService(cancelCtx, u.service()) != nil {
+						return
+					}
+					// WP3: auto mode admits only gate.Limit() files at once
+					// (nil gate in fixed mode: no-op).
+					if gate.Acquire(cancelCtx) != nil {
+						return
+					}
 					u.processUploadTask(cancelCtx, workerID, task)
+					gate.Release()
 				}
 				u.log("DEBUG", fmt.Sprintf("[Upload Worker #%d] Yükleme iş parçacığı tamamlandı.", workerID))
 			}(i)
@@ -283,7 +365,9 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 
 		totalCount := u.totalTasks.Load()
 
-		if u.stopRequested.Load() || cancelCtx.Err() != nil {
+		if code, _ := runHaltFields(&u.halter); code != "" && !u.stopRequested.Load() {
+			u.log("WARNING", fmt.Sprintf("Yükleme işlemi kalıcı hata (%s) nedeniyle durdu. Toplam %d / %d dosya işlendi; kalanlar başlatılmadı.", code, u.processedCount.Load(), totalCount))
+		} else if u.stopRequested.Load() || cancelCtx.Err() != nil {
 			u.log("INFO", fmt.Sprintf("Yükleme işlemi kullanıcı tarafından durduruldu. Toplam %d / %d dosya işlendi.", u.processedCount.Load(), totalCount))
 		} else {
 			u.log("INFO", fmt.Sprintf("Yükleme işlemi tüm detaylarıyla tamamlandı. Toplam %d / %d dosya işlendi.", u.processedCount.Load(), totalCount))
@@ -298,6 +382,8 @@ func (u *UploadEngine) StartUploadExplicitTasks(ctx context.Context, tasks []Upl
 		u.log("WARNING", "Yükleme işlemi zaten çalışıyor.")
 		return
 	}
+	beginRunHalter(&u.halter, &u.halted)
+	u.beginRunQuota(rootTargetDriveFolderID)
 
 	u.isPaused.Store(false)
 	u.stopRequested.Store(false)
@@ -348,18 +434,14 @@ func (u *UploadEngine) StartUploadExplicitTasks(ctx context.Context, tasks []Upl
 			cancel()
 			u.isRunning.Store(false)
 			u.isPaused.Store(false)
-			u.emit("upload:finished", SyncFinishEvent{
-				Processed:      u.processedCount.Load(),
-				Total:          u.totalTasks.Load(),
-				ProcessedBytes: u.processedBytes.Load(),
-				TotalBytes:     u.totalBytes.Load(),
-				Stopped:        u.stopRequested.Load(),
-			})
+			u.emit("upload:finished", u.finishEvent())
 		}()
 
-		if workerCount <= 0 || workerCount > 16 {
-			workerCount = 6
-		}
+		workerCount = clampWorkerCount(workerCount)
+		gate, endGate := u.beginRun(workerCount, ThrottleForService(u.service()), u.log, "Yükleme")
+		defer endGate()
+		// WP10: run summary (Drive requests / rate limits / waits) at the end.
+		defer BeginRunStats(ThrottleForService(u.service()), u.log, "Yükleme")()
 
 		speedLog := "Sınırsız"
 		if maxSpeedMBps > 0 {
@@ -380,10 +462,24 @@ func (u *UploadEngine) StartUploadExplicitTasks(ctx context.Context, tasks []Upl
 				defer wg.Done()
 				u.log("DEBUG", fmt.Sprintf("[Upload Worker #%d] Yükleme iş parçacığı başlatıldı.", workerID))
 				for task := range taskChan {
+					if u.halted.Load() {
+						continue // halted: drain without processing so the scanner never blocks
+					}
 					if u.checkPauseAndStop() || cancelCtx.Err() != nil {
 						return
 					}
+					// WP2: do not start a new file while the account is paused by
+					// a rate limit (shared Retry-After of the account throttle).
+					if WaitForService(cancelCtx, u.service()) != nil {
+						return
+					}
+					// WP3: auto mode admits only gate.Limit() files at once
+					// (nil gate in fixed mode: no-op).
+					if gate.Acquire(cancelCtx) != nil {
+						return
+					}
 					u.processUploadTask(cancelCtx, workerID, task)
+					gate.Release()
 				}
 				u.log("DEBUG", fmt.Sprintf("[Upload Worker #%d] Yükleme iş parçacığı tamamlandı.", workerID))
 			}(i)
@@ -402,7 +498,9 @@ func (u *UploadEngine) StartUploadExplicitTasks(ctx context.Context, tasks []Upl
 		wg.Wait()
 
 		totalCount := u.totalTasks.Load()
-		if u.stopRequested.Load() || cancelCtx.Err() != nil {
+		if code, _ := runHaltFields(&u.halter); code != "" && !u.stopRequested.Load() {
+			u.log("WARNING", fmt.Sprintf("Yükleme işlemi kalıcı hata (%s) nedeniyle durdu. Toplam %d / %d dosya işlendi; kalanlar başlatılmadı.", code, u.processedCount.Load(), totalCount))
+		} else if u.stopRequested.Load() || cancelCtx.Err() != nil {
 			u.log("INFO", fmt.Sprintf("Yükleme işlemi kullanıcı tarafından durduruldu. Toplam %d / %d dosya işlendi.", u.processedCount.Load(), totalCount))
 		} else {
 			u.log("INFO", fmt.Sprintf("Fark yükleme işlemi başarıyla tamamlandı. Toplam %d / %d dosya işlendi.", u.processedCount.Load(), totalCount))
@@ -705,7 +803,20 @@ func (u *UploadEngine) getOrCreateDriveFolderID(ctx context.Context, rootDriveFo
 		}
 
 		// Call getOrCreateSubfolder under mutex lock so ONLY 1 worker creates the folder on Drive!
-		driveID, err := getOrCreateSubfolder(ctx, u.srv, currentParentID, part)
+		// WP6: with strict idempotent creation the account's shared folder
+		// resolver is used instead, so NCommander creating the same folder
+		// at the same time ends up with the same single folder.
+		var driveID string
+		var err error
+		if StrictIdempotentCreate() {
+			driveID, _, err = FolderResolverFor(u.srv).Ensure(ctx, u.srv, currentParentID, strings.TrimSpace(part), EnsureFolderOptions{
+				CaseInsensitiveFallback: true,
+				Owner:                   fmt.Sprintf("upload:%p", u),
+				Logger:                  u.Logger,
+			})
+		} else {
+			driveID, err = getOrCreateSubfolder(ctx, u.srv, currentParentID, part)
+		}
 		if err != nil {
 			if authMsg, ok := describeAuthError(err, currentPath); ok {
 				u.log("ERROR", fmt.Sprintf("Drive üzerinde klasör oluşturulamadı: %s: %v", authMsg, err))
@@ -755,6 +866,9 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 	if folderErr != nil {
 		// Never fall back to the parent folder: the file would land in the wrong place.
 		u.log("ERROR", fmt.Sprintf("[Upload Worker #%d] ❌ '%s' yüklenemedi, hedef klasör hazırlanamadı: %v", workerID, task.LocalPath, folderErr))
+		if ctx == nil || ctx.Err() == nil {
+			u.observeFailure(folderErr)
+		}
 		return
 	}
 
@@ -839,6 +953,18 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 		return
 	}
 
+	// WP4: stop BEFORE the daily soft limit is passed or the Drive is full
+	// (the file is not attempted, so it is not a failure).
+	rq := u.runQuota.Load()
+	if qerr := rq.Before(ctx, task.LocalSize); qerr != nil {
+		if info, halt := observeRunFailure(&u.halter, &u.halted, qerr); halt {
+			u.log("WARNING", fmt.Sprintf("Yükleme işlemi duraklatıldı [%s/%s]: %v. Kalan dosyalar başlatılmadı (başarısız sayılmaz).", info.Class, info.Reason, qerr))
+		}
+		return
+	}
+	written := false
+	defer func() { rq.After(task.LocalSize, written) }()
+
 	// 3. Open local file handle for 0-RAM Streaming Upload
 	chunkSize := CalculateOptimalChunkSize(task.LocalSize)
 	if chunkSize > 0 {
@@ -902,15 +1028,55 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 		}
 		resFile, err = updateCall.Do()
 	} else {
-		// Create new file
-		createCall := srv.Files.Create(driveFile).Media(rateLimitedFile, mediaOptions...)
-		if ctx != nil {
-			createCall = createCall.Context(ctx)
+		// Create new file. WP6: with a pre-generated ID (same ID for every
+		// retry); the local file is re-read from the start when the
+		// operation has to be sent again.
+		var res CreateResult
+		attempt := 0
+		// The local MD5 is only needed when the result must be verified
+		// (409 on our ID, or found by name after an uncertain create): a
+		// same-named file is adopted only with the same content (WP6 review
+		// M2). Computed lazily, at most once.
+		var md5Once sync.Once
+		var localMD5 string
+		res, err = CreateIdempotent(ctx, srv, CreateSpec{
+			Kind:     CreateFile,
+			ParentID: targetDriveFolderID,
+			Name:     uploadFileName,
+			Size:     task.LocalSize,
+			MD5: func() string {
+				md5Once.Do(func() {
+					if sum, mErr := CalculateFileMD5(task.LocalPath); mErr == nil {
+						localMD5 = sum
+					}
+				})
+				return localMD5
+			},
+			Logger: u.Logger,
+		}, func(callCtx context.Context, id string) (*drive.File, error) {
+			attempt++
+			body := rateLimitedFile
+			if attempt > 1 {
+				if _, seekErr := file.Seek(0, io.SeekStart); seekErr != nil {
+					return nil, seekErr
+				}
+				body = NewRateLimitedReader(ctx, file, u.RateLimiter)
+			}
+			meta := *driveFile
+			meta.Id = id
+			createCall := srv.Files.Create(&meta).Media(body, mediaOptions...)
+			if callCtx != nil {
+				createCall = createCall.Context(callCtx)
+			}
+			if progressUpdater != nil {
+				createCall = createCall.ProgressUpdater(progressUpdater)
+			}
+			return createCall.Do()
+		})
+		resFile = res.File
+		if err == nil && resFile == nil {
+			err = fmt.Errorf("Drive yanıtı boş döndü ('%s')", uploadFileName)
 		}
-		if progressUpdater != nil {
-			createCall = createCall.ProgressUpdater(progressUpdater)
-		}
-		resFile, err = createCall.Do()
 	}
 
 	if err != nil {
@@ -918,6 +1084,7 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 			u.log("WARNING", fmt.Sprintf("[Upload Worker #%d] 🛑 Yükleme durduruldu: '%s'", workerID, task.LocalPath))
 			return
 		}
+		defer u.observeFailure(err)
 		if authMsg, ok := describeAuthError(err, task.FileName); ok {
 			u.log("ERROR", fmt.Sprintf("[Upload Worker #%d] ❌ Yükleme başarısız: %s ('%s'): %v", workerID, authMsg, task.LocalPath, err))
 			return
@@ -928,6 +1095,9 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 
 	duration := time.Since(startTime).Round(time.Millisecond)
 	u.log("INFO", fmt.Sprintf("[Upload Worker #%d] ✅ Yükleme tamamlandı: '%s' (Süre: %v, ID: %s)", workerID, task.LocalPath, duration, resFile.Id))
+	written = true // WP4: counted for the daily limit
+	observeRunSuccess(&u.halter)
+	u.noteSuccess() // WP3
 	u.completeTask(task, lastChunkReported)
 }
 
@@ -1100,4 +1270,16 @@ func getExistingDriveFile(ctx context.Context, srv *drive.Service, parentID stri
 
 func sanitizeQueryParam(name string) string {
 	return EscapeDriveQueryLiteral(name)
+}
+
+// clampWorkerCount normalizes the parallel worker count: values <= 0 fall back
+// to the default (6), values above 32 are capped at 32 (the UI slider maximum).
+func clampWorkerCount(n int) int {
+	if n <= 0 {
+		return 6
+	}
+	if n > 32 {
+		return 32
+	}
+	return n
 }

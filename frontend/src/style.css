@@ -929,6 +929,18 @@ body[dir="rtl"] .status-text {
     padding-left: 2px;
 }
 
+/* WP3: fixed / auto concurrency mode next to the worker slider */
+.concurrency-mode-select {
+    font-size: 0.68rem;
+    padding: 0 2px;
+    margin: 0 4px;
+    max-width: 8.5em;
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    background: var(--bg-card);
+    color: var(--secondary);
+}
+
 .badge-slider-val-compact {
     background: var(--bg-card);
     border: 1px solid var(--border-color);
@@ -2494,6 +2506,18 @@ kbd {
     min-width: 0;
 }
 
+/* Halt / pause message: full text in the title, at most two visible lines */
+.nc-op-file-info strong.nc-op-halt-text {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    line-height: 1.35;
+}
+
 .nc-speed-badge {
     margin-left: auto;
     background: #0f172a;
@@ -3873,6 +3897,60 @@ kbd {
     transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease;
 }
 
+/* WP4: job paused by a Drive quota (PAUSED_QUOTA): not draggable, amber accent */
+.nc-queue-item-card.nc-queue-item-paused {
+    border-color: rgba(245, 158, 11, 0.55);
+    background: rgba(245, 158, 11, 0.07);
+}
+
+.nc-queue-item-paused .nc-paused-icon {
+    cursor: default;
+    color: #f59e0b;
+}
+
+.nc-queue-paused-status {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: #f59e0b;
+    margin-top: 2px;
+    /* wrap by words; only an unbreakable token may be split */
+    overflow-wrap: break-word;
+    white-space: normal;
+}
+
+/* The resume button also carries .btn-compact, whose `width: 100%` made it a
+   full-row flex basis in .nc-queue-item-main: the info column shrank to 0 px
+   (status one character per line, route hidden, button pushed out of view).
+   Size it to its content and never let the row squeeze it or the cancel
+   button. */
+.nc-queue-item-paused .nc-resume-job-btn {
+    width: auto;
+    flex: 0 0 auto;
+    padding: 2px 8px;
+    font-size: 0.7rem;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.nc-queue-item-paused .nc-cancel-job-btn {
+    flex: 0 0 auto;
+}
+
+/* Narrow windows: a long file name is cut with an ellipsis (full text in
+   the title) instead of running over the resume / cancel buttons. */
+.nc-queue-item-paused .nc-queue-item-count {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.nc-queue-item-paused .nc-queue-conflict-badge,
+.nc-queue-item-paused .nc-queue-item-time {
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
 .nc-queue-item-main {
     display: flex;
     align-items: center;
@@ -3969,6 +4047,9 @@ kbd {
 }
 
 .nc-queue-btn-preview {
+    /* .btn-compact is width: 100%; size to content in the card meta row */
+    width: auto;
+    flex: 0 0 auto;
     font-size: 0.68rem;
     padding: 1px 6px;
     border-radius: 3px;

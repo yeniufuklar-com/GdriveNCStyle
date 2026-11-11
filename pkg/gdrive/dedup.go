@@ -514,13 +514,16 @@ func (e *DedupEngine) mergeFolderRecursive(
 
 			if !exists {
 				// No duplicate in primary: Simply move the entire subfolder into primary!
+				NoteDriveItemChanged(srv, subfolder.Id) // WP6: resolver entry moves
 				updateCall := srv.Files.Update(subfolder.Id, nil).
 					AddParents(primaryFolderID).
 					RemoveParents(dupFolderID).
 					SupportsAllDrives(true).
 					Context(ctx)
 
-				if _, mvErr := updateCall.Do(); mvErr == nil {
+				_, mvErr := updateCall.Do()
+				NoteDriveItemChanged(srv, subfolder.Id) // WP6: again after the move (no stale re-cache)
+				if mvErr == nil {
 					*totalMoved++
 					primarySubMap[normSubName] = subfolder
 					e.log("INFO", fmt.Sprintf("    ↳ Benzersiz alt klasör taşındı: '%s' ➔ '%s'", subfolder.Name, folderPath))
@@ -542,13 +545,16 @@ func (e *DedupEngine) mergeFolderRecursive(
 						subfolder.Name, subfolder.CreatedTime, existingPrimarySub.CreatedTime))
 
 					// 1. Move the older subfolder under primaryFolderID
+					NoteDriveItemChanged(srv, subfolder.Id) // WP6
 					mvOldCall := srv.Files.Update(subfolder.Id, nil).
 						AddParents(primaryFolderID).
 						RemoveParents(dupFolderID).
 						SupportsAllDrives(true).
 						Context(ctx)
 
-					if _, mvErr := mvOldCall.Do(); mvErr != nil {
+					_, mvErr := mvOldCall.Do()
+					NoteDriveItemChanged(srv, subfolder.Id) // WP6: again after the move
+					if mvErr != nil {
 						e.log("WARNING", fmt.Sprintf("    ↳ En eski alt klasör ana klasöre taşınamadı: %v, yedek akış deneniyor", mvErr))
 						_ = e.mergeFolderRecursive(ctx, srv, existingPrimarySub.Id, subfolder.Id, subPath, totalMoved, totalTrashed)
 						continue
@@ -589,11 +595,14 @@ func (e *DedupEngine) mergeFolderRecursive(
 		return fmt.Errorf("mükerrer klasör boş değil (%d öğe kaldı): %s", len(remaining), folderPath)
 	}
 
+	NoteDriveItemChanged(srv, dupFolderID) // WP6: never resolve to a trashed duplicate
 	trashCall := srv.Files.Update(dupFolderID, &drive.File{Trashed: true}).
 		SupportsAllDrives(true).
 		Context(ctx)
 
-	if _, trErr := trashCall.Do(); trErr == nil {
+	_, trErr := trashCall.Do()
+	NoteDriveItemChanged(srv, dupFolderID) // WP6: again after the trash
+	if trErr == nil {
 		*totalTrashed++
 		e.log("INFO", fmt.Sprintf("  ↳ Boşalan mükerrer klasör çöpe taşındı: '%s' (ID: %s)", folderPath, dupFolderID))
 	} else {

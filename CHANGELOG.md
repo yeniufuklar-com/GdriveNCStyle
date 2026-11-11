@@ -3,6 +3,70 @@
 Bu projedeki tüm önemli değişiklikler bu dosyada belgelenecektir.
 Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve [SemVer](https://semver.org/lang/tr/) sürümleme modeline dayanır.
 
+## [2.7.0] - 2026-11-11
+
+### Added
+- **Çift dosya/klasör önleme**: Google Drive'daki her klasör oluşturma, dosya yükleme ve sunucu tarafı kopyalama artık önceden üretilmiş bir Drive kimliğiyle yapılır ve bu kimlik yeniden denemelerde aynen kullanılır. Sunucu öğeyi oluşturduktan sonra yanıt kaybolsa bile çift dosya ya da klasör oluşmaz. Kimlik zaten kullanılıyorsa (409) mevcut öğe yalnızca ad, üst klasör, tür ve boyut/MD5 eşleşirse benimsenir. NCommander, "Lokalden GDrive'a" sekmesi ve Gmail ek kaydedici bu korumadan yararlanır.
+- **Ayar `strict_idempotent_create`** (`config.json`, arayüzde yok): varsayılan açık; `false` yapılırsa önceki davranış aynen geri gelir.
+
+### Changed
+- **Kimliksiz POST artık körlemesine yeniden denenmez**: 5xx veya sonucu belirsiz ağ hatasından sonra uygulama önce ad/üst klasör (dosyada ayrıca MD5) ile öğenin oluşup oluşmadığını doğrular. Aynı adlı birden fazla öğe varsa sessizce birini seçmek yerine log'a "Mükerrer klasörleri birleştir" aracını öneren bir mesaj yazar.
+- **Ortak klasör çözümleyici**: "Lokalden GDrive'a" sekmesi ve NCommander hesap başına tek bir klasör çözümleyici kullanır; iki motor aynı hedef yolu oluşturduğunda tek klasör oluşur.
+
+### Fixed
+- **Günlük yükleme yumuşak limiti**: Aynı anda başlayan birkaç dosya limiti birlikte aşabiliyordu; kontrol ve rezervasyon artık tek adımda (atomik) yapılır.
+
+### Notes
+- **Doğrulama Notu**: Koruma, gerçek bir Google Drive test hesabında uygulamanın kendi kod yollarıyla doğrulandı: normal akış, klasör/yükleme/kopyada kayıp yanıt, iki motorun aynı klasörü eşzamanlı oluşturması ve ayar kapalıyken eski çift klasör davranışının yeniden üretilmesi (kontrol). Henüz doğrulanmadı: paylaşılan sürücüler, parça ortasında kesilen çok büyük (resumable) yüklemeler, saatler sonra kullanılan kimlikler ve aynı klasörü aynı anda oluşturan iki ayrı uygulama süreci. Koruma süreç başınadır (süreçler arası ortak önbellek yok).
+- **Bilinen sınır**: Günlük limit için uçuştaki baytlar iş başına tutulur; aynı hesaba aynı anda yazan iki ayrı iş limiti, eşzamanlı dosya sayısı kadar aşabilir.
+
+## [2.6.2] - 2026-11-11
+
+### Fixed
+- **Kuyruk çekmecesinde "🔍 Göz At" düğmesi**: Bekleyen iş kartlarındaki düğme tüm kart genişliğine yayılıyordu; artık yalnızca içeriği kadar yer kaplar.
+- **Aktarım durum çubuğunda uzun duraklatma/durdurma mesajı**: Uzun mesaj tek satırda sözcüğün ortasında kesiliyordu; artık en fazla iki satıra sarılır, sığmayan kısım üç nokta ile gösterilir ve metnin tamamı fare ipucunda (tooltip) okunur.
+
+### Notes
+- **Doğrulama Notu**: Düzeltmeler başsız (headless) Chrome ve otomatik testlerle doğrulandı; gerçek Windows penceresinde henüz denenmedi.
+
+## [2.6.1] - 2026-11-11
+
+### Fixed
+- **Linux .deb ve AppImage'de ayarlar kaydedilemiyordu**: Program klasörü salt okunur olduğundan (`/usr/bin`, AppImage bağlama noktası) ayarlar, hesaplar, jetonlar ve kuyruk (`queue.db`) saklanamıyordu. Program klasörü yazılabilir değilse veri artık `~/.config/GDriveTools/` altına yazılır (`XDG_CONFIG_HOME` dikkate alınır, izin 0700); AppImage içinde her zaman bu klasör kullanılır. Windows, taşınabilir zip ve yazılabilir program klasörü (geliştirici düzeni, `build/bin`) değişmedi; içinde zaten uygulama verisi bulunan program klasörü kullanılmaya devam eder. Kurulu düzende uygulama artık çalışma klasöründeki `credentials.json`, `accounts.json`, `token.json`, `tokens/` ve `lang/` dosyalarını kullanmaz. Başlangıç logu veri klasörünü yazar; "çalışma klasörünü aç" bu klasörü açar.
+- **Kuyruk çekmecesinde duraklatılmış iş kartı**: Kota nedeniyle duraklatılmış işin kartı sıfır genişliğe sıkışıyordu (durum metni satırda tek karakter, "Devam et" düğmesi görünmüyordu); giderildi.
+- **Duraklatma metinleri ve sayımlar**: Kota duraklatması artık "kalıcı hata" olarak gösterilmez ve loglanmaz (iş duraklatıldı, kaldığı yerden devam ettirilebilir). Uygulamanın kendi günlük yumuşak limiti, Google'ın bildirdiği limitten ayrı bir mesaj alır: son 24 saatlik kullanım, limit, devam zamanı ve limitin nasıl değiştirileceği (`daily_upload_soft_limit_gb`) yazılır; Google'ın bir yüklemeyi reddetmediği belirtilir. Hiçbir iş çalışmıyorken "AKTİF İŞLEM" kartı boş görünmez. "Durdur" ile yarıda kesilen dosya tamamlanmış sayılmaz ve ERROR olarak loglanmaz (WARNING olarak yazılır; hata listesinde ve kuyrukta başarısız öğe olarak kalmaya devam eder).
+- Dokuz dilde yeni arayüz metinleri; arayüz regresyon paketi genişletildi.
+
+### Notes
+- **Veri taşınmaz**: Kurulu bir Linux kopyası `~/.config/GDriveTools` içinde sıfırdan başlar; program klasöründeki eski veriler (varsa) kopyalanmaz.
+- Kurulu düzende "lang klasörünü aç" boş bir klasör gösterir: sözlükler programın içinden okunur; isteyen kendi `lang_xx.json` dosyasını bu klasöre koyarak geçersiz kılabilir.
+- Kurulu kopyayı `sudo` ile çalıştırmak, program klasörü yazılabilir olacağından verileri yine `/usr/bin` içine yazar.
+- Günlük yumuşak limit her dosya başlamadan önce denetlenir ve dosya tamamlanınca sayılır: yüklenmekte olan dosya biter, limit uçuştaki dosyalar kadar aşılabilir.
+- **Doğrulama Notu**: Arayüz düzeltmeleri başsız (headless) Chrome ve otomatik testlerle doğrulandı; gerçek Windows/Linux penceresinde henüz denenmedi.
+
+## [2.6.0] - 2026-11-11
+
+### Added
+- **Kalıcı Hatada Dur**: Google hataları tek bir sınıflandırmayla ayrıştırılır (hız sınırı, geçici, günlük limit, Drive dolu, yetki, kimlik doğrulama, ağ). Drive dolduğunda, günlük limite ulaşıldığında, kimlik bilgisi geçersiz olduğunda veya art arda 5 yetki hatası alındığında NCommander, yükleme ve indirme işleri her dosyayı tek tek başarısızlığa düşürmek ya da sonsuz yeniden denemeye girmek yerine temiz biçimde durur. Durdurulan iş, nedeni açıklayan tek bir son mesajla gösterilir ("başarıyla tamamlandı" denmez); NCommander'da kalan öğeler başarısız değil beklemede kalır. Tek bir HTTP 401 işi durdurmaz (art arda iki kez gerekir); kesin `invalid_grant` anında durdurur.
+- **Hesap Bazlı Hız Sınırı Koordinasyonu**: Bir hesabın 429 veya 403 hız sınırı yanıtı, o hesabın tüm isteklerini (motorlar ve işçiler arası) ortak olarak duraklatır. `Retry-After` (saniye ve HTTP tarihi biçimleri) paylaşılır ve en fazla 5 dakikayla sınırlanır; yeniden başlarken tek bir deneme isteği ve rastgele gecikme sürü etkisini önler. Kısa hız sınırı dönemlerinde yeniden deneme hakkı 60 saniyeye kadar tüketilmez; yükleme ve indirme sekmeleri bu yüzden dosyaları başarısız saymaz. NCommander devre kesicileri hesap/kaynak başınadır: bir hesabın sınırı diğer hesabı veya yerel/FTP aktarımlarını durdurmaz. Gmail ayrı bir kısıtlayıcı kullanır.
+- **Otomatik Eşzamanlılık (isteğe bağlı)**: İşçi kaydırıcısının yanındaki yeni "Otomatik" kipi (`concurrency_mode`, varsayılan `fixed`) işçi sayısını [1, kaydırıcı üst sınırı] aralığında AIMD ile ayarlar: hız sınırında yarıya iner, art arda 20 başarılı dosyadan sonra bir artar; çalışan aktarımlar kesilmez. Canlı "Otomatik: 5/12" göstergesi vardır. Sabit kip mevcut davranışın aynısıdır.
+- **Kota Ön Kontrolü ve Boş Alan Koruması**: Drive hedefli kopyalama/taşıma/yüklemeden önce boş alan uyarısı verilir; iş sırasında Drive dolmadan önce iş temizce durur. Ayar: `storage_space_guard` (varsayılan açık). Paylaşılan sürücü hedeflerinde (dosyalar kullanıcı kotasına sayılmadığı için) kapalıdır.
+- **Günlük Yükleme Sayacı ve Duraklat-Devam Et**: Hesap başına kalıcı, kayan 24 saatlik yükleme sayacı ve ayarlanabilir yumuşak limit (`daily_upload_soft_limit_gb`, varsayılan 700 GB, 0 = kapalı). Günlük limitte iş 24 saat için, Drive dolduğunda siz devam ettirene kadar duraklatılır (yeni durum: `PAUSED_QUOTA`). Devam eden iş tamamlanan dosyaları atlar; özgün işçi sayısı, hız sınırı ve çakışma kuralını korur. Uygulama süre dolunca devam edilsin mi diye sorar, hiçbir şey sessizce yeniden başlamaz. Kuyruk çekmecesi duraklatılmış işleri gösterir.
+- **İstek İstatistikleri ve Bekleme Göstergesi**: NCommander, yükleme ve indirme işlerinin sonunda logda özet yazılır (Drive istekleri, hız sınırı olayları, yeniden denemeler, hesap başına bekleme süresi; otomatik kipte eşzamanlılık özeti). Arayüzde hangi hesabın ne kadar süredir hız sınırında beklediğini gösteren satır eklendi.
+- **Yetim Boş Klasör Temizliği**: İş iptal edilir, durdurulur veya hatayla biterse yalnızca işin kendi yarattığı ve hâlâ boş olan hedef klasörler (en derinden başlayarak) kaldırılır; Drive'da kalıcı silme yerine çöp kutusuna taşınır. Önceden var olan, dosya almış, boş-klasör görevi ile yaratılmış klasörlere ve hedef köküne dokunulmaz. Ayar: `cleanup_empty_created_dirs` (varsayılan açık, yalnızca `config.json`).
+- Dokuz dilde yeni arayüz metinleri; arayüz regresyon paketi 19'a çıktı.
+
+### Changed
+- **Hedef Klasör İşlemleri İş Ömürlü**: Hedef klasör (ve üst klasörleri) iş başına bir kez garanti edilir (tekil uçuşla); başarısız denemeler önbelleğe yazılmaz. Drive klasör indeksi çalışan iş boyunca sabittir (uzun işlerde periyodik yeniden listeleme yok; boşta gezinmede 10 dakikalık süre aynen kalır). Ölçüm (mock): 5.000 dosya / 500 klasör için `CreateDirectory` 5.000 → 500.
+- **FTP/SFTP Klasör Oluşturma**: Dosya başına `MKD`/`MkdirAll` gönderilmez; FTP'de hatalar artık yutulmaz ("zaten var", yetki yok ve geçici hata ayrılır), SFTP'de üst klasör gerektiğinde bir kez oluşturulur.
+- **İşçi Sayısı Üst Sınırı 32**: Yapılandırma, yükleme ve eşitleme motorlarında 32'yi aşan değer 32'ye sınırlanır; eski "16'dan büyükse 6'ya sıfırla" davranışı kaldırıldı (arayüz kaydırıcısıyla uyumlu). Yükleme parçası bellek bütçesi artık gerçek eşzamanlılık ipucuna göre boyutlanır.
+- **Backoff ve Devre Kesici**: Kalıcı hata sınıfları (Drive dolu, günlük limit, yetki) yeniden denenmez; devre kesiciyi yalnızca hız sınırı ve ağ hataları açar (Drive dolu artık kesiciyi sonsuz döngüye sokup işi asmaz). `Retry-After` 403 hız sınırlarında da dikkate alınır.
+- **Notlar**: `queue.db` şeması ilk açılışta otomatik yükseltilir (sürüm 1); eski dosyanın yedeği yanına `queue.db.v0-<zaman>.bak` olarak yazılır ve otomatik silinmez. Eski uygulama sürümleri duraklatılmış (`PAUSED_QUOTA`) işleri göstermez.
+- **Doğrulama Notu**: Bu değişiklikler yalnızca sahte (mock) Drive sunucusu ve otomatik testlerle doğrulandı; gerçek Google Drive üzerinde henüz denenmedi (günlük limit rakamı, 24 saat bekleme ve ayar sabitleri dahil).
+
+### Fixed
+- **"Başarısız Olanları Yeniden Dene"**: Düğme işlem başarılı olsa bile hata gösteriyordu (tanımsız `showToast`); giderildi.
+
 ## [2.5.3] - 2026-11-10
 
 ### Added

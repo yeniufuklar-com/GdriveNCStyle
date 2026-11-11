@@ -5,10 +5,11 @@ import { EventsOn } from '../../wailsjs/runtime/runtime';
 import { showAppAlert, showAppConfirm } from './dialogs.js';
 import { state, formatBytesProgress, setProgressFileText, formatFileSize } from './state.js';
 import { t } from './i18n.js';
-import { autoSaveConfig, getEffectiveMaxSpeedMBps } from './settings.js';
+import { autoSaveConfig, getEffectiveMaxSpeedMBps, formatConcurrencyStatus } from './settings.js';
 import { renderCompareResults, saveCompareHistory } from './tabCompare.js';
 import { logAction } from './logger.js';
 import { matchWildcard } from './filterUtils.js';
+import { formatQuotaTime, formatQuotaBytes, formatPausedJobStatus, quotaPreflightWarning, estimateSelectionBytes } from './quota.js';
 
 // Safe wrapper for Wails App methods
 const callApp = (method, ...args) => {
@@ -2179,6 +2180,26 @@ export function getConflictMode() {
 }
 
 /**
+ * WP4: Drive quota pre-flight before a copy/move to Google Drive. Warns
+ * (continue/cancel) when the selection does not fit the free space or the
+ * daily soft limit; returns true to go on. Any failure goes on (never blocks:
+ * the in-job guard still pauses the job before the Drive is full).
+ */
+export async function confirmDriveQuota(srcPanel, tgtPanel, opType, selectedEntries) {
+    if (!tgtPanel || !String(tgtPanel.source || '').startsWith('gdrive')) return true;
+    try {
+        const est = estimateSelectionBytes(selectedEntries, srcPanel && srcPanel.filteredEntries);
+        const r = await callApp('NCPreflightDriveQuota', srcPanel.source, tgtPanel.source, tgtPanel.currentPath, opType, est.bytes, est.known);
+        const text = quotaPreflightWarning(r);
+        if (!text) return true;
+        return await showAppConfirm(text, t('nc_quota_preflight_title', 'Drive kotası uyarısı'));
+    } catch (err) {
+        console.warn('[NCommander] quota pre-flight failed (ignored):', err);
+        return true;
+    }
+}
+
+/**
  * Operations: F5 Copy, F6 Move, F7 MkDir, F8 Delete
  */
 export async function performCopy() {
@@ -2205,6 +2226,7 @@ export async function performCopy() {
     }
     const confirmed = await showAppConfirm(confirmMsg, `${t('nc_f5', 'Kopyala')} (F5)`);
     if (!confirmed) return;
+    if (!(await confirmDriveQuota(srcPanel, tgtPanel, 'copy', selectedEntries))) return;
 
     const workers = getWorkerCount();
     const maxSpeed = getMaxSpeedMBps();
@@ -2248,6 +2270,7 @@ export async function performMove() {
     }
     const confirmed = await showAppConfirm(confirmMsg, `${t('nc_f6', 'Taşı')} (F6)`);
     if (!confirmed) return;
+    if (!(await confirmDriveQuota(srcPanel, tgtPanel, 'move', selectedEntries))) return;
 
     const workers = getWorkerCount();
     const maxSpeed = getMaxSpeedMBps();
@@ -3368,7 +3391,10 @@ export function updateOperationProgress(p) {
     }
     if (sBadge && p.speed_str) {
         sBadge.style.display = 'inline-block';
-        sBadge.textContent = qCount > 0 ? `⚡ ${p.speed_str} | 📋 Kuyrukta: +${qCount}` : `⚡ ${p.speed_str}`;
+        // WP3: auto concurrency shows the live limit, e.g. "Otomatik: 5/12" (textContent only).
+        const concText = formatConcurrencyStatus(p);
+        const concSuffix = concText ? ` | ⚙️ ${concText}` : '';
+        sBadge.textContent = (qCount > 0 ? `⚡ ${p.speed_str} | 📋 Kuyrukta: +${qCount}` : `⚡ ${p.speed_str}`) + concSuffix;
     }
     renderActiveJobCard(p);
     updateQueueBadges(qCount);
@@ -3400,9 +3426,8 @@ export function onTransferFinished(finishData) {
     }
     if (btnClose) btnClose.style.display = 'inline-flex';
 
-    const stopped = !!finishData?.stopped;
-    const total = finishData?.total || 0;
-    const processed = finishData?.processed || total;
+    const view = describeTransferFinish(finishData);
+    const stopped = view.stopped || view.halted;
     const bytesFormatted = formatBytesProgress(finishData?.processed_bytes, finishData?.total_bytes);
 
     const syncStatus = document.getElementById('sync-status');
@@ -3427,9 +3452,9 @@ export function onTransferFinished(finishData) {
         }, 5000);
     }
 
-    if (bEl) bEl.style.width = stopped ? `${Math.round((processed / (total || 1)) * 100)}%` : '100%';
-    if (pEl) pEl.textContent = `${stopped ? t('msg_sync_stopped', 'Durduruldu') : '100%'} (${processed} / ${total})${bytesFormatted}`;
-    if (fEl) fEl.textContent = stopped ? t('msg_sync_stopped', 'İşlem kullanıcı tarafından durduruldu.') : `✅ ${t('nc_op_completed_success', 'İşlem başarıyla tamamlandı.')}`;
+    if (bEl) bEl.style.width = `${view.percent}%`;
+    if (pEl) pEl.textContent = `${view.percentText}${bytesFormatted}`;
+    if (fEl) setNcStatusText(fEl, view.fileText, view.halted);
 
     // Refresh both panels
     ['left', 'right'].forEach(pId => {
@@ -3439,9 +3464,79 @@ export function onTransferFinished(finishData) {
     renderActiveJobCard(null);
     refreshQueueDrawer();
 
-    if (finishData?.errors && finishData.errors.length > 0) {
+    // A halted job already got its explanation (nc:job_halted): that stays the
+    // single, last message instead of a generic "completed with errors".
+    if (view.showErrorsAlert) {
         showAppAlert(`${t('nc_op_completed_with_errors', 'İşlem tamamlandı ancak bazı hatalar oluştu')}:\n\n${finishData.errors.slice(0, 5).join('\n')}`, 'Aktarım Uyarısı');
     }
+}
+
+/**
+ * WP1: how the progress card presents a finished job. A halted job arrives
+ * with stopped=false and halt_code set: keep the real progress ratio, show the
+ * halt reason and suppress the generic errors alert. Pure (uses only t and
+ * haltMessageFor) so the regression suite can run it.
+ */
+/**
+ * Status-bar text for a finished/halted transfer. A halt/pause message is long
+ * (usage, limit, resume time, hint): keep it whole in the tooltip and let CSS
+ * clamp the visible part to two lines (.nc-op-halt-text) instead of a one-line
+ * mid-word cut. setProgressFileText removes the class again for normal text.
+ */
+export function setNcStatusText(el, text, halt) {
+    if (!el) return;
+    el.textContent = text;
+    if (el.dataset) {
+        delete el.dataset.rawText;
+        delete el.dataset.rawPrefix;
+        delete el.dataset.rawSuffix;
+    }
+    el.title = halt ? text : '';
+    if (el.classList) el.classList.toggle('nc-op-halt-text', !!halt);
+}
+
+export function describeTransferFinish(finishData) {
+    const d = finishData || {};
+    const stopped = !!d.stopped;
+    const halted = !stopped && !!d.halt_code;
+    const total = d.total || 0;
+    const processed = (stopped || halted) ? (d.processed || 0) : (d.processed || total);
+    const percent = (stopped || halted) ? Math.round((processed / (total || 1)) * 100) : 100;
+    let label;
+    let fileText;
+    if (halted) {
+        // WP4: a paused job (daily limit / Drive full) is resumable: "İş
+        // duraklatıldı" with the pause reason, not "kalıcı hata".
+        const paused = !!d.halt_paused;
+        label = paused
+            ? t('nc_pause_title', 'İş duraklatıldı')
+            : t('nc_halt_title', 'İşlem kalıcı bir hata nedeniyle durduruldu');
+        fileText = `${paused ? '⏸' : '⛔'} ${haltMessageFor({
+            code: d.halt_code,
+            reason: d.halt_reason,
+            paused,
+            resume_after: d.halt_resume_after,
+            daily_used: d.halt_daily_used,
+            daily_limit: d.halt_daily_limit
+        }).split('\n').join(' ')}`;
+    } else if (stopped) {
+        label = t('msg_sync_stopped', 'Durduruldu');
+        fileText = t('msg_sync_stopped', 'İşlem kullanıcı tarafından durduruldu.');
+    } else {
+        label = '100%';
+        fileText = `✅ ${t('nc_op_completed_success', 'İşlem başarıyla tamamlandı.')}`;
+    }
+    const errors = Array.isArray(d.errors) ? d.errors : [];
+    return {
+        stopped,
+        halted,
+        processed,
+        total,
+        percent,
+        percentText: `${label} (${processed} / ${total})`,
+        fileText,
+        showErrorsAlert: !halted && errors.length > 0
+    };
 }
 
 export function hideOperationProgress() {
@@ -3547,12 +3642,16 @@ export function renderActiveJobCard(status) {
     const activeCard = document.getElementById('nc-queue-active-card');
     if (!activeCard) return;
 
+    // The NCGetTransferStatus summary carries is_running: it is authoritative.
+    // A paused (PAUSED_QUOTA) or halted job leaves total > processed behind
+    // with is_running=false; the progress heuristic below would then show an
+    // empty "AKTİF İŞLEM" card although nothing runs. The heuristic is only
+    // for progress events / op metadata, which have no is_running field.
     const isRunning = Boolean(
-        status && (
-            status.is_running ||
-            (status.total && !status.stopped && (status.processed < status.total || status.processed_bytes < status.total_bytes)) ||
-            (status.opType && !status.isFinished)
-        )
+        status && (typeof status.is_running === 'boolean'
+            ? status.is_running
+            : ((status.total && !status.stopped && (status.processed < status.total || status.processed_bytes < status.total_bytes)) ||
+                (status.opType && !status.isFinished)))
     );
 
     if (!isRunning) {
@@ -3981,8 +4080,12 @@ export function renderPendingQueue(jobs = []) {
         const summary = formatQueueItemSummary(parsedItems);
 
         const card = document.createElement('div');
+        // WP4: a PAUSED_QUOTA job is not part of the queue order (not
+        // draggable); it shows why it waits and can be resumed.
+        const isPaused = job.status === 'PAUSED_QUOTA';
         card.className = 'nc-queue-item-card';
-        card.draggable = true;
+        if (isPaused) card.classList.add('nc-queue-item-paused');
+        card.draggable = !isPaused;
         card.dataset.jobId = job.id;
         card.dataset.index = String(index);
 
@@ -4002,7 +4105,7 @@ export function renderPendingQueue(jobs = []) {
 
         card.innerHTML = `
             <div class="nc-queue-item-main">
-                <span class="nc-drag-handle" title="Sıralamak için sürükleyin">≡</span>
+                ${isPaused ? '<span class="nc-drag-handle nc-paused-icon">⏸</span>' : '<span class="nc-drag-handle" title="Sıralamak için sürükleyin">≡</span>'}
                 <div class="nc-queue-item-info">
                     <div class="nc-queue-item-route">
                         <span class="nc-queue-op-pill ${opType}">${opLabel}</span>
@@ -4018,7 +4121,9 @@ export function renderPendingQueue(jobs = []) {
                         <span class="nc-queue-conflict-badge">${conflictLabel}</span>
                         ${timeStr ? `<span class="nc-queue-item-time">🕒 ${timeStr}</span>` : ''}
                     </div>
+                    ${isPaused ? '<div class="nc-queue-paused-status"></div>' : ''}
                 </div>
+                ${isPaused ? '<button type="button" class="btn btn-primary btn-compact nc-resume-job-btn"></button>' : ''}
                 <button type="button" class="btn-cancel-single nc-cancel-job-btn" data-job-id="${job.id}" title="Bu işlemi iptal et">✕</button>
             </div>
             <div class="nc-queue-preview-panel" id="nc-preview-${job.id}" style="display: none;"></div>
@@ -4040,7 +4145,21 @@ export function renderPendingQueue(jobs = []) {
             });
         }
 
-        setupCardDragAndDrop(card, listEl);
+        if (isPaused) {
+            const statusEl = card.querySelector('.nc-queue-paused-status');
+            if (statusEl) statusEl.textContent = formatPausedJobStatus(job);
+            const resumeBtn = card.querySelector('.nc-resume-job-btn');
+            if (resumeBtn) {
+                resumeBtn.textContent = t('nc_queue_resume_now', '▶ Devam et');
+                resumeBtn.addEventListener('click', async (e) => {
+                    e.stopPropagation();
+                    resumeBtn.disabled = true;
+                    await resumeQueueJob(job.id);
+                });
+            }
+        } else {
+            setupCardDragAndDrop(card, listEl);
+        }
         listEl.appendChild(card);
     });
 }
@@ -4203,17 +4322,42 @@ export async function retryFailedItems(jobId) {
     try {
         const targetId = jobId || ncState.activeJobId || '';
         await callApp('NCRetryFailedItems', targetId);
-        showToast(t('nc_retry_success', 'Başarısız dosyalar yeniden aktarım kuyruğuna alındı.'), 'info');
+        // (was showToast, which is not defined in this module: ReferenceError)
+        logAction('INFO', t('nc_retry_success', 'Başarısız dosyalar yeniden aktarım kuyruğuna alındı.'));
         await refreshQueueDrawer();
         await refreshFailedItems(targetId);
     } catch (err) {
         console.error('[FailedTransfers] NCRetryFailedItems error:', err);
-        showToast(t('nc_retry_error', 'Hatalı dosyalar sıraya alınamadı: ' + err), 'error');
+        showAppAlert(`${t('nc_retry_error', 'Hatalı dosyalar sıraya alınamadı')}: ${String((err && err.message) || err)}`, 'Hata');
     }
+}
+
+// WP2: circuit breakers are per Google account / source. Remember the last
+// non-CLOSED event of each account so that one account recovering does not
+// hide the banner of another account that is still waiting.
+const circuitBreakerStates = new Map();
+
+/**
+ * WP2: display label of a breaker's account: the account e-mail when the
+ * account is known, else the raw label ("acc_…", "local", "ftp"…).
+ */
+export function circuitBreakerAccountLabel(account) {
+    if (!account) return '';
+    const accs = (ncState && Array.isArray(ncState.gdriveAccounts)) ? ncState.gdriveAccounts : [];
+    const hit = accs.find(a => a && a.id === account);
+    return (hit && (hit.email || hit.display_name)) || String(account);
 }
 
 export function handleCircuitBreakerEvent(data) {
     if (!data) return;
+    const key = data.account || '';
+    if (data.state === 'CLOSED') {
+        // Without an account (job finished / halted) every banner goes away.
+        if (key) circuitBreakerStates.delete(key); else circuitBreakerStates.clear();
+    } else if (data.state === 'OPEN' || data.state === 'HALF_OPEN') {
+        circuitBreakerStates.delete(key);
+        circuitBreakerStates.set(key, data); // most recent last
+    }
     const banners = [
         document.getElementById('nc-circuit-breaker-banner'),
         document.getElementById('nc-drawer-cb-banner')
@@ -4223,19 +4367,223 @@ export function handleCircuitBreakerEvent(data) {
         document.getElementById('nc-drawer-cb-message')
     ];
 
-    if (data.state === 'OPEN') {
-        const remaining = data.remaining_seconds != null ? data.remaining_seconds : 0;
-        const reason = data.reason || 'Google Drive kota aşımı (veya ağ hatası)';
-        const text = `⚠️ ${reason}. ${remaining} sn sonra yeniden denenecek...`;
-        msgEls.forEach(el => { if (el) el.textContent = text; });
-        banners.forEach(b => { if (b) b.style.display = 'flex'; });
-    } else if (data.state === 'HALF_OPEN') {
-        const text = `🔍 Canary (sonda) aktarımı deneniyor... Lütfen bekleyin.`;
-        msgEls.forEach(el => { if (el) el.textContent = text; });
-        banners.forEach(b => { if (b) b.style.display = 'flex'; });
-    } else if (data.state === 'CLOSED') {
+    const waiting = Array.from(circuitBreakerStates.values());
+    if (waiting.length === 0) {
         banners.forEach(b => { if (b) b.style.display = 'none'; });
+        return;
     }
+    const shown = waiting[waiting.length - 1];
+    const label = circuitBreakerAccountLabel(shown.account);
+    const prefix = label ? `[${label}] ` : '';
+    let text;
+    if (shown.state === 'OPEN') {
+        const remaining = shown.remaining_seconds != null ? shown.remaining_seconds : 0;
+        const reason = shown.reason || 'Google Drive kota aşımı (veya ağ hatası)';
+        text = `⚠️ ${prefix}${reason}. ${remaining} sn sonra yeniden denenecek...`;
+    } else {
+        text = `🔍 ${prefix}Canary (sonda) aktarımı deneniyor... Lütfen bekleyin.`;
+    }
+    if (waiting.length > 1) {
+        text += ` (+${waiting.length - 1})`;
+    }
+    msgEls.forEach(el => { if (el) el.textContent = text; });
+    banners.forEach(b => { if (b) b.style.display = 'flex'; });
+}
+
+// WP10-BEGIN
+// Google rate-limit wait visibility: "drive:throttle" {account, state:
+// "paused"|"resumed", paused_until (RFC3339), wait_seconds, reason}. The
+// notice reuses the circuit-breaker banner (when no breaker wait is showing)
+// and the upload/download status line; the countdown ticks once a second.
+// Dynamic values are only ever written with textContent.
+const driveThrottleStates = new Map(); // account -> { endMs }
+let driveThrottleTimer = null;
+let driveThrottleStatus = null;   // { prev, written } while this notice owns #sync-status
+let driveThrottleYielded = false; // another writer took #sync-status: leave it alone
+
+function driveThrottleText() {
+    const now = Date.now();
+    for (const [k, st] of Array.from(driveThrottleStates.entries())) {
+        if (st.endMs <= now) driveThrottleStates.delete(k);
+    }
+    if (driveThrottleStates.size === 0) return '';
+    const entries = Array.from(driveThrottleStates.entries()); // most recent last
+    const [account, st] = entries[entries.length - 1];
+    const n = Math.max(1, Math.ceil((st.endMs - now) / 1000));
+    const label = circuitBreakerAccountLabel(account) || 'Google';
+    let text = '⏳ ' + t('drive_throttle_waiting', '{account}: Google hız sınırı, {n} sn bekleniyor')
+        .replace('{account}', () => label)
+        .replace('{n}', () => String(n));
+    if (entries.length > 1) text += ` (+${entries.length - 1})`;
+    return text;
+}
+
+function writeDriveThrottleStatus(text) {
+    const el = document.getElementById('sync-status');
+    if (!el) return;
+    if (text) {
+        if (driveThrottleYielded) return;
+        if (!driveThrottleStatus) {
+            driveThrottleStatus = { prev: el.textContent, written: '' };
+        } else if (el.textContent !== driveThrottleStatus.written) {
+            driveThrottleStatus = null;
+            driveThrottleYielded = true;
+            return;
+        }
+        el.textContent = text;
+        driveThrottleStatus.written = text;
+    } else {
+        if (driveThrottleStatus && el.textContent === driveThrottleStatus.written) {
+            el.textContent = driveThrottleStatus.prev;
+        }
+        driveThrottleStatus = null;
+        driveThrottleYielded = false;
+    }
+}
+
+function renderDriveThrottleNotice() {
+    const text = driveThrottleText();
+    if (!text && driveThrottleTimer) {
+        clearInterval(driveThrottleTimer);
+        driveThrottleTimer = null;
+    } else if (text && !driveThrottleTimer) {
+        driveThrottleTimer = setInterval(renderDriveThrottleNotice, 1000);
+    }
+    writeDriveThrottleStatus(text);
+    // A circuit-breaker wait owns the banner; its event handler re-renders us when it ends.
+    if (circuitBreakerStates.size > 0) return;
+    const banners = [document.getElementById('nc-circuit-breaker-banner'), document.getElementById('nc-drawer-cb-banner')];
+    const msgEls = [document.getElementById('nc-cb-message'), document.getElementById('nc-drawer-cb-message')];
+    if (text) msgEls.forEach(el => { if (el) el.textContent = text; });
+    banners.forEach(b => { if (b) b.style.display = text ? 'flex' : 'none'; });
+}
+
+export function handleDriveThrottleEvent(data) {
+    if (!data) return;
+    const key = String(data.account || '');
+    if (data.state === 'paused') {
+        let endMs = Date.parse(data.paused_until);
+        if (!Number.isFinite(endMs)) endMs = Date.now() + (Number(data.wait_seconds) || 0) * 1000;
+        driveThrottleStates.delete(key);
+        driveThrottleStates.set(key, { endMs });
+    } else if (data.state === 'resumed') {
+        driveThrottleStates.delete(key);
+    } else {
+        return;
+    }
+    renderDriveThrottleNotice();
+}
+// WP10-END
+
+/**
+ * WP1: builds the plain-text message for a job halted by a permanent error
+ * (Drive full, daily limit, permission, revoked auth). The i18n key is chosen
+ * from a whitelist by `code`; the payload's message_key is never passed to t().
+ * Shared by nc:job_halted and the upload/download finished events.
+ */
+export function haltMessageFor(data) {
+    if (!data) return '';
+    const keyByCode = {
+        storage_full: ['nc_halt_storage_full', 'Google Drive depolama alanı dolu. İşlem durduruldu; başlamamış dosyalar başarısız sayılmadı. Drive\'da yer açtıktan sonra işi yeniden başlatın.'],
+        daily_limit: ['nc_halt_daily_limit', 'Google Drive günlük yükleme/istek sınırına ulaşıldı. İşlem durduruldu; başlamamış dosyalar başarısız sayılmadı. Sınır sıfırlandıktan sonra yeniden deneyin.'],
+        permission_denied_source: ['nc_halt_permission_source', 'Taşımada kaynak dosyaları silme yetkiniz yok (ör. sahibi olmadığınız paylaşılan dosyalar). İşlem durduruldu; denenen dosyalar hedefe kopyalandı ve kaynakta bırakıldı, başlamamış dosyalar başarısız sayılmadı.'],
+        permission_denied: ['nc_halt_permission', 'Google Drive erişim izni art arda reddedildi. İşlem durduruldu; başlamamış dosyalar başarısız sayılmadı. Hedef klasördeki yetkilerinizi kontrol edin.'],
+        auth_invalid: ['nc_halt_auth', 'Google hesabının oturumu geçersiz veya iptal edilmiş. İşlem durduruldu; hesabı yeniden bağladıktan sonra işi yeniden başlatın.']
+    };
+    // WP4: a paused (PAUSED_QUOTA, resumable) job is not a permanent error.
+    // The app's own daily soft limit (reason daily_soft_limit) is told apart
+    // from a limit Google reported: Google refused nothing in that case.
+    const paused = !!data.paused;
+    const softLimit = paused && String(data.code || '') === 'daily_limit' && String(data.reason || '') === 'daily_soft_limit';
+    const pausedByCode = {
+        storage_full: ['nc_halt_storage_full_paused', 'Hedef Google Drive\'da bir sonraki dosya için yeterli boş alan yok. İş duraklatıldı (kalıcı bir hata değil); başlamamış dosyalar başarısız sayılmadı.'],
+        daily_limit: ['nc_halt_daily_limit_paused', 'Google Drive, bu hesabın günlük yükleme sınırına ulaşıldığını bildirdi. İş duraklatıldı (kalıcı bir hata değil); başlamamış dosyalar başarısız sayılmadı.']
+    };
+    let first;
+    if (softLimit) {
+        const used = Number(data.daily_used);
+        const limit = Number(data.daily_limit);
+        first = (limit > 0 && Number.isFinite(used) && used >= 0)
+            ? t('nc_halt_daily_soft_limit', 'Uygulamanın bu hesap için ayarlı günlük yükleme limitine ulaşıldı (son 24 saat: {used}, limit: {limit}). Google hiçbir yüklemeyi reddetmedi; başlamamış dosyalar başarısız sayılmadı.')
+                .replace('{used}', () => formatQuotaBytes(used))
+                .replace('{limit}', () => formatQuotaBytes(limit))
+            : t('nc_halt_daily_soft_limit_nousage', 'Uygulamanın bu hesap için ayarlı günlük yükleme limitine ulaşıldı. Google hiçbir yüklemeyi reddetmedi; başlamamış dosyalar başarısız sayılmadı.');
+    } else {
+        const entry = (paused && pausedByCode[String(data.code || '')]) || keyByCode[String(data.code || '')];
+        first = entry ? t(entry[0], entry[1]) : t('nc_halt_title', 'İşlem kalıcı bir hata nedeniyle durduruldu');
+    }
+    const lines = [first];
+    const failed = Number(data.failed);
+    if (Number.isFinite(failed) && failed > 0) {
+        lines.push(`✖ ${failed}`);
+    }
+    if (data.error && !softLimit) {
+        lines.push(String(data.error));
+    }
+    // WP4: Drive full / daily limit pause the job; it can be resumed later.
+    if (paused) {
+        const when = formatQuotaTime(data.resume_after);
+        lines.push(when
+            ? t('nc_quota_paused_until', 'İş duraklatıldı ve kaldığı yerden devam ettirilebilir. {time} sonrasında devam etmek isteyip istemediğiniz sorulacak.').replace('{time}', () => when)
+            : t('nc_quota_paused_manual', 'İş duraklatıldı. Drive\'da yer açtıktan sonra kuyruk panelinden "Devam et" ile kaldığı yerden sürdürebilirsiniz.'));
+        if (softLimit) {
+            lines.push(t('nc_quota_soft_limit_hint', 'Beklemek istemiyorsanız programı kapatıp config.json dosyasındaki daily_upload_soft_limit_gb değerini yükseltin (0 = limit kapalı), ardından kuyruk panelinden "Devam et" ile sürdürün.'));
+        }
+    }
+    return lines.join('\n');
+}
+
+/**
+ * WP1: nc:job_halted handler. Hides the circuit-breaker banner (the job is no
+ * longer waiting) and tells the user why the job stopped. Dynamic values only
+ * go through textContent (showAppAlert), never innerHTML.
+ */
+export function handleJobHaltedEvent(data) {
+    if (!data) return;
+    handleCircuitBreakerEvent({ state: 'CLOSED' });
+    const text = haltMessageFor(data);
+    console.warn('[NCommander] job halted:', data.code, data.reason || '');
+    showAppAlert(text, data.paused
+        ? t('nc_pause_title', 'İş duraklatıldı')
+        : t('nc_halt_title', 'İşlem kalıcı bir hata nedeniyle durduruldu'));
+}
+
+/** WP4: resume one paused job from where it stopped (user's request). */
+export async function resumeQueueJob(jobId) {
+    try {
+        await callApp('NCResumeQueueJob', String(jobId || ''));
+    } catch (err) {
+        console.error('[QueueDrawer] NCResumeQueueJob error:', err);
+        showAppAlert(String((err && err.message) || err), t('nc_quota_resume_title', 'Duraklatılan aktarımlar'));
+    }
+    await refreshQueueDrawer();
+}
+
+/**
+ * WP4 (§8-D2): paused jobs whose resume time has come. The user is asked
+ * first; nothing starts without a "yes". "No" leaves them paused in the
+ * queue drawer (resumable there at any time).
+ */
+export async function handleQuotaResumeDue(jobs) {
+    if (!Array.isArray(jobs) || jobs.length === 0) return;
+    const msg = t('nc_quota_resume_prompt', 'Kota nedeniyle duraklatılan {count} aktarım işinin bekleme süresi doldu. Kaldığı yerden devam edilsin mi?')
+        .replace('{count}', () => String(jobs.length));
+    const ok = await showAppConfirm(msg, t('nc_quota_resume_title', 'Duraklatılan aktarımlar'));
+    if (!ok) {
+        logAction('INFO', t('nc_quota_resume_later', 'Duraklatılan işler kuyruk panelinde bekliyor; istediğiniz zaman "Devam et" ile sürdürebilirsiniz.'));
+        await refreshQueueDrawer();
+        return;
+    }
+    for (const job of jobs) {
+        if (!job || !job.id) continue;
+        try {
+            await callApp('NCResumeQueueJob', String(job.id));
+        } catch (err) {
+            console.error('[QuotaResume] NCResumeQueueJob error:', err);
+            showAppAlert(String((err && err.message) || err), t('nc_quota_resume_title', 'Duraklatılan aktarımlar'));
+        }
+    }
+    await refreshQueueDrawer();
 }
 
 export async function resumeUnfinishedJobs() {
@@ -5447,7 +5795,13 @@ function setupWailsEventListeners() {
         }
     });
 
-    EventsOn('nc:job_completed', () => {
+    EventsOn('nc:job_completed', (data) => {
+        if (data && data.halt_code && !data.stopped) {
+            // Halted job with more jobs queued: never present it as completed;
+            // the nc:job_halted alert already explained why it stopped.
+            const fEl = document.getElementById('nc-op-current-filename');
+            if (fEl) setNcStatusText(fEl, describeTransferFinish(data).fileText, true);
+        }
         activeTransferFile = '';
         activeStreamBuffer.length = 0;
         activeStreamTotalFiles = 0;
@@ -5565,6 +5919,21 @@ function setupWailsEventListeners() {
 
     EventsOn('nc:circuit_breaker', (cbData) => {
         handleCircuitBreakerEvent(cbData);
+        // WP10: the breaker may just have hidden the banner while a Google
+        // rate-limit notice is still active: show it again.
+        renderDriveThrottleNotice();
+    });
+
+    EventsOn('drive:throttle', (thData) => {
+        handleDriveThrottleEvent(thData);
+    });
+
+    EventsOn('nc:job_halted', (haltData) => {
+        handleJobHaltedEvent(haltData);
+    });
+
+    EventsOn('nc:quota_resume_due', (jobs) => {
+        handleQuotaResumeDue(jobs);
     });
 
     EventsOn('nc:unrecovered_jobs', (jobs) => {

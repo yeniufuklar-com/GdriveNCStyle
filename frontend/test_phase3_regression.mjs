@@ -887,8 +887,574 @@ assert.ok(tabNCommanderJs.includes('getEffectiveSelectedEntries'), 'tabNCommande
 
 console.log('✅ Suite 14 passed: NCommander Persistent Queue Drawer, Circuit Breaker & Recovery Contract verified.');
 
+// =========================================================================
+// TEST SUITE 15: Permanent-error job halt (WP1: nc:job_halted + upload/sync halt_code)
+// =========================================================================
+console.log('\n--- Suite 15: Permanent-Error Job Halt Event & 9-Language Messages ---');
+
+const haltKeys = ['nc_halt_title', 'nc_halt_storage_full', 'nc_halt_daily_limit', 'nc_halt_permission', 'nc_halt_auth', 'nc_halt_permission_source'];
+
+// 1. Backend contract: the engine emits nc:job_halted with code + message_key,
+//    and the finish events carry halt_code / halt_message_key.
+const modelsGo = fs.readFileSync(path.join(rootDir, 'pkg', 'ncommander', 'models.go'), 'utf8');
+assert.ok(operationsGo.includes("e.emit(\"nc:job_halted\""), 'operations.go must emit nc:job_halted');
+assert.ok(modelsGo.includes('json:"message_key"') && modelsGo.includes('json:"code"'), 'JobHaltedEvent must carry code and message_key');
+assert.ok(modelsGo.includes('json:"halt_code,omitempty"'), 'TransferFinishEvent must carry halt_code');
+const syncGo = fs.readFileSync(path.join(rootDir, 'pkg', 'gdrive', 'sync.go'), 'utf8');
+assert.ok(syncGo.includes('json:"halt_message_key,omitempty"'), 'SyncFinishEvent must carry halt_message_key');
+const errclassGo = fs.readFileSync(path.join(rootDir, 'pkg', 'gdrive', 'errclass.go'), 'utf8');
+for (const key of ['nc_halt_storage_full', 'nc_halt_daily_limit', 'nc_halt_permission', 'nc_halt_auth']) {
+    assert.ok(errclassGo.includes(`"${key}"`), `errclass.go must map a class to ${key}`);
+}
+
+// 2. Event handler registered next to nc:circuit_breaker
+assert.ok(tabNCommanderJs.includes("EventsOn('nc:job_halted'"), 'tabNCommander.js must listen to nc:job_halted');
+const cbIdx = tabNCommanderJs.indexOf("EventsOn('nc:circuit_breaker'");
+const haltIdx = tabNCommanderJs.indexOf("EventsOn('nc:job_halted'");
+assert.ok(cbIdx >= 0 && haltIdx > cbIdx && haltIdx - cbIdx < 400, 'nc:job_halted handler must sit right after nc:circuit_breaker');
+
+// 3. Handler behaviour (extracted and run with stubs)
+const haltFnMatch = tabNCommanderJs.match(/export function haltMessageFor\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(haltFnMatch, 'haltMessageFor must be exported from tabNCommander.js');
+const haltMessageFor = new Function('t', haltFnMatch[1], haltFnMatch[2]);
+const fakeT = (k, def) => `T(${k})`;
+const storageMsg = haltMessageFor(fakeT, { code: 'storage_full', message_key: 'nc_halt_storage_full', failed: 3, error: '<img src=x onerror=alert(1)>' });
+assert.ok(storageMsg.includes('T(nc_halt_storage_full)'), 'storage_full must use nc_halt_storage_full');
+assert.ok(storageMsg.includes('<img src=x onerror=alert(1)>'), 'raw error text is kept as plain text (rendered with textContent)');
+// Unknown / injected message keys never reach t(): whitelist by code
+const evilMsg = haltMessageFor(fakeT, { code: 'storage_full', message_key: 'app_title' });
+assert.ok(evilMsg.includes('T(nc_halt_storage_full)') && !evilMsg.includes('T(app_title)'), 'message key must come from the code whitelist');
+const unknownMsg = haltMessageFor(fakeT, { code: 'weird' });
+assert.ok(unknownMsg.includes('T(nc_halt_title)'), 'unknown code falls back to the generic title');
+assert.equal(haltMessageFor(fakeT, null), '', 'null payload returns empty string');
+assert.ok(haltMessageFor(fakeT, { code: 'permission_denied_source' }).includes('T(nc_halt_permission_source)'),
+    'source-side permission halt must use nc_halt_permission_source');
+assert.ok(operationsGo.includes('"nc_halt_permission_source"'), 'operations.go must emit nc_halt_permission_source for source delete denials');
+
+// 3b. Finish presentation of a halted job (nc:finished arrives with stopped=false + halt_code)
+const finishFnMatch = tabNCommanderJs.match(/export function describeTransferFinish\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(finishFnMatch, 'describeTransferFinish must be exported from tabNCommander.js');
+const describeTransferFinish = new Function('t', 'haltMessageFor', finishFnMatch[1], finishFnMatch[2]);
+const hm = (d) => haltMessageFor(fakeT, d);
+const haltedView = describeTransferFinish(fakeT, hm, { stopped: false, halt_code: 'storage_full', processed: 4, total: 10, errors: ['a: x'] });
+assert.equal(haltedView.halted, true, 'halt_code marks the job as halted');
+assert.equal(haltedView.percent, 40, 'halted job keeps the real progress ratio, not 100%');
+assert.ok(haltedView.fileText.includes('T(nc_halt_storage_full)'), 'halted job shows the halt reason');
+assert.ok(!haltedView.fileText.includes('nc_op_completed_success') && !haltedView.percentText.startsWith('100%'), 'halted job must not say completed/100%');
+assert.equal(haltedView.showErrorsAlert, false, 'halt message must stay the single, last alert');
+const zeroView = describeTransferFinish(fakeT, hm, { halt_code: 'daily_limit', processed: 0, total: 10 });
+assert.equal(zeroView.percent, 0, 'halted with nothing processed shows 0%');
+const okView = describeTransferFinish(fakeT, hm, { stopped: false, processed: 10, total: 10, errors: [] });
+assert.equal(okView.percent, 100);
+assert.ok(okView.fileText.includes('nc_op_completed_success'), 'normal completion still says success');
+const errView = describeTransferFinish(fakeT, hm, { stopped: false, processed: 10, total: 10, errors: ['x'] });
+assert.equal(errView.showErrorsAlert, true, 'a normal job with errors still shows the errors alert');
+const stopView = describeTransferFinish(fakeT, hm, { stopped: true, halt_code: 'storage_full', processed: 2, total: 10 });
+assert.equal(stopView.halted, false, 'user stop wins over halt');
+assert.equal(stopView.percent, 20);
+
+const onFinishedMatch = tabNCommanderJs.match(/export function onTransferFinished\([^)]*\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(onFinishedMatch && onFinishedMatch[1].includes('describeTransferFinish('), 'onTransferFinished must use describeTransferFinish');
+assert.ok(/view\.showErrorsAlert/.test(onFinishedMatch[1]), 'errors alert must be gated by showErrorsAlert');
+const jobCompletedIdx = tabNCommanderJs.indexOf("EventsOn('nc:job_completed'");
+assert.ok(jobCompletedIdx >= 0 && tabNCommanderJs.slice(jobCompletedIdx, jobCompletedIdx + 600).includes('halt_code'),
+    'nc:job_completed handler must handle halt_code (halted job with more jobs queued)');
+
+// 4. No innerHTML for the dynamic halt text (XSS)
+const handlerMatch = tabNCommanderJs.match(/export function handleJobHaltedEvent\([^)]*\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(handlerMatch, 'handleJobHaltedEvent must be exported');
+assert.ok(!handlerMatch[1].includes('innerHTML'), 'handleJobHaltedEvent must not write innerHTML');
+assert.ok(handlerMatch[1].includes('showAppAlert'), 'handleJobHaltedEvent must tell the user (showAppAlert, textContent based)');
+
+// 5. Upload / download tabs show the halt reason from their finished events
+assert.ok(mainJs.includes('halt_message_key'), 'main.js must use halt_message_key from upload:finished / sync:finished');
+
+// 6. Keys exist, non-empty and translated in all 9 languages
+const haltSeen = {};
+for (const lang of supportedLangs) {
+    const dict = JSON.parse(fs.readFileSync(path.join(rootDir, 'lang', `lang_${lang}.json`), 'utf8'));
+    for (const key of haltKeys) {
+        assert.ok(typeof dict[key] === 'string' && dict[key].trim().length > 0, `lang_${lang}.json must define ${key}`);
+        haltSeen[key] = haltSeen[key] || new Set();
+        haltSeen[key].add(dict[key]);
+    }
+}
+for (const key of haltKeys) {
+    assert.ok(haltSeen[key].size >= 8, `${key} must be translated (not copied) across languages`);
+}
+
+console.log('✅ Suite 15 passed: Permanent-error job halt event, handler and 9-language messages verified.');
+
+// =========================================================================
+// TEST SUITE 16: Per-account circuit breaker banner (WP2)
+// =========================================================================
+console.log('\n--- Suite 16: Per-Account Circuit Breaker Banner ---');
+
+// 1. Backend contract: event name kept, optional account field added.
+const cbGo = fs.readFileSync(path.join(rootDir, 'pkg', 'ncommander', 'circuit_breaker.go'), 'utf8');
+assert.ok(cbGo.includes('json:"account,omitempty"'), 'CircuitBreakerEvent must carry an optional account field');
+for (const field of ['json:"state"', 'json:"remaining_seconds"', 'json:"backoff_seconds"', 'json:"reason"']) {
+    assert.ok(cbGo.includes(field), `CircuitBreakerEvent must keep ${field}`);
+}
+assert.ok(operationsGo.includes('e.emit("nc:circuit_breaker"'), 'operations.go must still emit nc:circuit_breaker');
+
+// 2. Handler behaviour (extracted and run with DOM stubs)
+const cbFnMatch = tabNCommanderJs.match(/export function handleCircuitBreakerEvent\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+const cbLabelMatch = tabNCommanderJs.match(/export function circuitBreakerAccountLabel\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(cbFnMatch && cbLabelMatch, 'handleCircuitBreakerEvent and circuitBreakerAccountLabel must be exported');
+assert.ok(!cbFnMatch[2].includes('innerHTML'), 'circuit breaker banner must not write innerHTML');
+const cbEls = {};
+const fakeDoc = { getElementById: (id) => (cbEls[id] = cbEls[id] || { style: { display: 'none' }, textContent: '' }) };
+const fakeNcState = { gdriveAccounts: [{ id: 'acc_A', email: 'a@example.com' }] };
+const cbLabel = new Function('ncState', cbLabelMatch[1], cbLabelMatch[2]).bind(null, fakeNcState);
+const cbHandler = new Function('document', 'circuitBreakerStates', 'circuitBreakerAccountLabel', cbFnMatch[1], cbFnMatch[2])
+    .bind(null, fakeDoc, new Map(), cbLabel);
+const banner = () => fakeDoc.getElementById('nc-circuit-breaker-banner').style.display;
+const cbText = () => fakeDoc.getElementById('nc-cb-message').textContent;
+
+cbHandler({ state: 'OPEN', remaining_seconds: 15, reason: 'rate', account: 'acc_A' });
+assert.equal(banner(), 'flex', 'OPEN shows the banner');
+assert.ok(cbText().includes('[a@example.com]') && cbText().includes('15'), `banner names the waiting account by e-mail: ${cbText()}`);
+cbHandler({ state: 'OPEN', remaining_seconds: 30, reason: 'rate', account: 'acc_B' });
+assert.ok(cbText().includes('[acc_B]') && cbText().includes('(+1)'), `unknown account falls back to its id, count of others: ${cbText()}`);
+cbHandler({ state: 'CLOSED', account: 'acc_B' });
+assert.equal(banner(), 'flex', 'another account recovering must not hide a still-open breaker');
+assert.ok(cbText().includes('[a@example.com]'), 'banner falls back to the remaining account');
+cbHandler({ state: 'CLOSED', account: 'acc_A' });
+assert.equal(banner(), 'none', 'banner hides when no account is waiting');
+cbHandler({ state: 'HALF_OPEN', account: 'acc_A' });
+assert.ok(banner() === 'flex' && cbText().includes('Canary'), 'HALF_OPEN shows canary text');
+cbHandler({ state: 'CLOSED' });
+assert.equal(banner(), 'none', 'CLOSED without account (job finished/halted) clears every banner');
+cbHandler({ state: 'OPEN', remaining_seconds: 5, reason: '<img src=x onerror=alert(1)>' });
+assert.ok(banner() === 'flex' && !cbText().includes('[]'), 'legacy event without account still works');
+cbHandler({ state: 'CLOSED' });
+
+console.log('✅ Suite 16 passed: Per-account circuit breaker banner verified.');
+
+// =========================================================================
+// TEST SUITE 17: Adaptive concurrency mode (WP3: fixed / auto AIMD)
+// =========================================================================
+console.log('\n--- Suite 17: Adaptive Concurrency Mode (fixed / auto) ---');
+
+const concKeys = ['opt_concurrency_fixed', 'opt_concurrency_auto', 'hint_concurrency_mode', 'concurrency_auto_status', 'concurrency_upto'];
+
+// 1. Control next to the worker slider, default "fixed" first (§8-D1)
+const modeSelMatch = indexHtml.match(/<select id="concurrency-mode-select"[^>]*>([\s\S]*?)<\/select>/);
+assert.ok(modeSelMatch, 'index.html must have #concurrency-mode-select');
+assert.ok(/data-i18n-title="hint_concurrency_mode"/.test(modeSelMatch[0]), 'mode select must carry the translated hint');
+const modeOpts = [...modeSelMatch[1].matchAll(/<option value="([^"]+)"[^>]*data-i18n="([^"]+)"/g)].map(m => [m[1], m[2]]);
+assert.deepEqual(modeOpts, [['fixed', 'opt_concurrency_fixed'], ['auto', 'opt_concurrency_auto']], `mode options: ${JSON.stringify(modeOpts)}`);
+const sliderIdx = indexHtml.indexOf('id="concurrent-workers-slider"');
+const selIdx = indexHtml.indexOf('id="concurrency-mode-select"');
+assert.ok(selIdx > 0 && sliderIdx > selIdx && sliderIdx - selIdx < 1200, 'mode select must sit in the worker slider header');
+assert.ok(indexHtml.includes('max="32"') && indexHtml.match(/id="concurrent-workers-slider"[^>]*max="32"/), 'slider cap stays 32 (§8-D4)');
+
+// 2. Save: the auto-save payload carries concurrency_mode (normalized)
+assert.ok(/concurrency_mode:\s*normalizeConcurrencyMode\(/.test(settingsCode), 'executeSaveConfig must send concurrency_mode');
+assert.ok(/concurrencyModeSelect\.addEventListener\('change'/.test(settingsCode), 'mode change must auto-save');
+const normMatch = settingsCode.match(/export function normalizeConcurrencyMode\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(normMatch, 'normalizeConcurrencyMode must be exported from settings.js');
+const normalizeMode = new Function(normMatch[1], normMatch[2]);
+assert.equal(normalizeMode('auto'), 'auto');
+assert.equal(normalizeMode(' AUTO '), 'auto');
+assert.equal(normalizeMode('fixed'), 'fixed');
+assert.equal(normalizeMode(undefined), 'fixed', 'missing value (old config.json) is fixed');
+assert.equal(normalizeMode('<img src=x>'), 'fixed', 'unknown value is fixed');
+
+// 3. Load: main.js puts the stored mode into the control, normalized
+assert.ok(/concurrencyModeSelect\.value\s*=\s*normalizeConcurrencyMode\(cfg\.concurrency_mode\)/.test(mainJs), 'main.js must load cfg.concurrency_mode into the select');
+
+// 4. Live status "Otomatik: 5/12" (textContent only, integers only)
+const statusMatch = settingsCode.match(/export function formatConcurrencyStatus\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(statusMatch, 'formatConcurrencyStatus must be exported from settings.js');
+assert.ok(!statusMatch[2].includes('innerHTML'), 'formatConcurrencyStatus must not touch innerHTML');
+const fmtStatus = new Function('t', statusMatch[1], statusMatch[2]).bind(null, (k) => (k === 'concurrency_auto_status' ? 'Auto: {current}/{max}' : k));
+assert.equal(fmtStatus({ concurrency_mode: 'auto', concurrency_limit: 5, concurrency_max: 12 }), 'Auto: 5/12');
+assert.equal(fmtStatus({ concurrency_limit: 5, concurrency_max: 12 }), '', 'fixed mode (no fields) shows nothing');
+assert.equal(fmtStatus({ concurrency_mode: 'fixed', concurrency_limit: 5, concurrency_max: 12 }), '');
+assert.equal(fmtStatus(null), '');
+assert.equal(fmtStatus({ concurrency_mode: 'auto', concurrency_limit: '<b>5</b>', concurrency_max: 12 }), '', 'non-numeric limit is dropped');
+assert.equal(fmtStatus({ concurrency_mode: 'auto', concurrency_limit: 0, concurrency_max: 12 }), '', 'limit below 1 is dropped');
+assert.ok(!/<|>/.test(fmtStatus({ concurrency_mode: 'auto', concurrency_limit: '7abc', concurrency_max: '9<x>' })), 'only integers reach the text');
+
+// The NCommander speed badge and the upload/download progress lines use it via textContent
+const updOpMatch = tabNCommanderJs.match(/export function updateOperationProgress\(p\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(updOpMatch && updOpMatch[1].includes('formatConcurrencyStatus(p)'), 'NCommander progress must show the auto concurrency status');
+assert.ok(/sBadge\.textContent\s*=\s*\([^;]*\+\s*concSuffix/.test(updOpMatch[1]), 'badge must append the status with textContent');
+assert.ok(!/innerHTML[^;]*conc/.test(tabNCommanderJs) && !/innerHTML[^;]*conc/.test(mainJs), 'concurrency status must never go through innerHTML');
+assert.equal((mainJs.match(/formatConcurrencyStatus\(data\)/g) || []).length, 2, 'upload and download progress must show the status');
+
+// 5. Backend contract
+const configGo = fs.readFileSync(path.join(rootDir, 'pkg', 'config', 'config.go'), 'utf8');
+assert.ok(configGo.includes('json:"concurrency_mode"'), 'AppConfig must carry concurrency_mode');
+assert.ok(modelsGo.includes('json:"concurrency_limit,omitempty"') && modelsGo.includes('json:"concurrency_max,omitempty"') && modelsGo.includes('json:"concurrency_mode,omitempty"'),
+    'TransferProgress must carry the optional concurrency fields (omitted in fixed mode)');
+const modelsTs = fs.readFileSync(path.join(rootDir, 'frontend', 'wailsjs', 'go', 'models.ts'), 'utf8');
+assert.ok(modelsTs.includes('this.concurrency_mode = source["concurrency_mode"]'), 'wailsjs models.ts must know concurrency_mode');
+assert.ok(appGo.includes('SetConcurrencyMode('), 'app.go must apply the mode to the engines');
+
+// 6. Keys exist, non-empty and translated in all 9 languages; placeholders kept
+const concSeen = {};
+for (const lang of supportedLangs) {
+    const dict = JSON.parse(fs.readFileSync(path.join(rootDir, 'lang', `lang_${lang}.json`), 'utf8'));
+    for (const key of concKeys) {
+        assert.ok(typeof dict[key] === 'string' && dict[key].trim().length > 0, `lang_${lang}.json must define ${key}`);
+        concSeen[key] = concSeen[key] || new Set();
+        concSeen[key].add(dict[key]);
+    }
+    assert.ok(dict.concurrency_auto_status.includes('{current}') && dict.concurrency_auto_status.includes('{max}'),
+        `lang_${lang}.json concurrency_auto_status must keep {current} and {max}`);
+}
+for (const key of concKeys) {
+    assert.ok(concSeen[key].size >= 8, `${key} must be translated (not copied) across languages`);
+}
+
+console.log('✅ Suite 17 passed: Adaptive concurrency mode control, save/load, live status and 9-language keys verified.');
+
+// =========================================================================
+// TEST SUITE 18: Quota pre-flight, PAUSED_QUOTA queue cards & resume prompt (WP4)
+// =========================================================================
+console.log('\n--- Suite 18: Drive Quota Pre-flight, Paused Jobs & Resume Prompt ---');
+
+const quotaKeys = ['nc_queue_paused_until', 'nc_queue_paused_full', 'nc_queue_resume_now', 'nc_quota_paused_until',
+    'nc_quota_paused_manual', 'nc_quota_resume_title', 'nc_quota_resume_prompt', 'nc_quota_resume_later',
+    'nc_quota_preflight_title', 'nc_quota_preflight_storage', 'nc_quota_preflight_full', 'nc_quota_preflight_daily',
+    'nc_quota_preflight_continue'];
+const quotaPlaceholders = {
+    nc_queue_paused_until: ['{time}'], nc_quota_paused_until: ['{time}'], nc_quota_resume_prompt: ['{count}'],
+    nc_quota_preflight_storage: ['{free}', '{required}'], nc_quota_preflight_full: ['{free}'],
+    nc_quota_preflight_daily: ['{used}', '{limit}']
+};
+
+// 1. Backend contract: bound methods, wailsjs bindings, models, events
+const quotaJsPath = path.join(__dirname, 'src', 'modules', 'quota.js');
+assert.ok(fs.existsSync(quotaJsPath), 'src/modules/quota.js must exist');
+const quotaJs = fs.readFileSync(quotaJsPath, 'utf8');
+const appJsBind = fs.readFileSync(path.join(__dirname, 'wailsjs', 'go', 'main', 'App.js'), 'utf8');
+const appDts = fs.readFileSync(path.join(__dirname, 'wailsjs', 'go', 'main', 'App.d.ts'), 'utf8');
+const modelsTs18 = fs.readFileSync(path.join(__dirname, 'wailsjs', 'go', 'models.ts'), 'utf8');
+for (const m of ['NCResumeQueueJob', 'NCPreflightDriveQuota']) {
+    assert.ok(appGo.includes(`func (a *App) ${m}(`), `app.go must bind ${m}`);
+    assert.ok(appJsBind.includes(`export function ${m}(`) && appJsBind.includes(`['${m}']`), `wailsjs App.js must export ${m}`);
+    assert.ok(appDts.includes(`export function ${m}(`), `wailsjs App.d.ts must declare ${m}`);
+}
+assert.ok(/export function NCPreflightDriveQuota\(arg1:string,arg2:string,arg3:string,arg4:string,arg5:number,arg6:boolean\):Promise<gdrive\.QuotaPreflightResult>/.test(appDts),
+    'NCPreflightDriveQuota typing must match the Go signature (src, target kind, target dir, op, bytes, size known)');
+assert.ok(appJsBind.includes("['NCPreflightDriveQuota'](arg1, arg2, arg3, arg4, arg5, arg6)"), 'App.js must pass all 6 pre-flight arguments');
+assert.ok(modelsTs18.includes('this.shared_drive = source["shared_drive"]'), 'models.ts QuotaPreflightResult must know shared_drive');
+// Review 4: the target folder goes to the pre-flight (Shared Drive detection)
+assert.ok(/callApp\('NCPreflightDriveQuota', srcPanel\.source, tgtPanel\.source, tgtPanel\.currentPath,/.test(tabNCommanderJs),
+    'NCommander pre-flight must pass the target folder');
+assert.ok(fs.readFileSync(path.join(__dirname, 'src', 'modules', 'tabUpload.js'), 'utf8').includes("NCPreflightDriveQuota('local', 'gdrive', 'id:' + targetDriveID,"), 'upload pre-flight must pass the target folder id');
+const jobRecTs = modelsTs18.slice(modelsTs18.indexOf('export class TransferJobRecord'), modelsTs18.indexOf('export class TransferStatusSummary'));
+for (const f of ['worker_count', 'max_speed_mbps', 'pause_reason', 'resume_after']) {
+    assert.ok(new RegExp(`this\\.${f} = (this\\.convertValues\\()?source\\["${f}"\\]`).test(jobRecTs), `models.ts TransferJobRecord must know ${f}`);
+}
+assert.ok(modelsTs18.includes('export class QuotaPreflightResult') && modelsTs18.includes('this.storage_insufficient = source["storage_insufficient"]'),
+    'models.ts must define gdrive.QuotaPreflightResult');
+assert.ok(appGo.includes('a.emit("nc:quota_resume_due"'), 'app.go must emit nc:quota_resume_due');
+assert.ok(modelsGo.includes('json:"resume_after,omitempty"') && modelsGo.includes('json:"paused,omitempty"'), 'JobHaltedEvent must carry paused / resume_after');
+// Existing bound signatures unchanged (no break of the Wails API)
+assert.ok(appDts.includes('export function NCStartCopy(arg1:string,arg2:Array<string>,arg3:string,arg4:string,arg5:string,arg6:number,arg7:number):Promise<void>;'), 'NCStartCopy signature unchanged');
+assert.ok(appDts.includes('export function StartUpload(arg1:Array<string>,arg2:string,arg3:Record<string, Record<string, boolean>>):Promise<string>;'), 'StartUpload signature unchanged');
+
+// 2. Pure helpers (extracted and run with stubs)
+function extractFn(src, name) {
+    const mm = src.match(new RegExp(`export function ${name}\\(([^)]*)\\)\\s*\\{([\\s\\S]*?)\\n\\}`));
+    assert.ok(mm, `${name} must be exported`);
+    return mm;
+}
+const fakeT18 = (k, def) => `T(${k})${def && def.includes('{') ? ' ' + (def.match(/\{[a-z]+\}/g) || []).join(' ') : ''}`;
+const fmtBytesM = extractFn(quotaJs, 'formatQuotaBytes');
+const formatQuotaBytes = new Function(fmtBytesM[1], fmtBytesM[2]);
+assert.equal(formatQuotaBytes(0), '0 B');
+assert.equal(formatQuotaBytes(5 * 1024 ** 3), '5 GB');
+assert.equal(formatQuotaBytes('<b>'), '0 B', 'non-numbers are 0');
+const fmtTimeM = extractFn(quotaJs, 'formatQuotaTime');
+const formatQuotaTime = new Function(fmtTimeM[1], fmtTimeM[2]);
+assert.equal(formatQuotaTime(''), '');
+assert.equal(formatQuotaTime('<img src=x onerror=alert(1)>'), '', 'invalid date gives empty text');
+assert.ok(formatQuotaTime('2026-11-12T08:30:00Z').length > 0, 'valid RFC3339 is formatted');
+
+const warnM = extractFn(quotaJs, 'quotaPreflightWarning');
+assert.ok(!warnM[2].includes('innerHTML'), 'quotaPreflightWarning must not touch innerHTML');
+const quotaPreflightWarning = new Function('t', 'formatQuotaBytes', warnM[1], warnM[2]).bind(null, fakeT18, formatQuotaBytes);
+assert.equal(quotaPreflightWarning(null), '');
+assert.equal(quotaPreflightWarning({ warn: false, storage_insufficient: true }), '', 'no warning flag, no text');
+const stWarn = quotaPreflightWarning({ warn: true, storage_insufficient: true, size_known: true, free: 5 * 1024 ** 3, required: 10 * 1024 ** 3 });
+assert.ok(stWarn.includes('T(nc_quota_preflight_storage)') && stWarn.includes('5 GB') && stWarn.includes('10 GB') && stWarn.includes('T(nc_quota_preflight_continue)'),
+    `storage warning: ${stWarn}`);
+const fullWarn = quotaPreflightWarning({ warn: true, storage_insufficient: true, size_known: false, free: 0 });
+assert.ok(fullWarn.includes('T(nc_quota_preflight_full)') && !fullWarn.includes('nc_quota_preflight_storage'), `unknown total, full Drive: ${fullWarn}`);
+const dWarn = quotaPreflightWarning({ warn: true, daily_would_exceed: true, daily_used: 695 * 1024 ** 3, daily_limit: 700 * 1024 ** 3 });
+assert.ok(dWarn.includes('T(nc_quota_preflight_daily)') && dWarn.includes('695 GB') && dWarn.includes('700 GB'), `daily warning: ${dWarn}`);
+const evilWarn = quotaPreflightWarning({ warn: true, storage_insufficient: true, size_known: true, free: '$&<script>', required: 1 });
+assert.ok(!evilWarn.includes('<script>'), 'only formatted numbers reach the text');
+
+const estM = extractFn(quotaJs, 'estimateSelectionBytes');
+const estimateSelectionBytes = new Function(estM[1], estM[2]);
+const panelEntries = [{ full_path: '/a', size: 100, is_dir: false }, { full_path: '/b', size: 50, is_dir: false }, { full_path: '/d', size: 0, is_dir: true }];
+assert.deepEqual(estimateSelectionBytes([{ path: '/a', is_dir: false }, { path: '/b', is_dir: false }], panelEntries), { bytes: 150, known: true });
+assert.deepEqual(estimateSelectionBytes([{ path: '/a', is_dir: false }, { path: '/d', is_dir: true }], panelEntries), { bytes: 100, known: false },
+    'a selected folder makes the total unknown (streaming scan): no blocking pre-flight');
+assert.deepEqual(estimateSelectionBytes([{ path: '/zz', is_dir: false }], panelEntries), { bytes: 0, known: false }, 'unknown entry: unknown total');
+
+const pausedM = extractFn(quotaJs, 'formatPausedJobStatus');
+const formatPausedJobStatus = new Function('t', 'formatQuotaTime', pausedM[1], pausedM[2]).bind(null, fakeT18, formatQuotaTime);
+assert.equal(formatPausedJobStatus({ status: 'PENDING' }), '', 'pending jobs have no paused text');
+assert.ok(formatPausedJobStatus({ status: 'PAUSED_QUOTA', resume_after: '2026-11-12T08:30:00Z' }).includes('T(nc_queue_paused_until)'));
+assert.ok(formatPausedJobStatus({ status: 'PAUSED_QUOTA' }).includes('T(nc_queue_paused_full)'), 'no resume time: manual (Drive full)');
+
+// 3. Halt message mentions the pause / resume time
+const haltM18 = extractFn(tabNCommanderJs, 'haltMessageFor');
+const haltMessageFor18 = new Function('t', 'formatQuotaTime', haltM18[1], haltM18[2]).bind(null, fakeT18, formatQuotaTime);
+assert.ok(haltMessageFor18({ code: 'daily_limit', paused: true, resume_after: '2026-11-12T08:30:00Z' }).includes('T(nc_quota_paused_until)'));
+assert.ok(haltMessageFor18({ code: 'storage_full', paused: true }).includes('T(nc_quota_paused_manual)'));
+assert.ok(!haltMessageFor18({ code: 'permission_denied' }).includes('nc_quota_paused'), 'non-quota halts are not "paused"');
+
+// 4. Queue drawer: paused cards are distinguishable, not draggable, resumable; text via textContent
+const renderM = tabNCommanderJs.match(/export function renderPendingQueue\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(renderM, 'renderPendingQueue must exist');
+const renderBody = renderM[2];
+assert.ok(renderBody.includes("'PAUSED_QUOTA'") && renderBody.includes('nc-queue-item-paused'), 'paused jobs get their own card style');
+assert.ok(/card\.draggable\s*=\s*!isPaused/.test(renderBody), 'paused cards are not draggable (not part of the queue order)');
+assert.ok(/statusEl\.textContent\s*=\s*formatPausedJobStatus\(job\)/.test(renderBody), 'paused status is written with textContent');
+assert.ok(/resumeQueueJob\(job\.id\)/.test(renderBody), 'paused card resumes through resumeQueueJob');
+assert.ok(!/innerHTML[^;]*formatPausedJobStatus/.test(tabNCommanderJs), 'paused text never goes through innerHTML');
+assert.ok(/callApp\('NCResumeQueueJob'/.test(tabNCommanderJs), 'resume calls NCResumeQueueJob');
+const styleCss18 = fs.readFileSync(path.join(__dirname, 'src', 'style.css'), 'utf8');
+assert.ok(styleCss18.includes('.nc-queue-item-paused'), 'style.css must style paused cards');
+
+// 5. Resume prompt: listens to nc:quota_resume_due, asks (no silent start)
+assert.ok(tabNCommanderJs.includes("EventsOn('nc:quota_resume_due'"), 'tabNCommander.js must listen to nc:quota_resume_due');
+const dueM = tabNCommanderJs.match(/export async function handleQuotaResumeDue\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(dueM, 'handleQuotaResumeDue must be exported');
+assert.ok(dueM[2].indexOf('showAppConfirm') >= 0 && dueM[2].indexOf('showAppConfirm') < dueM[2].indexOf("callApp('NCResumeQueueJob'"),
+    'the user is asked before any job is resumed');
+assert.ok(!dueM[2].includes('innerHTML'), 'resume prompt must not write innerHTML');
+
+// 6. Pre-flight wired into copy / move / upload, never through innerHTML
+for (const fn of ['performCopy', 'performMove']) {
+    const fm = tabNCommanderJs.match(new RegExp(`export async function ${fn}\\(\\)\\s*\\{([\\s\\S]*?)\\n\\}`));
+    assert.ok(fm && fm[1].includes('confirmDriveQuota(') && fm[1].indexOf('confirmDriveQuota(') < fm[1].indexOf("callApp('NC"),
+        `${fn} must run the quota pre-flight before starting`);
+}
+const tabUploadJs = fs.readFileSync(path.join(__dirname, 'src', 'modules', 'tabUpload.js'), 'utf8');
+assert.ok(tabUploadJs.includes('NCPreflightDriveQuota') && tabUploadJs.indexOf('NCPreflightDriveQuota(') < tabUploadJs.indexOf('await StartUpload('),
+    'upload tab must run the pre-flight before StartUpload');
+assert.ok(/confirmDriveQuota[\s\S]*?catch/.test(tabNCommanderJs), 'a failing pre-flight must not block the job');
+
+// 7. Keys exist, non-empty, translated, placeholders kept in all 9 languages
+const quotaSeen = {};
+for (const lang of supportedLangs) {
+    const dict = JSON.parse(fs.readFileSync(path.join(rootDir, 'lang', `lang_${lang}.json`), 'utf8'));
+    for (const key of quotaKeys) {
+        assert.ok(typeof dict[key] === 'string' && dict[key].trim().length > 0, `lang_${lang}.json must define ${key}`);
+        quotaSeen[key] = quotaSeen[key] || new Set();
+        quotaSeen[key].add(dict[key]);
+        for (const ph of (quotaPlaceholders[key] || [])) {
+            assert.ok(dict[key].includes(ph), `lang_${lang}.json ${key} must keep ${ph}`);
+        }
+    }
+}
+for (const key of quotaKeys) {
+    assert.ok(quotaSeen[key].size >= 8, `${key} must be translated (not copied) across languages`);
+}
+
+// Review 7: no undefined toast helper (ReferenceError on "retry failed items")
+const ncCodeOnly = tabNCommanderJs.replace(/\/\/[^\n]*/g, '');
+assert.ok(!/\bshowToast\s*\(/.test(ncCodeOnly) || /function\s+showToast\b|import\s*\{[^}]*\bshowToast\b/.test(ncCodeOnly),
+    'tabNCommander.js must not call an undefined showToast');
+
+console.log('✅ Suite 18 passed: Quota pre-flight, paused queue cards, resume prompt and 9-language keys verified.');
+
+// ---------------------------------------------------------------------------
+console.log('\n--- Suite 19: Google Rate-Limit Wait Visibility (drive:throttle) ---');
+
+const throttleKey = 'drive_throttle_waiting';
+const bridgeGo = fs.readFileSync(path.join(rootDir, 'throttle_bridge.go'), 'utf8');
+
+// 1. Backend contract: the event and its fields
+assert.ok(bridgeGo.includes('"drive:throttle"'), 'throttle_bridge.go must emit drive:throttle');
+for (const f of ['account', 'state', 'paused_until', 'wait_seconds', 'reason']) {
+    assert.ok(bridgeGo.includes(`"${f}"`), `drive:throttle payload must carry ${f}`);
+}
+
+// 2. The event is listened to and handled without innerHTML
+const ncJs19 = fs.readFileSync(path.join(__dirname, 'src', 'modules', 'tabNCommander.js'), 'utf8');
+assert.ok(ncJs19.includes("EventsOn('drive:throttle'"), 'tabNCommander.js must listen to drive:throttle');
+const thrM = ncJs19.match(/\/\/ WP10-BEGIN([\s\S]*?)\/\/ WP10-END/);
+assert.ok(thrM, 'WP10 throttle block must be delimited by WP10-BEGIN / WP10-END');
+const thrBlock = thrM[1];
+assert.ok(/export function handleDriveThrottleEvent\(/.test(thrBlock), 'handleDriveThrottleEvent must be exported');
+assert.ok(!thrBlock.includes('innerHTML'), 'rate-limit text must never go through innerHTML');
+assert.ok(thrBlock.includes('textContent'), 'rate-limit text is written with textContent');
+assert.ok(thrBlock.includes(`t('${throttleKey}'`), `the text comes from the ${throttleKey} i18n key`);
+assert.ok(thrBlock.includes('nc-cb-message') && thrBlock.includes('sync-status'),
+    'text is shown in the account banner and in the upload/download status line');
+assert.ok(/resumed/.test(thrBlock) && /\.delete\(/.test(thrBlock), 'a "resumed" event removes the notice');
+assert.ok(/setInterval|setTimeout/.test(thrBlock) && /clearInterval|clearTimeout/.test(thrBlock),
+    'countdown timer must start and stop');
+assert.ok(/circuitBreakerStates\.size/.test(thrBlock) && /handleCircuitBreakerEvent\(cbData\);\s*(\/\/[^\n]*\n\s*)*renderDriveThrottleNotice\(\)/.test(ncJs19),
+    'banner must stay consistent with the circuit-breaker states (re-rendered after every breaker event)');
+
+// 3. Key exists in all 9 languages, placeholders kept, translated
+const thrSeen = new Set();
+for (const lang of supportedLangs) {
+    const dict = JSON.parse(fs.readFileSync(path.join(rootDir, 'lang', `lang_${lang}.json`), 'utf8'));
+    assert.ok(typeof dict[throttleKey] === 'string' && dict[throttleKey].trim().length > 0, `lang_${lang}.json must define ${throttleKey}`);
+    assert.ok(dict[throttleKey].includes('{account}') && dict[throttleKey].includes('{n}'), `lang_${lang}.json ${throttleKey} must keep {account} and {n}`);
+    thrSeen.add(dict[throttleKey]);
+}
+assert.ok(thrSeen.size >= 8, `${throttleKey} must be translated (not copied) across languages`);
+
+console.log('✅ Suite 19 passed: drive:throttle event, textContent-only notice and 9-language key verified.');
+
+// ---------------------------------------------------------------------------
+// TEST SUITE 20: v2.6.0 field report: paused queue card layout, pause vs
+// permanent-halt wording, no empty "AKTİF İŞLEM" card
+// ---------------------------------------------------------------------------
+console.log('\n--- Suite 20: Paused Card Layout, Pause Wording & Idle Active Card ---');
+
+// 1. Layout cause: the resume button carries .btn-compact (width: 100%). In
+//    the .nc-queue-item-main flex row that width became the button's flex
+//    basis and squeezed .nc-queue-item-info (flex: 1, min-width: 0) to 0 px:
+//    the paused text rendered one character per line and the route / button
+//    went out of view. The paused card must size the button to its content.
+const css20 = fs.readFileSync(path.join(__dirname, 'src', 'style.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+const cssRule20 = (selector) => {
+    const esc = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+    const re = new RegExp(`(^|[}\\s])${esc}\\s*\\{([^}]*)\\}`, 'g');
+    const bodies = [];
+    let mm;
+    while ((mm = re.exec(css20)) !== null) bodies.push(mm[2]);
+    return bodies.join(';');
+};
+const decl20 = (body, prop) => {
+    const all = [...body.matchAll(new RegExp(`(?:^|[;{\\s])${prop}\\s*:\\s*([^;]+)`, 'g'))];
+    return all.length ? all[all.length - 1][1].trim() : null;
+};
+const renderBody20 = tabNCommanderJs.match(/export function renderPendingQueue\(([^)]*)\)\s*\{([\s\S]*?)\n\}/)[2];
+const resumeBtnMarkup = renderBody20.match(/<button[^>]*nc-resume-job-btn[^>]*>/);
+assert.ok(resumeBtnMarkup, 'paused card renders a resume button');
+const compactWidth = decl20(cssRule20('.btn-compact'), 'width');
+if (resumeBtnMarkup[0].includes('btn-compact') && compactWidth && compactWidth !== 'auto') {
+    const resumeRule = cssRule20('.nc-queue-item-paused .nc-resume-job-btn');
+    assert.equal(decl20(resumeRule, 'width'), 'auto',
+        `.btn-compact sets width: ${compactWidth}; the paused card resume button must override it with width: auto (else the info column collapses to 0 px)`);
+    assert.ok(/^0\s+0\s+auto$/.test(decl20(resumeRule, 'flex') || ''), 'resume button must not grow or shrink in the card row (flex: 0 0 auto)');
+}
+// 2b. Normal queue card: the "Göz At" preview button also carries .btn-compact
+//     (width: 100%) and must size to its content in the meta row.
+const previewRule20 = cssRule20('.nc-queue-btn-preview');
+assert.equal(decl20(previewRule20, 'width'), 'auto', 'preview button must override .btn-compact width with auto');
+assert.ok(/^0\s+0\s+auto$/.test(decl20(previewRule20, 'flex') || ''), 'preview button must be flex: 0 0 auto');
+// 2c. Halt/pause status text: full text in title, visible part clamped to 2 lines.
+const haltRule20 = cssRule20('.nc-op-file-info strong.nc-op-halt-text');
+assert.equal(decl20(haltRule20, '-webkit-line-clamp'), '2', 'halt status text is clamped to two lines');
+assert.equal(decl20(haltRule20, 'white-space'), 'normal', 'halt status text may wrap');
+assert.ok(/setNcStatusText\(fEl, view\.fileText, view\.halted\)/.test(tabNCommanderJs), 'finish view sets halt text via setNcStatusText');
+assert.ok(/el\.title = halt \? text/.test(tabNCommanderJs), 'halt text is also exposed in the title tooltip');
+
+const mainRule20 = cssRule20('.nc-queue-item-main');
+assert.equal(decl20(mainRule20, 'display'), 'flex', 'card row is a flex row');
+const infoRule20 = cssRule20('.nc-queue-item-info');
+assert.ok(/^1/.test(decl20(infoRule20, 'flex') || '') && decl20(infoRule20, 'min-width') === '0',
+    'info column takes the free width of the row');
+assert.ok(decl20(cssRule20('.nc-queue-item-paused .nc-cancel-job-btn'), 'flex') === '0 0 auto', 'cancel button is never squeezed out');
+const pausedStatusRule = cssRule20('.nc-queue-paused-status');
+assert.notEqual(decl20(pausedStatusRule, 'overflow-wrap'), 'anywhere', 'paused status wraps by words, not per character');
+assert.ok(!/word-break\s*:\s*break-all/.test(pausedStatusRule), 'paused status must not break inside words');
+// No other paused-card rule may give a row child a full-row basis again.
+for (const sel of ['.nc-queue-item-paused .nc-resume-job-btn', '.nc-queue-item-paused .nc-cancel-job-btn', '.nc-queue-item-paused .nc-paused-icon']) {
+    assert.ok(!/(^|;)\s*width\s*:\s*100%/.test(cssRule20(sel)), `${sel} must not be width: 100%`);
+}
+
+// 2. Idle drawer: NCGetTransferStatus says is_running=false after a pause /
+//    halt (total > processed). No empty "AKTİF İŞLEM" card then.
+const activeM20 = tabNCommanderJs.match(/export function renderActiveJobCard\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(activeM20, 'renderActiveJobCard must exist');
+const fakeEls20 = {};
+const fakeDoc20 = { getElementById: (id) => (fakeEls20[id] = fakeEls20[id] || { style: {}, textContent: '', className: '' }) };
+const renderActive20 = new Function('document', 't', 'getSourceLabel', 'ensureActiveCardLiveStreamUI', 'ncState', activeM20[1], activeM20[2])
+    .bind(null, fakeDoc20, (k, d) => d || k, (k) => String(k), () => {}, { panels: { left: { source: 'local' }, right: { source: 'gdrive' } } });
+renderActive20({ is_running: false, is_paused: false, processed: 0, total: 1, processed_bytes: 0, total_bytes: 1632087572, op_type: 'copy' });
+assert.equal(fakeEls20['nc-queue-active-card'].style.display, 'none', 'idle status summary (paused job) must hide the active card');
+renderActive20({ is_running: true, processed: 0, total: 1, op_type: 'copy' });
+assert.equal(fakeEls20['nc-queue-active-card'].style.display, 'flex', 'a running job shows the active card');
+renderActive20({ total_files: 3, total: 3, processed: 1, op_type: 'copy', current_file: 'a.txt' });
+assert.equal(fakeEls20['nc-queue-active-card'].style.display, 'flex', 'progress events (no is_running field) still show the card');
+renderActive20(null);
+assert.equal(fakeEls20['nc-queue-active-card'].style.display, 'none', 'no status: hidden');
+
+// 3. Pause wording: soft limit (app) vs Google daily limit vs permanent halt.
+const haltM20 = tabNCommanderJs.match(/export function haltMessageFor\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+const fmtBytes20 = (n) => `${n}B`;
+const haltMsg20 = new Function('t', 'formatQuotaTime', 'formatQuotaBytes', haltM20[1], haltM20[2])
+    .bind(null, (k, d) => `T(${k})${d && d.includes('{') ? ' ' + (d.match(/\{[a-z]+\}/g) || []).join(' ') : ''}`, (iso) => (iso ? '12.11.2026 08:30' : ''), fmtBytes20);
+const soft = haltMsg20({ code: 'daily_limit', reason: 'daily_soft_limit', paused: true, resume_after: '2026-11-12T08:30:00Z',
+    daily_used: 700, daily_limit: 750, error: 'günlük yükleme yumuşak limitine ulaşıldı (son 24 saat: x, limit: y)' });
+assert.ok(soft.includes('T(nc_halt_daily_soft_limit)') && soft.includes('700B') && soft.includes('750B'), `soft limit text with usage: ${soft}`);
+assert.ok(!soft.includes('T(nc_halt_daily_limit)') && !soft.includes('nc_halt_title'), 'soft limit must not use the Google / permanent text');
+assert.ok(soft.includes('T(nc_quota_paused_until)') && soft.includes('T(nc_quota_soft_limit_hint)'), 'soft limit says resumable after {time} or after raising the limit');
+assert.ok(!soft.includes('yumuşak limitine'), 'the raw backend error is not repeated under the soft-limit text');
+const softNoUsage = haltMsg20({ code: 'daily_limit', reason: 'daily_soft_limit', paused: true });
+assert.ok(softNoUsage.includes('T(nc_halt_daily_soft_limit_nousage)') && !softNoUsage.includes('{used}'), 'no usage numbers: text without placeholders');
+const google = haltMsg20({ code: 'daily_limit', reason: 'dailyLimitExceeded', paused: true, resume_after: '2026-11-12T08:30:00Z' });
+assert.ok(google.includes('T(nc_halt_daily_limit_paused)') && google.includes('T(nc_quota_paused_until)'), `Google limit pause: ${google}`);
+assert.ok(!google.includes('T(nc_quota_soft_limit_hint)') && !google.includes('T(nc_halt_daily_limit)'), 'Google limit pause is not the soft limit / permanent text');
+const fullPaused = haltMsg20({ code: 'storage_full', paused: true });
+assert.ok(fullPaused.includes('T(nc_halt_storage_full_paused)') && fullPaused.includes('T(nc_quota_paused_manual)'), `Drive full pause: ${fullPaused}`);
+assert.ok(haltMsg20({ code: 'auth_invalid' }).includes('T(nc_halt_auth)'), 'permanent halts keep their text');
+assert.ok(haltMsg20({ code: 'daily_limit' }).includes('T(nc_halt_daily_limit)'), 'a non-paused daily limit (upload tab) keeps its text');
+const softEvil = haltMsg20({ code: 'daily_limit', reason: 'daily_soft_limit', paused: true, daily_used: '<img src=x>', daily_limit: 5 });
+assert.ok(!softEvil.includes('<img'), 'only numbers reach the soft-limit text');
+
+// Titles: "İş duraklatıldı" for a pause, "kalıcı" only for permanent halts.
+const haltedHandler20 = tabNCommanderJs.match(/export function handleJobHaltedEvent\(([^)]*)\)\s*\{([\s\S]*?)\n\}/)[2];
+assert.ok(/data\.paused\s*\?\s*t\('nc_pause_title'/.test(haltedHandler20), 'nc:job_halted alert title is nc_pause_title for a pause');
+const finishM20 = tabNCommanderJs.match(/export function describeTransferFinish\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+const describe20 = new Function('t', 'haltMessageFor', finishM20[1], finishM20[2]).bind(null, (k) => `T(${k})`, haltMsg20);
+const pausedView = describe20({ stopped: false, halt_code: 'daily_limit', halt_reason: 'daily_soft_limit', halt_paused: true,
+    halt_resume_after: '2026-11-12T08:30:00Z', halt_daily_used: 700, halt_daily_limit: 750, processed: 0, total: 1 });
+assert.ok(pausedView.percentText.startsWith('T(nc_pause_title)') && !pausedView.percentText.includes('nc_halt_title'), `paused status bar title: ${pausedView.percentText}`);
+assert.ok(pausedView.fileText.includes('T(nc_halt_daily_soft_limit)') && pausedView.fileText.includes('700B') && !pausedView.fileText.includes('\n'),
+    `paused status bar text: ${pausedView.fileText}`);
+const permView = describe20({ stopped: false, halt_code: 'auth_invalid', processed: 0, total: 1 });
+assert.ok(permView.percentText.startsWith('T(nc_halt_title)'), 'permanent halt keeps the "kalıcı" title');
+
+// 4. Backend contract: the fields the UI reads.
+for (const f of ['halt_reason', 'halt_paused', 'halt_daily_used', 'halt_daily_limit', 'daily_used', 'daily_limit']) {
+    assert.ok(modelsGo.includes(`json:"${f},omitempty"`), `models.go must carry ${f}`);
+}
+
+// 5. New keys: all 9 languages, translated, placeholders kept; identical key sets.
+const pauseKeys20 = ['nc_pause_title', 'nc_halt_daily_soft_limit', 'nc_halt_daily_soft_limit_nousage', 'nc_halt_daily_limit_paused',
+    'nc_halt_storage_full_paused', 'nc_quota_soft_limit_hint'];
+const seen20 = {};
+let keySet20 = null;
+for (const lang of supportedLangs) {
+    const dict = JSON.parse(fs.readFileSync(path.join(rootDir, 'lang', `lang_${lang}.json`), 'utf8'));
+    const keys = Object.keys(dict).sort().join('\n');
+    if (keySet20 === null) keySet20 = keys;
+    assert.equal(keys, keySet20, `lang_${lang}.json must have the same key set as lang_${supportedLangs[0]}.json`);
+    for (const key of pauseKeys20) {
+        assert.ok(typeof dict[key] === 'string' && dict[key].trim().length > 0, `lang_${lang}.json must define ${key}`);
+        (seen20[key] = seen20[key] || new Set()).add(dict[key]);
+    }
+    assert.ok(dict.nc_halt_daily_soft_limit.includes('{used}') && dict.nc_halt_daily_soft_limit.includes('{limit}'),
+        `lang_${lang}.json nc_halt_daily_soft_limit must keep {used} and {limit}`);
+    assert.ok(!/kalıcı hata nedeniyle/.test(dict.nc_pause_title), 'pause title is not the permanent-error title');
+}
+for (const key of pauseKeys20) {
+    assert.ok(seen20[key].size >= 8, `${key} must be translated (not copied) across languages`);
+}
+
+console.log('✅ Suite 20 passed: paused card layout, pause vs permanent wording, idle active card and 9-language keys verified.');
+
 console.log('\n=======================================================');
-console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED (14/14)!');
+console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED (20/20)!');
 console.log('=======================================================\n');
 
 

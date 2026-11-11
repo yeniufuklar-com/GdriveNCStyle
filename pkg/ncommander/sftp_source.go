@@ -317,12 +317,19 @@ func (s *SFTPFileSource) Upload(ctx context.Context, source io.Reader, remotePat
 
 	cleanPath := s.normalizeSFTPPath(remotePath)
 	parentDir := path.Dir(cleanPath)
-	if parentDir != "/" && parentDir != "." {
-		_ = c.MkdirAll(parentDir)
-	}
 
+	// WP5: no per-file MkdirAll (one Stat round trip per file); the engine
+	// ensures every target folder once per job. Nothing has been read from
+	// source yet, so a missing parent is created and the create retried once.
 	partPath := fmt.Sprintf("%s.part.%d", cleanPath, time.Now().UnixNano())
 	dstFile, err := c.Create(partPath)
+	if err != nil && parentDir != "/" && parentDir != "." {
+		if mkErr := c.MkdirAll(parentDir); mkErr != nil {
+			err = errors.Join(err, fmt.Errorf("SFTP klasörü oluşturulamadı (%s): %w", parentDir, mkErr))
+		} else {
+			dstFile, err = c.Create(partPath)
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("SFTP hedef dosya oluşturulamadı (%s): %w", partPath, err)
 	}
@@ -452,6 +459,39 @@ func (s *SFTPFileSource) CreateDirectory(ctx context.Context, dirPath string) er
 	}
 	cleanPath := s.normalizeSFTPPath(dirPath)
 	return c.MkdirAll(cleanPath)
+}
+
+// CreateDirectoryTracked implements DirCreationTracker (WP7): the missing
+// levels are found with Stat and created one by one with Mkdir (success =
+// created by this call). When Stat cannot tell (e.g. permission denied on an
+// ancestor) it falls back to MkdirAll and reports nothing.
+func (s *SFTPFileSource) CreateDirectoryTracked(ctx context.Context, dirPath string) ([]CreatedDir, error) {
+	c, err := s.connect()
+	if err != nil {
+		return nil, err
+	}
+	cleanPath := s.normalizeSFTPPath(dirPath)
+	if cleanPath == "/" {
+		return nil, nil
+	}
+	return ensureDirTracked(cleanPath,
+		func(p string) string {
+			parent := path.Dir(p)
+			if parent == "/" || parent == "." {
+				return "" // the server root always exists
+			}
+			return parent
+		},
+		func(p string) (bool, error) {
+			fi, err := c.Stat(p)
+			if err != nil {
+				return false, err
+			}
+			return fi.IsDir(), nil
+		},
+		c.Mkdir,
+		c.MkdirAll,
+	)
 }
 
 func (s *SFTPFileSource) Exists(ctx context.Context, itemPath string) (bool, error) {

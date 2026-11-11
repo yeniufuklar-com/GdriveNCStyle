@@ -37,15 +37,15 @@ func isolateHooks(t *testing.T) (exeDir string, browserCalls, webCalls *int32) {
 	t.Helper()
 	exeDir = t.TempDir()
 	var bc, wc int32
-	origExe, origBrowser, origWeb := executablePath, openBrowserFunc, tokenFromWebFunc
-	executablePath = func() (string, error) { return filepath.Join(exeDir, "GDriveTools"), nil }
+	origDir, origBrowser, origWeb := dataDir, openBrowserFunc, tokenFromWebFunc
+	dataDir = func() string { return exeDir }
 	openBrowserFunc = func(string) { atomic.AddInt32(&bc, 1) }
 	tokenFromWebFunc = func(*oauth2.Config, func(string, string)) (*oauth2.Token, error) {
 		atomic.AddInt32(&wc, 1)
 		return nil, errors.New("test: web flow disabled")
 	}
 	t.Cleanup(func() {
-		executablePath, openBrowserFunc, tokenFromWebFunc = origExe, origBrowser, origWeb
+		dataDir, openBrowserFunc, tokenFromWebFunc = origDir, origBrowser, origWeb
 	})
 	return exeDir, &bc, &wc
 }
@@ -507,7 +507,7 @@ func TestGetTokensDirPath_CreatesWith0700_KeepsExisting(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = os.Chmod(filepath.Join(other, "tokens"), 0755)
-	executablePath = func() (string, error) { return filepath.Join(other, "GDriveTools"), nil }
+	dataDir = func() string { return other }
 	assertPerm(t, GetTokensDirPath(), 0755)
 }
 

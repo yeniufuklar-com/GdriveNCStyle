@@ -222,6 +222,10 @@ export function NCPauseTransfer() {
   return window['go']['main']['App']['NCPauseTransfer']();
 }
 
+export function NCPreflightDriveQuota(arg1, arg2, arg3, arg4, arg5, arg6) {
+  return window['go']['main']['App']['NCPreflightDriveQuota'](arg1, arg2, arg3, arg4, arg5, arg6);
+}
+
 export function NCRename(arg1, arg2, arg3) {
   return window['go']['main']['App']['NCRename'](arg1, arg2, arg3);
 }
@@ -232,6 +236,10 @@ export function NCReorderQueue(arg1, arg2) {
 
 export function NCResumeCircuitBreaker() {
   return window['go']['main']['App']['NCResumeCircuitBreaker']();
+}
+
+export function NCResumeQueueJob(arg1) {
+  return window['go']['main']['App']['NCResumeQueueJob'](arg1);
 }
 
 export function NCResumeTransfer() {

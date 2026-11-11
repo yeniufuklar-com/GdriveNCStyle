@@ -193,6 +193,11 @@ type TransferProgress struct {
 	SrcKind          string  `json:"src_kind"`
 	TgtKind          string  `json:"tgt_kind"`
 	QueuedJobs       int     `json:"queued_jobs"`
+	// WP3: auto concurrency mode only (omitted in fixed mode): the current
+	// limit of the job's gate and its cap (the slider value), e.g. 5/12.
+	ConcurrencyMode  string `json:"concurrency_mode,omitempty"`
+	ConcurrencyLimit int    `json:"concurrency_limit,omitempty"`
+	ConcurrencyMax   int    `json:"concurrency_max,omitempty"`
 }
 
 // TransferFinishEvent represents the final summary event of a transfer operation
@@ -205,6 +210,50 @@ type TransferFinishEvent struct {
 	OpType         string   `json:"op_type"`
 	Errors         []string `json:"errors,omitempty"`
 	QueuedJobs     int      `json:"queued_jobs"`
+	// HaltCode / HaltMessageKey are set when the (last) job was halted by a
+	// permanent error class (WP1); see JobHaltedEvent. Empty otherwise.
+	HaltCode       string `json:"halt_code,omitempty"`
+	HaltMessageKey string `json:"halt_message_key,omitempty"`
+	// HaltResumeAfter (WP4): RFC3339 time from which a job paused by a daily
+	// limit may be resumed; empty otherwise.
+	HaltResumeAfter string `json:"halt_resume_after,omitempty"`
+	// HaltReason / HaltPaused / HaltDailyUsed / HaltDailyLimit mirror the
+	// JobHaltedEvent fields so the finished card can tell the app's own daily
+	// soft limit (reason daily_soft_limit) from a limit Google reported, and
+	// a resumable pause from a permanent halt.
+	HaltReason     string `json:"halt_reason,omitempty"`
+	HaltPaused     bool   `json:"halt_paused,omitempty"`
+	HaltDailyUsed  int64  `json:"halt_daily_used,omitempty"`
+	HaltDailyLimit int64  `json:"halt_daily_limit,omitempty"`
+}
+
+// JobHaltedEvent is emitted as "nc:job_halted" when a permanent error class
+// (Drive full, daily limit, revoked authorization, repeated permission
+// denial) stops a job (plan WP1). No new task is started after it; tasks
+// already in flight finish on their own. Tasks that never ran are not marked
+// FAILED and the job record stays PENDING, so the remainder can be resumed.
+type JobHaltedEvent struct {
+	JobID       string   `json:"job_id"`
+	OpType      string   `json:"op_type"`
+	Code        string   `json:"code"`        // gdrive.ErrorClass code: storage_full, daily_limit, permission_denied, auth_invalid
+	MessageKey  string   `json:"message_key"` // i18n key: nc_halt_storage_full, nc_halt_daily_limit, nc_halt_permission, nc_halt_auth
+	Reason      string   `json:"reason,omitempty"`
+	Error       string   `json:"error,omitempty"`
+	Failed      int      `json:"failed"`                 // tasks attempted and failed so far
+	FailedFiles []string `json:"failed_files,omitempty"` // first failed files (at most 10)
+	Processed   int64    `json:"processed"`
+	Total       int64    `json:"total"` // tasks discovered so far (scan stops on halt)
+	// Paused (WP4, §8-D2): the job is PAUSED_QUOTA (daily limit / Drive full)
+	// and can be resumed from where it stopped. ResumeAfter (RFC3339) is when
+	// the user will be asked to resume it; empty for Drive full (manual).
+	Paused      bool   `json:"paused,omitempty"`
+	ResumeAfter string `json:"resume_after,omitempty"`
+	// DailyUsed / DailyLimit: the account's last-24h upload total and the
+	// configured soft limit when the app's own daily soft limit paused the
+	// job (Reason daily_soft_limit); zero otherwise.
+	DailyUsed  int64 `json:"daily_used,omitempty"`
+	DailyLimit int64 `json:"daily_limit,omitempty"`
+	resumeAt   time.Time
 }
 
 // TransferStatusSummary represents active state for polling/status inspection

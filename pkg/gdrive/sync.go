@@ -40,6 +40,14 @@ type SyncEngine struct {
 	activeCancel context.CancelFunc
 	activeFiles  sync.Map // map[int]string -> workerId: filePath
 
+	// WP1: per-run permanent-error tracking (see JobHalter).
+	halter atomic.Pointer[JobHalter]
+	halted atomic.Bool
+
+	// WP3: adaptive concurrency ("auto" mode); promotes SetConcurrencyMode,
+	// SetAIMDTuning and ConcurrencyStats.
+	engineConcurrency
+
 	Logger       func(level string, msg string)
 	EventEmitter func(event string, data interface{})
 }
@@ -61,6 +69,68 @@ type SyncFinishEvent struct {
 	ProcessedBytes int64 `json:"processed_bytes"`
 	TotalBytes     int64 `json:"total_bytes"`
 	Stopped        bool  `json:"stopped"`
+	// HaltCode / HaltMessageKey are set when the run was stopped by a
+	// permanent error class (WP1): gdrive.ErrorClass code and i18n key.
+	HaltCode       string `json:"halt_code,omitempty"`
+	HaltMessageKey string `json:"halt_message_key,omitempty"`
+}
+
+// beginRunHalter installs a fresh JobHalter for a new run.
+func beginRunHalter(p *atomic.Pointer[JobHalter], halted *atomic.Bool) {
+	p.Store(NewJobHalter())
+	halted.Store(false)
+}
+
+// observeRunFailure classifies a failed Drive call of the current run. On the
+// failure that halts the run it sets halted and returns the classification.
+func observeRunFailure(p *atomic.Pointer[JobHalter], halted *atomic.Bool, err error) (ErrorInfo, bool) {
+	h := p.Load()
+	if h == nil || err == nil {
+		return ErrorInfo{}, false
+	}
+	info, halt := h.ObserveError(err)
+	if halt {
+		halted.Store(true)
+	}
+	return info, halt
+}
+
+func observeRunSuccess(p *atomic.Pointer[JobHalter]) {
+	if h := p.Load(); h != nil {
+		h.ObserveSuccess()
+	}
+}
+
+// runHaltFields returns the halt code and message key of the current run.
+func runHaltFields(p *atomic.Pointer[JobHalter]) (string, string) {
+	if h := p.Load(); h != nil {
+		if info, _, ok := h.Halted(); ok {
+			return info.Class.String(), info.UserMessageKey
+		}
+	}
+	return "", ""
+}
+
+// observeFailure records a failed Drive call; on a halting failure it logs
+// the reason once. Workers then stop taking new tasks (checkPauseAndStop).
+func (s *SyncEngine) observeFailure(err error) {
+	s.noteFailure(err) // WP3
+	if info, halt := observeRunFailure(&s.halter, &s.halted, err); halt {
+		s.log("ERROR", fmt.Sprintf("İndirme işlemi kalıcı bir hata nedeniyle durduruldu [%s/%s]: %v. Kalan dosyalar başlatılmayacak (başarısız sayılmaz).", info.Class, info.Reason, err))
+	}
+}
+
+func (s *SyncEngine) finishEvent() SyncFinishEvent {
+	code, key := runHaltFields(&s.halter)
+	return SyncFinishEvent{
+		Processed:      s.processedCount.Load(),
+		Total:          s.totalTasks.Load(),
+		ProcessedBytes: s.processedBytes.Load(),
+		TotalBytes:     s.totalBytes.Load(),
+		Stopped:        s.stopRequested.Load(),
+		HaltCode:       code,
+		HaltMessageKey: key,
+	}
 }
 
 func NewSyncEngine(srv *drive.Service, logger func(string, string), eventEmitter func(string, interface{})) *SyncEngine {
@@ -166,11 +236,12 @@ func (s *SyncEngine) Stop() {
 	}
 }
 
+// It also returns true once the run is halted by a permanent error (WP1).
 func (s *SyncEngine) checkPauseAndStop() bool {
-	for s.isPaused.Load() && !s.stopRequested.Load() {
+	for s.isPaused.Load() && !s.stopRequested.Load() && !s.halted.Load() {
 		time.Sleep(100 * time.Millisecond)
 	}
-	return s.stopRequested.Load()
+	return s.stopRequested.Load() || s.halted.Load()
 }
 
 func (s *SyncEngine) log(level string, msg string) {
@@ -181,6 +252,9 @@ func (s *SyncEngine) log(level string, msg string) {
 
 func (s *SyncEngine) emit(event string, data interface{}) {
 	if s.EventEmitter != nil {
+		if event == "sync:progress" {
+			s.addProgressFields(data) // WP3: auto mode only
+		}
 		s.EventEmitter(event, data)
 	}
 }
@@ -190,6 +264,7 @@ func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, loca
 		s.log("WARNING", "Senkronizasyon zaten çalışıyor.")
 		return
 	}
+	beginRunHalter(&s.halter, &s.halted)
 
 	s.isPaused.Store(false)
 	s.stopRequested.Store(false)
@@ -223,18 +298,14 @@ func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, loca
 			cancel()
 			s.isRunning.Store(false)
 			s.isPaused.Store(false)
-			s.emit("sync:finished", SyncFinishEvent{
-				Processed:      s.processedCount.Load(),
-				Total:          s.totalTasks.Load(),
-				ProcessedBytes: s.processedBytes.Load(),
-				TotalBytes:     s.totalBytes.Load(),
-				Stopped:        s.stopRequested.Load(),
-			})
+			s.emit("sync:finished", s.finishEvent())
 		}()
 
-		if workerCount <= 0 || workerCount > 16 {
-			workerCount = 6
-		}
+		workerCount = clampWorkerCount(workerCount)
+		gate, endGate := s.beginRun(workerCount, ThrottleForService(s.service()), s.log, "İndirme")
+		defer endGate()
+		// WP10: run summary (Drive requests / rate limits / waits) at the end.
+		defer BeginRunStats(ThrottleForService(s.service()), s.log, "İndirme")()
 
 		speedLog := "Sınırsız"
 		if maxSpeedMBps > 0 {
@@ -256,10 +327,24 @@ func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, loca
 				defer wg.Done()
 				s.log("DEBUG", fmt.Sprintf("[Worker #%d] İndirme iş parçacığı başlatıldı.", workerID))
 				for task := range taskChan {
+					if s.halted.Load() {
+						continue // halted: drain without processing so producers never block
+					}
 					if s.checkPauseAndStop() || cancelCtx.Err() != nil {
 						return
 					}
+					// WP2: do not start a new file while the account is paused by
+					// a rate limit (shared Retry-After of the account throttle).
+					if WaitForService(cancelCtx, s.service()) != nil {
+						return
+					}
+					// WP3: auto mode admits only gate.Limit() files at once
+					// (nil gate in fixed mode: no-op).
+					if gate.Acquire(cancelCtx) != nil {
+						return
+					}
 					s.processTask(cancelCtx, workerID, task)
+					gate.Release()
 				}
 				s.log("DEBUG", fmt.Sprintf("[Worker #%d] İş parçacığı tamamlandı.", workerID))
 			}(i)
@@ -284,6 +369,7 @@ func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, loca
 					break
 				}
 				s.log("ERROR", fmt.Sprintf("Hedef öğe bilgisi alınamadı (ID: %s): %v", target.ID, err))
+				s.observeFailure(err)
 				continue
 			}
 
@@ -327,7 +413,9 @@ func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, loca
 
 		totalCount := s.totalTasks.Load()
 
-		if s.stopRequested.Load() || cancelCtx.Err() != nil {
+		if code, _ := runHaltFields(&s.halter); code != "" && !s.stopRequested.Load() {
+			s.log("WARNING", fmt.Sprintf("Senkronizasyon kalıcı hata (%s) nedeniyle durdu. Toplam %d / %d dosya işlendi; kalanlar başlatılmadı.", code, s.processedCount.Load(), totalCount))
+		} else if s.stopRequested.Load() || cancelCtx.Err() != nil {
 			s.log("INFO", fmt.Sprintf("Senkronizasyon kullanıcı tarafından durduruldu. Toplam %d / %d dosya işlendi.", s.processedCount.Load(), totalCount))
 		} else {
 			s.log("INFO", fmt.Sprintf("Senkronizasyon tüm detaylarıyla tamamlandı. Toplam %d / %d dosya işlendi.", s.processedCount.Load(), totalCount))
@@ -352,6 +440,7 @@ func (s *SyncEngine) StartDownloadExplicitTasks(ctx context.Context, tasks []Dow
 		s.log("WARNING", "Senkronizasyon zaten çalışıyor.")
 		return
 	}
+	beginRunHalter(&s.halter, &s.halted)
 
 	s.isPaused.Store(false)
 	s.stopRequested.Store(false)
@@ -390,18 +479,14 @@ func (s *SyncEngine) StartDownloadExplicitTasks(ctx context.Context, tasks []Dow
 			cancel()
 			s.isRunning.Store(false)
 			s.isPaused.Store(false)
-			s.emit("sync:finished", SyncFinishEvent{
-				Processed:      s.processedCount.Load(),
-				Total:          s.totalTasks.Load(),
-				ProcessedBytes: s.processedBytes.Load(),
-				TotalBytes:     s.totalBytes.Load(),
-				Stopped:        s.stopRequested.Load(),
-			})
+			s.emit("sync:finished", s.finishEvent())
 		}()
 
-		if workerCount <= 0 || workerCount > 16 {
-			workerCount = 6
-		}
+		workerCount = clampWorkerCount(workerCount)
+		gate, endGate := s.beginRun(workerCount, ThrottleForService(s.service()), s.log, "İndirme")
+		defer endGate()
+		// WP10: run summary (Drive requests / rate limits / waits) at the end.
+		defer BeginRunStats(ThrottleForService(s.service()), s.log, "İndirme")()
 
 		speedLog := "Sınırsız"
 		if maxSpeedMBps > 0 {
@@ -422,10 +507,24 @@ func (s *SyncEngine) StartDownloadExplicitTasks(ctx context.Context, tasks []Dow
 				defer wg.Done()
 				s.log("DEBUG", fmt.Sprintf("[Worker #%d] İndirme iş parçacığı başlatıldı.", workerID))
 				for task := range taskChan {
+					if s.halted.Load() {
+						continue // halted: drain without processing so producers never block
+					}
 					if s.checkPauseAndStop() || cancelCtx.Err() != nil {
 						return
 					}
+					// WP2: do not start a new file while the account is paused by
+					// a rate limit (shared Retry-After of the account throttle).
+					if WaitForService(cancelCtx, s.service()) != nil {
+						return
+					}
+					// WP3: auto mode admits only gate.Limit() files at once
+					// (nil gate in fixed mode: no-op).
+					if gate.Acquire(cancelCtx) != nil {
+						return
+					}
 					s.processTask(cancelCtx, workerID, task)
+					gate.Release()
 				}
 				s.log("DEBUG", fmt.Sprintf("[Worker #%d] İş parçacığı tamamlandı.", workerID))
 			}(i)
@@ -446,7 +545,9 @@ func (s *SyncEngine) StartDownloadExplicitTasks(ctx context.Context, tasks []Dow
 		wg.Wait()
 
 		totalCount := s.totalTasks.Load()
-		if s.stopRequested.Load() || cancelCtx.Err() != nil {
+		if code, _ := runHaltFields(&s.halter); code != "" && !s.stopRequested.Load() {
+			s.log("WARNING", fmt.Sprintf("İndirme işlemi kalıcı hata (%s) nedeniyle durdu. Toplam %d / %d dosya işlendi; kalanlar başlatılmadı.", code, s.processedCount.Load(), totalCount))
+		} else if s.stopRequested.Load() || cancelCtx.Err() != nil {
 			s.log("INFO", fmt.Sprintf("İndirme işlemi kullanıcı tarafından durduruldu. Toplam %d / %d dosya işlendi.", s.processedCount.Load(), totalCount))
 		} else {
 			s.log("INFO", fmt.Sprintf("Fark indirme işlemi başarıyla tamamlandı. Toplam %d / %d dosya işlendi.", s.processedCount.Load(), totalCount))
@@ -483,6 +584,7 @@ func (s *SyncEngine) traverseAndQueue(ctx context.Context, folderID string, curr
 				return
 			}
 			s.log("ERROR", fmt.Sprintf("Drive API klasör listeleme hatası (Klasör ID: %s): %v", folderID, err))
+			s.observeFailure(err)
 			return
 		}
 
@@ -763,6 +865,7 @@ func (s *SyncEngine) processTask(ctx context.Context, workerID int, task Downloa
 			s.log("WARNING", fmt.Sprintf("[Worker #%d] 🛑 İndirme durduruldu: '%s'", workerID, task.LocalPath))
 			return
 		}
+		defer s.observeFailure(err)
 		if authMsg, ok := describeAuthError(err, task.FileName); ok {
 			s.log("ERROR", fmt.Sprintf("[Worker #%d] ❌ İndirme başarısız: %s ('%s'): %v", workerID, authMsg, task.LocalPath, err))
 			return
@@ -812,6 +915,8 @@ func (s *SyncEngine) processTask(ctx context.Context, workerID int, task Downloa
 
 	duration := time.Since(startTime).Round(time.Millisecond)
 	s.log("INFO", fmt.Sprintf("[Worker #%d] ✅ İndirme tamamlandı: '%s' (Süre: %v)", workerID, targetLocalPath, duration))
+	observeRunSuccess(&s.halter)
+	s.noteSuccess() // WP3
 	s.processedBytes.Add(task.DriveSize)
 	newCount := s.processedCount.Add(1)
 	s.emit("sync:progress", map[string]interface{}{

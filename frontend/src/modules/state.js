@@ -1,6 +1,6 @@
 // Global Shared Application State & Utility Functions
 
-export const APP_VERSION = '2.5.3';
+export const APP_VERSION = '2.7.0';
 
 export const state = {
     configuredRootID: 'root',
@@ -101,6 +101,7 @@ export function fitDisplayNameToWidth(text, maxPixelWidth, fontStyle = '12px sys
  */
 export function setProgressFileText(element, fullText, prefix = '', suffix = '') {
     if (!element) return;
+    if (element.classList) element.classList.remove('nc-op-halt-text');
     if (!fullText || fullText === '-') {
         element.textContent = '-';
         element.title = '';

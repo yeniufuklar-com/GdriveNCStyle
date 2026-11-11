@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gdrive_mirror_wails/pkg/appdir"
 )
 
 func TestGetLogDirPath(t *testing.T) {
@@ -15,12 +17,10 @@ func TestGetLogDirPath(t *testing.T) {
 		t.Fatal("expected non-empty log directory path")
 	}
 
-	exe, err := os.Executable()
-	if err == nil {
-		expected := filepath.Join(filepath.Dir(exe), "logs")
-		if !strings.EqualFold(logDir, expected) {
-			t.Errorf("expected logDir '%s', got '%s'", expected, logDir)
-		}
+	// The log directory lives in the application data directory (pinned to
+	// a temp dir by TestMain).
+	if expected := appdir.Path("logs"); logDir != expected {
+		t.Errorf("expected logDir '%s', got '%s'", expected, logDir)
 	}
 }
 
@@ -196,4 +196,3 @@ func TestFileLogger_LogLevelFiltering(t *testing.T) {
 		t.Errorf("log file should contain error alert")
 	}
 }
-

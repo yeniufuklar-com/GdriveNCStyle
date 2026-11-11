@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"gdrive_mirror_wails/pkg/appdir"
 	"gdrive_mirror_wails/pkg/fsutil"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
@@ -30,18 +31,20 @@ import (
 // Package-internal hooks so tests can isolate the filesystem location,
 // avoid launching a real browser and fake the interactive OAuth web flow.
 var (
-	executablePath   = os.Executable
+	dataDir          = appdir.Dir
+	legacyLookups    = appdir.LegacyLookups
 	openBrowserFunc  = openBrowser
 	tokenFromWebFunc = getTokenFromWeb
 )
 
+// GetCredentialsFilePath returns credentials.json in the application data
+// directory. In the exe-dir layout, existing copies in the working directory
+// and in ./build/bin (developer runs) are still honoured when the data
+// directory has none; in the user-config layout only the data dir is used.
 func GetCredentialsFilePath() string {
-	exe, err := executablePath()
-	if err == nil {
-		p := filepath.Join(filepath.Dir(exe), "credentials.json")
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
+	p := filepath.Join(dataDir(), "credentials.json")
+	if _, err := os.Stat(p); err == nil || !legacyLookups() {
+		return p
 	}
 	if _, err := os.Stat("credentials.json"); err == nil {
 		return "credentials.json"
@@ -50,10 +53,7 @@ func GetCredentialsFilePath() string {
 	if _, err := os.Stat(binP); err == nil {
 		return binP
 	}
-	if err == nil {
-		return filepath.Join(filepath.Dir(exe), "credentials.json")
-	}
-	return "credentials.json"
+	return p
 }
 
 // CheckCredentialsExist returns true if a valid credentials.json file exists and is parseable.
@@ -85,6 +85,10 @@ func ValidateAndSaveCredentials(data []byte) (string, error) {
 		return "", err
 	}
 	targetPath := GetCredentialsFilePath()
+	if !legacyLookups() {
+		// User-config layout: never write outside the data directory.
+		targetPath = filepath.Join(dataDir(), "credentials.json")
+	}
 	if err := os.WriteFile(targetPath, data, 0600); err != nil {
 		return "", fmt.Errorf("credentials.json kaydedilemedi (%s): %w", targetPath, err)
 	}
@@ -98,37 +102,41 @@ func ResolveTokenPath(tokenFile string) string {
 		return GetTokenFilePath()
 	}
 
-	// 1. If the path exists as-is, return it
-	if _, err := os.Stat(tokenFile); err == nil {
-		return tokenFile
+	legacy := legacyLookups()
+
+	// 1. If the path exists as-is, return it. A relative path is resolved
+	// against the working directory, which is only trusted in the exe-dir
+	// layout.
+	if legacy || filepath.IsAbs(tokenFile) {
+		if _, err := os.Stat(tokenFile); err == nil {
+			return tokenFile
+		}
 	}
 
 	// 2. Normalize path separators (convert Windows backslashes)
 	clean := strings.ReplaceAll(tokenFile, "\\", "/")
 	fileName := path.Base(clean)
 
-	// 3. Check in tokens dir relative to executable
-	exe, err := executablePath()
-	baseDir := "."
-	if err == nil {
-		baseDir = filepath.Dir(exe)
-	}
+	// 3. Check in tokens dir of the application data directory
+	baseDir := dataDir()
 
 	candidate := filepath.Join(baseDir, "tokens", fileName)
 	if _, err := os.Stat(candidate); err == nil {
 		return candidate
 	}
 
-	// 4. Check relative to working directory
-	relCandidate := filepath.Join("tokens", fileName)
-	if _, err := os.Stat(relCandidate); err == nil {
-		return relCandidate
-	}
+	if legacy {
+		// 4. Check relative to working directory
+		relCandidate := filepath.Join("tokens", fileName)
+		if _, err := os.Stat(relCandidate); err == nil {
+			return relCandidate
+		}
 
-	// 5. Check in build/bin/tokens (dev mode)
-	devCandidate := filepath.Join("build", "bin", "tokens", fileName)
-	if _, err := os.Stat(devCandidate); err == nil {
-		return devCandidate
+		// 5. Check in build/bin/tokens (dev mode)
+		devCandidate := filepath.Join("build", "bin", "tokens", fileName)
+		if _, err := os.Stat(devCandidate); err == nil {
+			return devCandidate
+		}
 	}
 
 	// 6. Check in base directory directly
@@ -141,11 +149,7 @@ func ResolveTokenPath(tokenFile string) string {
 }
 
 func GetTokenFilePath() string {
-	exe, err := executablePath()
-	baseDir := "."
-	if err == nil {
-		baseDir = filepath.Dir(exe)
-	}
+	baseDir := dataDir()
 
 	// 1. Try to read accounts.json and find the default profile
 	accFile := GetAccountsFilePath()
@@ -239,6 +243,8 @@ func GetDriveServiceWithTokenFile(ctx context.Context, tokenFile string, logger 
 	if err != nil {
 		return nil, fmt.Errorf("Drive servisi oluşturulamadı: %w", err)
 	}
+	// WP2: engines holding only the service find the account's shared state.
+	BindServiceThrottle(srv, clientThrottle(client))
 
 	if logger != nil {
 		logger("INFO", fmt.Sprintf("Google Drive servisi başarıyla doğrulandı ve başlatıldı (%s).", filepath.Base(tokenFile)))
@@ -289,9 +295,16 @@ func AuthorizeNewAccount(ctx context.Context, destTokenFile string, logger func(
 
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, &http.Client{Transport: newHighThroughputTransport()})
 	client := config.Client(ctx, tok)
-	client.Transport = NewBackoffTransport(client.Transport, logger)
+	bt := NewBackoffTransport(client.Transport, logger)
+	bt.Throttle = ThrottleForTokenFile(destTokenFile)
+	client.Transport = bt
 
-	return drive.NewService(ctx, option.WithHTTPClient(client))
+	srv, err := drive.NewService(ctx, option.WithHTTPClient(client))
+	if err != nil {
+		return nil, err
+	}
+	BindServiceThrottle(srv, bt.Throttle)
+	return srv, nil
 }
 
 // GetGmailService loads credentials and returns an authenticated Gmail v1 service.
@@ -320,6 +333,9 @@ func GetGmailServiceWithTokenFile(ctx context.Context, tokenFile string, logger 
 	if err != nil {
 		return nil, err
 	}
+	// Gmail quotas are separate from Drive's: a Gmail rate limit must not
+	// pause the account's Drive transfers (own throttle per account).
+	setClientThrottle(client, gmailThrottleFor(tokenFile))
 
 	srv, err := gmail.NewService(ctx, option.WithHTTPClient(client))
 	if err != nil {
@@ -413,8 +429,44 @@ func getClientForTokenFile(ctx context.Context, config *oauth2.Config, tokenFile
 		}
 	}
 	client := config.Client(ctx, tok)
-	client.Transport = NewBackoffTransport(client.Transport, logger)
+	bt := NewBackoffTransport(client.Transport, logger)
+	// WP2: one shared rate-limit state per account (= token file).
+	bt.Throttle = ThrottleForTokenFile(tokenFile)
+	client.Transport = bt
 	return client, nil
+}
+
+// gmailThrottleKeySuffix separates an account's Gmail throttle from its Drive
+// throttle (separate API quotas).
+const gmailThrottleKeySuffix = "#gmail"
+
+func gmailThrottleFor(tokenFile string) *AccountThrottle {
+	key := TokenThrottleKey(tokenFile)
+	if key == "" {
+		return nil
+	}
+	return DefaultThrottles.For(key + gmailThrottleKeySuffix)
+}
+
+// clientThrottle returns the account throttle of a client built by
+// getClientForTokenFile (nil otherwise).
+func clientThrottle(c *http.Client) *AccountThrottle {
+	if c == nil {
+		return nil
+	}
+	if bt, ok := c.Transport.(*BackoffTransport); ok && bt != nil {
+		return bt.Throttle
+	}
+	return nil
+}
+
+func setClientThrottle(c *http.Client, th *AccountThrottle) {
+	if c == nil {
+		return
+	}
+	if bt, ok := c.Transport.(*BackoffTransport); ok && bt != nil {
+		bt.Throttle = th
+	}
 }
 
 func getTokenFromWeb(config *oauth2.Config, logger func(string, string)) (*oauth2.Token, error) {

@@ -2,14 +2,11 @@ package ncommander
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net"
-	"strings"
 	"sync"
 	"time"
 
-	"google.golang.org/api/googleapi"
+	"gdrive_mirror_wails/pkg/gdrive"
 )
 
 // CircuitState represents the 3 states of the adaptive circuit breaker
@@ -40,6 +37,10 @@ type CircuitBreakerEvent struct {
 	RemainingSeconds int    `json:"remaining_seconds"`
 	BackoffSeconds   int    `json:"backoff_seconds"`
 	Reason           string `json:"reason"`
+	// Account (WP2) names whose breaker this is: a Google account ID (e.g.
+	// "acc_123"), "local", or a remote source kind. Empty for a standalone
+	// breaker. The frontend shows it next to the message.
+	Account string `json:"account,omitempty"`
 }
 
 // CircuitBreakerConfig provides configuration options for CircuitBreaker
@@ -65,6 +66,9 @@ type CircuitBreaker struct {
 
 	canaryInFlight bool
 	stateChange    chan struct{}
+
+	// account labels the events of a per-account breaker (WP2).
+	account string
 
 	tickInterval time.Duration
 	tickerCancel context.CancelFunc
@@ -121,7 +125,15 @@ func (cb *CircuitBreaker) GetStatus() CircuitBreakerEvent {
 		RemainingSeconds: cb.remainingSec,
 		BackoffSeconds:   cb.currentBackoff,
 		Reason:           cb.reason,
+		Account:          cb.account,
 	}
+}
+
+// setAccount sets the account label carried by events (WP2).
+func (cb *CircuitBreaker) setAccount(label string) {
+	cb.mu.Lock()
+	cb.account = label
+	cb.mu.Unlock()
 }
 
 // ConsecutiveNetErrors returns current consecutive network error count
@@ -143,24 +155,35 @@ func (cb *CircuitBreaker) BackoffSeconds() int {
 // - OPEN: waits until cooldown timer elapses, manual resume, or context is cancelled
 // - HALF_OPEN: permits only 1 worker (canary). Other workers wait for canary result.
 func (cb *CircuitBreaker) BeforeTransfer(ctx context.Context) error {
+	_, err := cb.beforeTransfer(ctx)
+	return err
+}
+
+// beforeTransfer is BeforeTransfer that also reports whether the caller
+// claimed the canary slot (HALF_OPEN); such a caller must report its outcome
+// to this breaker (OnTransferSuccess / OnTransferError / releaseCanary).
+func (cb *CircuitBreaker) beforeTransfer(ctx context.Context) (canary bool, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	for {
 		cb.mu.Lock()
-		if ctx != nil && ctx.Err() != nil {
+		if ctx.Err() != nil {
 			cb.mu.Unlock()
-			return ctx.Err()
+			return false, ctx.Err()
 		}
 
 		switch cb.state {
 		case CircuitClosed:
 			cb.mu.Unlock()
-			return nil
+			return false, nil
 
 		case CircuitHalfOpen:
 			if !cb.canaryInFlight {
 				// Claim canary execution
 				cb.canaryInFlight = true
 				cb.mu.Unlock()
-				return nil
+				return true, nil
 			}
 			// Canary already in-flight; wait until it finishes
 			ch := cb.stateChange
@@ -168,7 +191,7 @@ func (cb *CircuitBreaker) BeforeTransfer(ctx context.Context) error {
 
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				return false, ctx.Err()
 			case <-ch:
 				// State changed or canary completed; retry loop
 			}
@@ -179,11 +202,23 @@ func (cb *CircuitBreaker) BeforeTransfer(ctx context.Context) error {
 
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				return false, ctx.Err()
 			case <-ch:
 				// State changed; retry loop
 			}
 		}
+	}
+}
+
+// releaseCanary gives back a claimed canary slot without a verdict (the
+// task's outcome concerned another account/source, or it never ran): state
+// and backoff stay, the next task becomes the canary.
+func (cb *CircuitBreaker) releaseCanary() {
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+	if cb.state == CircuitHalfOpen && cb.canaryInFlight {
+		cb.canaryInFlight = false
+		cb.notifyStateChangeLocked()
 	}
 }
 
@@ -210,20 +245,50 @@ func (cb *CircuitBreaker) OnTransferSuccess() {
 	}
 }
 
-// OnTransferError handles a transfer failure:
-// - HTTP 429 ("rateLimitExceeded", "userRateLimitExceeded", "Too Many Requests"): trips immediately to OPEN
-// - Network errors (connection reset, broken pipe, i/o timeout, network is unreachable): increments counter; trips at 5
-// - In HALF_OPEN (Canary): any failure escalates backoff step (15 -> 30 -> 60) and trips back to OPEN
+// OnTransferError handles a transfer failure, using the shared WP1 error
+// classes (gdrive.Classify):
+//   - RateLimited (HTTP 429, 403 rateLimitExceeded / userRateLimitExceeded): trips immediately to OPEN
+//   - Network (connection reset, broken pipe, timeout, unreachable, DNS...): increments counter; trips at 5
+//   - Permanent classes (StorageFull, DailyLimit, PermissionDenied, AuthInvalid) never trip the breaker:
+//     waiting cannot fix them, the transfer engine halts the job instead
+//   - In HALF_OPEN (Canary): a failure escalates backoff step (15 -> 30 -> 60) and trips back to OPEN,
+//     except StorageFull/DailyLimit/AuthInvalid, which close the breaker (the rate limit is no longer
+//     the blocker), and PermissionDenied/NotFound, which are neutral (the canary slot passes on)
 func (cb *CircuitBreaker) OnTransferError(err error) {
 	if err == nil {
 		return
 	}
+	info := gdrive.Classify(err)
 
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
 
 	// 1. Canary failure in HALF_OPEN
 	if cb.state == CircuitHalfOpen {
+		// PermissionDenied / NotFound concern only that one file: they say
+		// nothing about the rate limit. Neutral: state and backoff step stay,
+		// the canary slot passes to the next task.
+		if info.Class == gdrive.ClassPermissionDenied || info.Class == gdrive.ClassNotFound {
+			cb.canaryInFlight = false
+			cb.notifyStateChangeLocked()
+			return
+		}
+		// Account-wide permanent classes: waiting cannot help and the rate
+		// limit is no longer the blocker; the engine halts the job.
+		if info.Class == gdrive.ClassStorageFull || info.Class == gdrive.ClassDailyLimit || info.Class == gdrive.ClassAuthInvalid {
+			cb.state = CircuitClosed
+			cb.canaryInFlight = false
+			cb.consecutiveNetErrors = 0
+			cb.backoffStep = 0
+			if len(cb.backoffLadder) > 0 {
+				cb.currentBackoff = cb.backoffLadder[0]
+			}
+			cb.remainingSec = 0
+			cb.reason = ""
+			cb.notifyStateChangeLocked()
+			cb.emitEventLocked()
+			return
+		}
 		if cb.backoffStep < len(cb.backoffLadder)-1 {
 			cb.backoffStep++
 		}
@@ -233,21 +298,19 @@ func (cb *CircuitBreaker) OnTransferError(err error) {
 		return
 	}
 
-	// 2. HTTP 429 Rate Limit Exceeded
-	if isHTTP429Error(err) {
+	switch {
+	// 2. Rate limit (HTTP 429 / 403 rate-limit reasons)
+	case info.Class == gdrive.ClassRateLimited:
 		reason := fmt.Sprintf("Google Drive kota aşımı (HTTP 429): %v", err)
 		cb.tripOpenLocked(reason)
-		return
-	}
 
-	// 3. Network connection errors
-	if isNetworkError(err) {
+	// 3. Network connection errors (retryable ones; e.g. TLS certificate errors are not counted)
+	case info.Class == gdrive.ClassNetwork && info.Retryable:
 		cb.consecutiveNetErrors++
 		if cb.consecutiveNetErrors >= cb.maxConsecutiveErrors {
 			reason := fmt.Sprintf("Ağ bağlantı hatası (%d ardışık hata): %v", cb.consecutiveNetErrors, err)
 			cb.tripOpenLocked(reason)
 		}
-		return
 	}
 }
 
@@ -387,74 +450,24 @@ func (cb *CircuitBreaker) emitEventLocked() {
 			RemainingSeconds: cb.remainingSec,
 			BackoffSeconds:   cb.currentBackoff,
 			Reason:           cb.reason,
+			Account:          cb.account,
 		}
 		go cb.onEvent(evt)
 	}
 }
 
-// isHTTP429Error checks if the error indicates rate limiting or quota exhaustion
+// isHTTP429Error reports whether err is a rate limit (gdrive.ClassRateLimited).
+// "Drive full" (storageQuotaExceeded) and the daily limit are NOT rate limits.
 func isHTTP429Error(err error) bool {
-	if err == nil {
-		return false
-	}
-
-	var gErr *googleapi.Error
-	if errors.As(err, &gErr) {
-		if gErr.Code == 429 {
-			return true
-		}
-		for _, item := range gErr.Errors {
-			if strings.EqualFold(item.Reason, "rateLimitExceeded") ||
-				strings.EqualFold(item.Reason, "userRateLimitExceeded") {
-				return true
-			}
-		}
-	}
-
-	msg := strings.ToLower(err.Error())
-	if strings.Contains(msg, "ratelimitexceeded") ||
-		strings.Contains(msg, "userratelimitexceeded") ||
-		strings.Contains(msg, "too many requests") ||
-		strings.Contains(msg, "quotaexceeded") ||
-		strings.Contains(msg, "status: 429") ||
-		strings.Contains(msg, "code 429") ||
-		strings.Contains(msg, "http 429") ||
-		strings.Contains(msg, "429 too many") {
-		return true
-	}
-	return false
+	return err != nil && gdrive.Classify(err).Class == gdrive.ClassRateLimited
 }
 
-// isNetworkError checks if the error indicates a network / connection failure
+// isNetworkError reports whether err is a retryable network / connection
+// failure (gdrive.ClassNetwork).
 func isNetworkError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, context.Canceled) {
-		return false
-	}
-
-	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Timeout() {
-		return true
-	}
-
-	msg := strings.ToLower(err.Error())
-	networkKeywords := []string{
-		"connection reset",
-		"broken pipe",
-		"i/o timeout",
-		"network is unreachable",
-		"no route to host",
-		"connection refused",
-		"connection closed",
-		"unexpected eof",
-		"transport connection broken",
-	}
-	for _, kw := range networkKeywords {
-		if strings.Contains(msg, kw) {
-			return true
-		}
-	}
-	return false
+	info := gdrive.Classify(err)
+	return info.Class == gdrive.ClassNetwork && info.Retryable
 }

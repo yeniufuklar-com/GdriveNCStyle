@@ -23,13 +23,13 @@ import (
 	"log"
 	"net"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"gdrive_mirror_wails/pkg/appdir"
 	"gdrive_mirror_wails/pkg/config"
 	"gdrive_mirror_wails/pkg/fsutil"
 	"golang.org/x/crypto/ssh"
@@ -154,10 +154,7 @@ func knownHostsPathLocked() string {
 	if knownHostsPathOver != "" {
 		return knownHostsPathOver
 	}
-	if exe, err := os.Executable(); err == nil {
-		return filepath.Join(filepath.Dir(exe), KnownHostsFileName)
-	}
-	return KnownHostsFileName
+	return appdir.Path(KnownHostsFileName)
 }
 
 func normalizeKnownHost(host string) string {

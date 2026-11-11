@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"gdrive_mirror_wails/pkg/gdrive"
 	_ "modernc.org/sqlite"
 )
 
@@ -99,6 +101,25 @@ func ParseQueueItemsJSON(rawJSON string) ([]QueueItemDetail, []string) {
 	return nil, nil
 }
 
+// Job statuses stored in queue_jobs.status.
+const (
+	JobStatusPending   = "PENDING"
+	JobStatusRunning   = "RUNNING"
+	JobStatusCompleted = "COMPLETED"
+	JobStatusFailed    = "FAILED"
+	JobStatusCancelled = "CANCELLED"
+	// JobStatusPausedQuota (WP4, §8-D2): halted by Google's daily limit, the
+	// daily soft limit (resume_after set) or a full Drive (resume_after
+	// NULL: manual resume after freeing space). Resumed only with the user's
+	// consent, from where it stopped.
+	JobStatusPausedQuota = "PAUSED_QUOTA"
+	// JobStatusResuming (WP4 review): claimed by one resume call (atomic,
+	// so the same job is never started twice). Only transient: a resume
+	// replaces the record, a failed one puts it back; a crash in between
+	// is undone when queue.db is opened (back to PAUSED_QUOTA / PENDING).
+	JobStatusResuming = "RESUMING"
+)
+
 // TransferJobRecord represents a queued or processed transfer job in SQLite
 type TransferJobRecord struct {
 	ID             string    `json:"id"`
@@ -108,10 +129,19 @@ type TransferJobRecord struct {
 	ItemsJSON      string    `json:"items_json"`
 	TargetDir      string    `json:"target_dir"`
 	ConflictPolicy string    `json:"conflict_policy"`
-	Status         string    `json:"status"` // PENDING, RUNNING, COMPLETED, FAILED, CANCELLED
+	Status         string    `json:"status"` // PENDING, RUNNING, COMPLETED, FAILED, CANCELLED, PAUSED_QUOTA
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
 	Priority       int       `json:"priority"`
+	// WP4 (schema v1). Worker count / speed limit the job was started with
+	// (0 in records written before WP4: the resume falls back to defaults).
+	WorkerCount  int `json:"worker_count"`
+	MaxSpeedMBps int `json:"max_speed_mbps"`
+	// PauseReason is the halt code of a PAUSED_QUOTA job (daily_limit,
+	// storage_full); ResumeAfter is when it may be offered to resume (nil:
+	// manual resume only).
+	PauseReason string     `json:"pause_reason,omitempty"`
+	ResumeAfter *time.Time `json:"resume_after,omitempty"`
 }
 
 // QueueItemRecord represents an individual file or directory item processed within a transfer job
@@ -168,15 +198,44 @@ func NewQueueDB(dbPath string) (*QueueDB, error) {
 	return q, nil
 }
 
-func (q *QueueDB) initSchema() error {
-	q.mu.Lock()
-	defer q.mu.Unlock()
+// queueDBSchemaVersion is the PRAGMA user_version of the current schema.
+// v0: the original tables (v2.5.x, WP1–WP7); v1 (WP4): pause/resume columns,
+// worker count / speed limit, quota_usage.
+const queueDBSchemaVersion = 1
 
-	if q.db == nil {
+// queueMigration upgrades the schema to version inside one transaction.
+type queueMigration struct {
+	version int
+	name    string
+	apply   func(tx *sql.Tx) error
+}
+
+// queueDBMigrations run in order for every version above the file's
+// user_version. A package variable so tests can inject a failing step.
+var queueDBMigrations = []queueMigration{
+	{version: 1, name: "wp4_pause_resume_quota", apply: func(tx *sql.Tx) error {
+		for _, stmt := range []string{
+			`ALTER TABLE queue_jobs ADD COLUMN worker_count INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE queue_jobs ADD COLUMN max_speed_mbps INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE queue_jobs ADD COLUMN pause_reason TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE queue_jobs ADD COLUMN resume_after TEXT`,
+			`CREATE TABLE IF NOT EXISTS quota_usage (
+				account_id TEXT NOT NULL,
+				bucket_start INTEGER NOT NULL,
+				bytes INTEGER NOT NULL DEFAULT 0,
+				PRIMARY KEY(account_id, bucket_start)
+			)`,
+		} {
+			if _, err := tx.Exec(stmt); err != nil {
+				return err
+			}
+		}
 		return nil
-	}
+	}},
+}
 
-	schema := `
+// baseSchemaV0 is the original schema; migrations build on it.
+const baseSchemaV0 = `
 	CREATE TABLE IF NOT EXISTS queue_jobs (
 		id TEXT PRIMARY KEY,
 		op_type TEXT NOT NULL,
@@ -205,7 +264,85 @@ func (q *QueueDB) initSchema() error {
 	CREATE INDEX IF NOT EXISTS idx_queue_jobs_status ON queue_jobs(status, priority DESC, created_at ASC);
 	CREATE INDEX IF NOT EXISTS idx_queue_items_job_id ON queue_items(job_id);
 	`
-	_, err := q.db.Exec(schema)
+
+// initSchema creates the base tables and migrates the file to
+// queueDBSchemaVersion. An existing file older than that is first backed up
+// next to itself (queue.db.v<N>-<time>.bak, VACUUM INTO: consistent, WAL
+// content included). Each migration step runs in a transaction, so a failure
+// leaves the file at its previous version; the error is returned and the
+// caller (the app) continues without the queue.
+func (q *QueueDB) initSchema() error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if q.db == nil {
+		return nil
+	}
+
+	var version int
+	if err := q.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return fmt.Errorf("şema sürümü okunamadı: %w", err)
+	}
+	var existing int
+	if err := q.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='queue_jobs'`).Scan(&existing); err != nil {
+		return fmt.Errorf("şema denetlenemedi: %w", err)
+	}
+
+	latest := 0
+	for _, m := range queueDBMigrations {
+		if m.version > latest {
+			latest = m.version
+		}
+	}
+	if existing > 0 && version < latest && q.dbPath != "" {
+		if err := q.backupLocked(version); err != nil {
+			return fmt.Errorf("kuyruk veritabanı yedeklenemedi, şema güncellemesi yapılmadı: %w", err)
+		}
+	}
+
+	if _, err := q.db.Exec(baseSchemaV0); err != nil {
+		return err
+	}
+	for _, m := range queueDBMigrations {
+		if m.version <= version {
+			continue
+		}
+		tx, err := q.db.Begin()
+		if err != nil {
+			return err
+		}
+		if err := m.apply(tx); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("kuyruk veritabanı şema güncellemesi v%d (%s) başarısız: %w", m.version, m.name, err)
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, m.version)); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		version = m.version
+	}
+	// A resume that was interrupted (crash) leaves its claim: undo it so the
+	// job is offered again.
+	if _, err := q.db.Exec(`UPDATE queue_jobs SET status = ` + resumeClaimRestore + ` WHERE status = 'RESUMING';`); err != nil {
+		return err
+	}
+	return nil
+}
+
+// resumeClaimRestore is the status a RESUMING job goes back to: a paused job
+// keeps its pause reason, anything else becomes PENDING.
+const resumeClaimRestore = `CASE WHEN pause_reason <> '' THEN 'PAUSED_QUOTA' ELSE 'PENDING' END`
+
+// backupLocked writes a consistent copy of the database before a migration.
+func (q *QueueDB) backupLocked(fromVersion int) error {
+	backup := fmt.Sprintf("%s.v%d-%s.bak", q.dbPath, fromVersion, time.Now().UTC().Format("20060102T150405.000000000"))
+	if _, err := os.Stat(backup); err == nil {
+		return fmt.Errorf("yedek dosyası zaten var: %s", backup)
+	}
+	_, err := q.db.Exec(`VACUUM INTO ?`, backup)
 	return err
 }
 
@@ -231,6 +368,66 @@ func parseSQLiteTime(val interface{}) time.Time {
 	return time.Now()
 }
 
+// jobColumns is the SELECT list matching scanJob.
+const jobColumns = `id, op_type, src_kind, tgt_kind, items_json, target_dir, conflict_policy, status, created_at, updated_at, priority,
+	worker_count, max_speed_mbps, pause_reason, resume_after`
+
+type rowScanner interface {
+	Scan(dest ...interface{}) error
+}
+
+func scanJob(r rowScanner) (TransferJobRecord, error) {
+	var j TransferJobRecord
+	var rawCreated, rawUpdated interface{}
+	var resumeAfter sql.NullString
+	err := r.Scan(
+		&j.ID,
+		&j.OpType,
+		&j.SrcKind,
+		&j.TgtKind,
+		&j.ItemsJSON,
+		&j.TargetDir,
+		&j.ConflictPolicy,
+		&j.Status,
+		&rawCreated,
+		&rawUpdated,
+		&j.Priority,
+		&j.WorkerCount,
+		&j.MaxSpeedMBps,
+		&j.PauseReason,
+		&resumeAfter,
+	)
+	if err != nil {
+		return j, err
+	}
+	j.CreatedAt = parseSQLiteTime(rawCreated)
+	j.UpdatedAt = parseSQLiteTime(rawUpdated)
+	if resumeAfter.Valid && resumeAfter.String != "" {
+		if t, perr := time.Parse(time.RFC3339, resumeAfter.String); perr == nil {
+			t = t.UTC()
+			j.ResumeAfter = &t
+		}
+	}
+	return j, nil
+}
+
+func (q *QueueDB) queryJobsLocked(query string, args ...interface{}) ([]TransferJobRecord, error) {
+	rows, err := q.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var jobs []TransferJobRecord
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, j)
+	}
+	return jobs, rows.Err()
+}
+
 // EnqueueJob inserts a new transfer job record into queue_jobs
 func (q *QueueDB) EnqueueJob(job TransferJobRecord) error {
 	if q == nil {
@@ -244,13 +441,18 @@ func (q *QueueDB) EnqueueJob(job TransferJobRecord) error {
 	}
 
 	if job.Status == "" {
-		job.Status = "PENDING"
+		job.Status = JobStatusPending
 	}
 	nowStr := time.Now().UTC().Format(time.RFC3339)
+	var resumeAfter interface{}
+	if job.ResumeAfter != nil && !job.ResumeAfter.IsZero() {
+		resumeAfter = job.ResumeAfter.UTC().Format(time.RFC3339)
+	}
 
 	query := `
-	INSERT INTO queue_jobs (id, op_type, src_kind, tgt_kind, items_json, target_dir, conflict_policy, status, created_at, updated_at, priority)
-	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+	INSERT INTO queue_jobs (id, op_type, src_kind, tgt_kind, items_json, target_dir, conflict_policy, status, created_at, updated_at, priority,
+		worker_count, max_speed_mbps, pause_reason, resume_after)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 	`
 	_, err := q.db.Exec(query,
 		job.ID,
@@ -264,6 +466,10 @@ func (q *QueueDB) EnqueueJob(job TransferJobRecord) error {
 		nowStr,
 		nowStr,
 		job.Priority,
+		job.WorkerCount,
+		job.MaxSpeedMBps,
+		job.PauseReason,
+		resumeAfter,
 	)
 	return err
 }
@@ -279,47 +485,27 @@ func (q *QueueDB) GetPendingJobs() ([]TransferJobRecord, error) {
 	if q.db == nil {
 		return nil, nil
 	}
-
-	query := `
-	SELECT id, op_type, src_kind, tgt_kind, items_json, target_dir, conflict_policy, status, created_at, updated_at, priority
-	FROM queue_jobs
-	WHERE status = 'PENDING'
-	ORDER BY priority DESC, created_at ASC;
-	`
-	rows, err := q.db.Query(query)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var jobs []TransferJobRecord
-	for rows.Next() {
-		var j TransferJobRecord
-		var rawCreated, rawUpdated interface{}
-		err := rows.Scan(
-			&j.ID,
-			&j.OpType,
-			&j.SrcKind,
-			&j.TgtKind,
-			&j.ItemsJSON,
-			&j.TargetDir,
-			&j.ConflictPolicy,
-			&j.Status,
-			&rawCreated,
-			&rawUpdated,
-			&j.Priority,
-		)
-		if err != nil {
-			return nil, err
-		}
-		j.CreatedAt = parseSQLiteTime(rawCreated)
-		j.UpdatedAt = parseSQLiteTime(rawUpdated)
-		jobs = append(jobs, j)
-	}
-	return jobs, rows.Err()
+	return q.queryJobsLocked(`SELECT ` + jobColumns + ` FROM queue_jobs WHERE status = 'PENDING' ORDER BY priority DESC, created_at ASC;`)
 }
 
-// GetUnfinishedJobs returns all jobs marked as PENDING or RUNNING for crash recovery
+// GetQueueJobs returns the jobs shown in the queue drawer: PENDING jobs
+// first, then PAUSED_QUOTA (WP4); within each group by priority (desc),
+// creation time, then resume time (no resume time last).
+func (q *QueueDB) GetQueueJobs() ([]TransferJobRecord, error) {
+	if q == nil {
+		return nil, nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.db == nil {
+		return nil, nil
+	}
+	return q.queryJobsLocked(`SELECT ` + jobColumns + ` FROM queue_jobs WHERE status IN ('PENDING', 'PAUSED_QUOTA')
+		ORDER BY CASE status WHEN 'PAUSED_QUOTA' THEN 1 ELSE 0 END, priority DESC, created_at ASC, COALESCE(resume_after, '9999');`)
+}
+
+// GetUnfinishedJobs returns all jobs marked as PENDING, RUNNING,
+// PAUSED_QUOTA or RESUMING for crash recovery / resume.
 func (q *QueueDB) GetUnfinishedJobs() ([]TransferJobRecord, error) {
 	if q == nil {
 		return nil, nil
@@ -330,44 +516,41 @@ func (q *QueueDB) GetUnfinishedJobs() ([]TransferJobRecord, error) {
 	if q.db == nil {
 		return nil, nil
 	}
+	return q.queryJobsLocked(`SELECT ` + jobColumns + ` FROM queue_jobs WHERE status IN ('PENDING', 'RUNNING', 'PAUSED_QUOTA', 'RESUMING') ORDER BY priority DESC, created_at ASC;`)
+}
 
-	query := `
-	SELECT id, op_type, src_kind, tgt_kind, items_json, target_dir, conflict_policy, status, created_at, updated_at, priority
-	FROM queue_jobs
-	WHERE status IN ('PENDING', 'RUNNING')
-	ORDER BY priority DESC, created_at ASC;
-	`
-	rows, err := q.db.Query(query)
+// GetDuePausedJobs returns the PAUSED_QUOTA jobs whose resume time is set and
+// not after now, oldest resume time first.
+func (q *QueueDB) GetDuePausedJobs(now time.Time) ([]TransferJobRecord, error) {
+	if q == nil {
+		return nil, nil
+	}
+	q.mu.Lock()
+	jobs, err := func() ([]TransferJobRecord, error) {
+		defer q.mu.Unlock()
+		if q.db == nil {
+			return nil, nil
+		}
+		return q.queryJobsLocked(`SELECT ` + jobColumns + ` FROM queue_jobs WHERE status = 'PAUSED_QUOTA' AND resume_after IS NOT NULL AND resume_after <> '';`)
+	}()
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	var jobs []TransferJobRecord
-	for rows.Next() {
-		var j TransferJobRecord
-		var rawCreated, rawUpdated interface{}
-		err := rows.Scan(
-			&j.ID,
-			&j.OpType,
-			&j.SrcKind,
-			&j.TgtKind,
-			&j.ItemsJSON,
-			&j.TargetDir,
-			&j.ConflictPolicy,
-			&j.Status,
-			&rawCreated,
-			&rawUpdated,
-			&j.Priority,
-		)
-		if err != nil {
-			return nil, err
+	var due []TransferJobRecord
+	for _, j := range jobs {
+		if j.ResumeAfter != nil && !j.ResumeAfter.After(now) {
+			due = append(due, j)
 		}
-		j.CreatedAt = parseSQLiteTime(rawCreated)
-		j.UpdatedAt = parseSQLiteTime(rawUpdated)
-		jobs = append(jobs, j)
 	}
-	return jobs, rows.Err()
+	sort.SliceStable(due, func(a, b int) bool { return due[a].ResumeAfter.Before(*due[b].ResumeAfter) })
+	return due, nil
+}
+
+// IsScheduledPause reports whether j is PAUSED_QUOTA with a resume time
+// still in the future (it must not be resumed or cleared with the recovered
+// jobs; the resume watcher offers it when it is due).
+func (j TransferJobRecord) IsScheduledPause(now time.Time) bool {
+	return j.Status == JobStatusPausedQuota && j.ResumeAfter != nil && j.ResumeAfter.After(now)
 }
 
 // GetJob retrieves a specific job record by its ID
@@ -382,39 +565,18 @@ func (q *QueueDB) GetJob(jobID string) (*TransferJobRecord, error) {
 		return nil, nil
 	}
 
-	query := `
-	SELECT id, op_type, src_kind, tgt_kind, items_json, target_dir, conflict_policy, status, created_at, updated_at, priority
-	FROM queue_jobs
-	WHERE id = ?;
-	`
-	row := q.db.QueryRow(query, jobID)
-	var j TransferJobRecord
-	var rawCreated, rawUpdated interface{}
-	err := row.Scan(
-		&j.ID,
-		&j.OpType,
-		&j.SrcKind,
-		&j.TgtKind,
-		&j.ItemsJSON,
-		&j.TargetDir,
-		&j.ConflictPolicy,
-		&j.Status,
-		&rawCreated,
-		&rawUpdated,
-		&j.Priority,
-	)
+	j, err := scanJob(q.db.QueryRow(`SELECT `+jobColumns+` FROM queue_jobs WHERE id = ?;`, jobID))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	j.CreatedAt = parseSQLiteTime(rawCreated)
-	j.UpdatedAt = parseSQLiteTime(rawUpdated)
 	return &j, nil
 }
 
-// UpdateJobStatus updates the status and updated_at timestamp of a job
+// UpdateJobStatus updates the status and updated_at timestamp of a job. Any
+// status other than PAUSED_QUOTA clears the pause fields.
 func (q *QueueDB) UpdateJobStatus(jobID string, status string) error {
 	if q == nil {
 		return nil
@@ -427,8 +589,32 @@ func (q *QueueDB) UpdateJobStatus(jobID string, status string) error {
 	}
 
 	nowStr := time.Now().UTC().Format(time.RFC3339)
-	query := `UPDATE queue_jobs SET status = ?, updated_at = ? WHERE id = ?;`
-	_, err := q.db.Exec(query, status, nowStr, jobID)
+	query := `UPDATE queue_jobs SET status = ?, updated_at = ?,
+		pause_reason = CASE WHEN ? = 'PAUSED_QUOTA' THEN pause_reason ELSE '' END,
+		resume_after = CASE WHEN ? = 'PAUSED_QUOTA' THEN resume_after ELSE NULL END
+		WHERE id = ?;`
+	_, err := q.db.Exec(query, status, nowStr, status, status, jobID)
+	return err
+}
+
+// UpdateJobPause marks a job PAUSED_QUOTA with its reason (halt code) and the
+// time it may be offered to resume (zero: manual resume only).
+func (q *QueueDB) UpdateJobPause(jobID string, reason string, resumeAfter time.Time) error {
+	if q == nil {
+		return nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.db == nil {
+		return nil
+	}
+	var ra interface{}
+	if !resumeAfter.IsZero() {
+		ra = resumeAfter.UTC().Format(time.RFC3339)
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	_, err := q.db.Exec(`UPDATE queue_jobs SET status = 'PAUSED_QUOTA', pause_reason = ?, resume_after = ?, updated_at = ? WHERE id = ?;`,
+		reason, ra, nowStr, jobID)
 	return err
 }
 
@@ -564,6 +750,216 @@ func (q *QueueDB) GetFailedItems(jobID string) ([]QueueItemRecord, error) {
 		items = append(items, it)
 	}
 	return items, rows.Err()
+}
+
+// GetCompletedItemPaths returns the distinct source paths recorded as
+// COMPLETED for jobID. Used to resume a halted job without redoing the files
+// it already transferred.
+func (q *QueueDB) GetCompletedItemPaths(jobID string) (map[string]struct{}, error) {
+	out := make(map[string]struct{})
+	if q == nil || jobID == "" {
+		return out, nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.db == nil {
+		return out, nil
+	}
+	rows, err := q.db.Query(`SELECT DISTINCT src_path FROM queue_items WHERE job_id = ? AND status = 'COMPLETED';`, jobID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		out[p] = struct{}{}
+	}
+	return out, rows.Err()
+}
+
+// ClaimJobForResume atomically moves jobID from one of the from statuses to
+// RESUMING. Exactly one concurrent caller gets true.
+func (q *QueueDB) ClaimJobForResume(jobID string, from []string) (bool, error) {
+	if q == nil {
+		return false, nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.db == nil || len(from) == 0 {
+		return false, nil
+	}
+	args := []interface{}{time.Now().UTC().Format(time.RFC3339), jobID}
+	for _, st := range from {
+		args = append(args, st)
+	}
+	res, err := q.db.Exec(`UPDATE queue_jobs SET status = 'RESUMING', updated_at = ? WHERE id = ? AND status IN (`+
+		strings.TrimSuffix(strings.Repeat("?,", len(from)), ",")+`);`, args...)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// ReleaseResumeClaim gives a claimed (RESUMING) job back: PAUSED_QUOTA when
+// it was paused, PENDING otherwise.
+func (q *QueueDB) ReleaseResumeClaim(jobID string) error {
+	if q == nil {
+		return nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.db == nil {
+		return nil
+	}
+	_, err := q.db.Exec(`UPDATE queue_jobs SET status = `+resumeClaimRestore+` WHERE id = ? AND status = 'RESUMING';`, jobID)
+	return err
+}
+
+// ReplaceJobForResume inserts rec (the resumed job) and, in the same
+// transaction, moves the COMPLETED items of oldID to it and deletes oldID
+// with its other items. The completed set is therefore never lost: not when
+// the new job pauses again before reaching those files, not on a crash.
+func (q *QueueDB) ReplaceJobForResume(oldID string, rec TransferJobRecord) error {
+	if q == nil {
+		return nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.db == nil {
+		return nil
+	}
+	if rec.Status == "" {
+		rec.Status = JobStatusPending
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	tx, err := q.db.Begin()
+	if err != nil {
+		return err
+	}
+	stmts := []struct {
+		q    string
+		args []interface{}
+	}{
+		{`INSERT INTO queue_jobs (id, op_type, src_kind, tgt_kind, items_json, target_dir, conflict_policy, status, created_at, updated_at, priority,
+			worker_count, max_speed_mbps, pause_reason, resume_after) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', NULL);`,
+			[]interface{}{rec.ID, rec.OpType, rec.SrcKind, rec.TgtKind, rec.ItemsJSON, rec.TargetDir, rec.ConflictPolicy, rec.Status,
+				nowStr, nowStr, rec.Priority, rec.WorkerCount, rec.MaxSpeedMBps}},
+		{`UPDATE queue_items SET job_id = ? WHERE job_id = ? AND status = 'COMPLETED';`, []interface{}{rec.ID, oldID}},
+		{`DELETE FROM queue_items WHERE job_id = ?;`, []interface{}{oldID}},
+		{`DELETE FROM queue_jobs WHERE id = ?;`, []interface{}{oldID}},
+	}
+	for _, st := range stmts {
+		if _, err := tx.Exec(st.q, st.args...); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ClearJobsExceptScheduled deletes every job (and its items) except the
+// PAUSED_QUOTA jobs whose resume time is still in the future: clearing the
+// recovered jobs at startup must not drop a pause the user has not been
+// asked about yet.
+func (q *QueueDB) ClearJobsExceptScheduled(now time.Time) error {
+	if q == nil {
+		return nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.db == nil {
+		return nil
+	}
+	jobs, err := q.queryJobsLocked(`SELECT ` + jobColumns + ` FROM queue_jobs WHERE status = 'PAUSED_QUOTA';`)
+	if err != nil {
+		return err
+	}
+	keep := []string{}
+	for _, j := range jobs {
+		if j.IsScheduledPause(now) {
+			keep = append(keep, j.ID)
+		}
+	}
+	tx, err := q.db.Begin()
+	if err != nil {
+		return err
+	}
+	if len(keep) == 0 {
+		if _, err := tx.Exec(`DELETE FROM queue_items;`); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM queue_jobs;`); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		return tx.Commit()
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(keep)), ",")
+	args := make([]interface{}, len(keep))
+	for i, id := range keep {
+		args[i] = id
+	}
+	if _, err := tx.Exec(`DELETE FROM queue_items WHERE job_id NOT IN (`+placeholders+`);`, args...); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM queue_jobs WHERE id NOT IN (`+placeholders+`);`, args...); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
+// AddUploadUsage adds bytes to the daily upload counter bucket of account
+// (gdrive.UsageStore, WP4).
+func (q *QueueDB) AddUploadUsage(account string, bucketStart time.Time, bytes int64) error {
+	if q == nil {
+		return nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.db == nil {
+		return nil
+	}
+	_, err := q.db.Exec(`INSERT INTO quota_usage (account_id, bucket_start, bytes) VALUES (?, ?, ?)
+		ON CONFLICT(account_id, bucket_start) DO UPDATE SET bytes = bytes + excluded.bytes;`,
+		account, bucketStart.Unix(), bytes)
+	return err
+}
+
+// LoadUploadUsage returns the counter buckets of account starting at or
+// after since (gdrive.UsageStore, WP4). Buckets older than two windows are
+// pruned on the way.
+func (q *QueueDB) LoadUploadUsage(account string, since time.Time) ([]gdrive.UsageBucket, error) {
+	if q == nil {
+		return nil, nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.db == nil {
+		return nil, nil
+	}
+	_, _ = q.db.Exec(`DELETE FROM quota_usage WHERE bucket_start < ?;`, since.Add(-gdrive.UsageWindow).Unix())
+	rows, err := q.db.Query(`SELECT bucket_start, bytes FROM quota_usage WHERE account_id = ? AND bucket_start >= ? ORDER BY bucket_start;`,
+		account, since.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []gdrive.UsageBucket
+	for rows.Next() {
+		var start, b int64
+		if err := rows.Scan(&start, &b); err != nil {
+			return nil, err
+		}
+		out = append(out, gdrive.UsageBucket{Start: time.Unix(start, 0).UTC(), Bytes: b})
+	}
+	return out, rows.Err()
 }
 
 // Checkpoint executes PRAGMA wal_checkpoint(TRUNCATE) to commit WAL to the database file

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -283,7 +284,35 @@ func TestGDriveSource_GoogleDocsVirtualIndexing(t *testing.T) {
 type mockRoundTripper func(req *http.Request) (*http.Response, error)
 
 func (m mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	// WP6: the hand-rolled mocks model only the endpoints their test is
+	// about; files.generateIds (the ID pool refill, a GET under /files) is
+	// answered here so it is not mistaken for a files.list call.
+	if req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/files/generateIds") {
+		return mockGenerateIDsResponse(req), nil
+	}
 	return m(req)
+}
+
+var mockPresetIDSeq atomic.Int64
+
+func mockGenerateIDsResponse(req *http.Request) *http.Response {
+	n, _ := strconv.Atoi(req.URL.Query().Get("count"))
+	if n <= 0 {
+		n = 10
+	}
+	ids := make([]string, n)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("preset_%d", mockPresetIDSeq.Add(1))
+	}
+	data, _ := json.Marshal(map[string]any{"kind": "drive#generatedIds", "space": "drive", "ids": ids})
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(bytes.NewReader(data)),
+		Request:    req,
+	}
+	resp.Header.Set("Content-Type", "application/json")
+	return resp
 }
 
 func TestGDriveSource_UploadNFiles_SingleListCall(t *testing.T) {

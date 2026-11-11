@@ -1,6 +1,7 @@
 package gdrive
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -179,9 +180,25 @@ func CreateDriveFolder(srv *drive.Service, parentID string, folderName string) (
 		Parents:  []string{parentID},
 	}
 
-	created, err := srv.Files.Create(folder).Fields("id, name, mimeType, modifiedTime").Do()
+	// WP6: an explicit "new folder" is created with a pre-generated ID (a
+	// retry never leaves two folders); no lookup by name, as before.
+	res, err := CreateIdempotent(context.Background(), srv, CreateSpec{
+		Kind:     CreateFolder,
+		ParentID: parentID,
+		Name:     folderName,
+		MimeType: folder.MimeType,
+		Size:     -1,
+	}, func(ctx context.Context, id string) (*drive.File, error) {
+		f := *folder
+		f.Id = id
+		return srv.Files.Create(&f).Context(ctx).Fields("id, name, mimeType, modifiedTime").Do()
+	})
 	if err != nil {
 		return nil, fmt.Errorf("yeni klasör oluşturulamadı: %w", err)
+	}
+	created := res.File
+	if created.MimeType == "" {
+		created.MimeType = folder.MimeType
 	}
 
 	return &DriveItem{
@@ -208,7 +225,9 @@ func RenameDriveFolder(srv *drive.Service, itemID string, newName string) (*Driv
 		Name: newName,
 	}
 
+	NoteDriveItemChanged(srv, itemID) // WP6 (before and after: no stale re-cache in between)
 	res, err := srv.Files.Update(itemID, updated).Fields("id, name, mimeType, modifiedTime").Do()
+	NoteDriveItemChanged(srv, itemID)
 	if err != nil {
 		return nil, fmt.Errorf("klasör yeniden adlandırılamadı: %w", err)
 	}

@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"gdrive_mirror_wails/pkg/appdir"
 	"gdrive_mirror_wails/pkg/config"
 	"gdrive_mirror_wails/pkg/gdrive"
 	"gdrive_mirror_wails/pkg/gmail"
@@ -32,7 +33,7 @@ import (
 //go:embed lang/*.json
 var langFS embed.FS
 
-const AppVersion = "2.5.3"
+const AppVersion = "2.7.0"
 
 func (a *App) GetAppVersion() string {
 	return AppVersion
@@ -102,6 +103,15 @@ type App struct {
 	trayWatchMu     sync.Mutex
 	trayWatchCancel context.CancelFunc
 	trayWatchDone   chan struct{}
+
+	// WP4: per-account daily upload counter (shared by NCommander and the
+	// upload tab; persisted in queue.db once it is open) and the watcher
+	// that reports paused jobs whose resume time has come.
+	quotaTracker     *gdrive.DailyUploadTracker
+	spaceGuardOff    atomic.Bool // config storage_space_guard=false
+	quotaWatchMu     sync.Mutex
+	quotaWatcher     *ncommander.QuotaResumeWatcher
+	quotaWatchCancel context.CancelFunc
 
 	// Package-internal seams (nil = production default) so tests never reach
 	// real OAuth, credentials, tokens or the user's config files.
@@ -291,6 +301,7 @@ func (a *App) newUploadEngine(srv *drive.Service) *gdrive.UploadEngine {
 		}
 	})
 	e.RateLimiter = a.globalRateLimiter
+	e.SetDailyUploadTracker(a.quotaTracker) // WP4
 	return e
 }
 
@@ -421,28 +432,34 @@ func sanitizeMessage(msg string) string {
 	return strings.TrimSpace(clean)
 }
 
-// BootstrapEnvironment initializes required runtime folders (lang/, logs/, tokens/) and extracts
-// embedded language dictionaries to disk if running in a fresh standalone installation directory.
+// BootstrapEnvironment initializes required runtime folders (lang/, logs/, tokens/) in the
+// application data directory (see pkg/appdir) and extracts embedded language dictionaries
+// to disk if running in a fresh portable/standalone directory.
 func (a *App) BootstrapEnvironment() {
-	exe, err := os.Executable()
-	baseDir := "."
-	if err == nil {
-		baseDir = filepath.Dir(exe)
-	}
+	dirInfo := appdir.Info()
+	baseDir := dirInfo.Dir
 
 	// 1. Ensure required runtime directories exist
 	langDir := filepath.Join(baseDir, "lang")
 	logsDir := filepath.Join(baseDir, "logs")
 	tokensDir := filepath.Join(baseDir, "tokens")
 
-	_ = os.MkdirAll(langDir, 0755)
+	// lang/ is only materialised in the portable layout (data dir == exe
+	// dir). In an installed copy (data dir under the user config dir) the
+	// embedded dictionaries are used directly, so a package upgrade is never
+	// shadowed by dictionaries extracted by an older version; files a user
+	// places in <data dir>/lang still take precedence (GetLanguageFile).
+	extractLang := appdir.IsExeDir()
+	if extractLang {
+		_ = os.MkdirAll(langDir, 0755)
+	}
 	_ = os.MkdirAll(logsDir, 0755)
 	// tokens/ holds OAuth refresh tokens: private to the user.
 	_ = os.MkdirAll(tokensDir, 0700)
 	a.tightenTokensDir(tokensDir)
 
-	// 2. Extract embedded language JSON files to disk if missing
-	if entries, readErr := fs.ReadDir(langFS, "lang"); readErr == nil {
+	// 2. Extract embedded language JSON files to disk if missing (portable layout only)
+	if entries, readErr := fs.ReadDir(langFS, "lang"); extractLang && readErr == nil {
 		for _, entry := range entries {
 			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 				continue
@@ -458,7 +475,21 @@ func (a *App) BootstrapEnvironment() {
 
 	// 3. Write initial startup bootstrap log
 	if a.fileLogger != nil {
-		a.fileLogger.Log("INFO", fmt.Sprintf("GDrive Araçları v%s başlatıldı. Çalışma dizini: '%s'", AppVersion, baseDir))
+		a.fileLogger.Log("INFO", fmt.Sprintf("GDrive Araçları v%s başlatıldı. %s", AppVersion, dataDirLogLine(dirInfo)))
+	}
+}
+
+// dataDirLogLine describes which data directory is in use and why.
+func dataDirLogLine(r appdir.Result) string {
+	switch r.Source {
+	case appdir.SourceExeDir:
+		return fmt.Sprintf("Veri dizini: '%s' (program klasörü)", r.Dir)
+	case appdir.SourceUserConfig:
+		return fmt.Sprintf("Veri dizini: '%s' (kullanıcı yapılandırma klasörü; program klasörü '%s' yazılabilir değil)", r.Dir, r.ExeDir)
+	case appdir.SourceOverride:
+		return fmt.Sprintf("Veri dizini: '%s' (test ayarı)", r.Dir)
+	default:
+		return fmt.Sprintf("Veri dizini: '%s' (yedek konum; program klasörü ve kullanıcı yapılandırma klasörü kullanılamadı)", r.Dir)
 	}
 }
 
@@ -511,11 +542,7 @@ func ownedByCurrentUser(fi os.FileInfo) bool {
 
 // GetSetupStatus returns the current readiness status of the application credentials, accounts, and environment.
 func (a *App) GetSetupStatus() SetupStatus {
-	exe, err := os.Executable()
-	baseDir := "."
-	if err == nil {
-		baseDir = filepath.Dir(exe)
-	}
+	baseDir := appdir.Dir()
 
 	hasCreds := gdrive.CheckCredentialsExist()
 	hasAccs := false
@@ -583,13 +610,10 @@ func (a *App) OpenGoogleCloudConsole() {
 	}
 }
 
-// OpenWorkingFolder opens the specified subfolder or application root in the operating system's file explorer.
+// OpenWorkingFolder opens the specified subfolder or the application data directory
+// (see pkg/appdir) in the operating system's file explorer.
 func (a *App) OpenWorkingFolder(folderName string) error {
-	exe, err := os.Executable()
-	baseDir := "."
-	if err == nil {
-		baseDir = filepath.Dir(exe)
-	}
+	baseDir := appdir.Dir()
 
 	target := baseDir
 	switch folderName {
@@ -625,6 +649,15 @@ func (a *App) OpenWorkingFolder(folderName string) error {
 		cmd = exec.Command("xdg-open", target)
 	}
 	return cmd.Start()
+}
+
+// concurrencyModeOf returns the configured concurrency mode (WP3); "fixed"
+// when the config could not be loaded (§8-D1 default).
+func concurrencyModeOf(cfg *config.AppConfig, err error) string {
+	if err != nil || cfg == nil {
+		return config.ConcurrencyModeFixed
+	}
+	return config.NormalizeConcurrencyMode(cfg.ConcurrencyMode)
 }
 
 // NewApp creates a new App application struct
@@ -663,12 +696,30 @@ func NewApp() *App {
 	app.BootstrapEnvironment()
 
 	app.accountManager = gdrive.NewAccountManager(app.LogToUI)
+	// WP4: daily upload counter; queue.db is attached as its store at startup.
+	app.quotaTracker = gdrive.NewDailyUploadTracker(nil, nil)
+	app.quotaTracker.SetSoftLimitBytes(cfg.DailyUploadSoftLimitBytes())
+	app.quotaTracker.SetDefaultAccountResolver(app.defaultAccountID)
+	app.quotaTracker.SetLogger(app.LogToUI)
 	app.ncManager = ncommander.NewManager(nil, app.LogToUI, app.emit)
 	// SFTP/FTPS TOFU notices (first connection, forgotten key) go to the UI log.
 	ncommander.SetKnownHostsLogger(app.LogToUI)
 	if app.ncManager != nil {
 		app.ncManager.SetRateLimiter(app.globalRateLimiter)
+		// WP7: orphan target folder cleanup (config.json only, default on).
+		app.ncManager.SetCleanupEmptyCreatedDirs(cfg.CleanupEmptyCreatedDirsEnabled())
+		// WP3: fixed / auto (AIMD) concurrency, default fixed (§8-D1).
+		app.ncManager.SetConcurrencyMode(concurrencyModeOf(cfg, nil))
+		app.ncManager.SetDailyUploadTracker(app.quotaTracker) // WP4
+		app.setStorageSpaceGuard(cfg.StorageSpaceGuardEnabled())
 	}
+	// WP6: idempotent Drive creates (config.json only, default on).
+	gdrive.SetStrictIdempotentCreate(cfg.StrictIdempotentCreateEnabled())
+	gdrive.SetIdempotentCreateLogger(app.LogToUI)
+	// WP9: API retry count and backoff cap (config.json only).
+	gdrive.SetAPIRetryLimits(cfg.APIMaxRetriesValue(), time.Duration(cfg.APIMaxBackoffSecondsValue())*time.Second)
+	// WP10: Google rate-limit pauses are shown in the UI (drive:throttle).
+	app.attachThrottleEvents(gdrive.DefaultThrottles)
 	app.minimizeToTray.Store(minToTray)
 	app.enableNotifications.Store(enableNotif)
 	return app
@@ -700,20 +751,8 @@ func (a *App) startup(ctx context.Context) {
 		}
 
 		// Initialize SQLite persistent queue
-		exe, err := os.Executable()
-		baseDir := "."
-		if err == nil {
-			baseDir = filepath.Dir(exe)
-		}
-		dbPath := filepath.Join(baseDir, "queue.db")
-		if initErr := a.ncManager.InitQueueDB(dbPath); initErr != nil {
-			a.LogToUI("ERROR", fmt.Sprintf("NCommander SQLite veritabanı başlatılamadı: %v", initErr))
-		} else {
-			// Check for unfinished (PENDING or RUNNING) jobs from previous sessions
-			if unrecovered, qErr := a.ncManager.GetUnfinishedJobs(); qErr == nil && len(unrecovered) > 0 {
-				a.LogToUI("WARNING", fmt.Sprintf("NCommander: Önceki oturumdan kalan %d tamamlanmamış aktarım işi tespit edildi.", len(unrecovered)))
-				a.emit("nc:unrecovered_jobs", unrecovered)
-			}
+		if a.initQueueDB(queueDBPath()) {
+			a.startQuotaResumeWatcher(quotaResumeCheckInterval)
 		}
 	}
 
@@ -747,6 +786,111 @@ func (a *App) startup(ctx context.Context) {
 
 	// Background watcher for minimize to system tray (RAM cache based, zero disk I/O)
 	a.startTrayWatcher(500 * time.Millisecond)
+}
+
+// quotaResumeCheckInterval is how often paused jobs are checked for their
+// resume time (WP4).
+const quotaResumeCheckInterval = 30 * time.Second
+
+// queueDBPath is the persistent NCommander queue in the application data directory.
+func queueDBPath() string { return appdir.Path("queue.db") }
+
+// initQueueDB opens queue.db (migrating an old file, WP4), attaches it to the
+// daily upload counter and offers the unfinished jobs of the previous session
+// to the user ("nc:unrecovered_jobs"). Paused jobs whose resume time is still
+// ahead are not offered now: the resume watcher asks when they are due. A
+// queue.db that cannot be opened or migrated is logged and the app runs on
+// without the persistent queue. Returns whether the queue is available.
+func (a *App) initQueueDB(dbPath string) bool {
+	if initErr := a.ncManager.InitQueueDB(dbPath); initErr != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("NCommander SQLite veritabanı başlatılamadı (kuyruk kaydı bu oturumda kullanılamayacak): %v", initErr))
+		return false
+	}
+	if a.quotaTracker != nil {
+		a.quotaTracker.SetStore(a.ncManager.GetQueueDB())
+	}
+	watcher := ncommander.NewQuotaResumeWatcher(a.ncManager)
+	a.quotaWatchMu.Lock()
+	a.quotaWatcher = watcher
+	a.quotaWatchMu.Unlock()
+	// Unfinished (PENDING, RUNNING, due/manual PAUSED_QUOTA) jobs from
+	// previous sessions.
+	if unrecovered, qErr := a.ncManager.GetRecoverableJobs(); qErr == nil && len(unrecovered) > 0 {
+		watcher.MarkNotified(unrecovered)
+		a.LogToUI("WARNING", fmt.Sprintf("NCommander: Önceki oturumdan kalan %d tamamlanmamış aktarım işi tespit edildi.", len(unrecovered)))
+		a.emit("nc:unrecovered_jobs", unrecovered)
+	}
+	return true
+}
+
+// checkQuotaResumeDue reports paused jobs whose resume time has come (each
+// once) as "nc:quota_resume_due"; the UI asks the user whether to resume
+// them. Nothing is started here (§8-D2: no silent automatic start).
+func (a *App) checkQuotaResumeDue(now time.Time) {
+	a.quotaWatchMu.Lock()
+	w := a.quotaWatcher
+	a.quotaWatchMu.Unlock()
+	if w == nil {
+		return
+	}
+	if due := w.Due(now); len(due) > 0 {
+		a.LogToUI("INFO", fmt.Sprintf("NCommander: Kota nedeniyle duraklatılan %d işin bekleme süresi doldu; devam ettirme onayı isteniyor.", len(due)))
+		a.emit("nc:quota_resume_due", due)
+	}
+}
+
+// startQuotaResumeWatcher checks paused jobs every interval until shutdown.
+func (a *App) startQuotaResumeWatcher(interval time.Duration) {
+	a.quotaWatchMu.Lock()
+	defer a.quotaWatchMu.Unlock()
+	if a.quotaWatchCancel != nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.quotaWatchCancel = cancel
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				a.checkQuotaResumeDue(now)
+			}
+		}
+	}()
+}
+
+func (a *App) stopQuotaResumeWatcher() {
+	a.quotaWatchMu.Lock()
+	cancel := a.quotaWatchCancel
+	a.quotaWatchCancel = nil
+	a.quotaWatchMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// setStorageSpaceGuard applies config storage_space_guard (WP4 review) to
+// NCommander and the pre-flight; the upload engine gets it at each start.
+func (a *App) setStorageSpaceGuard(on bool) {
+	a.spaceGuardOff.Store(!on)
+	if a.ncManager != nil {
+		a.ncManager.SetStorageSpaceGuard(on)
+	}
+}
+
+// defaultAccountID returns the default Google account ID ("" if none): the
+// daily counter key of the App's default Drive service (upload tab, default
+// NCommander source).
+func (a *App) defaultAccountID() string {
+	if m := a.currentAccountManager(); m != nil {
+		if def := m.GetDefaultAccount(); def != nil {
+			return def.ID
+		}
+	}
+	return ""
 }
 
 // adoptStartupDefaultService installs the default account's service fetched
@@ -825,7 +969,13 @@ func (a *App) stopTrayWatcher() <-chan struct{} {
 // shutdown is called when the app closes
 func (a *App) shutdown(ctx context.Context) {
 	a.stopTrayWatcher()
+	a.stopQuotaResumeWatcher()
 	a.StopAllOperations()
+	// Review: files that finish while the engines stop still record their
+	// queue items and daily-counter bytes in queue.db. Wait (bounded) for
+	// the engines before closing it; the tracker keeps the store (writes
+	// after Close are dropped silently by QueueDB, never a panic).
+	a.waitOperationsStopped(shutdownDrainTimeout)
 	if a.ncManager != nil {
 		if qdb := a.ncManager.GetQueueDB(); qdb != nil {
 			_ = qdb.Checkpoint()
@@ -834,6 +984,17 @@ func (a *App) shutdown(ctx context.Context) {
 	}
 	if tm := a.getTrayManager(); tm != nil {
 		tm.Stop()
+	}
+}
+
+// shutdownDrainTimeout bounds how long shutdown waits for stopping engines.
+const shutdownDrainTimeout = 3 * time.Second
+
+// waitOperationsStopped polls until no engine runs or timeout passes.
+func (a *App) waitOperationsStopped(timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
+	for a.IsAnyOperationRunning() && time.Now().Before(deadline) {
+		time.Sleep(25 * time.Millisecond)
 	}
 }
 
@@ -1164,6 +1325,25 @@ func (a *App) SaveConfig(cfg config.AppConfig) error {
 	a.enableNotifications.Store(cfg.EnableNotifications)
 	cfg.RemoteProfiles = nil
 
+	// Settings the UI does not manage arrive absent: keep the stored value.
+	// (concurrency_mode is UI-managed; an older frontend omits it: keep it.)
+	if cfg.CleanupEmptyCreatedDirs == nil || strings.TrimSpace(cfg.ConcurrencyMode) == "" || cfg.DailyUploadSoftLimitGB == nil || cfg.StorageSpaceGuard == nil || cfg.StrictIdempotentCreate == nil || cfg.APIMaxRetries == nil || cfg.APIMaxBackoffSeconds == nil {
+		onDisk, _ := config.LoadConfig()
+		config.KeepBackendOnlySettings(&cfg, onDisk)
+	}
+	cfg.ConcurrencyMode = config.NormalizeConcurrencyMode(cfg.ConcurrencyMode)
+	if a.quotaTracker != nil {
+		a.quotaTracker.SetSoftLimitBytes(cfg.DailyUploadSoftLimitBytes()) // WP4
+	}
+	a.setStorageSpaceGuard(cfg.StorageSpaceGuardEnabled())
+	gdrive.SetStrictIdempotentCreate(cfg.StrictIdempotentCreateEnabled()) // WP6
+	// WP9: API retry count and backoff cap.
+	gdrive.SetAPIRetryLimits(cfg.APIMaxRetriesValue(), time.Duration(cfg.APIMaxBackoffSecondsValue())*time.Second)
+	if a.ncManager != nil {
+		a.ncManager.SetCleanupEmptyCreatedDirs(cfg.CleanupEmptyCreatedDirsEnabled())
+		a.ncManager.SetConcurrencyMode(cfg.ConcurrencyMode)
+	}
+
 	if cfg.LogLevel == "" {
 		cfg.LogLevel = "normal"
 	}
@@ -1207,13 +1387,23 @@ func (a *App) GetLanguageFile(langCode string) (string, error) {
 	}
 
 	// 1. FIRST PRIORITY: Read DISK file (User's custom edits in lang/*.json take immediate effect!)
-	fileName := fmt.Sprintf("lang/lang_%s.json", langCode)
-	bytes, err := os.ReadFile(fileName)
+	// Exe-dir layout (Windows, build/bin, portable): working directory, then
+	// the data directory (= the executable's directory), as before.
+	// User-config layout (installed Linux copy): the working directory is
+	// never consulted; <data dir>/lang (user overrides), then the
+	// executable's directory (e.g. packaged next to the binary).
+	baseName := fmt.Sprintf("lang_%s.json", langCode)
+	var bytes []byte
+	err := os.ErrNotExist
+	if appdir.LegacyLookups() {
+		bytes, err = os.ReadFile(filepath.Join("lang", baseName))
+	}
 	if err != nil {
-		exePath, exeErr := os.Executable()
-		if exeErr == nil {
-			fileName = filepath.Join(filepath.Dir(exePath), "lang", fmt.Sprintf("lang_%s.json", langCode))
-			bytes, err = os.ReadFile(fileName)
+		bytes, err = os.ReadFile(appdir.Path("lang", baseName))
+	}
+	if err != nil {
+		if exeDir := appdir.ExeDir(); exeDir != "" && exeDir != appdir.Dir() {
+			bytes, err = os.ReadFile(filepath.Join(exeDir, "lang", baseName))
 		}
 	}
 	if err == nil && len(bytes) > 0 {
@@ -1402,6 +1592,8 @@ func (a *App) SyncCompareUpload(localRootPath string, driveFolderID string, diff
 		return "Yükleme işlemi zaten çalışıyor."
 	}
 	a.LogToUI("INFO", fmt.Sprintf("Karşılaştırma Fark Yüklemesi başlatılıyor: %d dosya (Hedef Drive ID: %s, Worker: %d)...", len(tasks), driveFolderID, workerCount))
+	ue.SetConcurrencyMode(concurrencyModeOf(cfg, err)) // WP3
+	ue.SetStorageSpaceGuard(!a.spaceGuardOff.Load())   // WP4 review
 	ue.StartUploadExplicitTasks(a.opCtx(), tasks, driveFolderID, conflictMode, workerCount, maxSpeedMBps)
 	return "OK"
 }
@@ -1526,6 +1718,7 @@ func (a *App) SyncCompareDownload(localRootPath string, driveFolderID string, di
 	}
 	se.ConflictMode = conflictMode
 	a.LogToUI("INFO", fmt.Sprintf("Karşılaştırma Fark İndirmesi başlatılıyor: %d dosya (Yerel Hedef: '%s', Worker: %d)...", len(tasks), localRootPath, workerCount))
+	se.SetConcurrencyMode(concurrencyModeOf(cfg, err)) // WP3
 	se.StartDownloadExplicitTasks(a.opCtx(), tasks, localRootPath, workerCount, maxSpeedMBps)
 	return "OK"
 }
@@ -1760,6 +1953,7 @@ func (a *App) StartSync(targets []gdrive.FolderTarget, localBasePath string) str
 		speedLog = fmt.Sprintf("%d MB/s", maxSpeedMBps)
 	}
 	a.LogToUI("INFO", fmt.Sprintf("GDrive -> Lokal Senkronizasyon başlatılıyor... Seçilen Klasör Sayısı: %d, Yerel Yol: '%s' (Worker: %d, Hız: %s)", len(targets), localBasePath, workerCount, speedLog))
+	se.SetConcurrencyMode(concurrencyModeOf(cfg, err)) // WP3
 	se.StartSync(a.opCtx(), targets, localBasePath, workerCount, maxSpeedMBps)
 	return "OK"
 }
@@ -1807,6 +2001,8 @@ func (a *App) StartUpload(localPaths []string, rootTargetDriveFolderID string, c
 		return "Yükleme işlemi zaten çalışıyor."
 	}
 	a.LogToUI("INFO", fmt.Sprintf("Lokal -> GDrive Yükleme başlatılıyor... Seçilen Yol Sayısı: %d (Hedef ID: %s, Çakışma Modu: %s, Worker: %d, Hız: %s)", len(localPaths), rootTargetDriveFolderID, conflictMode, workerCount, speedLog))
+	ue.SetConcurrencyMode(concurrencyModeOf(cfg, err)) // WP3
+	ue.SetStorageSpaceGuard(!a.spaceGuardOff.Load())   // WP4 review
 	ue.StartUpload(a.opCtx(), localPaths, rootTargetDriveFolderID, customSelections, conflictMode, workerCount, maxSpeedMBps)
 	return "OK"
 }
@@ -2310,11 +2506,126 @@ func (a *App) NCCancelAllJobs() {
 }
 
 // NCResumeUnfinishedJobs resumes unfinished jobs recovered from SQLite
+// (PAUSED_QUOTA jobs whose resume time is still ahead stay paused, WP4).
 func (a *App) NCResumeUnfinishedJobs() error {
 	if a.ncManager == nil {
 		return nil
 	}
+	// Per-account Drive sources are registered in the background at
+	// startup: make sure the ones these jobs use are available.
+	if jobs, err := a.ncManager.GetRecoverableJobs(); err == nil {
+		seen := map[string]bool{}
+		for _, j := range jobs {
+			for _, k := range []string{j.SrcKind, j.TgtKind} {
+				if strings.HasPrefix(strings.ToLower(k), "gdrive:") && !seen[k] {
+					seen[k] = true
+					a.ensureSourceAuthenticated(k)
+				}
+			}
+		}
+	}
 	return a.ncManager.ResumeUnfinishedJobs(a.opCtx())
+}
+
+// NCResumeQueueJob resumes one paused (PAUSED_QUOTA) job from where it
+// stopped, with its original worker count, speed limit and conflict policy
+// (WP4, §8-D2). Called after the user agreed ("resume now" in the queue
+// drawer, or the nc:quota_resume_due prompt).
+func (a *App) NCResumeQueueJob(jobID string) error {
+	if a.ncManager == nil {
+		return fmt.Errorf("NCommander yöneticisi başlatılmamış")
+	}
+	qdb := a.ncManager.GetQueueDB()
+	if qdb == nil {
+		return fmt.Errorf("kuyruk veritabanı başlatılmamış")
+	}
+	j, err := qdb.GetJob(jobID)
+	if err != nil {
+		return err
+	}
+	if j == nil {
+		return fmt.Errorf("iş bulunamadı: %s", jobID)
+	}
+	if !a.ensureSourceAuthenticated(j.SrcKind) || !a.ensureSourceAuthenticated(j.TgtKind) {
+		return fmt.Errorf("kaynak veya hedef bağlantısı doğrulanamadı")
+	}
+	return a.ncManager.ResumeQueueJob(a.opCtx(), jobID)
+}
+
+// driveAccountOfKind returns the Google account a "gdrive" / "gdrive:<id>"
+// source kind writes with ("" for the default account when unknown).
+func (a *App) driveAccountOfKind(kind string) string {
+	k := strings.TrimSpace(kind)
+	if strings.HasPrefix(strings.ToLower(k), "gdrive:") {
+		if id := k[len("gdrive:"):]; id != "" && id != "default" {
+			return id
+		}
+	}
+	return a.defaultAccountID()
+}
+
+// NCPreflightDriveQuota checks, before a copy/move/upload to Google Drive,
+// whether the target's free space and the account's daily soft limit can
+// take estimatedBytes (sizeKnown: the estimate is the full size; false when
+// folders still have to be scanned). It never blocks: the UI shows a
+// continue/cancel warning when Warn is set, and any failure answers "no
+// warning" (the in-job guard still stops the job before the Drive is full).
+// targetKind/srcKind are NCommander source kinds ("gdrive", "gdrive:<id>",
+// "local", ...); the upload tab passes "local" / "gdrive".
+//
+// targetDir is the target folder (NCommander path, or "id:<folderID>" from
+// the upload tab): a folder in a Shared Drive is not checked against the
+// user's My Drive quota (review fix); storage_space_guard=false skips the
+// storage check too. The daily soft limit is checked in every case.
+func (a *App) NCPreflightDriveQuota(srcKind string, targetKind string, targetDir string, opType string, estimatedBytes int64, sizeKnown bool) (*gdrive.QuotaPreflightResult, error) {
+	empty := &gdrive.QuotaPreflightResult{Required: estimatedBytes, SizeKnown: sizeKnown}
+	if a.ncManager == nil || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(targetKind)), "gdrive") {
+		return empty, nil
+	}
+	if strings.EqualFold(opType, "move") && strings.HasPrefix(strings.ToLower(srcKind), "gdrive") &&
+		a.driveAccountOfKind(srcKind) == a.driveAccountOfKind(targetKind) {
+		return empty, nil // same-account move: parents change, no storage used
+	}
+	if estimatedBytes < 0 {
+		estimatedBytes = 0
+	}
+	if !a.ensureSourceAuthenticated(targetKind) {
+		empty.Error = "hedef hesap doğrulanamadı"
+		return empty, nil
+	}
+	src, err := a.ncManager.GetSource(targetKind)
+	if err != nil {
+		empty.Error = err.Error()
+		return empty, nil
+	}
+	g, ok := src.(*ncommander.GDriveFileSource)
+	if !ok || g == nil {
+		return empty, nil
+	}
+	ctx, cancel := context.WithTimeout(a.opCtx(), 20*time.Second)
+	defer cancel()
+	in := gdrive.QuotaPreflightInput{Required: estimatedBytes, SizeKnown: sizeKnown}
+	if a.spaceGuardOff.Load() {
+		in.SkipStorage = true
+	} else if shared, serr := g.TargetInSharedDrive(ctx, targetDir); serr != nil || shared {
+		// Shared Drive (or unknown): never judged by the My Drive quota.
+		in.SkipStorage, in.SharedDrive = true, shared
+		if serr != nil {
+			empty.Error = serr.Error()
+		}
+	} else {
+		in.Limit, in.Usage, in.QuotaErr = g.StorageQuota(ctx)
+	}
+	account := g.AccountID()
+	if account == "" {
+		account = a.driveAccountOfKind(targetKind)
+	}
+	in.DailyUsed, in.DailyLimit = a.quotaTracker.Used(account), a.quotaTracker.SoftLimitBytes()
+	r := gdrive.EvaluateQuotaPreflight(in)
+	if r.Error == "" {
+		r.Error = empty.Error
+	}
+	return &r, nil
 }
 
 // NCClearUnfinishedJobs clears all unfinished jobs from SQLite

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"gdrive_mirror_wails/pkg/appdir"
 	"gdrive_mirror_wails/pkg/config"
 	"gdrive_mirror_wails/pkg/gdrive"
 	"gdrive_mirror_wails/pkg/gmail"
@@ -523,11 +524,7 @@ func TestNCSaveRemoteProfile_CorruptFileUntouched_MissingFileSaves(t *testing.T)
 func TestGetLanguageFile_RejectsInvalidCodes(t *testing.T) {
 	app := isolateApp(t, NewApp())
 
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	secret := filepath.Join(filepath.Dir(exe), "leak_secret_test.json")
+	secret := appdir.Path("leak_secret_test.json")
 	if err := os.WriteFile(secret, []byte(`{"secret":"x"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}

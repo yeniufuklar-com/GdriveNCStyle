@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gdrive_mirror_wails/pkg/gdrive"
@@ -108,15 +109,29 @@ type folderIndexEntry struct {
 	folderID      string
 	authoritative bool
 	updatedAt     time.Time
-	files         map[string]*cachedFileItem // key: exact name (and exact virtual displayName)
-	dirs          map[string]*cachedFileItem // key: exact name
+	// wallAt (WP6) is updatedAt on the wall clock: the time of the listing
+	// (or creation) the authoritative index reflects, compared with the
+	// shared folder resolver's entries (s.now may be a fake clock in tests).
+	wallAt time.Time
+	// pinGen (WP5): job-scope generation this entry is pinned to. While that
+	// scope is active the entry does not expire (see indexFreshLocked). Atomic
+	// so a reader holding only cacheMu.RLock can pin an entry it uses.
+	pinGen atomic.Uint64
+	files  map[string]*cachedFileItem // key: exact name (and exact virtual displayName)
+	dirs   map[string]*cachedFileItem // key: exact name
 }
 
 // GDriveFileSource implements FileSource for Google Drive using official Drive API
 type folderCacheEntry struct {
 	id        string
 	expiresAt time.Time
+	pinGen    uint64 // WP5: job-scope generation (0 = not pinned)
 }
+
+// driveIndexTTL is how long a folder ID / authoritative folder index entry is
+// trusted outside a transfer job (idle browsing). Inside a job scope, entries
+// the job uses or creates do not expire (WP5, plan F2).
+const driveIndexTTL = 10 * time.Minute
 
 type GDriveFileSource struct {
 	srv           *drive.Service
@@ -126,6 +141,16 @@ type GDriveFileSource struct {
 	folderIndices map[string]*folderIndexEntry
 	sf            callGroup
 	cacheMu       sync.RWMutex
+	// now is the clock used for cache expiry (nil = time.Now); tests inject a
+	// fake clock.
+	now func() time.Time
+	// Job scope (WP5), guarded by cacheMu: jobRefs counts active scopes,
+	// jobGen identifies the current run of overlapping scopes (bumped when the
+	// first scope begins, so pins from an earlier job never count again).
+	jobRefs int
+	jobGen  uint64
+	// uploadConcurrencyHint: eşzamanlı yükleme işçi sayısı ipucu (0 = varsayılan 8).
+	uploadConcurrencyHint atomic.Int32
 }
 
 func NewGDriveFileSource(srv *drive.Service) *GDriveFileSource {
@@ -145,6 +170,89 @@ func NewGDriveFileSourceWithAccount(srv *drive.Service, accountID, email string)
 		folderIndices: make(map[string]*folderIndexEntry),
 	}
 }
+
+func (s *GDriveFileSource) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+// activeJobGenLocked returns the generation of the active job scope, or 0 if
+// no job scope is active. Caller holds cacheMu (read or write).
+func (s *GDriveFileSource) activeJobGenLocked() uint64 {
+	if s.jobRefs > 0 {
+		return s.jobGen
+	}
+	return 0
+}
+
+// indexFreshLocked reports whether idx may be trusted without asking Drive:
+// it is pinned to the active job scope, or younger than driveIndexTTL. A
+// fresh entry read during a job scope is pinned to it, so it stays usable for
+// the rest of the job. Caller holds cacheMu (read or write).
+func (s *GDriveFileSource) indexFreshLocked(idx *folderIndexEntry) bool {
+	if idx == nil {
+		return false
+	}
+	gen := s.activeJobGenLocked()
+	if gen != 0 && idx.pinGen.Load() == gen {
+		return true
+	}
+	if s.clock().Sub(idx.updatedAt) >= driveIndexTTL {
+		return false
+	}
+	if gen != 0 {
+		idx.pinGen.Store(gen)
+	}
+	return true
+}
+
+// touchIndexLocked stamps idx as refreshed now (and pins it to the active
+// job scope, if any). wallAt is the wall-clock time the content of idx is
+// known to be complete AS OF: taken BEFORE the first files.list page (or
+// before the create of a new folder), so a folder another engine creates
+// while the listing is in flight is newer than wallAt (WP6 shared resolver).
+// Caller holds cacheMu for writing.
+func (s *GDriveFileSource) touchIndexLocked(idx *folderIndexEntry, wallAt time.Time) {
+	idx.updatedAt = s.clock()
+	if wallAt.IsZero() {
+		wallAt = time.Now()
+	}
+	idx.wallAt = wallAt
+	idx.pinGen.Store(s.activeJobGenLocked())
+}
+
+// newFolderCacheEntryLocked builds a folder ID cache entry valid for
+// driveIndexTTL (and pinned to the active job scope, if any).
+func (s *GDriveFileSource) newFolderCacheEntryLocked(id string) folderCacheEntry {
+	return folderCacheEntry{id: id, expiresAt: s.clock().Add(driveIndexTTL), pinGen: s.activeJobGenLocked()}
+}
+
+// BeginJobScope implements JobScopedCache (WP5): until the returned function
+// is called, folder IDs and folder indices this source uses or creates do not
+// expire, so a long transfer job never re-lists folders it already knows
+// (including the folders it created itself). Idle browsing keeps the
+// driveIndexTTL expiry. Scopes may overlap (e.g. the same account as source
+// and target); the returned function is idempotent.
+func (s *GDriveFileSource) BeginJobScope() (end func()) {
+	s.cacheMu.Lock()
+	if s.jobRefs == 0 {
+		s.jobGen++ // new run of scopes: pins of an earlier job do not count
+	}
+	s.jobRefs++
+	s.cacheMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.cacheMu.Lock()
+			s.jobRefs--
+			s.cacheMu.Unlock()
+		})
+	}
+}
+
+var _ JobScopedCache = (*GDriveFileSource)(nil)
 
 func (s *GDriveFileSource) AccountID() string {
 	s.cacheMu.RLock()
@@ -189,13 +297,14 @@ func (s *GDriveFileSource) SetFolderCache(virtualPath string, id string, ttl tim
 	}
 	norm := normalizeVirtualPath(virtualPath)
 	if ttl <= 0 {
-		ttl = 10 * time.Minute
+		ttl = driveIndexTTL
 	}
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
 	s.folderIDCache[norm] = folderCacheEntry{
 		id:        id,
-		expiresAt: time.Now().Add(ttl),
+		expiresAt: s.clock().Add(ttl),
+		pinGen:    s.activeJobGenLocked(),
 	}
 }
 
@@ -203,30 +312,51 @@ func (s *GDriveFileSource) GetFolderCache(virtualPath string) (string, bool) {
 	norm := normalizeVirtualPath(virtualPath)
 	s.cacheMu.RLock()
 	entry, exists := s.folderIDCache[norm]
+	gen := s.activeJobGenLocked()
+	expired := exists && !(gen != 0 && entry.pinGen == gen) && s.clock().After(entry.expiresAt)
 	s.cacheMu.RUnlock()
 	if !exists {
 		return "", false
 	}
-	if time.Now().After(entry.expiresAt) {
+	if expired {
 		s.cacheMu.Lock()
-		delete(s.folderIDCache, norm)
+		if cur, ok := s.folderIDCache[norm]; ok && cur == entry {
+			delete(s.folderIDCache, norm)
+		}
 		s.cacheMu.Unlock()
 		return "", false
+	}
+	if gen != 0 && entry.pinGen != gen {
+		// WP5: an entry used while a job is active is pinned to that job.
+		s.cacheMu.Lock()
+		if cur, ok := s.folderIDCache[norm]; ok && cur.id == entry.id && s.activeJobGenLocked() == gen {
+			cur.pinGen = gen
+			s.folderIDCache[norm] = cur
+		}
+		s.cacheMu.Unlock()
 	}
 	return entry.id, true
 }
 
 func (s *GDriveFileSource) initAuthoritativeFolder(virtualPath string, folderID string) {
+	s.initAuthoritativeFolderAt(virtualPath, folderID, time.Now())
+}
+
+// initAuthoritativeFolderAt marks a folder this source just created as
+// authoritative and empty as of createStart (the wall-clock time before its
+// create was sent; see touchIndexLocked).
+func (s *GDriveFileSource) initAuthoritativeFolderAt(virtualPath string, folderID string, createStart time.Time) {
 	norm := normalizeVirtualPath(virtualPath)
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
-	s.folderIndices[norm] = &folderIndexEntry{
+	idx := &folderIndexEntry{
 		folderID:      folderID,
 		authoritative: true,
-		updatedAt:     time.Now(),
 		files:         make(map[string]*cachedFileItem),
 		dirs:          make(map[string]*cachedFileItem),
 	}
+	s.touchIndexLocked(idx, createStart)
+	s.folderIndices[norm] = idx
 }
 
 func (s *GDriveFileSource) getFolderIndex(virtualPath string) (*folderIndexEntry, bool) {
@@ -242,7 +372,7 @@ func (s *GDriveFileSource) getFileFromIndex(parentVirtualPath, baseName string) 
 	s.cacheMu.RLock()
 	defer s.cacheMu.RUnlock()
 	idx, ok := s.folderIndices[norm]
-	if !ok || idx == nil || !idx.authoritative || time.Since(idx.updatedAt) >= 10*time.Minute {
+	if !ok || idx == nil || !idx.authoritative || !s.indexFreshLocked(idx) {
 		return nil, false
 	}
 	item, found := idx.files[baseName]
@@ -444,6 +574,53 @@ func (s *GDriveFileSource) InvalidateFolderCache(virtualPath string) {
 	}
 }
 
+// invalidateFolderIfID drops the cache/index entries of virtualPath (and the
+// folders below it) only while they still point at folderID; the parent's
+// index entry for it is dropped under the same condition.
+func (s *GDriveFileSource) invalidateFolderIfID(virtualPath, folderID string) {
+	norm := normalizeVirtualPath(virtualPath)
+	if norm == "/" || folderID == "" || folderID == "root" {
+		return
+	}
+	s.noteItemChanged(folderID)
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	matched := false
+	if e, ok := s.folderIDCache[norm]; ok && e.id == folderID {
+		delete(s.folderIDCache, norm)
+		matched = true
+	}
+	if idx, ok := s.folderIndices[norm]; ok && idx != nil && idx.folderID == folderID {
+		delete(s.folderIndices, norm)
+		matched = true
+	}
+	if pIdx, ok := s.folderIndices[path.Dir(norm)]; ok && pIdx != nil {
+		base := path.Base(norm)
+		if it, ok := pIdx.dirs[base]; ok && it != nil && it.id == folderID {
+			delete(pIdx.dirs, base)
+			matched = true
+		}
+		if it, ok := pIdx.files[base]; ok && it != nil && it.id == folderID {
+			delete(pIdx.files, base)
+			matched = true
+		}
+	}
+	if !matched {
+		return
+	}
+	prefix := norm + "/"
+	for k := range s.folderIDCache {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.folderIDCache, k)
+		}
+	}
+	for k := range s.folderIndices {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.folderIndices, k)
+		}
+	}
+}
+
 func (s *GDriveFileSource) ClearFolderCache() {
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
@@ -489,9 +666,9 @@ func (s *GDriveFileSource) ResolveFolderID(ctx context.Context, virtualPath stri
 		return id, nil
 	}
 	s.cacheMu.RLock()
-	if idx, ok := s.folderIndices[norm]; ok && idx != nil && idx.folderID != "" && idx.authoritative && time.Since(idx.updatedAt) < 10*time.Minute {
+	if idx, ok := s.folderIndices[norm]; ok && idx != nil && idx.folderID != "" && idx.authoritative && s.indexFreshLocked(idx) {
 		s.cacheMu.RUnlock()
-		s.SetFolderCache(norm, idx.folderID, 10*time.Minute)
+		s.SetFolderCache(norm, idx.folderID, driveIndexTTL)
 		return idx.folderID, nil
 	}
 	s.cacheMu.RUnlock()
@@ -501,9 +678,9 @@ func (s *GDriveFileSource) ResolveFolderID(ctx context.Context, virtualPath stri
 			return id, nil
 		}
 		s.cacheMu.RLock()
-		if idx, ok := s.folderIndices[norm]; ok && idx != nil && idx.folderID != "" && idx.authoritative && time.Since(idx.updatedAt) < 10*time.Minute {
+		if idx, ok := s.folderIndices[norm]; ok && idx != nil && idx.folderID != "" && idx.authoritative && s.indexFreshLocked(idx) {
 			s.cacheMu.RUnlock()
-			s.SetFolderCache(norm, idx.folderID, 10*time.Minute)
+			s.SetFolderCache(norm, idx.folderID, driveIndexTTL)
 			return idx.folderID, nil
 		}
 		s.cacheMu.RUnlock()
@@ -527,25 +704,25 @@ func (s *GDriveFileSource) ResolveFolderID(ctx context.Context, virtualPath stri
 				continue
 			}
 			s.cacheMu.RLock()
-			if cIdx, exists := s.folderIndices[currentPath]; exists && cIdx != nil && cIdx.folderID != "" && cIdx.authoritative && time.Since(cIdx.updatedAt) < 10*time.Minute {
+			if cIdx, exists := s.folderIndices[currentPath]; exists && cIdx != nil && cIdx.folderID != "" && cIdx.authoritative && s.indexFreshLocked(cIdx) {
 				s.cacheMu.RUnlock()
-				s.SetFolderCache(currentPath, cIdx.folderID, 10*time.Minute)
+				s.SetFolderCache(currentPath, cIdx.folderID, driveIndexTTL)
 				parentID = cIdx.folderID
 				continue
 			}
 			// Check if parent path has an authoritative index
-			if pIdx, ok := s.folderIndices[prevPath]; ok && pIdx != nil && pIdx.authoritative && time.Since(pIdx.updatedAt) < 10*time.Minute {
+			if pIdx, ok := s.folderIndices[prevPath]; ok && pIdx != nil && pIdx.authoritative && s.indexFreshLocked(pIdx) {
 				if pIdx.dirs != nil {
 					if item, found := pIdx.dirs[seg]; found && item != nil && item.state == ReservationCommitted {
 						s.cacheMu.RUnlock()
-						s.SetFolderCache(currentPath, item.id, 10*time.Minute)
+						s.SetFolderCache(currentPath, item.id, driveIndexTTL)
 						parentID = item.id
 						continue
 					}
 				}
 				if item, found := pIdx.files[seg]; found && item != nil && item.state == ReservationCommitted && item.isDir {
 					s.cacheMu.RUnlock()
-					s.SetFolderCache(currentPath, item.id, 10*time.Minute)
+					s.SetFolderCache(currentPath, item.id, driveIndexTTL)
 					parentID = item.id
 					continue
 				}
@@ -581,7 +758,7 @@ func (s *GDriveFileSource) ResolveFolderID(ctx context.Context, virtualPath stri
 				foundItem.MimeType = FolderMimeType
 			}
 			parentID = foundItem.Id
-			s.SetFolderCache(currentPath, parentID, 10*time.Minute)
+			s.SetFolderCache(currentPath, parentID, driveIndexTTL)
 			s.commitFileInIndex(prevPath, foundItem)
 		}
 
@@ -637,6 +814,7 @@ func (s *GDriveFileSource) List(ctx context.Context, virtualPath string) ([]File
 	normPath := normalizeVirtualPath(virtualPath)
 
 	var collectedFiles []*drive.File
+	listStart := time.Now() // WP6: completeness time = before page 1
 	pageToken := ""
 	for {
 		call := srv.Files.List().Context(ctx).
@@ -669,14 +847,14 @@ func (s *GDriveFileSource) List(ctx context.Context, virtualPath string) ([]File
 		curIdx = &folderIndexEntry{
 			folderID:      folderID,
 			authoritative: true,
-			updatedAt:     time.Now(),
 			files:         make(map[string]*cachedFileItem),
 			dirs:          make(map[string]*cachedFileItem),
 		}
+		s.touchIndexLocked(curIdx, listStart)
 		s.folderIndices[normPath] = curIdx
 	} else {
 		curIdx.authoritative = true
-		curIdx.updatedAt = time.Now()
+		s.touchIndexLocked(curIdx, listStart)
 		if curIdx.folderID == "" {
 			curIdx.folderID = folderID
 		}
@@ -705,10 +883,7 @@ func (s *GDriveFileSource) List(ctx context.Context, virtualPath string) ([]File
 		}
 
 		if isDir && f.Id != "" {
-			s.folderIDCache[fullPath] = folderCacheEntry{
-				id:        f.Id,
-				expiresAt: time.Now().Add(10 * time.Minute),
-			}
+			s.folderIDCache[fullPath] = s.newFolderCacheEntryLocked(f.Id)
 		}
 
 		var modTime *time.Time
@@ -767,7 +942,7 @@ func (s *GDriveFileSource) resolveFileID(ctx context.Context, remotePath string)
 	// 1. In-memory Authoritative Folder Index Check (0 ms Fast-Path)
 	s.cacheMu.RLock()
 	idx, hasIdx := s.folderIndices[parentPath]
-	if hasIdx && idx != nil && idx.authoritative && time.Since(idx.updatedAt) < 10*time.Minute {
+	if hasIdx && idx != nil && idx.authoritative && s.indexFreshLocked(idx) {
 		item, mErr := matchFileInIndexLocked(idx, baseName)
 		if mErr == nil && item != nil {
 			fMeta := &drive.File{
@@ -798,7 +973,7 @@ func (s *GDriveFileSource) resolveFileID(ctx context.Context, remotePath string)
 	// 2. Populate folder's authoritative index via singleflight coalesced paginated list
 	_, err := s.sf.Do(ctx, "idx:"+parentPath, func() (any, error) {
 		s.cacheMu.RLock()
-		if curIdx, exists := s.folderIndices[parentPath]; exists && curIdx != nil && curIdx.authoritative && time.Since(curIdx.updatedAt) < 10*time.Minute {
+		if curIdx, exists := s.folderIndices[parentPath]; exists && curIdx != nil && curIdx.authoritative && s.indexFreshLocked(curIdx) {
 			s.cacheMu.RUnlock()
 			return nil, nil
 		}
@@ -813,6 +988,7 @@ func (s *GDriveFileSource) resolveFileID(ctx context.Context, remotePath string)
 		}
 
 		var collectedFiles []*drive.File
+		listStart := time.Now() // WP6: completeness time = before page 1
 		pageToken := ""
 		for {
 			call := srv.Files.List().Context(ctx).
@@ -845,14 +1021,14 @@ func (s *GDriveFileSource) resolveFileID(ctx context.Context, remotePath string)
 			curIdx = &folderIndexEntry{
 				folderID:      parentID,
 				authoritative: true,
-				updatedAt:     time.Now(),
 				files:         make(map[string]*cachedFileItem),
 				dirs:          make(map[string]*cachedFileItem),
 			}
+			s.touchIndexLocked(curIdx, listStart)
 			s.folderIndices[parentPath] = curIdx
 		} else {
 			curIdx.authoritative = true
-			curIdx.updatedAt = time.Now()
+			s.touchIndexLocked(curIdx, listStart)
 			if curIdx.folderID == "" {
 				curIdx.folderID = parentID
 			}
@@ -880,10 +1056,7 @@ func (s *GDriveFileSource) resolveFileID(ctx context.Context, remotePath string)
 				if parentPath == "/" {
 					subPath = "/" + f.Name
 				}
-				s.folderIDCache[subPath] = folderCacheEntry{
-					id:        f.Id,
-					expiresAt: time.Now().Add(10 * time.Minute),
-				}
+				s.folderIDCache[subPath] = s.newFolderCacheEntryLocked(f.Id)
 			}
 		}
 		s.cacheMu.Unlock()
@@ -1022,13 +1195,16 @@ func (s *GDriveFileSource) Upload(ctx context.Context, source io.Reader, remoteP
 
 	parentID, err := s.ResolveFolderID(ctx, parentPath)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: %w", ErrTargetFolderMissing, err)
+		}
 		return err
 	}
 
 	// Fast resolution of existingID: check cache/authoritative index first
 	existingID := ""
 	s.cacheMu.RLock()
-	if idx, ok := s.folderIndices[parentPath]; ok && idx != nil && idx.authoritative && time.Since(idx.updatedAt) < 10*time.Minute {
+	if idx, ok := s.folderIndices[parentPath]; ok && idx != nil && idx.authoritative && s.indexFreshLocked(idx) {
 		if idx.dirs != nil {
 			if dirItem, isDirFound := idx.dirs[baseName]; isDirFound && dirItem != nil && dirItem.state == ReservationCommitted {
 				s.cacheMu.RUnlock()
@@ -1048,7 +1224,7 @@ func (s *GDriveFileSource) Upload(ctx context.Context, source io.Reader, remoteP
 	if existingID == "" {
 		s.cacheMu.RLock()
 		idx := s.folderIndices[parentPath]
-		isAuth := idx != nil && idx.authoritative && time.Since(idx.updatedAt) < 10*time.Minute
+		isAuth := idx != nil && idx.authoritative && s.indexFreshLocked(idx)
 		s.cacheMu.RUnlock()
 
 		if !isAuth {
@@ -1090,13 +1266,17 @@ func (s *GDriveFileSource) Upload(ctx context.Context, source io.Reader, remoteP
 	}
 
 	var mediaOptions []googleapi.MediaOption
-	chunkSize := gdrive.CalculateOptimalChunkSizeWithBudget(totalBytes, 8)
+	chunkSize := s.uploadChunkSize(totalBytes)
 	if chunkSize > 0 {
 		mediaOptions = append(mediaOptions, googleapi.ChunkSize(chunkSize))
 	}
 
 
 	var resFile *drive.File
+	// ownsResult: the file was created by this upload (it may be deleted
+	// again when the integrity check fails). A file found by name after an
+	// uncertain failure (WP6) may belong to someone else: never deleted.
+	ownsResult := existingID == ""
 	if existingID != "" {
 		driveFile := &drive.File{
 			Name: baseName,
@@ -1118,22 +1298,55 @@ func (s *GDriveFileSource) Upload(ctx context.Context, source io.Reader, remoteP
 		if modTimeStr != "" {
 			driveFile.ModifiedTime = modTimeStr
 		}
-		resFile, err = srv.Files.Create(driveFile).
-			Context(ctx).
-			SupportsAllDrives(true).
-			Fields("id, name, size, md5Checksum, mimeType, modifiedTime").
-			Media(cr, mediaOptions...).
-			Do()
+		// WP6: created with a pre-generated ID (idempotent on retry). The
+		// operation can be sent once more (ID-less fallback) only while the
+		// source stream has not been read.
+		var res gdrive.CreateResult
+		res, err = gdrive.CreateIdempotent(ctx, srv, gdrive.CreateSpec{
+			Kind:     gdrive.CreateFile,
+			ParentID: parentID,
+			Name:     baseName,
+			Size:     totalBytes,
+			MD5: func() string {
+				if totalBytes >= 0 && cr.transferred == totalBytes {
+					return hex.EncodeToString(hasher.Sum(nil))
+				}
+				return ""
+			},
+			CanRedo: func() bool { return cr.transferred == 0 },
+		}, func(callCtx context.Context, id string) (*drive.File, error) {
+			meta := *driveFile
+			meta.Id = id
+			return srv.Files.Create(&meta).
+				Context(callCtx).
+				SupportsAllDrives(true).
+				Fields("id, name, size, md5Checksum, mimeType, modifiedTime").
+				Media(cr, mediaOptions...).
+				Do()
+		})
+		resFile = res.File
+		ownsResult = res.Created
+		if err == nil && resFile == nil {
+			err = fmt.Errorf("Drive yanıtı boş döndü")
+		}
 	}
 
 	if err != nil {
+		var gErr *googleapi.Error
+		if existingID == "" && errors.As(err, &gErr) && gErr.Code == 404 {
+			// Create answered 404: the parent folder is gone (deleted during
+			// the job). Drop exactly that cached folder ID; a newer ID
+			// (already recreated by another worker) is kept, so no duplicate.
+			s.invalidateFolderIfID(parentPath, parentID)
+			return fmt.Errorf("Drive yükleme hatası (%s): %w: %w", baseName, ErrTargetFolderMissing, err)
+		}
 		return fmt.Errorf("Drive yükleme hatası (%s): %w", baseName, err)
 	}
 
 	// Verify integrity: stream size, MD5 checksum, and Drive file size
 	writtenBytes := cr.transferred
 	if totalBytes >= 0 && writtenBytes != totalBytes {
-		if existingID == "" && resFile != nil && resFile.Id != "" {
+		if existingID == "" && ownsResult && resFile != nil && resFile.Id != "" {
 			delCtx, delCancel := context.WithTimeout(context.Background(), 10*time.Second)
 			_ = srv.Files.Delete(resFile.Id).Context(delCtx).SupportsAllDrives(true).Do()
 			delCancel()
@@ -1146,7 +1359,7 @@ func (s *GDriveFileSource) Upload(ctx context.Context, source io.Reader, remoteP
 	localMD5 := hex.EncodeToString(hasher.Sum(nil))
 	if resFile != nil && resFile.Md5Checksum != "" {
 		if !strings.EqualFold(resFile.Md5Checksum, localMD5) {
-			if existingID == "" && resFile.Id != "" {
+			if existingID == "" && ownsResult && resFile.Id != "" {
 				delCtx, delCancel := context.WithTimeout(context.Background(), 10*time.Second)
 				_ = srv.Files.Delete(resFile.Id).Context(delCtx).SupportsAllDrives(true).Do()
 				delCancel()
@@ -1158,7 +1371,7 @@ func (s *GDriveFileSource) Upload(ctx context.Context, source io.Reader, remoteP
 	}
 
 	if totalBytes > 0 && resFile != nil && resFile.Size > 0 && resFile.Size != totalBytes {
-		if existingID == "" && resFile.Id != "" {
+		if existingID == "" && ownsResult && resFile.Id != "" {
 			delCtx, delCancel := context.WithTimeout(context.Background(), 10*time.Second)
 			_ = srv.Files.Delete(resFile.Id).Context(delCtx).SupportsAllDrives(true).Do()
 			delCancel()
@@ -1196,6 +1409,8 @@ func (s *GDriveFileSource) Delete(ctx context.Context, virtualPath string) error
 		}
 	}
 
+	s.noteItemChanged(fileID)
+	defer s.noteItemChanged(fileID) // and again after the mutation (M1)
 	isNative := meta != nil && isGoogleWorkspaceNative(meta.MimeType)
 	if isNative {
 		_, err = srv.Files.Update(fileID, &drive.File{Trashed: true}).Context(ctx).SupportsAllDrives(true).Do()
@@ -1214,6 +1429,14 @@ func (s *GDriveFileSource) Delete(ctx context.Context, virtualPath string) error
 }
 
 func (s *GDriveFileSource) EnsureDirectory(ctx context.Context, virtualPath string) (string, error) {
+	return s.ensureDirectory(ctx, virtualPath, nil)
+}
+
+// ensureDirectory is EnsureDirectory; onCreated (optional, WP7) is called for
+// every folder a Files.Create of THIS call created (leaf and ancestors). A
+// folder found in the cache/index/remote, or created by a concurrent caller
+// whose single-flight result this call shared, is not reported.
+func (s *GDriveFileSource) ensureDirectory(ctx context.Context, virtualPath string, onCreated func(CreatedDir)) (string, error) {
 	srv := s.Service()
 	if srv == nil {
 		return "", fmt.Errorf("Google Drive servisi bağlı değil")
@@ -1233,24 +1456,24 @@ func (s *GDriveFileSource) EnsureDirectory(ctx context.Context, virtualPath stri
 	dirName := path.Base(norm)
 
 	s.cacheMu.RLock()
-	if pIdx, ok := s.folderIndices[parentPath]; ok && pIdx != nil && pIdx.authoritative && time.Since(pIdx.updatedAt) < 10*time.Minute {
+	if pIdx, ok := s.folderIndices[parentPath]; ok && pIdx != nil && pIdx.authoritative && s.indexFreshLocked(pIdx) {
 		if pIdx.dirs != nil {
 			if item, found := pIdx.dirs[dirName]; found && item != nil && item.state == ReservationCommitted {
 				s.cacheMu.RUnlock()
-				s.SetFolderCache(norm, item.id, 10*time.Minute)
+				s.SetFolderCache(norm, item.id, driveIndexTTL)
 				return item.id, nil
 			}
 		}
 		if item, found := pIdx.files[dirName]; found && item != nil && item.state == ReservationCommitted && item.isDir {
 			s.cacheMu.RUnlock()
-			s.SetFolderCache(norm, item.id, 10*time.Minute)
+			s.SetFolderCache(norm, item.id, driveIndexTTL)
 			return item.id, nil
 		}
 	}
 	s.cacheMu.RUnlock()
 
 	// 2. Ensure parent exists first
-	parentID, pErr := s.EnsureDirectory(ctx, parentPath)
+	parentID, pErr := s.ensureDirectory(ctx, parentPath, onCreated)
 	if pErr != nil {
 		return "", pErr
 	}
@@ -1263,7 +1486,11 @@ func (s *GDriveFileSource) EnsureDirectory(ctx context.Context, virtualPath stri
 
 		s.cacheMu.RLock()
 		idx, hasIdx := s.folderIndices[parentPath]
-		isAuth := hasIdx && idx != nil && idx.authoritative && time.Since(idx.updatedAt) < 10*time.Minute
+		isAuth := hasIdx && idx != nil && idx.authoritative && s.indexFreshLocked(idx)
+		var listedAt time.Time
+		if isAuth {
+			listedAt = idx.wallAt
+		}
 		var existingFolderID string
 		if isAuth {
 			if idx.dirs != nil {
@@ -1280,8 +1507,16 @@ func (s *GDriveFileSource) EnsureDirectory(ctx context.Context, virtualPath stri
 		s.cacheMu.RUnlock()
 
 		if existingFolderID != "" {
-			s.SetFolderCache(norm, existingFolderID, 10*time.Minute)
+			s.SetFolderCache(norm, existingFolderID, driveIndexTTL)
+			if gdrive.StrictIdempotentCreate() {
+				// Stamped with the listing time the index dates from (L3).
+				gdrive.FolderResolverFor(srv).RememberAt(parentID, dirName, existingFolderID, listedAt, s.resolverOwner())
+			}
 			return existingFolderID, nil
+		}
+
+		if gdrive.StrictIdempotentCreate() {
+			return s.ensureDirViaResolver(ctx, srv, norm, parentPath, parentID, dirName, isAuth, listedAt, onCreated)
 		}
 
 		if !isAuth {
@@ -1294,7 +1529,7 @@ func (s *GDriveFileSource) EnsureDirectory(ctx context.Context, virtualPath stri
 			}
 			if len(chkRes.Files) > 0 {
 				folderID := chkRes.Files[0].Id
-				s.SetFolderCache(norm, folderID, 10*time.Minute)
+				s.SetFolderCache(norm, folderID, driveIndexTTL)
 				folderItem := chkRes.Files[0]
 				if folderItem.MimeType == "" {
 					folderItem.MimeType = FolderMimeType
@@ -1316,9 +1551,12 @@ func (s *GDriveFileSource) EnsureDirectory(ctx context.Context, virtualPath stri
 			return "", fmt.Errorf("Drive klasörü oluşturulamadı (%s): %w", dirName, cErr)
 		}
 
-		s.SetFolderCache(norm, created.Id, 10*time.Minute)
+		s.SetFolderCache(norm, created.Id, driveIndexTTL)
 		s.commitFileInIndex(parentPath, &drive.File{Id: created.Id, Name: dirName, MimeType: FolderMimeType})
 		s.initAuthoritativeFolder(norm, created.Id)
+		if onCreated != nil {
+			onCreated(CreatedDir{Path: norm, ID: created.Id})
+		}
 		return created.Id, nil
 	})
 
@@ -1331,6 +1569,125 @@ func (s *GDriveFileSource) EnsureDirectory(ctx context.Context, virtualPath stri
 func (s *GDriveFileSource) CreateDirectory(ctx context.Context, virtualPath string) error {
 	_, err := s.EnsureDirectory(ctx, virtualPath)
 	return err
+}
+
+// ensureDirViaResolver (WP6) finds or creates folder dirName under parentID
+// through the account's shared gdrive.FolderResolver (one cache and single
+// flight per account for NCommander and the upload tab; folders are created
+// with a pre-generated ID). When the parent index is authoritative (complete
+// listing, or created by this source), no lookup is sent; a folder that
+// another engine created after that listing is still found in the resolver.
+// onCreated (WP7) is called only when this call's own create produced the
+// folder: a folder found, shared from a concurrent caller or confirmed by
+// name after an uncertain failure is never reported as created.
+func (s *GDriveFileSource) ensureDirViaResolver(ctx context.Context, srv *drive.Service, norm, parentPath, parentID, dirName string, isAuth bool, listedAt time.Time, onCreated func(CreatedDir)) (string, error) {
+	opts := gdrive.EnsureFolderOptions{Owner: s.resolverOwner()}
+	createStart := time.Now() // an empty new folder is complete as of this time
+	if isAuth {
+		opts.KnownAbsentAsOf = listedAt
+		if opts.KnownAbsentAsOf.IsZero() {
+			opts.KnownAbsentAsOf = time.Now()
+		}
+	}
+	id, created, err := gdrive.FolderResolverFor(srv).Ensure(ctx, srv, parentID, dirName, opts)
+	if err != nil {
+		if errors.Is(err, gdrive.ErrAmbiguousTarget) {
+			return "", fmt.Errorf("Drive klasörü oluşturulamadı (%s): %w: %w", dirName, ErrAmbiguous, err)
+		}
+		if strings.HasPrefix(err.Error(), "Drive klasörü") {
+			return "", err
+		}
+		return "", fmt.Errorf("Drive klasörü oluşturulamadı (%s): %w", dirName, err)
+	}
+	s.SetFolderCache(norm, id, driveIndexTTL)
+	s.commitFileInIndex(parentPath, &drive.File{Id: id, Name: dirName, MimeType: FolderMimeType})
+	if created {
+		s.initAuthoritativeFolderAt(norm, id, createStart)
+		if onCreated != nil {
+			onCreated(CreatedDir{Path: norm, ID: id})
+		}
+	}
+	return id, nil
+}
+
+// resolverOwner identifies this source in the shared folder resolver.
+func (s *GDriveFileSource) resolverOwner() string { return fmt.Sprintf("nc:%p", s) }
+
+// noteItemChanged (WP6) drops the shared folder resolver's entries for an
+// item that was renamed, moved, trashed or deleted.
+func (s *GDriveFileSource) noteItemChanged(id string) {
+	if id == "" || id == "root" {
+		return
+	}
+	gdrive.NoteDriveItemChanged(s.Service(), id)
+}
+
+// CreateDirectoryTracked implements DirCreationTracker (WP7): the folders a
+// Files.Create of this call created, with their IDs (so cleanup acts on that
+// exact folder, never on a same-named one found by path).
+func (s *GDriveFileSource) CreateDirectoryTracked(ctx context.Context, virtualPath string) ([]CreatedDir, error) {
+	var created []CreatedDir
+	_, err := s.ensureDirectory(ctx, virtualPath, func(c CreatedDir) {
+		created = append(created, c)
+	})
+	return created, err
+}
+
+// RemoveCreatedEmptyDirectory implements CreatedDirCleaner (WP7): the folder
+// with dir.ID is moved to the TRASH (recoverable; never Files.Delete) when a
+// live query shows it is still a folder, not trashed, and has no non-trashed
+// children. Caches/indices for dir.Path are dropped so a resumed job creates
+// the folder again instead of writing into the trashed one.
+func (s *GDriveFileSource) RemoveCreatedEmptyDirectory(ctx context.Context, dir CreatedDir) error {
+	srv := s.Service()
+	if srv == nil {
+		return fmt.Errorf("Google Drive servisi bağlı değil")
+	}
+	id := strings.TrimSpace(dir.ID)
+	if id == "" || id == "root" {
+		return fmt.Errorf("klasör kimliği yok veya kök: %q", dir.Path)
+	}
+	meta, err := srv.Files.Get(id).Context(ctx).Fields("id, mimeType, trashed").SupportsAllDrives(true).Do()
+	if err != nil {
+		var gErr *googleapi.Error
+		if errors.As(err, &gErr) && gErr.Code == 404 {
+			return errDirGone
+		}
+		return fmt.Errorf("Drive klasörü kontrol edilirken hata: %w", err)
+	}
+	if meta.Trashed {
+		return errDirGone
+	}
+	if meta.MimeType != FolderMimeType {
+		return fmt.Errorf("öğe bir klasör değil: %s", dir.Path)
+	}
+	q := fmt.Sprintf("'%s' in parents and trashed = false", id)
+	res, err := srv.Files.List().Context(ctx).Q(q).Fields("files(id)").SupportsAllDrives(true).IncludeItemsFromAllDrives(true).PageSize(1).Do()
+	if err != nil {
+		return fmt.Errorf("Drive klasörü kontrol edilirken hata: %w", err)
+	}
+	if len(res.Files) > 0 {
+		return ErrDirNotEmpty
+	}
+	// WP6 review M1: a folder this job created but handed (through the
+	// shared resolver) to another engine, e.g. the upload tab, may be in use
+	// there right now: never trash it.
+	if gdrive.StrictIdempotentCreate() && gdrive.FolderResolverFor(srv).SharedWithOthers(id, s.resolverOwner()) {
+		return fmt.Errorf("%w: başka bir aktarım (ör. yükleme sekmesi) da bu klasörü kullanıyor", ErrDirNotEmpty)
+	}
+	s.noteItemChanged(id)
+	defer s.noteItemChanged(id) // and again after the mutation (M1)
+	if _, err := srv.Files.Update(id, &drive.File{Trashed: true}).Context(ctx).Fields("id").SupportsAllDrives(true).Do(); err != nil {
+		return fmt.Errorf("Drive klasörü çöp kutusuna taşınamadı: %w", err)
+	}
+	if dir.Path != "" && !strings.HasPrefix(dir.Path, "id:") {
+		norm := normalizeVirtualPath(dir.Path)
+		s.InvalidateFolderCache(norm)
+		s.removeFileFromIndex(path.Dir(norm), path.Base(norm))
+	} else {
+		s.ClearFolderCache()
+	}
+	return nil
 }
 
 func (s *GDriveFileSource) RemoveEmptyDirectory(ctx context.Context, virtualPath string) error {
@@ -1374,6 +1731,8 @@ func (s *GDriveFileSource) RemoveEmptyDirectory(ctx context.Context, virtualPath
 		return fmt.Errorf("klasör boş değil: %s", virtualPath)
 	}
 
+	s.noteItemChanged(folderID)
+	defer s.noteItemChanged(folderID) // and again after the mutation (M1)
 	err = srv.Files.Delete(folderID).Context(ctx).SupportsAllDrives(true).Do()
 	if err == nil {
 		if isID {
@@ -1428,7 +1787,7 @@ func (s *GDriveFileSource) Stat(ctx context.Context, virtualPath string) (*FileE
 
 			s.cacheMu.RLock()
 			pIdx, hasPIdx := s.folderIndices[parentPath]
-			if hasPIdx && pIdx != nil && pIdx.authoritative && time.Since(pIdx.updatedAt) < 10*time.Minute {
+			if hasPIdx && pIdx != nil && pIdx.authoritative && s.indexFreshLocked(pIdx) {
 				if pIdx.dirs != nil {
 					if item, found := pIdx.dirs[baseName]; found && item != nil && item.state == ReservationCommitted {
 						s.cacheMu.RUnlock()
@@ -1508,6 +1867,8 @@ func (s *GDriveFileSource) Rename(ctx context.Context, virtualPath string, newNa
 	updateFile := &drive.File{
 		Name: newName,
 	}
+	s.noteItemChanged(fileID)
+	defer s.noteItemChanged(fileID) // and again after the mutation (M1)
 	res, err := srv.Files.Update(fileID, updateFile).Context(ctx).Fields("id, name, mimeType, size, modifiedTime, md5Checksum").SupportsAllDrives(true).Do()
 	if err == nil {
 		norm := normalizeVirtualPath(virtualPath)
@@ -1592,16 +1953,42 @@ func (s *GDriveFileSource) ServerSideCopy(ctx context.Context, sourceVirtualPath
 		defer cleanup()
 	}
 
-	copiedFile := &drive.File{
-		Name:    targetName,
-		Parents: []string{targetParentID},
-	}
-
-	copiedRes, err := srv.Files.Copy(fileID, copiedFile).Context(ctx).Fields("id, name, size, mimeType, modifiedTime, md5Checksum").Do()
+	copiedRes, err := idempotentCopy(ctx, srv, fileID, meta, targetParentID, targetName, false)
 	if err == nil && copiedRes != nil {
 		s.commitFileInIndex(targetVirtualDir, copiedRes)
 	}
 	return copiedRes, err
+}
+
+// idempotentCopy (WP6) runs files.copy with a pre-generated ID of the
+// account of srv (the account that makes the copy), so a retry after an
+// uncertain failure never leaves a second copy.
+func idempotentCopy(ctx context.Context, srv *drive.Service, fileID string, meta *drive.File, targetParentID, targetName string, allDrives bool) (*drive.File, error) {
+	spec := gdrive.CreateSpec{Kind: gdrive.CreateCopy, ParentID: targetParentID, Name: targetName, Size: -1}
+	if meta != nil {
+		spec.MimeType = meta.MimeType
+		if meta.Md5Checksum != "" {
+			spec.Size = meta.Size
+			md5sum := meta.Md5Checksum
+			spec.MD5 = func() string { return md5sum }
+		}
+	}
+	res, err := gdrive.CreateIdempotent(ctx, srv, spec, func(callCtx context.Context, id string) (*drive.File, error) {
+		copiedFile := &drive.File{
+			Id:      id,
+			Name:    targetName,
+			Parents: []string{targetParentID},
+		}
+		call := srv.Files.Copy(fileID, copiedFile).Context(callCtx)
+		if allDrives {
+			call = call.SupportsAllDrives(true)
+		}
+		return call.Fields("id, name, size, mimeType, modifiedTime, md5Checksum").Do()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res.File, nil
 }
 
 // ServerSideMove moves a file on Google Drive cloud servers by updating its parent folders without byte transfer.
@@ -1649,6 +2036,8 @@ func (s *GDriveFileSource) ServerSideMove(ctx context.Context, sourceVirtualPath
 		updateCall = srv.Files.Update(fileID, nil).Context(ctx)
 	}
 
+	s.noteItemChanged(fileID)
+	defer s.noteItemChanged(fileID) // and again after the mutation (M1)
 	res, err := updateCall.AddParents(targetParentID).RemoveParents(sourceParentID).Fields("id, name, size, mimeType, modifiedTime").Do()
 	if err == nil {
 		if res != nil {
@@ -1732,12 +2121,8 @@ func (s *GDriveFileSource) CrossAccountServerSideCopy(
 	}()
 
 	// 2. Target account makes a server-side copy into its own parent folder
-	copiedFile := &drive.File{
-		Name:    targetName,
-		Parents: []string{targetParentID},
-	}
-
-	copiedRes, copiedErr := targetSrv.Files.Copy(fileID, copiedFile).Context(ctx).SupportsAllDrives(true).Fields("id, name, size, mimeType, modifiedTime, md5Checksum").Do()
+	// (WP6: with a pre-generated ID of the target account).
+	copiedRes, copiedErr := idempotentCopy(ctx, targetSrv, fileID, meta, targetParentID, targetName, true)
 	if copiedErr == nil && copiedRes != nil {
 		targetGDrive.commitFileInIndex(targetVirtualDir, copiedRes)
 		targetGDrive.InvalidateFolderCache(targetVirtualDir)
@@ -1806,4 +2191,26 @@ func (s *GDriveFileSource) CrossAccountServerSideMove(
 	}
 
 	return copied, nil
+}
+
+const defaultUploadConcurrency = 8
+
+// SetUploadConcurrencyHint sets the expected number of concurrent uploads so the
+// chunk-size memory budget is divided correctly. n <= 0 restores the default (8).
+func (s *GDriveFileSource) SetUploadConcurrencyHint(n int) {
+	if n < 0 {
+		n = 0
+	}
+	s.uploadConcurrencyHint.Store(int32(n))
+}
+
+func (s *GDriveFileSource) uploadConcurrency() int {
+	if n := int(s.uploadConcurrencyHint.Load()); n > 0 {
+		return n
+	}
+	return defaultUploadConcurrency
+}
+
+func (s *GDriveFileSource) uploadChunkSize(totalBytes int64) int {
+	return gdrive.CalculateOptimalChunkSizeWithBudget(totalBytes, s.uploadConcurrency())
 }
