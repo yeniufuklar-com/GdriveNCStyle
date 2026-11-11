@@ -51,6 +51,96 @@ type BackoffTransport struct {
 	// budget the rate limit is returned to the caller (NCommander's breaker,
 	// engines' error handling).
 	MaxRateLimitWait time.Duration
+	// followAPILimits (WP9) is set by NewBackoffTransport: while MaxRetries /
+	// MaxInterval still hold the built-in defaults, every request uses the
+	// configured limits (SetAPIRetryLimits) instead, so a SaveConfig change
+	// reaches already cached services. A value set explicitly on the field
+	// (tests, the simulation server) wins. Struct literals never follow.
+	followAPILimits bool
+}
+
+// WP9: configurable retry limits (config.json "api_max_retries" and
+// "api_max_backoff_seconds"; advanced, no UI). The defaults are the
+// pre-WP9 hard-coded values, so behaviour at the defaults is unchanged.
+const (
+	DefaultAPIMaxRetries = 5
+	MinAPIMaxRetries     = 0
+	MaxAPIMaxRetries     = 10
+	DefaultAPIMaxBackoff = 32 * time.Second
+	MinAPIMaxBackoff     = 1 * time.Second
+	MaxAPIMaxBackoff     = 300 * time.Second
+)
+
+var (
+	apiMaxRetries atomic.Int64 // read via APIRetryLimits
+	apiMaxBackoff atomic.Int64 // nanoseconds
+)
+
+func init() {
+	apiMaxRetries.Store(DefaultAPIMaxRetries)
+	apiMaxBackoff.Store(int64(DefaultAPIMaxBackoff))
+}
+
+// SetAPIRetryLimits sets the retry count and the exponential backoff cap
+// used by every BackoffTransport built with NewBackoffTransport (Drive and
+// Gmail). Values are clamped to [MinAPIMaxRetries, MaxAPIMaxRetries] and
+// [MinAPIMaxBackoff, MaxAPIMaxBackoff]; a negative retry count or a
+// non-positive backoff means the default. The shared Retry-After pause
+// (MaxRetryAfter) and the rate-limit wait budget (MaxRateLimitWait) are
+// separate and not affected.
+func SetAPIRetryLimits(maxRetries int, maxBackoff time.Duration) {
+	switch {
+	case maxRetries < MinAPIMaxRetries:
+		maxRetries = DefaultAPIMaxRetries
+	case maxRetries > MaxAPIMaxRetries:
+		maxRetries = MaxAPIMaxRetries
+	}
+	switch {
+	case maxBackoff <= 0:
+		maxBackoff = DefaultAPIMaxBackoff
+	case maxBackoff < MinAPIMaxBackoff:
+		maxBackoff = MinAPIMaxBackoff
+	case maxBackoff > MaxAPIMaxBackoff:
+		maxBackoff = MaxAPIMaxBackoff
+	}
+	apiMaxRetries.Store(int64(maxRetries))
+	apiMaxBackoff.Store(int64(maxBackoff))
+}
+
+// APIRetryLimits reports the configured retry count and backoff cap.
+func APIRetryLimits() (maxRetries int, maxBackoff time.Duration) {
+	return int(apiMaxRetries.Load()), time.Duration(apiMaxBackoff.Load())
+}
+
+// retryLimits returns the limits of one RoundTrip (see followAPILimits).
+func (t *BackoffTransport) retryLimits() (int, time.Duration) {
+	maxRetries, maxInterval := t.MaxRetries, t.MaxInterval
+	if t.followAPILimits {
+		cfgRetries, cfgBackoff := APIRetryLimits()
+		if maxRetries == DefaultAPIMaxRetries {
+			maxRetries = cfgRetries
+		}
+		if maxInterval == DefaultAPIMaxBackoff {
+			maxInterval = cfgBackoff
+		}
+	}
+	return maxRetries, maxInterval
+}
+
+// backoffDelay is the exponential backoff (±JitterFraction, at least
+// 100 ms) before retry number retries+1, capped at maxInterval.
+func (t *BackoffTransport) backoffDelay(retries int, maxInterval time.Duration) time.Duration {
+	baseDelay := float64(t.InitialInterval) * math.Pow(t.Multiplier, float64(retries))
+	if baseDelay > float64(maxInterval) {
+		baseDelay = float64(maxInterval)
+	}
+	// Add ±JitterFraction random fluctuation
+	jitter := (rand.Float64()*2 - 1) * t.JitterFraction * baseDelay
+	delay := time.Duration(baseDelay + jitter)
+	if delay < 100*time.Millisecond {
+		delay = 100 * time.Millisecond
+	}
+	return delay
 }
 
 // DefaultMaxRateLimitWait is the default BackoffTransport.MaxRateLimitWait.
@@ -65,9 +155,9 @@ func NewBackoffTransport(base http.RoundTripper, logger func(string, string)) *B
 	}
 	return &BackoffTransport{
 		Base:            base,
-		MaxRetries:      5,
+		MaxRetries:      DefaultAPIMaxRetries,
 		InitialInterval: 1 * time.Second,
-		MaxInterval:     32 * time.Second,
+		MaxInterval:     DefaultAPIMaxBackoff,
 		Multiplier:      2.0,
 		JitterFraction:  0.2,
 		MinInterval:     25 * time.Millisecond,
@@ -75,6 +165,8 @@ func NewBackoffTransport(base http.RoundTripper, logger func(string, string)) *B
 		MaxRetryAfter:   DefaultMaxRetryAfter,
 		// WP2: only used with a Throttle.
 		MaxRateLimitWait: DefaultMaxRateLimitWait,
+		// WP9: api_max_retries / api_max_backoff_seconds.
+		followAPILimits: true,
 	}
 }
 
@@ -133,7 +225,8 @@ func isRetryableStatus(code int) bool {
 
 // RoundTrip executes a single HTTP transaction, retrying upon transient errors, 429/5xx status codes, or 403 rate limits.
 func (t *BackoffTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	maxAttempts := t.MaxRetries + 1
+	maxRetries, maxInterval := t.retryLimits()
+	maxAttempts := maxRetries + 1
 	if maxAttempts < 1 {
 		maxAttempts = 1
 	}
@@ -279,16 +372,7 @@ func (t *BackoffTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		if retryAfterDuration > 0 {
 			delay = retryAfterDuration
 		} else {
-			baseDelay := float64(t.InitialInterval) * math.Pow(t.Multiplier, float64(retries))
-			if baseDelay > float64(t.MaxInterval) {
-				baseDelay = float64(t.MaxInterval)
-			}
-			// Add ±JitterFraction random fluctuation
-			jitter := (rand.Float64()*2 - 1) * t.JitterFraction * baseDelay
-			delay = time.Duration(baseDelay + jitter)
-			if delay < 100*time.Millisecond {
-				delay = 100 * time.Millisecond
-			}
+			delay = t.backoffDelay(retries, maxInterval)
 		}
 
 		// WP2: a rate limit is account-wide: pause every request of the
@@ -333,7 +417,7 @@ func (t *BackoffTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		}
 
 		t.log("WARNING", fmt.Sprintf("⚠️ Google API Geçici Hata [%s] (İstek: %s %s). %v sonra yeniden denenecek (Deneme: %d/%d)...",
-			reason, req.Method, req.URL.Path, delay.Round(time.Millisecond), attempt, t.MaxRetries))
+			reason, req.Method, req.URL.Path, delay.Round(time.Millisecond), attempt, maxRetries))
 
 		if rateLimited && th != nil {
 			// The shared pause (Acquire at the top of the loop) is the wait.
@@ -350,7 +434,7 @@ func (t *BackoffTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		}
 	}
 
-	return nil, fmt.Errorf("maksimum yeniden deneme sayısı (%d) aşıldı", t.MaxRetries)
+	return nil, fmt.Errorf("maksimum yeniden deneme sayısı (%d) aşıldı", maxRetries)
 }
 
 func (t *BackoffTransport) maxRateLimitWait() time.Duration {

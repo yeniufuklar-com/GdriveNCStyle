@@ -121,6 +121,8 @@ export namespace config {
 	    daily_upload_soft_limit_gb?: number;
 	    storage_space_guard?: boolean;
 	    strict_idempotent_create?: boolean;
+	    api_max_retries?: number;
+	    api_max_backoff_seconds?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new AppConfig(source);
@@ -168,6 +170,8 @@ export namespace config {
 	        this.daily_upload_soft_limit_gb = source["daily_upload_soft_limit_gb"];
 	        this.storage_space_guard = source["storage_space_guard"];
 	        this.strict_idempotent_create = source["strict_idempotent_create"];
+	        this.api_max_retries = source["api_max_retries"];
+	        this.api_max_backoff_seconds = source["api_max_backoff_seconds"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

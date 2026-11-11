@@ -716,6 +716,8 @@ func NewApp() *App {
 	// WP6: idempotent Drive creates (config.json only, default on).
 	gdrive.SetStrictIdempotentCreate(cfg.StrictIdempotentCreateEnabled())
 	gdrive.SetIdempotentCreateLogger(app.LogToUI)
+	// WP9: API retry count and backoff cap (config.json only).
+	gdrive.SetAPIRetryLimits(cfg.APIMaxRetriesValue(), time.Duration(cfg.APIMaxBackoffSecondsValue())*time.Second)
 	// WP10: Google rate-limit pauses are shown in the UI (drive:throttle).
 	app.attachThrottleEvents(gdrive.DefaultThrottles)
 	app.minimizeToTray.Store(minToTray)
@@ -1325,7 +1327,7 @@ func (a *App) SaveConfig(cfg config.AppConfig) error {
 
 	// Settings the UI does not manage arrive absent: keep the stored value.
 	// (concurrency_mode is UI-managed; an older frontend omits it: keep it.)
-	if cfg.CleanupEmptyCreatedDirs == nil || strings.TrimSpace(cfg.ConcurrencyMode) == "" || cfg.DailyUploadSoftLimitGB == nil || cfg.StorageSpaceGuard == nil || cfg.StrictIdempotentCreate == nil {
+	if cfg.CleanupEmptyCreatedDirs == nil || strings.TrimSpace(cfg.ConcurrencyMode) == "" || cfg.DailyUploadSoftLimitGB == nil || cfg.StorageSpaceGuard == nil || cfg.StrictIdempotentCreate == nil || cfg.APIMaxRetries == nil || cfg.APIMaxBackoffSeconds == nil {
 		onDisk, _ := config.LoadConfig()
 		config.KeepBackendOnlySettings(&cfg, onDisk)
 	}
@@ -1335,6 +1337,8 @@ func (a *App) SaveConfig(cfg config.AppConfig) error {
 	}
 	a.setStorageSpaceGuard(cfg.StorageSpaceGuardEnabled())
 	gdrive.SetStrictIdempotentCreate(cfg.StrictIdempotentCreateEnabled()) // WP6
+	// WP9: API retry count and backoff cap.
+	gdrive.SetAPIRetryLimits(cfg.APIMaxRetriesValue(), time.Duration(cfg.APIMaxBackoffSecondsValue())*time.Second)
 	if a.ncManager != nil {
 		a.ncManager.SetCleanupEmptyCreatedDirs(cfg.CleanupEmptyCreatedDirsEnabled())
 		a.ncManager.SetConcurrencyMode(cfg.ConcurrencyMode)

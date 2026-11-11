@@ -110,6 +110,58 @@ type AppConfig struct {
 	// (absent/null = on); false restores the pre-WP6 behaviour exactly.
 	// config.json only (no UI control); kept by KeepBackendOnlySettings.
 	StrictIdempotentCreate *bool `json:"strict_idempotent_create,omitempty"`
+	// APIMaxRetries (WP9): how many times one Google API request is retried
+	// after a transient error (5xx, 429/403 rate limit, network). Absent,
+	// null or negative = DefaultAPIMaxRetries; clamped to
+	// [MinAPIMaxRetries, MaxAPIMaxRetries]; read it with APIMaxRetriesValue.
+	// config.json only (advanced, no UI); kept by KeepBackendOnlySettings.
+	APIMaxRetries *int `json:"api_max_retries,omitempty"`
+	// APIMaxBackoffSeconds (WP9): upper bound of the exponential backoff
+	// between two retries (a server Retry-After has its own 5 min cap).
+	// Absent, null or <= 0 = DefaultAPIMaxBackoffSeconds; clamped to
+	// [MinAPIMaxBackoffSeconds, MaxAPIMaxBackoffSeconds]; read it with
+	// APIMaxBackoffSecondsValue. config.json only; kept by
+	// KeepBackendOnlySettings.
+	APIMaxBackoffSeconds *int `json:"api_max_backoff_seconds,omitempty"`
+}
+
+// WP9 retry limits (same values as gdrive.DefaultAPIMaxRetries etc.; this
+// package does not import gdrive).
+const (
+	DefaultAPIMaxRetries        = 5
+	MinAPIMaxRetries            = 0
+	MaxAPIMaxRetries            = 10
+	DefaultAPIMaxBackoffSeconds = 32
+	MinAPIMaxBackoffSeconds     = 1
+	MaxAPIMaxBackoffSeconds     = 300
+)
+
+// APIMaxRetriesValue returns the api_max_retries setting, defaulted and
+// clamped.
+func (c *AppConfig) APIMaxRetriesValue() int {
+	if c == nil || c.APIMaxRetries == nil || *c.APIMaxRetries < MinAPIMaxRetries {
+		return DefaultAPIMaxRetries
+	}
+	if *c.APIMaxRetries > MaxAPIMaxRetries {
+		return MaxAPIMaxRetries
+	}
+	return *c.APIMaxRetries
+}
+
+// APIMaxBackoffSecondsValue returns the api_max_backoff_seconds setting,
+// defaulted and clamped.
+func (c *AppConfig) APIMaxBackoffSecondsValue() int {
+	if c == nil || c.APIMaxBackoffSeconds == nil || *c.APIMaxBackoffSeconds <= 0 {
+		return DefaultAPIMaxBackoffSeconds
+	}
+	v := *c.APIMaxBackoffSeconds
+	if v < MinAPIMaxBackoffSeconds {
+		v = MinAPIMaxBackoffSeconds
+	}
+	if v > MaxAPIMaxBackoffSeconds {
+		v = MaxAPIMaxBackoffSeconds
+	}
+	return v
 }
 
 // StrictIdempotentCreateEnabled reports the strict_idempotent_create setting
@@ -161,7 +213,8 @@ func (c *AppConfig) CleanupEmptyCreatedDirsEnabled() bool {
 // (it builds its config object from scratch, so such fields arrive absent)
 // from onDisk into cfg when cfg does not carry them: cleanup_empty_created_dirs
 // (WP7), daily_upload_soft_limit_gb and storage_space_guard (WP4),
-// strict_idempotent_create (WP6). It also keeps a stored concurrency_mode (WP3) when the payload has
+// strict_idempotent_create (WP6), api_max_retries and api_max_backoff_seconds
+// (WP9). It also keeps a stored concurrency_mode (WP3) when the payload has
 // none (the current UI always sends it; an older frontend does not), and
 // normalizes the result. Without this every auto-save from the UI would drop
 // a value the user set in config.json.
@@ -188,6 +241,14 @@ func KeepBackendOnlySettings(cfg *AppConfig, onDisk *AppConfig) {
 	if cfg.StrictIdempotentCreate == nil && onDisk != nil && onDisk.StrictIdempotentCreate != nil {
 		v := *onDisk.StrictIdempotentCreate
 		cfg.StrictIdempotentCreate = &v
+	}
+	if cfg.APIMaxRetries == nil && onDisk != nil && onDisk.APIMaxRetries != nil {
+		v := *onDisk.APIMaxRetries
+		cfg.APIMaxRetries = &v
+	}
+	if cfg.APIMaxBackoffSeconds == nil && onDisk != nil && onDisk.APIMaxBackoffSeconds != nil {
+		v := *onDisk.APIMaxBackoffSeconds
+		cfg.APIMaxBackoffSeconds = &v
 	}
 }
 

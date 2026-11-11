@@ -1,6 +1,6 @@
 # Kopyalama/Taşıma: Google Kota Dayanıklılığı ve Klasör Akışı Optimizasyonu — Uygulama Planı
 
-> **Durum:** PLAN — **kararlar alındı (§8); uygulamaya başlamak için açık başlatma onayı bekleniyor** (AGENTS.md: kod değişikliği, derleme ve sürüm için açık onay gerekir)
+> **Durum:** UYGULANDI — kararlar alındı (§8); WP8 dışındaki tüm paketler uygulandı (WP8 ölçüme göre bilerek atlandı, karar D7). Sürümler v2.6.0 – v2.7.0. Dal `master`'a **birleştirilmedi**. Ayrıntı: §11.
 > **Tarih:** 10 Kasım 2026 · **Taban:** `master` @ `6e0f38b` (v2.5.3) · **Dal:** `feature/transfer-quota-and-folder-optimization`
 > **Kaynak değerlendirmeler:**
 > 1. `docs/TRANSFER_HARDENING_AND_SAFETY_EXECUTIVE_SUMMARY.md` değerlendirmesi (kota/hata yönetimi)
@@ -120,7 +120,7 @@ Boyut: S ≈ ≤1 gün, M ≈ 2-3 gün, L ≈ 4+ gün (ajan destekli, test ve in
 **Amaç:** K5'in "sabit işçi" kısmı: sınıra dayanmadan en yüksek hız.
 **Tasarım:** `ConcurrencyGate` (dinamik sınırlı semafor, L ∈ [1, Lmax]). RateLimited olayında `L = max(1, L/2)` (30 sn artış yasağı); art arda K=20 başarılı görevde `L+1`. Ayar: `concurrency_mode: "fixed" | "auto"` (**varsayılan karar §8-D1**); kaydırıcı `Lmax` olur; durum olayında geçerli L ("Otomatik: 5/12"). TransferEngine, SyncEngine, UploadEngine bu kapıyı kullanır (işçi başlatıp durdurmak yerine kapı).
 **Testler:**
-- `gate_test.go`: sınırlar, eşzamanlı Acquire/Release, küçülürken kilitlenme yok, bağlam iptali, `-race`.
+- `concurrency_gate_test.go` (`pkg/gdrive`): sınırlar, eşzamanlı Acquire/Release, küçülürken kilitlenme yok, bağlam iptali, `-race`.
 - AIMD simülasyonu (kaos 429 patlamaları): L yarıya iner, sonra yavaşça artar; hiçbir zaman <1 veya >Lmax.
 - Regresyon: `fixed` kipi mevcut davranışla aynı (`TestTransferEngine_StreamingParallelExecution` yeşil).
 - Frontend: Suite 16 (kontrol, kaydet/yükle, 9 dil).
@@ -368,7 +368,7 @@ Aşağıdakiler bu planda **bilgiye dayalı varsayım** olarak geçer; ilgili pa
 
 ## 11. Uygulama durumu ve ölçüm sonuçları (11 Kasım 2026)
 
-Sürüm v2.6.0 ile Faz A ve Faz B tamamlandı. Faz C'den WP6 uygulandı (henüz commit edilmedi, sürüm yükseltilmedi; gerçek Drive son kontrolü sahipte); WP8 başlanmadı. Tüm doğrulama sahte (mock) Drive sunucusu ve otomatik testlerle yapıldı.
+Sürüm v2.6.0 ile Faz A ve Faz B tamamlandı. Faz C'den WP6 uygulandı (`a12f58d`), gerçek Drive'da son kontrolü yapıldı (§11.6) ve v2.7.0'a girdi; WP8 bilerek atlandı. WP9'un kalan kısmı (yeniden deneme ayarları ve `scripts/check_doc_refs.sh`) v2.7.0 sonrasında eklendi. Gerçek Drive doğrulaması yalnızca WP6 için yapıldı (§11.6); diğer paketler sahte (mock) Drive sunucusu ve otomatik testlerle doğrulandı.
 
 ### 11.1 Paket durumu
 
@@ -378,13 +378,13 @@ Sürüm v2.6.0 ile Faz A ve Faz B tamamlandı. Faz C'den WP6 uygulandı (henüz 
 | A | WP1 — hata sınıflandırma ve "kalıcı hatada dur" | Tamam | `ffbfc68`, düzeltme `152b4f7` |
 | A | WP5 — iş ömürlü klasör indeksi, FTP/SFTP düzeltmesi | Tamam | `24e083d`, düzeltme `508f31e` |
 | A | WP7 — yetim klasör temizliği | Tamam | `1c36cfa`, düzeltme `508f31e` |
-| A | WP9 — işçi sınırı ve yığın bütçesi | Tamam (kısmen, bkz. §11.3) | `4e3b763` |
+| A | WP9 — işçi sınırı, yığın bütçesi, yeniden deneme ayarları, belge denetim betiği | Tamam | `4e3b763`; ayarlar ve betik: bu dalın son commit'i |
 | B | WP2 — hesap bazlı koordinasyon, ortak `Retry-After` | Tamam | `7648dd5` |
 | B | WP3 — uyarlanabilir eşzamanlılık (AIMD) | Tamam | `dd759b2` |
 | B | WP4 — kota ön kontrolü, günlük sayaç, duraklat ve devam et | Tamam | `9cdeb0c`, düzeltme `385da94` |
 | B | WP10 — gözlemlenebilirlik | Tamam | `cd9e9b2` |
-| C | WP6 — idempotent oluşturma, çift öğe önleme | **Uygulandı (mock ile doğrulandı); gerçek Drive son kontrolü bekliyor** — spike S6.1/S6.1b olumlu | commit bekliyor (bkz. §11.5) |
-| C | WP8 — hibrit klasör ön hazırlığı (opsiyonel) | **Başlanmadı** | — |
+| C | WP6 — idempotent oluşturma, çift öğe önleme | Tamam (mock + gerçek Drive son kontrolü, §11.6; spike S6.1/S6.1b) | `a12f58d`, belge `bc40383` |
+| C | WP8 — hibrit klasör ön hazırlığı (opsiyonel) | Bilerek atlandı (ölçüm: küçük işlerde kazanç yok; karar D7) | — |
 
 ### 11.2 Ölçüm sonuçları (yalnızca mock sunucu)
 
@@ -403,7 +403,9 @@ Sürüm v2.6.0 ile Faz A ve Faz B tamamlandı. Faz C'den WP6 uygulandı (henüz 
 - FTP/SFTP `Upload` içindeki dosya başına klasör oluşturma kaldırıldı; klasör, iş ömürlü indeks üzerinden bir kez garanti edilir.
 - `cleanup_empty_created_dirs` ayarı yapılandırmada işaretçi (`*bool`) olarak saklanır (ayar yokken varsayılan açık).
 - Gmail, hesap bazlı `AccountThrottle`'dan ayrı kendi kısıtlayıcısını kullanır.
-- WP9'un `api_max_retries` / `api_max_backoff_seconds` ayarları ve `scripts/check_doc_refs.sh` betiği yapılmadı; belge düzeltmeleri bu sürümde iki özet belgenin başına "Düzeltme notu" olarak eklendi (gövdeleri değiştirilmedi).
+- WP9 belge düzeltmeleri iki özet belgenin başına "Düzeltme notu" olarak eklendi (gövdeleri tarihsel kayıt olarak değiştirilmedi).
+- WP9: `api_max_retries` (varsayılan 5, 0–10) ve `api_max_backoff_seconds` (varsayılan 32, 1–300 sn) yalnızca config.json'dadır (arayüz yok); yok/null/geçersiz = varsayılan, aralık dışı değer sınırlanır, `KeepBackendOnlySettings` ile korunur, açılışta ve `SaveConfig`'te uygulanır. `NewBackoffTransport` ile kurulan tüm aktarımlar (Drive ve Gmail) önbellekteki servisler dahil bir sonraki istekte yeni değeri kullanır; alana açıkça değer atanmış aktarım (testler, simülasyon sunucusu) kendi değerini korur. Sunucunun `Retry-After` süresi (5 dk üst sınır) ve hız sınırı bekleme bütçesi (60 sn) bu ayarlardan bağımsızdır.
+- WP9: `scripts/check_doc_refs.sh` planın tamamında ve iki özet belgenin düzeltme notlarında ters tırnaklı sembol, dosya yolu ve commit başvurularını denetler; derlemeye bağlanmadı, elle çalıştırılır. Belgelerin bilerek andığı kod dışı adlar (eski hatalı ad `executeTransferTask`, standart kütüphane, Google hata kodu vb.) betikteki izin listesindedir.
 - **WP6:** Kendi havuz kimliğimizle alınan `409 fileIdInUse` sonrası (ad/üst/tür/md5 eşleşirse) benimsenen öğe "bu işin oluşturduğu" sayılır (kimlik yalnızca bu işleme verilmiştir; yetim temizliği onu silebilir). Ad ile listeleyerek benimsenen (belirsiz sonuç sonrası) veya başka motorun/kullanıcının oluşturduğu klasör **hiçbir zaman** "oluşturuldu" sayılmaz.
 - **WP6:** Aynı kimlik, bir mantıksal işlemin tüm taşıma yeniden denemelerinde ve taşımanın açtığı yeni resumable oturumda korunur. Kullanıcının "başarısızları yeniden dene"si veya yeni iş yeni bir mantıksal işlemdir (yeni kimlik); orada koruma mevcut "hedefte var mı?" kontrolüdür.
 - **WP6:** Normal klasör aramasında (doğrulama yolu dışında) önceden var olan aynı adlı çift klasörlerde bugünkü gibi ilki kullanılır, ancak artık bir kez uyarı loglanır ve "Mükerrer klasörleri birleştir" aracı önerilir. `ErrAmbiguous` yalnızca belirsiz sonuç sonrası doğrulamada (birden fazla eşleşme) döner.
@@ -415,13 +417,14 @@ Sürüm v2.6.0 ile Faz A ve Faz B tamamlandı. Faz C'den WP6 uygulandı (henüz 
 
 ### 11.4 Açık kalanlar
 
-- Gerçek Google Drive'da yalnızca WP6 doğrulandı (spike S6.1/S6.1b ve uygulama kod yollarıyla son kontrol, §11.6). Doğrulanmayanlar: günlük limit rakamı ve hata `reason` kodu, 24 saatlik bekleme, paylaşılan sürücü kota davranışı, ayar sabitleri (60 sn yeniden deneme bütçesi, 10 sn deneme isteği, 20 başarı, 30 sn artış yasağı).
-- Arayüz gerçek uygulamada denenmedi.
+- **Gerçek Drive'da doğrulanmayanlar:** günlük limit rakamı ve hata `reason` kodu, 24 saatlik bekleme, paylaşılan sürücü (kota davranışı; kimlikli oluşturma/kopyalama ve yedek yolun orada gerçekten devreye girmesi), ayar sabitlerinin ayarı (60 sn yeniden deneme bütçesi, 10 sn deneme isteği, 20 başarı, 30 sn artış yasağı; `api_max_retries` / `api_max_backoff_seconds` yalnızca otomatik testlerle sınandı).
+- **WP6'da doğrulanmayanlar:** büyük (resumable, parçalı) yüklemede parça ortasında kayıp yanıt; kimliklerin saatler/günler sonra geçerliliği; iki ayrı uygulama örneğinin (iki süreç) aynı klasörü aynı anda oluşturması (süreçler arası ortak önbellek yok; yalnızca her işlemin kendi kimliği korur).
+- Arayüz, sahibin kendi kullanımında gördükleri dışında gerçek pencerelerde sistematik olarak denenmedi.
 - Çeviriler ana dili konuşanlarca gözden geçirilmedi.
+- §5.4 elle doğrulama listesi: 1, 2, 3, 5, 6 ve 7. maddeler bekliyor; 4. madde (yükleme sekmesi + NCommander aynı hedefe aynı anda → çift klasör yok) gerçek Drive'da uygulamanın kod yollarıyla doğrulandı (§11.6, 3. kontrol; arayüzden değil).
 - Yükleme sekmesi duraklatmada boş klasör bırakabilir.
 - `queue.db.v0-*.bak` yedekleri hiçbir zaman silinmez.
 - Bazı testler gerçek saate bağlıdır.
-- WP8 ve §5.4 elle doğrulama listesi bekliyor; WP6'nın gerçek Drive son kontrolü (sahip tarafından) bekliyor. Doğrulanmayanlar: paylaşılan sürücüde kimlikli oluşturma/kopyalama ve yedek yolun orada gerçekten devreye girmesi, kimliklerin saatler/günler sonra geçerliliği, iki ayrı uygulama örneğinin (iki süreç) aynı klasörü aynı anda oluşturması (süreçler arası ortak önbellek yok; yalnızca her işlemin kendi kimliği korur).
 
 ### 11.5 WP6 uygulama notları (11 Kasım 2026)
 
