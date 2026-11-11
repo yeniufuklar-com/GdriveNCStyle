@@ -5,7 +5,7 @@ import { EventsOn } from '../../wailsjs/runtime/runtime';
 import { showAppAlert, showAppConfirm } from './dialogs.js';
 import { state, formatBytesProgress, setProgressFileText, formatFileSize } from './state.js';
 import { t } from './i18n.js';
-import { autoSaveConfig, getEffectiveMaxSpeedMBps } from './settings.js';
+import { autoSaveConfig, getEffectiveMaxSpeedMBps, formatConcurrencyStatus } from './settings.js';
 import { renderCompareResults, saveCompareHistory } from './tabCompare.js';
 import { logAction } from './logger.js';
 import { matchWildcard } from './filterUtils.js';
@@ -3368,7 +3368,10 @@ export function updateOperationProgress(p) {
     }
     if (sBadge && p.speed_str) {
         sBadge.style.display = 'inline-block';
-        sBadge.textContent = qCount > 0 ? `⚡ ${p.speed_str} | 📋 Kuyrukta: +${qCount}` : `⚡ ${p.speed_str}`;
+        // WP3: auto concurrency shows the live limit, e.g. "Otomatik: 5/12" (textContent only).
+        const concText = formatConcurrencyStatus(p);
+        const concSuffix = concText ? ` | ⚙️ ${concText}` : '';
+        sBadge.textContent = (qCount > 0 ? `⚡ ${p.speed_str} | 📋 Kuyrukta: +${qCount}` : `⚡ ${p.speed_str}`) + concSuffix;
     }
     renderActiveJobCard(p);
     updateQueueBadges(qCount);

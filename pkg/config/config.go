@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gdrive_mirror_wails/pkg/fsutil"
 )
@@ -83,6 +84,28 @@ type AppConfig struct {
 	// backend-only setting) is told apart from an explicit false; read it with
 	// CleanupEmptyCreatedDirsEnabled.
 	CleanupEmptyCreatedDirs *bool `json:"cleanup_empty_created_dirs,omitempty"`
+	// ConcurrencyMode (WP3, plan §8-D1): "fixed" (default) runs exactly
+	// ConcurrentWorkers workers; "auto" treats ConcurrentWorkers as the upper
+	// bound and adapts the concurrency to Google's rate limits (AIMD).
+	// Managed by the UI (settings panel, next to the worker slider). An old
+	// config.json without the key, or an unknown value, means "fixed".
+	ConcurrencyMode string `json:"concurrency_mode"`
+}
+
+// Concurrency modes (same values as gdrive.ConcurrencyMode*; this package
+// does not import gdrive).
+const (
+	ConcurrencyModeFixed = "fixed"
+	ConcurrencyModeAuto  = "auto"
+)
+
+// NormalizeConcurrencyMode maps any value but "auto" (case-insensitive) to
+// "fixed".
+func NormalizeConcurrencyMode(mode string) string {
+	if strings.EqualFold(strings.TrimSpace(mode), ConcurrencyModeAuto) {
+		return ConcurrencyModeAuto
+	}
+	return ConcurrencyModeFixed
 }
 
 // CleanupEmptyCreatedDirsEnabled reports the WP7 orphan folder cleanup
@@ -93,9 +116,11 @@ func (c *AppConfig) CleanupEmptyCreatedDirsEnabled() bool {
 
 // KeepBackendOnlySettings copies settings that the frontend does not manage
 // (it builds its config object from scratch, so such fields arrive absent)
-// from onDisk into cfg when cfg does not carry them. Today:
-// cleanup_empty_created_dirs. Without this every auto-save from the UI would
-// drop a value the user set in config.json.
+// from onDisk into cfg when cfg does not carry them: cleanup_empty_created_dirs
+// (WP7). It also keeps a stored concurrency_mode (WP3) when the payload has
+// none (the current UI always sends it; an older frontend does not), and
+// normalizes the result. Without this every auto-save from the UI would drop
+// a value the user set in config.json.
 func KeepBackendOnlySettings(cfg *AppConfig, onDisk *AppConfig) {
 	if cfg == nil {
 		return
@@ -104,6 +129,10 @@ func KeepBackendOnlySettings(cfg *AppConfig, onDisk *AppConfig) {
 		v := onDisk.CleanupEmptyCreatedDirsEnabled()
 		cfg.CleanupEmptyCreatedDirs = &v
 	}
+	if strings.TrimSpace(cfg.ConcurrencyMode) == "" && onDisk != nil {
+		cfg.ConcurrencyMode = onDisk.ConcurrencyMode
+	}
+	cfg.ConcurrencyMode = NormalizeConcurrencyMode(cfg.ConcurrencyMode)
 }
 
 const ConfigFileName = "config.json"
@@ -147,6 +176,7 @@ func LoadConfigFromPath(configPath string) (*AppConfig, error) {
 		GmailEmailFilter:           "",
 		GmailProcessLabelName:      "Drive'a Kaydedildi",
 		CleanupEmptyCreatedDirs:    boolPtr(true),
+		ConcurrencyMode:            ConcurrencyModeFixed,
 	}
 
 	if _, err := os.Stat(configPath); os.IsNotExist(err) {
@@ -202,6 +232,7 @@ func LoadConfigFromPath(configPath string) (*AppConfig, error) {
 	if cfg.CleanupEmptyCreatedDirs == nil { // explicit null
 		cfg.CleanupEmptyCreatedDirs = boolPtr(true)
 	}
+	cfg.ConcurrencyMode = NormalizeConcurrencyMode(cfg.ConcurrencyMode)
 
 	return cfg, nil
 }

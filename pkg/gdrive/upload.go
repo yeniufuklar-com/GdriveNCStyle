@@ -41,6 +41,10 @@ type UploadEngine struct {
 	halter atomic.Pointer[JobHalter]
 	halted atomic.Bool
 
+	// WP3: adaptive concurrency ("auto" mode); promotes SetConcurrencyMode,
+	// SetAIMDTuning and ConcurrencyStats.
+	engineConcurrency
+
 	Logger       func(level string, msg string)
 	EventEmitter func(event string, data interface{})
 }
@@ -170,6 +174,7 @@ func (u *UploadEngine) checkPauseAndStop() bool {
 // observeFailure records a failed Drive call; on a halting failure it logs
 // the reason once. Workers then stop taking new tasks (checkPauseAndStop).
 func (u *UploadEngine) observeFailure(err error) {
+	u.noteFailure(err) // WP3
 	if info, halt := observeRunFailure(&u.halter, &u.halted, err); halt {
 		u.log("ERROR", fmt.Sprintf("Yükleme işlemi kalıcı bir hata nedeniyle durduruldu [%s/%s]: %v. Kalan dosyalar başlatılmayacak (başarısız sayılmaz).", info.Class, info.Reason, err))
 	}
@@ -196,6 +201,9 @@ func (u *UploadEngine) log(level string, msg string) {
 
 func (u *UploadEngine) emit(event string, data interface{}) {
 	if u.EventEmitter != nil {
+		if event == "upload:progress" {
+			u.addProgressFields(data) // WP3: auto mode only
+		}
 		u.EventEmitter(event, data)
 	}
 }
@@ -255,6 +263,8 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 		}()
 
 		workerCount = clampWorkerCount(workerCount)
+		gate, endGate := u.beginRun(workerCount, ThrottleForService(u.service()), u.log, "Yükleme")
+		defer endGate()
 
 		speedLog := "Sınırsız"
 		if maxSpeedMBps > 0 {
@@ -287,7 +297,13 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 					if WaitForService(cancelCtx, u.service()) != nil {
 						return
 					}
+					// WP3: auto mode admits only gate.Limit() files at once
+					// (nil gate in fixed mode: no-op).
+					if gate.Acquire(cancelCtx) != nil {
+						return
+					}
 					u.processUploadTask(cancelCtx, workerID, task)
+					gate.Release()
 				}
 				u.log("DEBUG", fmt.Sprintf("[Upload Worker #%d] Yükleme iş parçacığı tamamlandı.", workerID))
 			}(i)
@@ -382,6 +398,8 @@ func (u *UploadEngine) StartUploadExplicitTasks(ctx context.Context, tasks []Upl
 		}()
 
 		workerCount = clampWorkerCount(workerCount)
+		gate, endGate := u.beginRun(workerCount, ThrottleForService(u.service()), u.log, "Yükleme")
+		defer endGate()
 
 		speedLog := "Sınırsız"
 		if maxSpeedMBps > 0 {
@@ -413,7 +431,13 @@ func (u *UploadEngine) StartUploadExplicitTasks(ctx context.Context, tasks []Upl
 					if WaitForService(cancelCtx, u.service()) != nil {
 						return
 					}
+					// WP3: auto mode admits only gate.Limit() files at once
+					// (nil gate in fixed mode: no-op).
+					if gate.Acquire(cancelCtx) != nil {
+						return
+					}
 					u.processUploadTask(cancelCtx, workerID, task)
+					gate.Release()
 				}
 				u.log("DEBUG", fmt.Sprintf("[Upload Worker #%d] Yükleme iş parçacığı tamamlandı.", workerID))
 			}(i)
@@ -965,6 +989,7 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 	duration := time.Since(startTime).Round(time.Millisecond)
 	u.log("INFO", fmt.Sprintf("[Upload Worker #%d] ✅ Yükleme tamamlandı: '%s' (Süre: %v, ID: %s)", workerID, task.LocalPath, duration, resFile.Id))
 	observeRunSuccess(&u.halter)
+	u.noteSuccess() // WP3
 	u.completeTask(task, lastChunkReported)
 }
 

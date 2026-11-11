@@ -116,6 +116,7 @@ export namespace config {
 	    nc_conflict_mode?: string;
 	    drive_tree_sort_order?: string;
 	    log_height?: number;
+	    concurrency_mode: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new AppConfig(source);
@@ -158,6 +159,7 @@ export namespace config {
 	        this.nc_conflict_mode = source["nc_conflict_mode"];
 	        this.drive_tree_sort_order = source["drive_tree_sort_order"];
 	        this.log_height = source["log_height"];
+	        this.concurrency_mode = source["concurrency_mode"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

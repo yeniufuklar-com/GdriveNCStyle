@@ -829,6 +829,10 @@
                         <div class="form-group slider-group-compact">
                             <div class="slider-header-compact">
                                 <label for="concurrent-workers-slider" data-i18n="label_concurrent_workers">⚡ İş Parçacığı:</label>
+                                <select id="concurrency-mode-select" class="concurrency-mode-select" data-i18n-title="hint_concurrency_mode" title="Sabit: her zaman seçilen sayıda iş parçacığı çalışır. Otomatik: kaydırıcıdaki değer üst sınırdır; Google hız sınırına takılınca eşzamanlılık yarıya iner, ardından yavaşça artırılır.">
+                                    <option value="fixed" data-i18n="opt_concurrency_fixed">Sabit</option>
+                                    <option value="auto" data-i18n="opt_concurrency_auto">Otomatik</option>
+                                </select>
                                 <span id="concurrent-workers-val" class="badge-slider-val-compact">6 İş Parçacığı</span>
                             </div>
                             <input type="range" id="concurrent-workers-slider" min="1" max="32" value="6" step="1" />

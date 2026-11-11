@@ -78,6 +78,7 @@ async function executeSaveConfig() {
     const downloadConflictModeSelect = document.getElementById('download-conflict-mode-select');
     const uploadConflictModeSelect = document.getElementById('upload-conflict-mode-select');
     const concurrentWorkersSlider = document.getElementById('concurrent-workers-slider');
+    const concurrencyModeSelect = document.getElementById('concurrency-mode-select');
     const maxSpeedSlider = document.getElementById('max-speed-slider');
     const gmailTargetFolderIDInput = document.getElementById('gmail-target-folder-id');
     const gmailTargetFolderInput = document.getElementById('gmail-target-folder-input');
@@ -116,6 +117,7 @@ async function executeSaveConfig() {
         download_conflict_mode: downloadConflictModeSelect ? downloadConflictModeSelect.value : 'smart_skip',
         upload_conflict_mode: uploadConflictModeSelect ? uploadConflictModeSelect.value : 'smart_skip',
         concurrent_workers: concurrentWorkersSlider ? parseInt(concurrentWorkersSlider.value) || 6 : 6,
+        concurrency_mode: normalizeConcurrencyMode(concurrencyModeSelect ? concurrencyModeSelect.value : 'fixed'),
         max_speed_mbps: getEffectiveMaxSpeedMBps(),
         gmail_target_drive_folder_id: gmailTargetFolderIDInput ? gmailTargetFolderIDInput.value.trim() : '',
         gmail_target_drive_folder_name: (gmailTargetFolderInput && gmailTargetFolderInput.value.trim()) || 'Gelen Maillerim',
@@ -146,12 +148,35 @@ async function executeSaveConfig() {
     }
 }
 
+// WP3: "fixed" (default) or "auto" concurrency; anything else is "fixed".
+export function normalizeConcurrencyMode(mode) {
+    return String(mode || '').trim().toLowerCase() === 'auto' ? 'auto' : 'fixed';
+}
+
+export function getConcurrencyMode() {
+    const sel = document.getElementById('concurrency-mode-select');
+    return normalizeConcurrencyMode(sel ? sel.value : 'fixed');
+}
+
+// WP3: running auto-mode status from a progress payload, e.g. "Otomatik: 5/12";
+// '' in fixed mode or for malformed values (only integers reach the text).
+export function formatConcurrencyStatus(p) {
+    if (!p || p.concurrency_mode !== 'auto') return '';
+    const cur = parseInt(p.concurrency_limit, 10);
+    const max = parseInt(p.concurrency_max, 10);
+    if (!Number.isFinite(cur) || !Number.isFinite(max) || cur < 1 || max < 1 || cur > max) return '';
+    const tpl = t('concurrency_auto_status') || 'Otomatik: {current}/{max}';
+    return String(tpl).replace('{current}', String(cur)).replace('{max}', String(max));
+}
+
 export function updateConcurrentWorkersDisplay(val) {
     const concurrentWorkersVal = document.getElementById('concurrent-workers-val');
     if (!concurrentWorkersVal) return;
     const count = parseInt(val) || 6;
     const unit = t('unit_workers') || 'İş Parçacığı';
-    concurrentWorkersVal.textContent = `${count} ${unit}`;
+    // Auto mode: the slider is the upper bound ("up to 12 workers").
+    const prefix = getConcurrencyMode() === 'auto' ? `${t('concurrency_upto') || 'en fazla'} ` : '';
+    concurrentWorkersVal.textContent = `${prefix}${count} ${unit}`;
 }
 
 export function updateMaxSpeedDisplay(mbps) {
@@ -280,6 +305,13 @@ export function setupSettingsUI() {
             updateConcurrentWorkersDisplay(e.target.value);
         });
         concurrentWorkersSlider.addEventListener('change', autoSaveConfig);
+    }
+    const concurrencyModeSelect = document.getElementById('concurrency-mode-select');
+    if (concurrencyModeSelect) {
+        concurrencyModeSelect.addEventListener('change', () => {
+            if (concurrentWorkersSlider) updateConcurrentWorkersDisplay(concurrentWorkersSlider.value);
+            autoSaveConfig();
+        });
     }
 
     if (minimizeToTrayCheckbox) {

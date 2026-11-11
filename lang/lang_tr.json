@@ -403,5 +403,10 @@
   "nc_halt_daily_limit": "Google Drive günlük yükleme/istek sınırına ulaşıldı. İşlem durduruldu; başlamamış dosyalar başarısız sayılmadı. Sınır sıfırlandıktan sonra (genellikle 24 saat içinde) yeniden deneyin.",
   "nc_halt_permission": "Google Drive erişim izni art arda reddedildi. İşlem durduruldu; başlamamış dosyalar başarısız sayılmadı. Hedef klasördeki yetkilerinizi kontrol edin.",
   "nc_halt_auth": "Google hesabının oturumu geçersiz veya iptal edilmiş. İşlem durduruldu; hesabı yeniden bağladıktan sonra işi yeniden başlatın.",
-  "nc_halt_permission_source": "Taşımada kaynak dosyaları silme yetkiniz yok (ör. sahibi olmadığınız paylaşılan dosyalar). İşlem durduruldu; denenen dosyalar hedefe kopyalandı ve kaynakta bırakıldı, başlamamış dosyalar başarısız sayılmadı."
+  "nc_halt_permission_source": "Taşımada kaynak dosyaları silme yetkiniz yok (ör. sahibi olmadığınız paylaşılan dosyalar). İşlem durduruldu; denenen dosyalar hedefe kopyalandı ve kaynakta bırakıldı, başlamamış dosyalar başarısız sayılmadı.",
+  "opt_concurrency_fixed": "Sabit",
+  "opt_concurrency_auto": "Otomatik",
+  "hint_concurrency_mode": "Sabit: her zaman seçilen sayıda iş parçacığı çalışır. Otomatik: kaydırıcıdaki değer üst sınırdır; Google hız sınırına takılınca eşzamanlılık yarıya iner, ardından yavaşça artırılır.",
+  "concurrency_auto_status": "Otomatik: {current}/{max}",
+  "concurrency_upto": "en fazla"
 }

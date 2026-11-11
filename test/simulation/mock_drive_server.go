@@ -116,6 +116,9 @@ type MockDriveServer struct {
 
 	throttleOnce sync.Once
 	throttle     *gdrive.AccountThrottle
+
+	// limiter is the WP3 server-side rate limit model (SetConcurrencyLimit).
+	limiter atomic.Pointer[concurrencyLimiter]
 }
 
 // SetListFilter installs (nil: removes) a files.list visibility filter.
@@ -182,6 +185,12 @@ func (m *MockDriveServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ep := ClassifyRequest(r)
 	m.record(ep, r)
+
+	release, ok := m.admitConcurrency(ep, w)
+	if !ok {
+		return // answered 429 by the rate limit model (WP3)
+	}
+	defer release()
 
 	if d := m.latencyFor(ep); d > 0 {
 		t := time.NewTimer(d)

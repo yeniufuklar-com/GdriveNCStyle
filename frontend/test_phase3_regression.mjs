@@ -1032,8 +1032,88 @@ cbHandler({ state: 'CLOSED' });
 
 console.log('✅ Suite 16 passed: Per-account circuit breaker banner verified.');
 
+// =========================================================================
+// TEST SUITE 17: Adaptive concurrency mode (WP3: fixed / auto AIMD)
+// =========================================================================
+console.log('\n--- Suite 17: Adaptive Concurrency Mode (fixed / auto) ---');
+
+const concKeys = ['opt_concurrency_fixed', 'opt_concurrency_auto', 'hint_concurrency_mode', 'concurrency_auto_status', 'concurrency_upto'];
+
+// 1. Control next to the worker slider, default "fixed" first (§8-D1)
+const modeSelMatch = indexHtml.match(/<select id="concurrency-mode-select"[^>]*>([\s\S]*?)<\/select>/);
+assert.ok(modeSelMatch, 'index.html must have #concurrency-mode-select');
+assert.ok(/data-i18n-title="hint_concurrency_mode"/.test(modeSelMatch[0]), 'mode select must carry the translated hint');
+const modeOpts = [...modeSelMatch[1].matchAll(/<option value="([^"]+)"[^>]*data-i18n="([^"]+)"/g)].map(m => [m[1], m[2]]);
+assert.deepEqual(modeOpts, [['fixed', 'opt_concurrency_fixed'], ['auto', 'opt_concurrency_auto']], `mode options: ${JSON.stringify(modeOpts)}`);
+const sliderIdx = indexHtml.indexOf('id="concurrent-workers-slider"');
+const selIdx = indexHtml.indexOf('id="concurrency-mode-select"');
+assert.ok(selIdx > 0 && sliderIdx > selIdx && sliderIdx - selIdx < 1200, 'mode select must sit in the worker slider header');
+assert.ok(indexHtml.includes('max="32"') && indexHtml.match(/id="concurrent-workers-slider"[^>]*max="32"/), 'slider cap stays 32 (§8-D4)');
+
+// 2. Save: the auto-save payload carries concurrency_mode (normalized)
+assert.ok(/concurrency_mode:\s*normalizeConcurrencyMode\(/.test(settingsCode), 'executeSaveConfig must send concurrency_mode');
+assert.ok(/concurrencyModeSelect\.addEventListener\('change'/.test(settingsCode), 'mode change must auto-save');
+const normMatch = settingsCode.match(/export function normalizeConcurrencyMode\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(normMatch, 'normalizeConcurrencyMode must be exported from settings.js');
+const normalizeMode = new Function(normMatch[1], normMatch[2]);
+assert.equal(normalizeMode('auto'), 'auto');
+assert.equal(normalizeMode(' AUTO '), 'auto');
+assert.equal(normalizeMode('fixed'), 'fixed');
+assert.equal(normalizeMode(undefined), 'fixed', 'missing value (old config.json) is fixed');
+assert.equal(normalizeMode('<img src=x>'), 'fixed', 'unknown value is fixed');
+
+// 3. Load: main.js puts the stored mode into the control, normalized
+assert.ok(/concurrencyModeSelect\.value\s*=\s*normalizeConcurrencyMode\(cfg\.concurrency_mode\)/.test(mainJs), 'main.js must load cfg.concurrency_mode into the select');
+
+// 4. Live status "Otomatik: 5/12" (textContent only, integers only)
+const statusMatch = settingsCode.match(/export function formatConcurrencyStatus\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(statusMatch, 'formatConcurrencyStatus must be exported from settings.js');
+assert.ok(!statusMatch[2].includes('innerHTML'), 'formatConcurrencyStatus must not touch innerHTML');
+const fmtStatus = new Function('t', statusMatch[1], statusMatch[2]).bind(null, (k) => (k === 'concurrency_auto_status' ? 'Auto: {current}/{max}' : k));
+assert.equal(fmtStatus({ concurrency_mode: 'auto', concurrency_limit: 5, concurrency_max: 12 }), 'Auto: 5/12');
+assert.equal(fmtStatus({ concurrency_limit: 5, concurrency_max: 12 }), '', 'fixed mode (no fields) shows nothing');
+assert.equal(fmtStatus({ concurrency_mode: 'fixed', concurrency_limit: 5, concurrency_max: 12 }), '');
+assert.equal(fmtStatus(null), '');
+assert.equal(fmtStatus({ concurrency_mode: 'auto', concurrency_limit: '<b>5</b>', concurrency_max: 12 }), '', 'non-numeric limit is dropped');
+assert.equal(fmtStatus({ concurrency_mode: 'auto', concurrency_limit: 0, concurrency_max: 12 }), '', 'limit below 1 is dropped');
+assert.ok(!/<|>/.test(fmtStatus({ concurrency_mode: 'auto', concurrency_limit: '7abc', concurrency_max: '9<x>' })), 'only integers reach the text');
+
+// The NCommander speed badge and the upload/download progress lines use it via textContent
+const updOpMatch = tabNCommanderJs.match(/export function updateOperationProgress\(p\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(updOpMatch && updOpMatch[1].includes('formatConcurrencyStatus(p)'), 'NCommander progress must show the auto concurrency status');
+assert.ok(/sBadge\.textContent\s*=\s*\([^;]*\+\s*concSuffix/.test(updOpMatch[1]), 'badge must append the status with textContent');
+assert.ok(!/innerHTML[^;]*conc/.test(tabNCommanderJs) && !/innerHTML[^;]*conc/.test(mainJs), 'concurrency status must never go through innerHTML');
+assert.equal((mainJs.match(/formatConcurrencyStatus\(data\)/g) || []).length, 2, 'upload and download progress must show the status');
+
+// 5. Backend contract
+const configGo = fs.readFileSync(path.join(rootDir, 'pkg', 'config', 'config.go'), 'utf8');
+assert.ok(configGo.includes('json:"concurrency_mode"'), 'AppConfig must carry concurrency_mode');
+assert.ok(modelsGo.includes('json:"concurrency_limit,omitempty"') && modelsGo.includes('json:"concurrency_max,omitempty"') && modelsGo.includes('json:"concurrency_mode,omitempty"'),
+    'TransferProgress must carry the optional concurrency fields (omitted in fixed mode)');
+const modelsTs = fs.readFileSync(path.join(rootDir, 'frontend', 'wailsjs', 'go', 'models.ts'), 'utf8');
+assert.ok(modelsTs.includes('this.concurrency_mode = source["concurrency_mode"]'), 'wailsjs models.ts must know concurrency_mode');
+assert.ok(appGo.includes('SetConcurrencyMode('), 'app.go must apply the mode to the engines');
+
+// 6. Keys exist, non-empty and translated in all 9 languages; placeholders kept
+const concSeen = {};
+for (const lang of supportedLangs) {
+    const dict = JSON.parse(fs.readFileSync(path.join(rootDir, 'lang', `lang_${lang}.json`), 'utf8'));
+    for (const key of concKeys) {
+        assert.ok(typeof dict[key] === 'string' && dict[key].trim().length > 0, `lang_${lang}.json must define ${key}`);
+        concSeen[key] = concSeen[key] || new Set();
+        concSeen[key].add(dict[key]);
+    }
+    assert.ok(dict.concurrency_auto_status.includes('{current}') && dict.concurrency_auto_status.includes('{max}'),
+        `lang_${lang}.json concurrency_auto_status must keep {current} and {max}`);
+}
+for (const key of concKeys) {
+    assert.ok(concSeen[key].size >= 8, `${key} must be translated (not copied) across languages`);
+}
+
+console.log('✅ Suite 17 passed: Adaptive concurrency mode control, save/load, live status and 9-language keys verified.');
+
 console.log('\n=======================================================');
-console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED (16/16)!');
+console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED (17/17)!');
 console.log('=======================================================\n');
 
 

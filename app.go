@@ -627,6 +627,15 @@ func (a *App) OpenWorkingFolder(folderName string) error {
 	return cmd.Start()
 }
 
+// concurrencyModeOf returns the configured concurrency mode (WP3); "fixed"
+// when the config could not be loaded (§8-D1 default).
+func concurrencyModeOf(cfg *config.AppConfig, err error) string {
+	if err != nil || cfg == nil {
+		return config.ConcurrencyModeFixed
+	}
+	return config.NormalizeConcurrencyMode(cfg.ConcurrencyMode)
+}
+
 // NewApp creates a new App application struct
 func NewApp() *App {
 	cfg, _ := config.LoadConfig()
@@ -670,6 +679,8 @@ func NewApp() *App {
 		app.ncManager.SetRateLimiter(app.globalRateLimiter)
 		// WP7: orphan target folder cleanup (config.json only, default on).
 		app.ncManager.SetCleanupEmptyCreatedDirs(cfg.CleanupEmptyCreatedDirsEnabled())
+		// WP3: fixed / auto (AIMD) concurrency, default fixed (§8-D1).
+		app.ncManager.SetConcurrencyMode(concurrencyModeOf(cfg, nil))
 	}
 	app.minimizeToTray.Store(minToTray)
 	app.enableNotifications.Store(enableNotif)
@@ -1167,12 +1178,15 @@ func (a *App) SaveConfig(cfg config.AppConfig) error {
 	cfg.RemoteProfiles = nil
 
 	// Settings the UI does not manage arrive absent: keep the stored value.
-	if cfg.CleanupEmptyCreatedDirs == nil {
+	// (concurrency_mode is UI-managed; an older frontend omits it: keep it.)
+	if cfg.CleanupEmptyCreatedDirs == nil || strings.TrimSpace(cfg.ConcurrencyMode) == "" {
 		onDisk, _ := config.LoadConfig()
 		config.KeepBackendOnlySettings(&cfg, onDisk)
 	}
+	cfg.ConcurrencyMode = config.NormalizeConcurrencyMode(cfg.ConcurrencyMode)
 	if a.ncManager != nil {
 		a.ncManager.SetCleanupEmptyCreatedDirs(cfg.CleanupEmptyCreatedDirsEnabled())
+		a.ncManager.SetConcurrencyMode(cfg.ConcurrencyMode)
 	}
 
 	if cfg.LogLevel == "" {
@@ -1413,6 +1427,7 @@ func (a *App) SyncCompareUpload(localRootPath string, driveFolderID string, diff
 		return "Yükleme işlemi zaten çalışıyor."
 	}
 	a.LogToUI("INFO", fmt.Sprintf("Karşılaştırma Fark Yüklemesi başlatılıyor: %d dosya (Hedef Drive ID: %s, Worker: %d)...", len(tasks), driveFolderID, workerCount))
+	ue.SetConcurrencyMode(concurrencyModeOf(cfg, err)) // WP3
 	ue.StartUploadExplicitTasks(a.opCtx(), tasks, driveFolderID, conflictMode, workerCount, maxSpeedMBps)
 	return "OK"
 }
@@ -1537,6 +1552,7 @@ func (a *App) SyncCompareDownload(localRootPath string, driveFolderID string, di
 	}
 	se.ConflictMode = conflictMode
 	a.LogToUI("INFO", fmt.Sprintf("Karşılaştırma Fark İndirmesi başlatılıyor: %d dosya (Yerel Hedef: '%s', Worker: %d)...", len(tasks), localRootPath, workerCount))
+	se.SetConcurrencyMode(concurrencyModeOf(cfg, err)) // WP3
 	se.StartDownloadExplicitTasks(a.opCtx(), tasks, localRootPath, workerCount, maxSpeedMBps)
 	return "OK"
 }
@@ -1771,6 +1787,7 @@ func (a *App) StartSync(targets []gdrive.FolderTarget, localBasePath string) str
 		speedLog = fmt.Sprintf("%d MB/s", maxSpeedMBps)
 	}
 	a.LogToUI("INFO", fmt.Sprintf("GDrive -> Lokal Senkronizasyon başlatılıyor... Seçilen Klasör Sayısı: %d, Yerel Yol: '%s' (Worker: %d, Hız: %s)", len(targets), localBasePath, workerCount, speedLog))
+	se.SetConcurrencyMode(concurrencyModeOf(cfg, err)) // WP3
 	se.StartSync(a.opCtx(), targets, localBasePath, workerCount, maxSpeedMBps)
 	return "OK"
 }
@@ -1818,6 +1835,7 @@ func (a *App) StartUpload(localPaths []string, rootTargetDriveFolderID string, c
 		return "Yükleme işlemi zaten çalışıyor."
 	}
 	a.LogToUI("INFO", fmt.Sprintf("Lokal -> GDrive Yükleme başlatılıyor... Seçilen Yol Sayısı: %d (Hedef ID: %s, Çakışma Modu: %s, Worker: %d, Hız: %s)", len(localPaths), rootTargetDriveFolderID, conflictMode, workerCount, speedLog))
+	ue.SetConcurrencyMode(concurrencyModeOf(cfg, err)) // WP3
 	ue.StartUpload(a.opCtx(), localPaths, rootTargetDriveFolderID, customSelections, conflictMode, workerCount, maxSpeedMBps)
 	return "OK"
 }

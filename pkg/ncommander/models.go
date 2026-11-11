@@ -193,6 +193,11 @@ type TransferProgress struct {
 	SrcKind          string  `json:"src_kind"`
 	TgtKind          string  `json:"tgt_kind"`
 	QueuedJobs       int     `json:"queued_jobs"`
+	// WP3: auto concurrency mode only (omitted in fixed mode): the current
+	// limit of the job's gate and its cap (the slider value), e.g. 5/12.
+	ConcurrencyMode  string `json:"concurrency_mode,omitempty"`
+	ConcurrencyLimit int    `json:"concurrency_limit,omitempty"`
+	ConcurrencyMax   int    `json:"concurrency_max,omitempty"`
 }
 
 // TransferFinishEvent represents the final summary event of a transfer operation

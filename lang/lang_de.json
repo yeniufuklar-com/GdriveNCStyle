@@ -403,5 +403,10 @@
   "nc_halt_daily_limit": "Das tägliche Upload-/Anfragelimit von Google Drive wurde erreicht. Der Vorgang wurde angehalten; noch nicht begonnene Dateien wurden nicht als fehlgeschlagen markiert. Versuchen Sie es erneut, sobald das Limit zurückgesetzt ist (meist innerhalb von 24 Stunden).",
   "nc_halt_permission": "Der Zugriff auf Google Drive wurde wiederholt verweigert. Der Vorgang wurde angehalten; noch nicht begonnene Dateien wurden nicht als fehlgeschlagen markiert. Prüfen Sie Ihre Berechtigungen für den Zielordner.",
   "nc_halt_auth": "Die Sitzung des Google-Kontos ist ungültig oder wurde widerrufen. Der Vorgang wurde angehalten; verbinden Sie das Konto erneut und starten Sie den Auftrag neu.",
-  "nc_halt_permission_source": "Sie haben keine Berechtigung, die Quelldateien dieser Verschiebung zu löschen (z. B. freigegebene Dateien, deren Eigentümer Sie nicht sind). Der Vorgang wurde angehalten; die versuchten Dateien wurden ins Ziel kopiert und in der Quelle belassen, noch nicht begonnene Dateien wurden nicht als fehlgeschlagen markiert."
+  "nc_halt_permission_source": "Sie haben keine Berechtigung, die Quelldateien dieser Verschiebung zu löschen (z. B. freigegebene Dateien, deren Eigentümer Sie nicht sind). Der Vorgang wurde angehalten; die versuchten Dateien wurden ins Ziel kopiert und in der Quelle belassen, noch nicht begonnene Dateien wurden nicht als fehlgeschlagen markiert.",
+  "opt_concurrency_fixed": "Fest",
+  "opt_concurrency_auto": "Automatisch",
+  "hint_concurrency_mode": "Fest: Es läuft immer die gewählte Anzahl an Threads. Automatisch: Der Wert des Schiebereglers ist die Obergrenze; wird das Google-Ratenlimit erreicht, wird die Parallelität halbiert und danach langsam wieder erhöht.",
+  "concurrency_auto_status": "Automatisch: {current}/{max}",
+  "concurrency_upto": "bis zu"
 }

@@ -929,6 +929,18 @@ body[dir="rtl"] .status-text {
     padding-left: 2px;
 }
 
+/* WP3: fixed / auto concurrency mode next to the worker slider */
+.concurrency-mode-select {
+    font-size: 0.68rem;
+    padding: 0 2px;
+    margin: 0 4px;
+    max-width: 8.5em;
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    background: var(--bg-card);
+    color: var(--secondary);
+}
+
 .badge-slider-val-compact {
     background: var(--bg-card);
     border: 1px solid var(--border-color);

@@ -97,7 +97,9 @@ type TransferEngine struct {
 	inFlightNames map[string]struct{}
 
 	// breakers: one circuit breaker per Google account / source (WP2).
-	breakers       *breakerSet
+	breakers *breakerSet
+	// conc: WP3 adaptive concurrency (mode, AIMD tuning, the job's gate).
+	conc           jobConcurrency
 	SourceResolver func(kind string) (FileSource, error)
 
 	lastEmitTime    time.Time
@@ -1365,6 +1367,15 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 	jobCBs := e.jobBreakers(srcFs, tgtFs)
 	gateCtx, closeGate := context.WithCancel(transferCtx)
 	defer closeGate()
+	// WP3: in auto mode the job's workers pass an AIMD concurrency gate fed
+	// by the rate-limit events of the accounts this job touches (nil gate in
+	// fixed mode: every call below is a no-op and the job runs as before).
+	gate, gateErrSignal, endGate := e.beginJobGate(workerCount, jobCBs)
+	defer endGate()
+	concurrencyMode := gdrive.ConcurrencyModeFixed
+	if gate != nil {
+		concurrencyMode = gdrive.ConcurrencyModeAuto
+	}
 	var haltMu sync.Mutex
 	var haltEvent *JobHaltedEvent
 
@@ -1378,6 +1389,8 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 		"tgt_kind":     tgtLabel,
 		"target_dir":   targetDir,
 		"queued_jobs":  e.GetQueuedJobCount(),
+		// WP3: "fixed" or "auto" (worker_count is then the cap).
+		"concurrency_mode": concurrencyMode,
 	})
 
 	// Bounded task channel (default capacity 131072)
@@ -1429,6 +1442,13 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 			}()
 			e.activeWorkers.Add(1)
 			defer e.activeWorkers.Add(-1)
+			// WP3: the gate slot this worker holds (released on a panic too).
+			holdingSlot := false
+			defer func() {
+				if holdingSlot {
+					gate.Release()
+				}
+			}()
 
 			for task := range taskChan {
 				if halter.IsHalted() {
@@ -1450,9 +1470,15 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 					continue
 				}
 
+				// WP3: wait for a slot of the auto-mode gate (a halt or a
+				// cancel closes gateCtx and releases the waiters).
+				if gate.Acquire(gateCtx) != nil {
+					return
+				}
+				holdingSlot = true
 				canaries, cbErr := breakersBefore(gateCtx, jobCBs)
 				if cbErr != nil {
-					return
+					return // the deferred release frees the slot
 				}
 				if halter.IsHalted() {
 					releaseCanaries(jobCBs, canaries)
@@ -1475,6 +1501,13 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 				if err != nil {
 					info, haltNow := halter.ObserveError(err)
 					breakersError(jobCBs, canaries, err, taskStarted)
+					if gateErrSignal && info.Class == gdrive.ClassRateLimited {
+						// No account throttle to watch: the task error is the
+						// rate-limit signal (WP3).
+						gate.OnRateLimited("", time.Now(), time.Time{})
+					} else {
+						gate.OnFailure()
+					}
 					if task.Op == OpMove {
 						if task.IsDir {
 							e.taintDirAndAncestors(task.SourceFs.Kind(), task.SourcePath)
@@ -1532,10 +1565,16 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 				} else {
 					halter.ObserveSuccess()
 					breakersSuccess(jobCBs)
+					gate.OnSuccess() // WP3: additive increase
 					if e.queueDB != nil && job.ID != "" {
 						_ = e.queueDB.RecordItem(job.ID, task.SourcePath, task.TargetDir, task.Size, "COMPLETED", "")
 					}
 				}
+				// WP3: free the slot only now, after a halt was recorded and the
+				// gate context closed: a waiting worker must not start a doomed
+				// task in between.
+				holdingSlot = false
+				gate.Release()
 
 				e.processedCount.Add(1)
 				e.currentFiles.Delete(workerID)
@@ -2929,6 +2968,7 @@ func (e *TransferEngine) emitProgressThrottled(force bool) {
 		return true
 	})
 
+	concMode, concLimit, concMax := e.concurrencyProgress()
 	e.emit("nc:progress", TransferProgress{
 		BytesTransferred: curBytes,
 		TotalBytes:       totBytes,
@@ -2943,6 +2983,9 @@ func (e *TransferEngine) emitProgressThrottled(force bool) {
 		SrcKind:          srcKind,
 		TgtKind:          tgtKind,
 		QueuedJobs:       queuedJobs,
+		ConcurrencyMode:  concMode,
+		ConcurrencyLimit: concLimit,
+		ConcurrencyMax:   concMax,
 	})
 }
 

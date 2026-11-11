@@ -33,7 +33,9 @@ import {
     checkAndShowInitialSetupGuide,
     sliderPosToSpeedMBps,
     speedMBpsToSliderPos,
-    getEffectiveMaxSpeedMBps
+    getEffectiveMaxSpeedMBps,
+    normalizeConcurrencyMode,
+    formatConcurrencyStatus
 } from './modules/settings.js';
 
 import {
@@ -185,7 +187,9 @@ function setupWailsEvents() {
             const percent = Math.min(100, Math.round((processed / total) * 100));
             const bytesFormatted = formatBytesProgress(procBytes, totBytes);
             if (downloadProgressBarFill) downloadProgressBarFill.style.width = `${percent}%`;
-            if (downloadProgressPercent) downloadProgressPercent.textContent = `${percent}% (${processed} / ${total} Dosya)${bytesFormatted}`;
+            const concText = formatConcurrencyStatus(data); // WP3: auto mode only
+            const concSuffix = concText ? ` | ⚙️ ${concText}` : '';
+            if (downloadProgressPercent) downloadProgressPercent.textContent = `${percent}% (${processed} / ${total} Dosya)${bytesFormatted}${concSuffix}`;
             if (currentFile && downloadProgressCurrentFile) {
                 setProgressFileText(downloadProgressCurrentFile, currentFile);
             }
@@ -266,7 +270,9 @@ function setupWailsEvents() {
             const percent = Math.min(100, Math.round((processed / total) * 100));
             const bytesFormatted = formatBytesProgress(procBytes, totBytes);
             if (uploadProgressBarFill) uploadProgressBarFill.style.width = `${percent}%`;
-            if (uploadProgressPercent) uploadProgressPercent.textContent = `${percent}% (${processed} / ${total} Dosya)${bytesFormatted}`;
+            const concText = formatConcurrencyStatus(data); // WP3: auto mode only
+            const concSuffix = concText ? ` | ⚙️ ${concText}` : '';
+            if (uploadProgressPercent) uploadProgressPercent.textContent = `${percent}% (${processed} / ${total} Dosya)${bytesFormatted}${concSuffix}`;
             if (currentFile && uploadProgressCurrentFile) {
                 setProgressFileText(uploadProgressCurrentFile, currentFile);
             }
@@ -588,6 +594,11 @@ async function loadInitialData() {
             }
             if (typeof cfg.enable_notifications !== 'undefined' && enableNotificationsCheckbox) {
                 enableNotificationsCheckbox.checked = cfg.enable_notifications;
+            }
+            const concurrencyModeSelect = document.getElementById('concurrency-mode-select');
+            if (concurrencyModeSelect) {
+                // WP3: absent in an old config.json -> "fixed"
+                concurrencyModeSelect.value = normalizeConcurrencyMode(cfg.concurrency_mode);
             }
             if (cfg.concurrent_workers && concurrentWorkersSlider) {
                 concurrentWorkersSlider.value = cfg.concurrent_workers;

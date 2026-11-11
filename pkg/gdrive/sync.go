@@ -44,6 +44,10 @@ type SyncEngine struct {
 	halter atomic.Pointer[JobHalter]
 	halted atomic.Bool
 
+	// WP3: adaptive concurrency ("auto" mode); promotes SetConcurrencyMode,
+	// SetAIMDTuning and ConcurrencyStats.
+	engineConcurrency
+
 	Logger       func(level string, msg string)
 	EventEmitter func(event string, data interface{})
 }
@@ -110,6 +114,7 @@ func runHaltFields(p *atomic.Pointer[JobHalter]) (string, string) {
 // observeFailure records a failed Drive call; on a halting failure it logs
 // the reason once. Workers then stop taking new tasks (checkPauseAndStop).
 func (s *SyncEngine) observeFailure(err error) {
+	s.noteFailure(err) // WP3
 	if info, halt := observeRunFailure(&s.halter, &s.halted, err); halt {
 		s.log("ERROR", fmt.Sprintf("İndirme işlemi kalıcı bir hata nedeniyle durduruldu [%s/%s]: %v. Kalan dosyalar başlatılmayacak (başarısız sayılmaz).", info.Class, info.Reason, err))
 	}
@@ -247,6 +252,9 @@ func (s *SyncEngine) log(level string, msg string) {
 
 func (s *SyncEngine) emit(event string, data interface{}) {
 	if s.EventEmitter != nil {
+		if event == "sync:progress" {
+			s.addProgressFields(data) // WP3: auto mode only
+		}
 		s.EventEmitter(event, data)
 	}
 }
@@ -294,6 +302,8 @@ func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, loca
 		}()
 
 		workerCount = clampWorkerCount(workerCount)
+		gate, endGate := s.beginRun(workerCount, ThrottleForService(s.service()), s.log, "İndirme")
+		defer endGate()
 
 		speedLog := "Sınırsız"
 		if maxSpeedMBps > 0 {
@@ -326,7 +336,13 @@ func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, loca
 					if WaitForService(cancelCtx, s.service()) != nil {
 						return
 					}
+					// WP3: auto mode admits only gate.Limit() files at once
+					// (nil gate in fixed mode: no-op).
+					if gate.Acquire(cancelCtx) != nil {
+						return
+					}
 					s.processTask(cancelCtx, workerID, task)
+					gate.Release()
 				}
 				s.log("DEBUG", fmt.Sprintf("[Worker #%d] İş parçacığı tamamlandı.", workerID))
 			}(i)
@@ -465,6 +481,8 @@ func (s *SyncEngine) StartDownloadExplicitTasks(ctx context.Context, tasks []Dow
 		}()
 
 		workerCount = clampWorkerCount(workerCount)
+		gate, endGate := s.beginRun(workerCount, ThrottleForService(s.service()), s.log, "İndirme")
+		defer endGate()
 
 		speedLog := "Sınırsız"
 		if maxSpeedMBps > 0 {
@@ -496,7 +514,13 @@ func (s *SyncEngine) StartDownloadExplicitTasks(ctx context.Context, tasks []Dow
 					if WaitForService(cancelCtx, s.service()) != nil {
 						return
 					}
+					// WP3: auto mode admits only gate.Limit() files at once
+					// (nil gate in fixed mode: no-op).
+					if gate.Acquire(cancelCtx) != nil {
+						return
+					}
 					s.processTask(cancelCtx, workerID, task)
+					gate.Release()
 				}
 				s.log("DEBUG", fmt.Sprintf("[Worker #%d] İş parçacığı tamamlandı.", workerID))
 			}(i)
@@ -888,6 +912,7 @@ func (s *SyncEngine) processTask(ctx context.Context, workerID int, task Downloa
 	duration := time.Since(startTime).Round(time.Millisecond)
 	s.log("INFO", fmt.Sprintf("[Worker #%d] ✅ İndirme tamamlandı: '%s' (Süre: %v)", workerID, targetLocalPath, duration))
 	observeRunSuccess(&s.halter)
+	s.noteSuccess() // WP3
 	s.processedBytes.Add(task.DriveSize)
 	newCount := s.processedCount.Add(1)
 	s.emit("sync:progress", map[string]interface{}{
