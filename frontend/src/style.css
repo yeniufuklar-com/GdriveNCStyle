@@ -2506,6 +2506,18 @@ kbd {
     min-width: 0;
 }
 
+/* Halt / pause message: full text in the title, at most two visible lines */
+.nc-op-file-info strong.nc-op-halt-text {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    line-height: 1.35;
+}
+
 .nc-speed-badge {
     margin-left: auto;
     background: #0f172a;
@@ -4035,6 +4047,9 @@ kbd {
 }
 
 .nc-queue-btn-preview {
+    /* .btn-compact is width: 100%; size to content in the card meta row */
+    width: auto;
+    flex: 0 0 auto;
     font-size: 0.68rem;
     padding: 1px 6px;
     border-radius: 3px;

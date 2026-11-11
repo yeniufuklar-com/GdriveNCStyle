@@ -101,6 +101,7 @@ export function fitDisplayNameToWidth(text, maxPixelWidth, fontStyle = '12px sys
  */
 export function setProgressFileText(element, fullText, prefix = '', suffix = '') {
     if (!element) return;
+    if (element.classList) element.classList.remove('nc-op-halt-text');
     if (!fullText || fullText === '-') {
         element.textContent = '-';
         element.title = '';

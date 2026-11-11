@@ -3454,7 +3454,7 @@ export function onTransferFinished(finishData) {
 
     if (bEl) bEl.style.width = `${view.percent}%`;
     if (pEl) pEl.textContent = `${view.percentText}${bytesFormatted}`;
-    if (fEl) fEl.textContent = view.fileText;
+    if (fEl) setNcStatusText(fEl, view.fileText, view.halted);
 
     // Refresh both panels
     ['left', 'right'].forEach(pId => {
@@ -3477,6 +3477,24 @@ export function onTransferFinished(finishData) {
  * halt reason and suppress the generic errors alert. Pure (uses only t and
  * haltMessageFor) so the regression suite can run it.
  */
+/**
+ * Status-bar text for a finished/halted transfer. A halt/pause message is long
+ * (usage, limit, resume time, hint): keep it whole in the tooltip and let CSS
+ * clamp the visible part to two lines (.nc-op-halt-text) instead of a one-line
+ * mid-word cut. setProgressFileText removes the class again for normal text.
+ */
+export function setNcStatusText(el, text, halt) {
+    if (!el) return;
+    el.textContent = text;
+    if (el.dataset) {
+        delete el.dataset.rawText;
+        delete el.dataset.rawPrefix;
+        delete el.dataset.rawSuffix;
+    }
+    el.title = halt ? text : '';
+    if (el.classList) el.classList.toggle('nc-op-halt-text', !!halt);
+}
+
 export function describeTransferFinish(finishData) {
     const d = finishData || {};
     const stopped = !!d.stopped;
@@ -5782,7 +5800,7 @@ function setupWailsEventListeners() {
             // Halted job with more jobs queued: never present it as completed;
             // the nc:job_halted alert already explained why it stopped.
             const fEl = document.getElementById('nc-op-current-filename');
-            if (fEl) fEl.textContent = describeTransferFinish(data).fileText;
+            if (fEl) setNcStatusText(fEl, describeTransferFinish(data).fileText, true);
         }
         activeTransferFile = '';
         activeStreamBuffer.length = 0;

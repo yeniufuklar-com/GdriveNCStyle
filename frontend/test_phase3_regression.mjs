@@ -1345,6 +1345,18 @@ if (resumeBtnMarkup[0].includes('btn-compact') && compactWidth && compactWidth !
         `.btn-compact sets width: ${compactWidth}; the paused card resume button must override it with width: auto (else the info column collapses to 0 px)`);
     assert.ok(/^0\s+0\s+auto$/.test(decl20(resumeRule, 'flex') || ''), 'resume button must not grow or shrink in the card row (flex: 0 0 auto)');
 }
+// 2b. Normal queue card: the "Göz At" preview button also carries .btn-compact
+//     (width: 100%) and must size to its content in the meta row.
+const previewRule20 = cssRule20('.nc-queue-btn-preview');
+assert.equal(decl20(previewRule20, 'width'), 'auto', 'preview button must override .btn-compact width with auto');
+assert.ok(/^0\s+0\s+auto$/.test(decl20(previewRule20, 'flex') || ''), 'preview button must be flex: 0 0 auto');
+// 2c. Halt/pause status text: full text in title, visible part clamped to 2 lines.
+const haltRule20 = cssRule20('.nc-op-file-info strong.nc-op-halt-text');
+assert.equal(decl20(haltRule20, '-webkit-line-clamp'), '2', 'halt status text is clamped to two lines');
+assert.equal(decl20(haltRule20, 'white-space'), 'normal', 'halt status text may wrap');
+assert.ok(/setNcStatusText\(fEl, view\.fileText, view\.halted\)/.test(tabNCommanderJs), 'finish view sets halt text via setNcStatusText');
+assert.ok(/el\.title = halt \? text/.test(tabNCommanderJs), 'halt text is also exposed in the title tooltip');
+
 const mainRule20 = cssRule20('.nc-queue-item-main');
 assert.equal(decl20(mainRule20, 'display'), 'flex', 'card row is a flex row');
 const infoRule20 = cssRule20('.nc-queue-item-info');
