@@ -116,11 +116,15 @@ export function NCOpenFile(arg1:string,arg2:string):Promise<void>;
 
 export function NCPauseTransfer():Promise<void>;
 
+export function NCPreflightDriveQuota(arg1:string,arg2:string,arg3:string,arg4:number,arg5:boolean):Promise<gdrive.QuotaPreflightResult>;
+
 export function NCRename(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function NCReorderQueue(arg1:string,arg2:number):Promise<void>;
 
 export function NCResumeCircuitBreaker():Promise<void>;
+
+export function NCResumeQueueJob(arg1:string):Promise<void>;
 
 export function NCResumeTransfer():Promise<void>;
 

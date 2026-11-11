@@ -206,7 +206,9 @@ func TestBreaker_StorageQuotaDoesNotTripAndJobHalts(t *testing.T) {
 		base := t.TempDir()
 		tree := buildLocalTree(t, base, "job", 20, 2, 1)
 		g, m := newMockDriveSource(t, false)
-		m.SetStorageQuota(1, 1, true) // full: every upload -> 403 storageQuotaExceeded
+		// Every upload -> 403 storageQuotaExceeded (a fault: with
+		// SetStorageQuota the WP4 space guard would stop the job first).
+		m.InjectFault(simulation.Fault{Endpoint: simulation.EndpointUploadCreate, Reason: testutil.ReasonStorageQuotaExceeded})
 
 		var openedMu sync.Mutex
 		opened := 0

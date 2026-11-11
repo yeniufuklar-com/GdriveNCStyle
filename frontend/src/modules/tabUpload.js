@@ -12,7 +12,8 @@ import {
     StopUpload,
     SelectFolderDialog,
     GetLocalDirectoryContents,
-    GetPathMetadata
+    GetPathMetadata,
+    NCPreflightDriveQuota
 } from '../../wailsjs/go/main/App.js';
 
 
@@ -24,6 +25,7 @@ import { logAction } from './logger.js';
 import { openDriveContextMenu } from './driveTreeContextMenu.js';
 import { autoSaveConfig } from './settings.js';
 import { filterTreeNodes, filterListItems, debounce } from './filterUtils.js';
+import { quotaPreflightWarning } from './quota.js';
 
 
 function togglerText(nodeElement, text) {
@@ -1164,6 +1166,19 @@ export function setupUploadTab(switchTabFunc) {
             if (state.uploadLocalPaths.length === 0) {
                 await showAppAlert(t('msg_no_local_folders'));
                 return;
+            }
+
+            // WP4: quota pre-flight (total unknown before the scan: warns only
+            // for an (almost) full Drive or an exhausted daily soft limit; the
+            // run itself stops before the Drive is full). Never blocks on error.
+            try {
+                const quota = await NCPreflightDriveQuota('local', 'gdrive', 'copy', 0, false);
+                const warnText = quotaPreflightWarning(quota);
+                if (warnText && !(await showAppConfirm(warnText, t('nc_quota_preflight_title', 'Drive kotası uyarısı')))) {
+                    return;
+                }
+            } catch (err) {
+                console.warn('[Upload] quota pre-flight failed (ignored):', err);
             }
 
             autoSaveConfig();

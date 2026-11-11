@@ -103,6 +103,14 @@ type App struct {
 	trayWatchCancel context.CancelFunc
 	trayWatchDone   chan struct{}
 
+	// WP4: per-account daily upload counter (shared by NCommander and the
+	// upload tab; persisted in queue.db once it is open) and the watcher
+	// that reports paused jobs whose resume time has come.
+	quotaTracker     *gdrive.DailyUploadTracker
+	quotaWatchMu     sync.Mutex
+	quotaWatcher     *ncommander.QuotaResumeWatcher
+	quotaWatchCancel context.CancelFunc
+
 	// Package-internal seams (nil = production default) so tests never reach
 	// real OAuth, credentials, tokens or the user's config files.
 	driveServiceFactory   func(ctx context.Context, tokenFile string, logger func(string, string)) (*drive.Service, error)
@@ -291,6 +299,7 @@ func (a *App) newUploadEngine(srv *drive.Service) *gdrive.UploadEngine {
 		}
 	})
 	e.RateLimiter = a.globalRateLimiter
+	e.SetDailyUploadTracker(a.quotaTracker) // WP4
 	return e
 }
 
@@ -672,6 +681,11 @@ func NewApp() *App {
 	app.BootstrapEnvironment()
 
 	app.accountManager = gdrive.NewAccountManager(app.LogToUI)
+	// WP4: daily upload counter; queue.db is attached as its store at startup.
+	app.quotaTracker = gdrive.NewDailyUploadTracker(nil, nil)
+	app.quotaTracker.SetSoftLimitBytes(cfg.DailyUploadSoftLimitBytes())
+	app.quotaTracker.SetDefaultAccountResolver(app.defaultAccountID)
+	app.quotaTracker.SetLogger(app.LogToUI)
 	app.ncManager = ncommander.NewManager(nil, app.LogToUI, app.emit)
 	// SFTP/FTPS TOFU notices (first connection, forgotten key) go to the UI log.
 	ncommander.SetKnownHostsLogger(app.LogToUI)
@@ -681,6 +695,7 @@ func NewApp() *App {
 		app.ncManager.SetCleanupEmptyCreatedDirs(cfg.CleanupEmptyCreatedDirsEnabled())
 		// WP3: fixed / auto (AIMD) concurrency, default fixed (§8-D1).
 		app.ncManager.SetConcurrencyMode(concurrencyModeOf(cfg, nil))
+		app.ncManager.SetDailyUploadTracker(app.quotaTracker) // WP4
 	}
 	app.minimizeToTray.Store(minToTray)
 	app.enableNotifications.Store(enableNotif)
@@ -718,15 +733,8 @@ func (a *App) startup(ctx context.Context) {
 		if err == nil {
 			baseDir = filepath.Dir(exe)
 		}
-		dbPath := filepath.Join(baseDir, "queue.db")
-		if initErr := a.ncManager.InitQueueDB(dbPath); initErr != nil {
-			a.LogToUI("ERROR", fmt.Sprintf("NCommander SQLite veritabanı başlatılamadı: %v", initErr))
-		} else {
-			// Check for unfinished (PENDING or RUNNING) jobs from previous sessions
-			if unrecovered, qErr := a.ncManager.GetUnfinishedJobs(); qErr == nil && len(unrecovered) > 0 {
-				a.LogToUI("WARNING", fmt.Sprintf("NCommander: Önceki oturumdan kalan %d tamamlanmamış aktarım işi tespit edildi.", len(unrecovered)))
-				a.emit("nc:unrecovered_jobs", unrecovered)
-			}
+		if a.initQueueDB(filepath.Join(baseDir, "queue.db")) {
+			a.startQuotaResumeWatcher(quotaResumeCheckInterval)
 		}
 	}
 
@@ -760,6 +768,99 @@ func (a *App) startup(ctx context.Context) {
 
 	// Background watcher for minimize to system tray (RAM cache based, zero disk I/O)
 	a.startTrayWatcher(500 * time.Millisecond)
+}
+
+// quotaResumeCheckInterval is how often paused jobs are checked for their
+// resume time (WP4).
+const quotaResumeCheckInterval = 30 * time.Second
+
+// initQueueDB opens queue.db (migrating an old file, WP4), attaches it to the
+// daily upload counter and offers the unfinished jobs of the previous session
+// to the user ("nc:unrecovered_jobs"). Paused jobs whose resume time is still
+// ahead are not offered now: the resume watcher asks when they are due. A
+// queue.db that cannot be opened or migrated is logged and the app runs on
+// without the persistent queue. Returns whether the queue is available.
+func (a *App) initQueueDB(dbPath string) bool {
+	if initErr := a.ncManager.InitQueueDB(dbPath); initErr != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("NCommander SQLite veritabanı başlatılamadı (kuyruk kaydı bu oturumda kullanılamayacak): %v", initErr))
+		return false
+	}
+	if a.quotaTracker != nil {
+		a.quotaTracker.SetStore(a.ncManager.GetQueueDB())
+	}
+	watcher := ncommander.NewQuotaResumeWatcher(a.ncManager)
+	a.quotaWatchMu.Lock()
+	a.quotaWatcher = watcher
+	a.quotaWatchMu.Unlock()
+	// Unfinished (PENDING, RUNNING, due/manual PAUSED_QUOTA) jobs from
+	// previous sessions.
+	if unrecovered, qErr := a.ncManager.GetRecoverableJobs(); qErr == nil && len(unrecovered) > 0 {
+		watcher.MarkNotified(unrecovered)
+		a.LogToUI("WARNING", fmt.Sprintf("NCommander: Önceki oturumdan kalan %d tamamlanmamış aktarım işi tespit edildi.", len(unrecovered)))
+		a.emit("nc:unrecovered_jobs", unrecovered)
+	}
+	return true
+}
+
+// checkQuotaResumeDue reports paused jobs whose resume time has come (each
+// once) as "nc:quota_resume_due"; the UI asks the user whether to resume
+// them. Nothing is started here (§8-D2: no silent automatic start).
+func (a *App) checkQuotaResumeDue(now time.Time) {
+	a.quotaWatchMu.Lock()
+	w := a.quotaWatcher
+	a.quotaWatchMu.Unlock()
+	if w == nil {
+		return
+	}
+	if due := w.Due(now); len(due) > 0 {
+		a.LogToUI("INFO", fmt.Sprintf("NCommander: Kota nedeniyle duraklatılan %d işin bekleme süresi doldu; devam ettirme onayı isteniyor.", len(due)))
+		a.emit("nc:quota_resume_due", due)
+	}
+}
+
+// startQuotaResumeWatcher checks paused jobs every interval until shutdown.
+func (a *App) startQuotaResumeWatcher(interval time.Duration) {
+	a.quotaWatchMu.Lock()
+	defer a.quotaWatchMu.Unlock()
+	if a.quotaWatchCancel != nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.quotaWatchCancel = cancel
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				a.checkQuotaResumeDue(now)
+			}
+		}
+	}()
+}
+
+func (a *App) stopQuotaResumeWatcher() {
+	a.quotaWatchMu.Lock()
+	cancel := a.quotaWatchCancel
+	a.quotaWatchCancel = nil
+	a.quotaWatchMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// defaultAccountID returns the default Google account ID ("" if none): the
+// daily counter key of the App's default Drive service (upload tab, default
+// NCommander source).
+func (a *App) defaultAccountID() string {
+	if m := a.currentAccountManager(); m != nil {
+		if def := m.GetDefaultAccount(); def != nil {
+			return def.ID
+		}
+	}
+	return ""
 }
 
 // adoptStartupDefaultService installs the default account's service fetched
@@ -838,7 +939,11 @@ func (a *App) stopTrayWatcher() <-chan struct{} {
 // shutdown is called when the app closes
 func (a *App) shutdown(ctx context.Context) {
 	a.stopTrayWatcher()
+	a.stopQuotaResumeWatcher()
 	a.StopAllOperations()
+	if a.quotaTracker != nil {
+		a.quotaTracker.SetStore(nil) // queue.db closes below
+	}
 	if a.ncManager != nil {
 		if qdb := a.ncManager.GetQueueDB(); qdb != nil {
 			_ = qdb.Checkpoint()
@@ -1179,11 +1284,14 @@ func (a *App) SaveConfig(cfg config.AppConfig) error {
 
 	// Settings the UI does not manage arrive absent: keep the stored value.
 	// (concurrency_mode is UI-managed; an older frontend omits it: keep it.)
-	if cfg.CleanupEmptyCreatedDirs == nil || strings.TrimSpace(cfg.ConcurrencyMode) == "" {
+	if cfg.CleanupEmptyCreatedDirs == nil || strings.TrimSpace(cfg.ConcurrencyMode) == "" || cfg.DailyUploadSoftLimitGB == nil {
 		onDisk, _ := config.LoadConfig()
 		config.KeepBackendOnlySettings(&cfg, onDisk)
 	}
 	cfg.ConcurrencyMode = config.NormalizeConcurrencyMode(cfg.ConcurrencyMode)
+	if a.quotaTracker != nil {
+		a.quotaTracker.SetSoftLimitBytes(cfg.DailyUploadSoftLimitBytes()) // WP4
+	}
 	if a.ncManager != nil {
 		a.ncManager.SetCleanupEmptyCreatedDirs(cfg.CleanupEmptyCreatedDirsEnabled())
 		a.ncManager.SetConcurrencyMode(cfg.ConcurrencyMode)
@@ -2339,11 +2447,110 @@ func (a *App) NCCancelAllJobs() {
 }
 
 // NCResumeUnfinishedJobs resumes unfinished jobs recovered from SQLite
+// (PAUSED_QUOTA jobs whose resume time is still ahead stay paused, WP4).
 func (a *App) NCResumeUnfinishedJobs() error {
 	if a.ncManager == nil {
 		return nil
 	}
+	// Per-account Drive sources are registered in the background at
+	// startup: make sure the ones these jobs use are available.
+	if jobs, err := a.ncManager.GetRecoverableJobs(); err == nil {
+		seen := map[string]bool{}
+		for _, j := range jobs {
+			for _, k := range []string{j.SrcKind, j.TgtKind} {
+				if strings.HasPrefix(strings.ToLower(k), "gdrive:") && !seen[k] {
+					seen[k] = true
+					a.ensureSourceAuthenticated(k)
+				}
+			}
+		}
+	}
 	return a.ncManager.ResumeUnfinishedJobs(a.opCtx())
+}
+
+// NCResumeQueueJob resumes one paused (PAUSED_QUOTA) job from where it
+// stopped, with its original worker count, speed limit and conflict policy
+// (WP4, §8-D2). Called after the user agreed ("resume now" in the queue
+// drawer, or the nc:quota_resume_due prompt).
+func (a *App) NCResumeQueueJob(jobID string) error {
+	if a.ncManager == nil {
+		return fmt.Errorf("NCommander yöneticisi başlatılmamış")
+	}
+	qdb := a.ncManager.GetQueueDB()
+	if qdb == nil {
+		return fmt.Errorf("kuyruk veritabanı başlatılmamış")
+	}
+	j, err := qdb.GetJob(jobID)
+	if err != nil {
+		return err
+	}
+	if j == nil {
+		return fmt.Errorf("iş bulunamadı: %s", jobID)
+	}
+	if !a.ensureSourceAuthenticated(j.SrcKind) || !a.ensureSourceAuthenticated(j.TgtKind) {
+		return fmt.Errorf("kaynak veya hedef bağlantısı doğrulanamadı")
+	}
+	return a.ncManager.ResumeQueueJob(a.opCtx(), jobID)
+}
+
+// driveAccountOfKind returns the Google account a "gdrive" / "gdrive:<id>"
+// source kind writes with ("" for the default account when unknown).
+func (a *App) driveAccountOfKind(kind string) string {
+	k := strings.TrimSpace(kind)
+	if strings.HasPrefix(strings.ToLower(k), "gdrive:") {
+		if id := k[len("gdrive:"):]; id != "" && id != "default" {
+			return id
+		}
+	}
+	return a.defaultAccountID()
+}
+
+// NCPreflightDriveQuota checks, before a copy/move/upload to Google Drive,
+// whether the target's free space and the account's daily soft limit can
+// take estimatedBytes (sizeKnown: the estimate is the full size; false when
+// folders still have to be scanned). It never blocks: the UI shows a
+// continue/cancel warning when Warn is set, and any failure answers "no
+// warning" (the in-job guard still stops the job before the Drive is full).
+// targetKind/srcKind are NCommander source kinds ("gdrive", "gdrive:<id>",
+// "local", ...); the upload tab passes "local" / "gdrive".
+func (a *App) NCPreflightDriveQuota(srcKind string, targetKind string, opType string, estimatedBytes int64, sizeKnown bool) (*gdrive.QuotaPreflightResult, error) {
+	empty := &gdrive.QuotaPreflightResult{Required: estimatedBytes, SizeKnown: sizeKnown}
+	if a.ncManager == nil || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(targetKind)), "gdrive") {
+		return empty, nil
+	}
+	if strings.EqualFold(opType, "move") && strings.HasPrefix(strings.ToLower(srcKind), "gdrive") &&
+		a.driveAccountOfKind(srcKind) == a.driveAccountOfKind(targetKind) {
+		return empty, nil // same-account move: parents change, no storage used
+	}
+	if estimatedBytes < 0 {
+		estimatedBytes = 0
+	}
+	if !a.ensureSourceAuthenticated(targetKind) {
+		empty.Error = "hedef hesap doğrulanamadı"
+		return empty, nil
+	}
+	src, err := a.ncManager.GetSource(targetKind)
+	if err != nil {
+		empty.Error = err.Error()
+		return empty, nil
+	}
+	g, ok := src.(*ncommander.GDriveFileSource)
+	if !ok || g == nil {
+		return empty, nil
+	}
+	ctx, cancel := context.WithTimeout(a.opCtx(), 20*time.Second)
+	defer cancel()
+	limit, usage, qerr := g.StorageQuota(ctx)
+	account := g.AccountID()
+	if account == "" {
+		account = a.driveAccountOfKind(targetKind)
+	}
+	r := gdrive.EvaluateQuotaPreflight(gdrive.QuotaPreflightInput{
+		Limit: limit, Usage: usage, QuotaErr: qerr,
+		Required: estimatedBytes, SizeKnown: sizeKnown,
+		DailyUsed: a.quotaTracker.Used(account), DailyLimit: a.quotaTracker.SoftLimitBytes(),
+	})
+	return &r, nil
 }
 
 // NCClearUnfinishedJobs clears all unfinished jobs from SQLite

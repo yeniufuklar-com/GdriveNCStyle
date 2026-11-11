@@ -158,8 +158,14 @@ func assertHalt(t *testing.T, run haltRun, code, key string) map[string]interfac
 	if err != nil || rec == nil {
 		t.Fatalf("job record: %v", err)
 	}
-	if rec.Status != "PENDING" {
-		t.Fatalf("halted job status = %s, want PENDING (remainder resumable)", rec.Status)
+	// WP4 (§8-D2): Drive full / daily limit pause the job (PAUSED_QUOTA);
+	// the other permanent classes keep it PENDING (WP1). Both are resumable.
+	want := "PENDING"
+	if code == "storage_full" || code == "daily_limit" {
+		want = JobStatusPausedQuota
+	}
+	if rec.Status != want {
+		t.Fatalf("halted job status = %s, want %s (remainder resumable)", rec.Status, want)
 	}
 	return h
 }
@@ -171,7 +177,10 @@ func TestEngine_StorageFull_HaltsJobWithPendingRemainder(t *testing.T) {
 	)
 	tree := buildLocalTree(t, t.TempDir(), "job", nFiles, 5, 1)
 	g, m := newMockDriveSource(t, true) // production BackoffTransport in between
-	m.SetStorageQuota(1, 1, true)       // full: every upload -> 403 storageQuotaExceeded
+	// Every upload -> 403 storageQuotaExceeded. Injected as a fault (WP4):
+	// with SetStorageQuota the about.get space guard would stop the job
+	// before any upload, and this test covers the Drive's own 403.
+	m.InjectFault(simulation.Fault{Endpoint: simulation.EndpointUploadCreate, Reason: testutil.ReasonStorageQuotaExceeded})
 
 	run := runHaltJob(t, NewLocalFileSource(), []string{tree.Root}, g, "/", workers, 10*time.Second)
 	attempts := uploadAttempts(m)

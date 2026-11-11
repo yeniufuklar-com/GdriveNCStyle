@@ -408,5 +408,18 @@
   "opt_concurrency_auto": "Otomatik",
   "hint_concurrency_mode": "Sabit: her zaman seçilen sayıda iş parçacığı çalışır. Otomatik: kaydırıcıdaki değer üst sınırdır; Google hız sınırına takılınca eşzamanlılık yarıya iner, ardından yavaşça artırılır.",
   "concurrency_auto_status": "Otomatik: {current}/{max}",
-  "concurrency_upto": "en fazla"
+  "concurrency_upto": "en fazla",
+  "nc_queue_paused_until": "⏸ Kota nedeniyle duraklatıldı — {time} sonrasında devam edilebilir",
+  "nc_queue_paused_full": "⏸ Drive dolu — yer açtıktan sonra elle devam edin",
+  "nc_queue_resume_now": "▶ Devam et",
+  "nc_quota_paused_until": "İş duraklatıldı ve kaldığı yerden devam ettirilebilir. {time} sonrasında devam etmek isteyip istemediğiniz sorulacak.",
+  "nc_quota_paused_manual": "İş duraklatıldı. Drive'da yer açtıktan sonra kuyruk panelinden \"Devam et\" ile kaldığı yerden sürdürebilirsiniz.",
+  "nc_quota_resume_title": "Duraklatılan aktarımlar",
+  "nc_quota_resume_prompt": "Kota nedeniyle duraklatılan {count} aktarım işinin bekleme süresi doldu. Kaldığı yerden devam edilsin mi?",
+  "nc_quota_resume_later": "Duraklatılan işler kuyruk panelinde bekliyor; istediğiniz zaman \"Devam et\" ile sürdürebilirsiniz.",
+  "nc_quota_preflight_title": "Drive kotası uyarısı",
+  "nc_quota_preflight_storage": "Hedef Google Drive'da yeterli boş alan yok: boş {free}, gereken yaklaşık {required}. İş, alan dolmadan önce duraklatılacak.",
+  "nc_quota_preflight_full": "Hedef Google Drive neredeyse dolu (boş {free}). İş, alan dolmadan önce duraklatılacak.",
+  "nc_quota_preflight_daily": "Bu hesabın son 24 saatteki yüklemesi {used} (günlük yumuşak limit {limit}). Limite ulaşınca iş duraklatılacak ve daha sonra kaldığı yerden devam ettirilebilecek.",
+  "nc_quota_preflight_continue": "Yine de başlatılsın mı?"
 }

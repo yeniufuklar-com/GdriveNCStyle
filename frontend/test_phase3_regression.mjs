@@ -1112,8 +1112,154 @@ for (const key of concKeys) {
 
 console.log('✅ Suite 17 passed: Adaptive concurrency mode control, save/load, live status and 9-language keys verified.');
 
+// =========================================================================
+// TEST SUITE 18: Quota pre-flight, PAUSED_QUOTA queue cards & resume prompt (WP4)
+// =========================================================================
+console.log('\n--- Suite 18: Drive Quota Pre-flight, Paused Jobs & Resume Prompt ---');
+
+const quotaKeys = ['nc_queue_paused_until', 'nc_queue_paused_full', 'nc_queue_resume_now', 'nc_quota_paused_until',
+    'nc_quota_paused_manual', 'nc_quota_resume_title', 'nc_quota_resume_prompt', 'nc_quota_resume_later',
+    'nc_quota_preflight_title', 'nc_quota_preflight_storage', 'nc_quota_preflight_full', 'nc_quota_preflight_daily',
+    'nc_quota_preflight_continue'];
+const quotaPlaceholders = {
+    nc_queue_paused_until: ['{time}'], nc_quota_paused_until: ['{time}'], nc_quota_resume_prompt: ['{count}'],
+    nc_quota_preflight_storage: ['{free}', '{required}'], nc_quota_preflight_full: ['{free}'],
+    nc_quota_preflight_daily: ['{used}', '{limit}']
+};
+
+// 1. Backend contract: bound methods, wailsjs bindings, models, events
+const quotaJsPath = path.join(__dirname, 'src', 'modules', 'quota.js');
+assert.ok(fs.existsSync(quotaJsPath), 'src/modules/quota.js must exist');
+const quotaJs = fs.readFileSync(quotaJsPath, 'utf8');
+const appJsBind = fs.readFileSync(path.join(__dirname, 'wailsjs', 'go', 'main', 'App.js'), 'utf8');
+const appDts = fs.readFileSync(path.join(__dirname, 'wailsjs', 'go', 'main', 'App.d.ts'), 'utf8');
+const modelsTs18 = fs.readFileSync(path.join(__dirname, 'wailsjs', 'go', 'models.ts'), 'utf8');
+for (const m of ['NCResumeQueueJob', 'NCPreflightDriveQuota']) {
+    assert.ok(appGo.includes(`func (a *App) ${m}(`), `app.go must bind ${m}`);
+    assert.ok(appJsBind.includes(`export function ${m}(`) && appJsBind.includes(`['${m}']`), `wailsjs App.js must export ${m}`);
+    assert.ok(appDts.includes(`export function ${m}(`), `wailsjs App.d.ts must declare ${m}`);
+}
+assert.ok(/export function NCPreflightDriveQuota\(arg1:string,arg2:string,arg3:string,arg4:number,arg5:boolean\):Promise<gdrive\.QuotaPreflightResult>/.test(appDts),
+    'NCPreflightDriveQuota typing must match the Go signature');
+const jobRecTs = modelsTs18.slice(modelsTs18.indexOf('export class TransferJobRecord'), modelsTs18.indexOf('export class TransferStatusSummary'));
+for (const f of ['worker_count', 'max_speed_mbps', 'pause_reason', 'resume_after']) {
+    assert.ok(new RegExp(`this\\.${f} = (this\\.convertValues\\()?source\\["${f}"\\]`).test(jobRecTs), `models.ts TransferJobRecord must know ${f}`);
+}
+assert.ok(modelsTs18.includes('export class QuotaPreflightResult') && modelsTs18.includes('this.storage_insufficient = source["storage_insufficient"]'),
+    'models.ts must define gdrive.QuotaPreflightResult');
+assert.ok(appGo.includes('a.emit("nc:quota_resume_due"'), 'app.go must emit nc:quota_resume_due');
+assert.ok(modelsGo.includes('json:"resume_after,omitempty"') && modelsGo.includes('json:"paused,omitempty"'), 'JobHaltedEvent must carry paused / resume_after');
+// Existing bound signatures unchanged (no break of the Wails API)
+assert.ok(appDts.includes('export function NCStartCopy(arg1:string,arg2:Array<string>,arg3:string,arg4:string,arg5:string,arg6:number,arg7:number):Promise<void>;'), 'NCStartCopy signature unchanged');
+assert.ok(appDts.includes('export function StartUpload(arg1:Array<string>,arg2:string,arg3:Record<string, Record<string, boolean>>):Promise<string>;'), 'StartUpload signature unchanged');
+
+// 2. Pure helpers (extracted and run with stubs)
+function extractFn(src, name) {
+    const mm = src.match(new RegExp(`export function ${name}\\(([^)]*)\\)\\s*\\{([\\s\\S]*?)\\n\\}`));
+    assert.ok(mm, `${name} must be exported`);
+    return mm;
+}
+const fakeT18 = (k, def) => `T(${k})${def && def.includes('{') ? ' ' + (def.match(/\{[a-z]+\}/g) || []).join(' ') : ''}`;
+const fmtBytesM = extractFn(quotaJs, 'formatQuotaBytes');
+const formatQuotaBytes = new Function(fmtBytesM[1], fmtBytesM[2]);
+assert.equal(formatQuotaBytes(0), '0 B');
+assert.equal(formatQuotaBytes(5 * 1024 ** 3), '5 GB');
+assert.equal(formatQuotaBytes('<b>'), '0 B', 'non-numbers are 0');
+const fmtTimeM = extractFn(quotaJs, 'formatQuotaTime');
+const formatQuotaTime = new Function(fmtTimeM[1], fmtTimeM[2]);
+assert.equal(formatQuotaTime(''), '');
+assert.equal(formatQuotaTime('<img src=x onerror=alert(1)>'), '', 'invalid date gives empty text');
+assert.ok(formatQuotaTime('2026-11-12T08:30:00Z').length > 0, 'valid RFC3339 is formatted');
+
+const warnM = extractFn(quotaJs, 'quotaPreflightWarning');
+assert.ok(!warnM[2].includes('innerHTML'), 'quotaPreflightWarning must not touch innerHTML');
+const quotaPreflightWarning = new Function('t', 'formatQuotaBytes', warnM[1], warnM[2]).bind(null, fakeT18, formatQuotaBytes);
+assert.equal(quotaPreflightWarning(null), '');
+assert.equal(quotaPreflightWarning({ warn: false, storage_insufficient: true }), '', 'no warning flag, no text');
+const stWarn = quotaPreflightWarning({ warn: true, storage_insufficient: true, size_known: true, free: 5 * 1024 ** 3, required: 10 * 1024 ** 3 });
+assert.ok(stWarn.includes('T(nc_quota_preflight_storage)') && stWarn.includes('5 GB') && stWarn.includes('10 GB') && stWarn.includes('T(nc_quota_preflight_continue)'),
+    `storage warning: ${stWarn}`);
+const fullWarn = quotaPreflightWarning({ warn: true, storage_insufficient: true, size_known: false, free: 0 });
+assert.ok(fullWarn.includes('T(nc_quota_preflight_full)') && !fullWarn.includes('nc_quota_preflight_storage'), `unknown total, full Drive: ${fullWarn}`);
+const dWarn = quotaPreflightWarning({ warn: true, daily_would_exceed: true, daily_used: 695 * 1024 ** 3, daily_limit: 700 * 1024 ** 3 });
+assert.ok(dWarn.includes('T(nc_quota_preflight_daily)') && dWarn.includes('695 GB') && dWarn.includes('700 GB'), `daily warning: ${dWarn}`);
+const evilWarn = quotaPreflightWarning({ warn: true, storage_insufficient: true, size_known: true, free: '$&<script>', required: 1 });
+assert.ok(!evilWarn.includes('<script>'), 'only formatted numbers reach the text');
+
+const estM = extractFn(quotaJs, 'estimateSelectionBytes');
+const estimateSelectionBytes = new Function(estM[1], estM[2]);
+const panelEntries = [{ full_path: '/a', size: 100, is_dir: false }, { full_path: '/b', size: 50, is_dir: false }, { full_path: '/d', size: 0, is_dir: true }];
+assert.deepEqual(estimateSelectionBytes([{ path: '/a', is_dir: false }, { path: '/b', is_dir: false }], panelEntries), { bytes: 150, known: true });
+assert.deepEqual(estimateSelectionBytes([{ path: '/a', is_dir: false }, { path: '/d', is_dir: true }], panelEntries), { bytes: 100, known: false },
+    'a selected folder makes the total unknown (streaming scan): no blocking pre-flight');
+assert.deepEqual(estimateSelectionBytes([{ path: '/zz', is_dir: false }], panelEntries), { bytes: 0, known: false }, 'unknown entry: unknown total');
+
+const pausedM = extractFn(quotaJs, 'formatPausedJobStatus');
+const formatPausedJobStatus = new Function('t', 'formatQuotaTime', pausedM[1], pausedM[2]).bind(null, fakeT18, formatQuotaTime);
+assert.equal(formatPausedJobStatus({ status: 'PENDING' }), '', 'pending jobs have no paused text');
+assert.ok(formatPausedJobStatus({ status: 'PAUSED_QUOTA', resume_after: '2026-11-12T08:30:00Z' }).includes('T(nc_queue_paused_until)'));
+assert.ok(formatPausedJobStatus({ status: 'PAUSED_QUOTA' }).includes('T(nc_queue_paused_full)'), 'no resume time: manual (Drive full)');
+
+// 3. Halt message mentions the pause / resume time
+const haltM18 = extractFn(tabNCommanderJs, 'haltMessageFor');
+const haltMessageFor18 = new Function('t', 'formatQuotaTime', haltM18[1], haltM18[2]).bind(null, fakeT18, formatQuotaTime);
+assert.ok(haltMessageFor18({ code: 'daily_limit', paused: true, resume_after: '2026-11-12T08:30:00Z' }).includes('T(nc_quota_paused_until)'));
+assert.ok(haltMessageFor18({ code: 'storage_full', paused: true }).includes('T(nc_quota_paused_manual)'));
+assert.ok(!haltMessageFor18({ code: 'permission_denied' }).includes('nc_quota_paused'), 'non-quota halts are not "paused"');
+
+// 4. Queue drawer: paused cards are distinguishable, not draggable, resumable; text via textContent
+const renderM = tabNCommanderJs.match(/export function renderPendingQueue\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(renderM, 'renderPendingQueue must exist');
+const renderBody = renderM[2];
+assert.ok(renderBody.includes("'PAUSED_QUOTA'") && renderBody.includes('nc-queue-item-paused'), 'paused jobs get their own card style');
+assert.ok(/card\.draggable\s*=\s*!isPaused/.test(renderBody), 'paused cards are not draggable (not part of the queue order)');
+assert.ok(/statusEl\.textContent\s*=\s*formatPausedJobStatus\(job\)/.test(renderBody), 'paused status is written with textContent');
+assert.ok(/resumeQueueJob\(job\.id\)/.test(renderBody), 'paused card resumes through resumeQueueJob');
+assert.ok(!/innerHTML[^;]*formatPausedJobStatus/.test(tabNCommanderJs), 'paused text never goes through innerHTML');
+assert.ok(/callApp\('NCResumeQueueJob'/.test(tabNCommanderJs), 'resume calls NCResumeQueueJob');
+const styleCss18 = fs.readFileSync(path.join(__dirname, 'src', 'style.css'), 'utf8');
+assert.ok(styleCss18.includes('.nc-queue-item-paused'), 'style.css must style paused cards');
+
+// 5. Resume prompt: listens to nc:quota_resume_due, asks (no silent start)
+assert.ok(tabNCommanderJs.includes("EventsOn('nc:quota_resume_due'"), 'tabNCommander.js must listen to nc:quota_resume_due');
+const dueM = tabNCommanderJs.match(/export async function handleQuotaResumeDue\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(dueM, 'handleQuotaResumeDue must be exported');
+assert.ok(dueM[2].indexOf('showAppConfirm') >= 0 && dueM[2].indexOf('showAppConfirm') < dueM[2].indexOf("callApp('NCResumeQueueJob'"),
+    'the user is asked before any job is resumed');
+assert.ok(!dueM[2].includes('innerHTML'), 'resume prompt must not write innerHTML');
+
+// 6. Pre-flight wired into copy / move / upload, never through innerHTML
+for (const fn of ['performCopy', 'performMove']) {
+    const fm = tabNCommanderJs.match(new RegExp(`export async function ${fn}\\(\\)\\s*\\{([\\s\\S]*?)\\n\\}`));
+    assert.ok(fm && fm[1].includes('confirmDriveQuota(') && fm[1].indexOf('confirmDriveQuota(') < fm[1].indexOf("callApp('NC"),
+        `${fn} must run the quota pre-flight before starting`);
+}
+const tabUploadJs = fs.readFileSync(path.join(__dirname, 'src', 'modules', 'tabUpload.js'), 'utf8');
+assert.ok(tabUploadJs.includes('NCPreflightDriveQuota') && tabUploadJs.indexOf('NCPreflightDriveQuota(') < tabUploadJs.indexOf('await StartUpload('),
+    'upload tab must run the pre-flight before StartUpload');
+assert.ok(/confirmDriveQuota[\s\S]*?catch/.test(tabNCommanderJs), 'a failing pre-flight must not block the job');
+
+// 7. Keys exist, non-empty, translated, placeholders kept in all 9 languages
+const quotaSeen = {};
+for (const lang of supportedLangs) {
+    const dict = JSON.parse(fs.readFileSync(path.join(rootDir, 'lang', `lang_${lang}.json`), 'utf8'));
+    for (const key of quotaKeys) {
+        assert.ok(typeof dict[key] === 'string' && dict[key].trim().length > 0, `lang_${lang}.json must define ${key}`);
+        quotaSeen[key] = quotaSeen[key] || new Set();
+        quotaSeen[key].add(dict[key]);
+        for (const ph of (quotaPlaceholders[key] || [])) {
+            assert.ok(dict[key].includes(ph), `lang_${lang}.json ${key} must keep ${ph}`);
+        }
+    }
+}
+for (const key of quotaKeys) {
+    assert.ok(quotaSeen[key].size >= 8, `${key} must be translated (not copied) across languages`);
+}
+
+console.log('✅ Suite 18 passed: Quota pre-flight, paused queue cards, resume prompt and 9-language keys verified.');
+
 console.log('\n=======================================================');
-console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED (17/17)!');
+console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED (18/18)!');
 console.log('=======================================================\n');
 
 

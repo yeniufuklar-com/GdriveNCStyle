@@ -333,6 +333,13 @@ func Classify(err error) ErrorInfo {
 	if errors.Is(err, context.Canceled) {
 		return newInfo(ClassCancelled, "cancelled", 0)
 	}
+	// WP4 guards: the job pauses before Google would refuse the upload.
+	if errors.Is(err, ErrDailySoftLimit) {
+		return newInfo(ClassDailyLimit, ReasonDailySoftLimit, 0)
+	}
+	if errors.Is(err, ErrStorageWouldFill) {
+		return newInfo(ClassStorageFull, ReasonStoragePreflight, 0)
+	}
 
 	// oauth2 token endpoint. Only a definitive invalid_grant is AuthInvalid
 	// (same rule as token removal, IsDefinitiveTokenRejection); configuration

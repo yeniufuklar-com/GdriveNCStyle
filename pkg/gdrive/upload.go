@@ -45,6 +45,12 @@ type UploadEngine struct {
 	// SetAIMDTuning and ConcurrencyStats.
 	engineConcurrency
 
+	// WP4: per-account daily upload counter (shared with NCommander; nil =
+	// not counted) and the quota state of the current run (soft limit + free
+	// space guard).
+	quotaTracker atomic.Pointer[DailyUploadTracker]
+	runQuota     atomic.Pointer[RunQuota]
+
 	Logger       func(level string, msg string)
 	EventEmitter func(event string, data interface{})
 }
@@ -111,6 +117,23 @@ func (u *UploadEngine) service() *drive.Service {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return u.srv
+}
+
+// SetDailyUploadTracker attaches the per-account daily upload counter (WP4).
+// The upload tab writes with the App's default Drive service: it counts under
+// the empty account, which the tracker resolves to the default account.
+func (u *UploadEngine) SetDailyUploadTracker(t *DailyUploadTracker) {
+	u.quotaTracker.Store(t)
+}
+
+// beginRunQuota installs the quota state of a new run (WP4).
+func (u *UploadEngine) beginRunQuota() {
+	srv := u.service()
+	guard := NewStorageSpaceGuard(func(ctx context.Context) (int64, int64, error) {
+		return DriveStorageQuota(ctx, srv)
+	}, nil)
+	guard.SetLogger(u.log)
+	u.runQuota.Store(NewRunQuota("", u.quotaTracker.Load(), guard, nil))
 }
 
 func (u *UploadEngine) IsRunning() bool {
@@ -214,6 +237,7 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 		return
 	}
 	beginRunHalter(&u.halter, &u.halted)
+	u.beginRunQuota()
 
 	u.isPaused.Store(false)
 	u.stopRequested.Store(false)
@@ -344,6 +368,7 @@ func (u *UploadEngine) StartUploadExplicitTasks(ctx context.Context, tasks []Upl
 		return
 	}
 	beginRunHalter(&u.halter, &u.halted)
+	u.beginRunQuota()
 
 	u.isPaused.Store(false)
 	u.stopRequested.Store(false)
@@ -898,6 +923,18 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 		return
 	}
 
+	// WP4: stop BEFORE the daily soft limit is passed or the Drive is full
+	// (the file is not attempted, so it is not a failure).
+	rq := u.runQuota.Load()
+	if qerr := rq.Before(ctx, task.LocalSize); qerr != nil {
+		if info, halt := observeRunFailure(&u.halter, &u.halted, qerr); halt {
+			u.log("WARNING", fmt.Sprintf("Yükleme işlemi duraklatıldı [%s/%s]: %v. Kalan dosyalar başlatılmadı (başarısız sayılmaz).", info.Class, info.Reason, qerr))
+		}
+		return
+	}
+	written := false
+	defer func() { rq.After(task.LocalSize, written) }()
+
 	// 3. Open local file handle for 0-RAM Streaming Upload
 	chunkSize := CalculateOptimalChunkSize(task.LocalSize)
 	if chunkSize > 0 {
@@ -988,6 +1025,7 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 
 	duration := time.Since(startTime).Round(time.Millisecond)
 	u.log("INFO", fmt.Sprintf("[Upload Worker #%d] ✅ Yükleme tamamlandı: '%s' (Süre: %v, ID: %s)", workerID, task.LocalPath, duration, resFile.Id))
+	written = true // WP4: counted for the daily limit
 	observeRunSuccess(&u.halter)
 	u.noteSuccess() // WP3
 	u.completeTask(task, lastChunkReported)

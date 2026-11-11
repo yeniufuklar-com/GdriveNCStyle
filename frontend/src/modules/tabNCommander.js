@@ -9,6 +9,7 @@ import { autoSaveConfig, getEffectiveMaxSpeedMBps, formatConcurrencyStatus } fro
 import { renderCompareResults, saveCompareHistory } from './tabCompare.js';
 import { logAction } from './logger.js';
 import { matchWildcard } from './filterUtils.js';
+import { formatQuotaTime, formatPausedJobStatus, quotaPreflightWarning, estimateSelectionBytes } from './quota.js';
 
 // Safe wrapper for Wails App methods
 const callApp = (method, ...args) => {
@@ -2179,6 +2180,26 @@ export function getConflictMode() {
 }
 
 /**
+ * WP4: Drive quota pre-flight before a copy/move to Google Drive. Warns
+ * (continue/cancel) when the selection does not fit the free space or the
+ * daily soft limit; returns true to go on. Any failure goes on (never blocks:
+ * the in-job guard still pauses the job before the Drive is full).
+ */
+export async function confirmDriveQuota(srcPanel, tgtPanel, opType, selectedEntries) {
+    if (!tgtPanel || !String(tgtPanel.source || '').startsWith('gdrive')) return true;
+    try {
+        const est = estimateSelectionBytes(selectedEntries, srcPanel && srcPanel.filteredEntries);
+        const r = await callApp('NCPreflightDriveQuota', srcPanel.source, tgtPanel.source, opType, est.bytes, est.known);
+        const text = quotaPreflightWarning(r);
+        if (!text) return true;
+        return await showAppConfirm(text, t('nc_quota_preflight_title', 'Drive kotası uyarısı'));
+    } catch (err) {
+        console.warn('[NCommander] quota pre-flight failed (ignored):', err);
+        return true;
+    }
+}
+
+/**
  * Operations: F5 Copy, F6 Move, F7 MkDir, F8 Delete
  */
 export async function performCopy() {
@@ -2205,6 +2226,7 @@ export async function performCopy() {
     }
     const confirmed = await showAppConfirm(confirmMsg, `${t('nc_f5', 'Kopyala')} (F5)`);
     if (!confirmed) return;
+    if (!(await confirmDriveQuota(srcPanel, tgtPanel, 'copy', selectedEntries))) return;
 
     const workers = getWorkerCount();
     const maxSpeed = getMaxSpeedMBps();
@@ -2248,6 +2270,7 @@ export async function performMove() {
     }
     const confirmed = await showAppConfirm(confirmMsg, `${t('nc_f6', 'Taşı')} (F6)`);
     if (!confirmed) return;
+    if (!(await confirmDriveQuota(srcPanel, tgtPanel, 'move', selectedEntries))) return;
 
     const workers = getWorkerCount();
     const maxSpeed = getMaxSpeedMBps();
@@ -4023,8 +4046,12 @@ export function renderPendingQueue(jobs = []) {
         const summary = formatQueueItemSummary(parsedItems);
 
         const card = document.createElement('div');
+        // WP4: a PAUSED_QUOTA job is not part of the queue order (not
+        // draggable); it shows why it waits and can be resumed.
+        const isPaused = job.status === 'PAUSED_QUOTA';
         card.className = 'nc-queue-item-card';
-        card.draggable = true;
+        if (isPaused) card.classList.add('nc-queue-item-paused');
+        card.draggable = !isPaused;
         card.dataset.jobId = job.id;
         card.dataset.index = String(index);
 
@@ -4044,7 +4071,7 @@ export function renderPendingQueue(jobs = []) {
 
         card.innerHTML = `
             <div class="nc-queue-item-main">
-                <span class="nc-drag-handle" title="Sıralamak için sürükleyin">≡</span>
+                ${isPaused ? '<span class="nc-drag-handle nc-paused-icon">⏸</span>' : '<span class="nc-drag-handle" title="Sıralamak için sürükleyin">≡</span>'}
                 <div class="nc-queue-item-info">
                     <div class="nc-queue-item-route">
                         <span class="nc-queue-op-pill ${opType}">${opLabel}</span>
@@ -4060,7 +4087,9 @@ export function renderPendingQueue(jobs = []) {
                         <span class="nc-queue-conflict-badge">${conflictLabel}</span>
                         ${timeStr ? `<span class="nc-queue-item-time">🕒 ${timeStr}</span>` : ''}
                     </div>
+                    ${isPaused ? '<div class="nc-queue-paused-status"></div>' : ''}
                 </div>
+                ${isPaused ? '<button type="button" class="btn btn-primary btn-compact nc-resume-job-btn"></button>' : ''}
                 <button type="button" class="btn-cancel-single nc-cancel-job-btn" data-job-id="${job.id}" title="Bu işlemi iptal et">✕</button>
             </div>
             <div class="nc-queue-preview-panel" id="nc-preview-${job.id}" style="display: none;"></div>
@@ -4082,7 +4111,21 @@ export function renderPendingQueue(jobs = []) {
             });
         }
 
-        setupCardDragAndDrop(card, listEl);
+        if (isPaused) {
+            const statusEl = card.querySelector('.nc-queue-paused-status');
+            if (statusEl) statusEl.textContent = formatPausedJobStatus(job);
+            const resumeBtn = card.querySelector('.nc-resume-job-btn');
+            if (resumeBtn) {
+                resumeBtn.textContent = t('nc_queue_resume_now', '▶ Devam et');
+                resumeBtn.addEventListener('click', async (e) => {
+                    e.stopPropagation();
+                    resumeBtn.disabled = true;
+                    await resumeQueueJob(job.id);
+                });
+            }
+        } else {
+            setupCardDragAndDrop(card, listEl);
+        }
         listEl.appendChild(card);
     });
 }
@@ -4336,6 +4379,13 @@ export function haltMessageFor(data) {
     if (data.error) {
         lines.push(String(data.error));
     }
+    // WP4: Drive full / daily limit pause the job; it can be resumed later.
+    if (data.paused) {
+        const when = formatQuotaTime(data.resume_after);
+        lines.push(when
+            ? t('nc_quota_paused_until', 'İş duraklatıldı ve kaldığı yerden devam ettirilebilir. {time} sonrasında devam etmek isteyip istemediğiniz sorulacak.').replace('{time}', () => when)
+            : t('nc_quota_paused_manual', 'İş duraklatıldı. Drive\'da yer açtıktan sonra kuyruk panelinden "Devam et" ile kaldığı yerden sürdürebilirsiniz.'));
+    }
     return lines.join('\n');
 }
 
@@ -4350,6 +4400,44 @@ export function handleJobHaltedEvent(data) {
     const text = haltMessageFor(data);
     console.warn('[NCommander] job halted:', data.code, data.reason || '');
     showAppAlert(text, t('nc_halt_title', 'İşlem kalıcı bir hata nedeniyle durduruldu'));
+}
+
+/** WP4: resume one paused job from where it stopped (user's request). */
+export async function resumeQueueJob(jobId) {
+    try {
+        await callApp('NCResumeQueueJob', String(jobId || ''));
+    } catch (err) {
+        console.error('[QueueDrawer] NCResumeQueueJob error:', err);
+        showAppAlert(String((err && err.message) || err), t('nc_quota_resume_title', 'Duraklatılan aktarımlar'));
+    }
+    await refreshQueueDrawer();
+}
+
+/**
+ * WP4 (§8-D2): paused jobs whose resume time has come. The user is asked
+ * first; nothing starts without a "yes". "No" leaves them paused in the
+ * queue drawer (resumable there at any time).
+ */
+export async function handleQuotaResumeDue(jobs) {
+    if (!Array.isArray(jobs) || jobs.length === 0) return;
+    const msg = t('nc_quota_resume_prompt', 'Kota nedeniyle duraklatılan {count} aktarım işinin bekleme süresi doldu. Kaldığı yerden devam edilsin mi?')
+        .replace('{count}', () => String(jobs.length));
+    const ok = await showAppConfirm(msg, t('nc_quota_resume_title', 'Duraklatılan aktarımlar'));
+    if (!ok) {
+        logAction('INFO', t('nc_quota_resume_later', 'Duraklatılan işler kuyruk panelinde bekliyor; istediğiniz zaman "Devam et" ile sürdürebilirsiniz.'));
+        await refreshQueueDrawer();
+        return;
+    }
+    for (const job of jobs) {
+        if (!job || !job.id) continue;
+        try {
+            await callApp('NCResumeQueueJob', String(job.id));
+        } catch (err) {
+            console.error('[QuotaResume] NCResumeQueueJob error:', err);
+            showAppAlert(String((err && err.message) || err), t('nc_quota_resume_title', 'Duraklatılan aktarımlar'));
+        }
+    }
+    await refreshQueueDrawer();
 }
 
 export async function resumeUnfinishedJobs() {
@@ -5689,6 +5777,10 @@ function setupWailsEventListeners() {
 
     EventsOn('nc:job_halted', (haltData) => {
         handleJobHaltedEvent(haltData);
+    });
+
+    EventsOn('nc:quota_resume_due', (jobs) => {
+        handleQuotaResumeDue(jobs);
     });
 
     EventsOn('nc:unrecovered_jobs', (jobs) => {

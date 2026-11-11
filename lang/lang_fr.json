@@ -408,5 +408,18 @@
   "opt_concurrency_auto": "Automatique",
   "hint_concurrency_mode": "Fixe : le nombre de threads choisi est toujours utilisé. Automatique : la valeur du curseur est la limite supérieure ; lorsque la limite de débit de Google est atteinte, la concurrence est divisée par deux puis augmentée progressivement.",
   "concurrency_auto_status": "Automatique : {current}/{max}",
-  "concurrency_upto": "jusqu'à"
+  "concurrency_upto": "jusqu'à",
+  "nc_queue_paused_until": "⏸ En pause à cause d'un quota — reprise possible après {time}",
+  "nc_queue_paused_full": "⏸ Drive plein — reprenez manuellement après avoir libéré de l'espace",
+  "nc_queue_resume_now": "▶ Reprendre",
+  "nc_quota_paused_until": "La tâche a été mise en pause et peut reprendre là où elle s'est arrêtée. Après {time}, il vous sera demandé si vous souhaitez la reprendre.",
+  "nc_quota_paused_manual": "La tâche a été mise en pause. Après avoir libéré de l'espace dans Drive, reprenez-la là où elle s'est arrêtée avec « Reprendre » dans le panneau de la file d'attente.",
+  "nc_quota_resume_title": "Transferts en pause",
+  "nc_quota_resume_prompt": "Le délai d'attente de {count} tâche(s) de transfert mises en pause par un quota est écoulé. Reprendre là où elles se sont arrêtées ?",
+  "nc_quota_resume_later": "Les tâches en pause attendent dans le panneau de la file d'attente ; vous pouvez les reprendre à tout moment avec « Reprendre ».",
+  "nc_quota_preflight_title": "Avertissement de quota Drive",
+  "nc_quota_preflight_storage": "Le Google Drive de destination n'a pas assez d'espace libre : {free} libres, environ {required} nécessaires. La tâche sera mise en pause avant que l'espace ne soit épuisé.",
+  "nc_quota_preflight_full": "Le Google Drive de destination est presque plein ({free} libres). La tâche sera mise en pause avant que l'espace ne soit épuisé.",
+  "nc_quota_preflight_daily": "Ce compte a envoyé {used} au cours des dernières 24 heures (limite quotidienne souple {limit}). Une fois la limite atteinte, la tâche sera mise en pause et pourra reprendre plus tard là où elle s'est arrêtée.",
+  "nc_quota_preflight_continue": "Démarrer quand même ?"
 }

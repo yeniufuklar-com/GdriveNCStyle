@@ -214,6 +214,9 @@ type TransferFinishEvent struct {
 	// permanent error class (WP1); see JobHaltedEvent. Empty otherwise.
 	HaltCode       string `json:"halt_code,omitempty"`
 	HaltMessageKey string `json:"halt_message_key,omitempty"`
+	// HaltResumeAfter (WP4): RFC3339 time from which a job paused by a daily
+	// limit may be resumed; empty otherwise.
+	HaltResumeAfter string `json:"halt_resume_after,omitempty"`
 }
 
 // JobHaltedEvent is emitted as "nc:job_halted" when a permanent error class
@@ -232,6 +235,12 @@ type JobHaltedEvent struct {
 	FailedFiles []string `json:"failed_files,omitempty"` // first failed files (at most 10)
 	Processed   int64    `json:"processed"`
 	Total       int64    `json:"total"` // tasks discovered so far (scan stops on halt)
+	// Paused (WP4, §8-D2): the job is PAUSED_QUOTA (daily limit / Drive full)
+	// and can be resumed from where it stopped. ResumeAfter (RFC3339) is when
+	// the user will be asked to resume it; empty for Drive full (manual).
+	Paused      bool   `json:"paused,omitempty"`
+	ResumeAfter string `json:"resume_after,omitempty"`
+	resumeAt    time.Time
 }
 
 // TransferStatusSummary represents active state for polling/status inspection

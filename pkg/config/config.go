@@ -90,6 +90,25 @@ type AppConfig struct {
 	// Managed by the UI (settings panel, next to the worker slider). An old
 	// config.json without the key, or an unknown value, means "fixed".
 	ConcurrencyMode string `json:"concurrency_mode"`
+	// DailyUploadSoftLimitGB (WP4): per Google account, the GiB uploaded or
+	// copied to Drive in a rolling 24 h window after which Drive jobs pause
+	// (PAUSED_QUOTA) instead of running into Google's daily limit. Absent or
+	// negative = DefaultDailyUploadSoftLimitGB, 0 = off. config.json only
+	// (no UI control); kept across UI saves by KeepBackendOnlySettings.
+	// Google's real limit is not hard-coded (plan §9: unverified).
+	DailyUploadSoftLimitGB *int `json:"daily_upload_soft_limit_gb,omitempty"`
+}
+
+// DefaultDailyUploadSoftLimitGB is the default daily soft limit (WP4).
+const DefaultDailyUploadSoftLimitGB = 700
+
+// DailyUploadSoftLimitBytes returns the daily soft limit in bytes (0 = off).
+func (c *AppConfig) DailyUploadSoftLimitBytes() int64 {
+	gb := DefaultDailyUploadSoftLimitGB
+	if c != nil && c.DailyUploadSoftLimitGB != nil && *c.DailyUploadSoftLimitGB >= 0 {
+		gb = *c.DailyUploadSoftLimitGB
+	}
+	return int64(gb) << 30
 }
 
 // Concurrency modes (same values as gdrive.ConcurrencyMode*; this package
@@ -117,7 +136,7 @@ func (c *AppConfig) CleanupEmptyCreatedDirsEnabled() bool {
 // KeepBackendOnlySettings copies settings that the frontend does not manage
 // (it builds its config object from scratch, so such fields arrive absent)
 // from onDisk into cfg when cfg does not carry them: cleanup_empty_created_dirs
-// (WP7). It also keeps a stored concurrency_mode (WP3) when the payload has
+// (WP7) and daily_upload_soft_limit_gb (WP4). It also keeps a stored concurrency_mode (WP3) when the payload has
 // none (the current UI always sends it; an older frontend does not), and
 // normalizes the result. Without this every auto-save from the UI would drop
 // a value the user set in config.json.
@@ -133,6 +152,10 @@ func KeepBackendOnlySettings(cfg *AppConfig, onDisk *AppConfig) {
 		cfg.ConcurrencyMode = onDisk.ConcurrencyMode
 	}
 	cfg.ConcurrencyMode = NormalizeConcurrencyMode(cfg.ConcurrencyMode)
+	if cfg.DailyUploadSoftLimitGB == nil && onDisk != nil && onDisk.DailyUploadSoftLimitGB != nil {
+		v := *onDisk.DailyUploadSoftLimitGB
+		cfg.DailyUploadSoftLimitGB = &v
+	}
 }
 
 const ConfigFileName = "config.json"

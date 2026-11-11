@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"gdrive_mirror_wails/test/simulation"
+	"gdrive_mirror_wails/test/simulation/testutil"
 )
 
 var errInjectedUpload = errors.New("injected upload failure (test)")
@@ -344,7 +345,9 @@ func TestWP7_Drive_StorageFullHalt_CreatedFoldersTrashedNotDeleted(t *testing.T)
 	tree := buildLocalTree(t, t.TempDir(), "job", 20, 4, 2)
 	g, m := newMockDriveSource(t, false)
 	keepID := m.AddFolder("root", "keep_empty") // existed before the job
-	m.SetStorageQuota(1, 1, true)               // full: every upload -> 403 storageQuotaExceeded
+	// Every upload -> 403 storageQuotaExceeded (fault, not SetStorageQuota:
+	// the WP4 space guard would stop the job before it creates any folder).
+	full := m.InjectFault(simulation.Fault{Endpoint: simulation.EndpointUploadCreate, Reason: testutil.ReasonStorageQuotaExceeded})
 
 	run := runHaltJob(t, NewLocalFileSource(), []string{tree.Root}, g, "/", 3, 20*time.Second)
 	assertHalt(t, run, "storage_full", "nc_halt_storage_full")
@@ -370,7 +373,7 @@ func TestWP7_Drive_StorageFullHalt_CreatedFoldersTrashedNotDeleted(t *testing.T)
 
 	// Resume after space was freed: the job recreates its folders (the
 	// source's folder cache must not point at the trashed ones).
-	m.SetStorageQuota(0, 0, false)
+	full.Disable()
 	res := runEngineCopy(t, OpCopy, NewLocalFileSource(), []string{tree.Root}, g, "/", ConflictOverwrite, 3, 20*time.Second, nil)
 	if len(res.Finish.Errors) > 0 {
 		t.Fatalf("resume errors: %v", res.Finish.Errors)

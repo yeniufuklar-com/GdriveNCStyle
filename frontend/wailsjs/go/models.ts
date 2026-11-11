@@ -520,6 +520,42 @@ export namespace gdrive {
 	        this.token_path = source["token_path"];
 	    }
 	}
+	export class QuotaPreflightResult {
+	    checked: boolean;
+	    unlimited: boolean;
+	    limit: number;
+	    usage: number;
+	    free: number;
+	    required: number;
+	    size_known: boolean;
+	    storage_insufficient: boolean;
+	    daily_used: number;
+	    daily_limit: number;
+	    daily_would_exceed: boolean;
+	    warn: boolean;
+	    error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new QuotaPreflightResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.checked = source["checked"];
+	        this.unlimited = source["unlimited"];
+	        this.limit = source["limit"];
+	        this.usage = source["usage"];
+	        this.free = source["free"];
+	        this.required = source["required"];
+	        this.size_known = source["size_known"];
+	        this.storage_insufficient = source["storage_insufficient"];
+	        this.daily_used = source["daily_used"];
+	        this.daily_limit = source["daily_limit"];
+	        this.daily_would_exceed = source["daily_would_exceed"];
+	        this.warn = source["warn"];
+	        this.error = source["error"];
+	    }
+	}
 
 }
 
@@ -1050,6 +1086,11 @@ export namespace ncommander {
 	    // Go type: time
 	    updated_at: any;
 	    priority: number;
+	    worker_count: number;
+	    max_speed_mbps: number;
+	    pause_reason?: string;
+	    // Go type: time
+	    resume_after?: any;
 	
 	    static createFrom(source: any = {}) {
 	        return new TransferJobRecord(source);
@@ -1068,6 +1109,10 @@ export namespace ncommander {
 	        this.created_at = this.convertValues(source["created_at"], null);
 	        this.updated_at = this.convertValues(source["updated_at"], null);
 	        this.priority = source["priority"];
+	        this.worker_count = source["worker_count"];
+	        this.max_speed_mbps = source["max_speed_mbps"];
+	        this.pause_reason = source["pause_reason"];
+	        this.resume_after = this.convertValues(source["resume_after"], null);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

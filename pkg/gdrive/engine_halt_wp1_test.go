@@ -66,7 +66,11 @@ func TestUploadEngine_StorageFull_HaltsWithoutFlood(t *testing.T) {
 	}
 	m := simulation.NewMockDriveServer(nil)
 	t.Cleanup(m.Close)
-	m.SetStorageQuota(1, 1, true)
+	// Every upload -> 403 storageQuotaExceeded. A fault, not SetStorageQuota:
+	// with a full quota the WP4 space guard stops the run before any upload
+	// (TestUploadEngine_SpaceGuard_StopsBeforeFull); this test covers the
+	// Drive's own 403.
+	m.InjectFault(simulation.Fault{Endpoint: simulation.EndpointUploadCreate, Reason: testutil.ReasonStorageQuotaExceeded})
 	srv, err := m.DriveServiceWithBackoff(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)

@@ -3885,6 +3885,32 @@ kbd {
     transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease;
 }
 
+/* WP4: job paused by a Drive quota (PAUSED_QUOTA): not draggable, amber accent */
+.nc-queue-item-card.nc-queue-item-paused {
+    border-color: rgba(245, 158, 11, 0.55);
+    background: rgba(245, 158, 11, 0.07);
+}
+
+.nc-queue-item-paused .nc-paused-icon {
+    cursor: default;
+    color: #f59e0b;
+}
+
+.nc-queue-paused-status {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: #f59e0b;
+    margin-top: 2px;
+    overflow-wrap: anywhere;
+}
+
+.nc-queue-item-paused .nc-resume-job-btn {
+    padding: 2px 8px;
+    font-size: 0.7rem;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
 .nc-queue-item-main {
     display: flex;
     align-items: center;
