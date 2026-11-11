@@ -7,6 +7,20 @@
 
 ---
 
+> ## ⚠️ Düzeltme notu (11 Kasım 2026, v2.6.0)
+>
+> Bu belgenin bazı iddiaları, `docs/PLAN_TRANSFER_QUOTA_AND_FOLDER_OPTIMIZATION.md` §2.2 (F1–F6) içinde koda karşı doğrulandı ve hatalı ya da abartılı bulundu. Belgenin gövdesi tarihsel kayıt olarak değiştirilmemiştir; v2.6.0 itibarıyla doğrusu:
+>
+> - **Ölçülmemiş sayılar (F5):** "İlk dosya < 50 ms", "%99,9 hızlanma", "2,5 dakika" ve "403 riski sıfıra yakın" iddialarının dayanağı yoktu; depoda hiç benchmark bulunmuyordu. Klasör sayısı değişmez, azalan şey "var mı?" sorgularıdır. v2.6.0'da `BenchmarkTransfer_FolderCreation_*` eklendi; yalnızca mock sunucuda ölçüldü (plan §11), gerçek Drive'da ölçülmedi.
+> - **"Yalnızca gereken klasör yaratılır / yetim klasör kalmaz" (F4):** Klasör, dosya denenmeden önce yaratılıyordu; hata, iptal veya Drive dolu durumunda boş klasör hedefte kalıyordu. v2.6.0'da işin kendi yarattığı ve hâlâ boş kalan klasörler iş sonunda temizlenir (Drive'da çöp kutusu; `cleanup_empty_created_dirs`).
+> - **"Var olan klasör 0 ms'de doğrulanır" (F1, F2):** Bu yalnızca Drive önbelleği için geçerliydi ve 10 dakikalık süreye bağlıydı. FTP'de önbellek yoktu: yolun her seviyesine dosya başına `MKD` gidiyor ve hatalar yutuluyordu; SFTP'de dosya başına `Stat` vardı. v2.6.0'da hedef klasör iş başına bir kez garanti edilir, çalışan işte Drive indeksi süre dolumuna uğramaz, FTP hataları yutulmaz.
+> - **"Mükerrer klasör imkânsız" (F3):** Abartılı. Yükleme sekmesinin klasör önbelleği NCommander'ınkini görmez ve yeniden denemede `POST` tekrarlanabilir; çift klasör oluşabilir. v2.6.0'da da geçerlidir (düzeltme planda WP6, başlanmadı).
+> - **Hatalı adlar ve satırlar (F6):** `executeTransferTask` adlı bir fonksiyon yoktur; gerçek ad `executeTask` (`executeTaskWithDirs`). `operations_race_test.go` klasör testi değildir (iş durumu ve önizleme yarışlarını sınar). Belgedeki satır numaraları kaymıştır.
+>
+> Ayrıntılar ve kanıtlar: plan §2.2 (F1–F6) ve §11.
+
+---
+
 ## 1. 📌 Giriş ve Problemin Tanımı
 
 Eski dosya aktarım mimarilerinde (özellikle klasik GUI dosya yöneticilerinde ve NCommander'ın önceki sürümlerinde) bir dizin ağacı kopyalanırken veya taşınırken izlenen geleneksel yöntem şuydu:

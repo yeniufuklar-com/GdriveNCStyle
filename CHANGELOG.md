@@ -3,6 +3,29 @@
 Bu projedeki tüm önemli değişiklikler bu dosyada belgelenecektir.
 Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve [SemVer](https://semver.org/lang/tr/) sürümleme modeline dayanır.
 
+## [2.6.0] - 2026-11-11
+
+### Added
+- **Kalıcı Hatada Dur**: Google hataları tek bir sınıflandırmayla ayrıştırılır (hız sınırı, geçici, günlük limit, Drive dolu, yetki, kimlik doğrulama, ağ). Drive dolduğunda, günlük limite ulaşıldığında, kimlik bilgisi geçersiz olduğunda veya art arda 5 yetki hatası alındığında NCommander, yükleme ve indirme işleri her dosyayı tek tek başarısızlığa düşürmek ya da sonsuz yeniden denemeye girmek yerine temiz biçimde durur. Durdurulan iş, nedeni açıklayan tek bir son mesajla gösterilir ("başarıyla tamamlandı" denmez); NCommander'da kalan öğeler başarısız değil beklemede kalır. Tek bir HTTP 401 işi durdurmaz (art arda iki kez gerekir); kesin `invalid_grant` anında durdurur.
+- **Hesap Bazlı Hız Sınırı Koordinasyonu**: Bir hesabın 429 veya 403 hız sınırı yanıtı, o hesabın tüm isteklerini (motorlar ve işçiler arası) ortak olarak duraklatır. `Retry-After` (saniye ve HTTP tarihi biçimleri) paylaşılır ve en fazla 5 dakikayla sınırlanır; yeniden başlarken tek bir deneme isteği ve rastgele gecikme sürü etkisini önler. Kısa hız sınırı dönemlerinde yeniden deneme hakkı 60 saniyeye kadar tüketilmez; yükleme ve indirme sekmeleri bu yüzden dosyaları başarısız saymaz. NCommander devre kesicileri hesap/kaynak başınadır: bir hesabın sınırı diğer hesabı veya yerel/FTP aktarımlarını durdurmaz. Gmail ayrı bir kısıtlayıcı kullanır.
+- **Otomatik Eşzamanlılık (isteğe bağlı)**: İşçi kaydırıcısının yanındaki yeni "Otomatik" kipi (`concurrency_mode`, varsayılan `fixed`) işçi sayısını [1, kaydırıcı üst sınırı] aralığında AIMD ile ayarlar: hız sınırında yarıya iner, art arda 20 başarılı dosyadan sonra bir artar; çalışan aktarımlar kesilmez. Canlı "Otomatik: 5/12" göstergesi vardır. Sabit kip mevcut davranışın aynısıdır.
+- **Kota Ön Kontrolü ve Boş Alan Koruması**: Drive hedefli kopyalama/taşıma/yüklemeden önce boş alan uyarısı verilir; iş sırasında Drive dolmadan önce iş temizce durur. Ayar: `storage_space_guard` (varsayılan açık). Paylaşılan sürücü hedeflerinde (dosyalar kullanıcı kotasına sayılmadığı için) kapalıdır.
+- **Günlük Yükleme Sayacı ve Duraklat-Devam Et**: Hesap başına kalıcı, kayan 24 saatlik yükleme sayacı ve ayarlanabilir yumuşak limit (`daily_upload_soft_limit_gb`, varsayılan 700 GB, 0 = kapalı). Günlük limitte iş 24 saat için, Drive dolduğunda siz devam ettirene kadar duraklatılır (yeni durum: `PAUSED_QUOTA`). Devam eden iş tamamlanan dosyaları atlar; özgün işçi sayısı, hız sınırı ve çakışma kuralını korur. Uygulama süre dolunca devam edilsin mi diye sorar, hiçbir şey sessizce yeniden başlamaz. Kuyruk çekmecesi duraklatılmış işleri gösterir.
+- **İstek İstatistikleri ve Bekleme Göstergesi**: NCommander, yükleme ve indirme işlerinin sonunda logda özet yazılır (Drive istekleri, hız sınırı olayları, yeniden denemeler, hesap başına bekleme süresi; otomatik kipte eşzamanlılık özeti). Arayüzde hangi hesabın ne kadar süredir hız sınırında beklediğini gösteren satır eklendi.
+- **Yetim Boş Klasör Temizliği**: İş iptal edilir, durdurulur veya hatayla biterse yalnızca işin kendi yarattığı ve hâlâ boş olan hedef klasörler (en derinden başlayarak) kaldırılır; Drive'da kalıcı silme yerine çöp kutusuna taşınır. Önceden var olan, dosya almış, boş-klasör görevi ile yaratılmış klasörlere ve hedef köküne dokunulmaz. Ayar: `cleanup_empty_created_dirs` (varsayılan açık, yalnızca `config.json`).
+- Dokuz dilde yeni arayüz metinleri; arayüz regresyon paketi 19'a çıktı.
+
+### Changed
+- **Hedef Klasör İşlemleri İş Ömürlü**: Hedef klasör (ve üst klasörleri) iş başına bir kez garanti edilir (tekil uçuşla); başarısız denemeler önbelleğe yazılmaz. Drive klasör indeksi çalışan iş boyunca sabittir (uzun işlerde periyodik yeniden listeleme yok; boşta gezinmede 10 dakikalık süre aynen kalır). Ölçüm (mock): 5.000 dosya / 500 klasör için `CreateDirectory` 5.000 → 500.
+- **FTP/SFTP Klasör Oluşturma**: Dosya başına `MKD`/`MkdirAll` gönderilmez; FTP'de hatalar artık yutulmaz ("zaten var", yetki yok ve geçici hata ayrılır), SFTP'de üst klasör gerektiğinde bir kez oluşturulur.
+- **İşçi Sayısı Üst Sınırı 32**: Yapılandırma, yükleme ve eşitleme motorlarında 32'yi aşan değer 32'ye sınırlanır; eski "16'dan büyükse 6'ya sıfırla" davranışı kaldırıldı (arayüz kaydırıcısıyla uyumlu). Yükleme parçası bellek bütçesi artık gerçek eşzamanlılık ipucuna göre boyutlanır.
+- **Backoff ve Devre Kesici**: Kalıcı hata sınıfları (Drive dolu, günlük limit, yetki) yeniden denenmez; devre kesiciyi yalnızca hız sınırı ve ağ hataları açar (Drive dolu artık kesiciyi sonsuz döngüye sokup işi asmaz). `Retry-After` 403 hız sınırlarında da dikkate alınır.
+- **Notlar**: `queue.db` şeması ilk açılışta otomatik yükseltilir (sürüm 1); eski dosyanın yedeği yanına `queue.db.v0-<zaman>.bak` olarak yazılır ve otomatik silinmez. Eski uygulama sürümleri duraklatılmış (`PAUSED_QUOTA`) işleri göstermez.
+- **Doğrulama Notu**: Bu değişiklikler yalnızca sahte (mock) Drive sunucusu ve otomatik testlerle doğrulandı; gerçek Google Drive üzerinde henüz denenmedi (günlük limit rakamı, 24 saat bekleme ve ayar sabitleri dahil).
+
+### Fixed
+- **"Başarısız Olanları Yeniden Dene"**: Düğme işlem başarılı olsa bile hata gösteriyordu (tanımsız `showToast`); giderildi.
+
 ## [2.5.3] - 2026-11-10
 
 ### Added

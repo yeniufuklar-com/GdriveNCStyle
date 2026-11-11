@@ -7,6 +7,19 @@
 
 ---
 
+> ## ⚠️ Düzeltme notu (11 Kasım 2026, v2.6.0)
+>
+> Bu belgenin bazı iddiaları, `docs/PLAN_TRANSFER_QUOTA_AND_FOLDER_OPTIMIZATION.md` §2 (K5, K7, K2) içinde koda karşı doğrulandı ve hatalı ya da abartılı bulundu. Belgenin gövdesi tarihsel kayıt olarak değiştirilmemiştir; v2.6.0 itibarıyla doğrusu:
+>
+> - **Bağlantı havuzu (§3, madde 4):** `MaxIdleConns: 256` / `MaxIdleConnsPerHost: 128` yazılmıştır; kodda (`pkg/gdrive/auth.go`) değerler **128 / 64**'tür.
+> - **"32'ye varan paralel worker" (§1, madde 2):** v2.6.0 öncesinde yapılandırma yüklemesi ve yükleme motoru 16'dan büyük işçi sayısını sessizce **6'ya** sıfırlıyordu; yalnızca NCommander 32'ye izin veriyordu. v2.6.0'da tüm motorlarda üst sınır **32**'dir ve aşan değer sınırlanır (sıfırlanmaz).
+> - **Chunk bellek bütçesi (§3, madde 3):** Bütçe işçi sayısını sabit 8 varsayıyordu; 32 işçide büyük dosyalarda bellek bütçesi aşılabiliyordu. v2.6.0'da bütçe motorun bildirdiği eşzamanlılık ipucuna göre boyutlanır (`SetUploadConcurrencyHint`, varsayılan 8).
+> - **Mükerrer öğe (Task 2 ve genel "sıfır kayıp/mükerrer" vurgusu):** Yeniden denemede `POST` (dosya/klasör oluşturma, kopya) tekrar gönderildiği için yanıt kaybolursa aynı adlı çift dosya/klasör oluşabilir; bu v2.6.0'da da geçerlidir (düzeltme planda WP6, başlanmadı). Taşımadaki kaynak silme güvenceleri (MD5 vb.) bundan etkilenmez.
+>
+> Ayrıntılar ve kanıtlar: plan §2.1 (K2, K5, K7) ve §11.
+
+---
+
 ## 1. 📌 Yönetici Özeti (Executive Summary)
 
 GDriveTools projesinde Norton/Total Commander mantığında çalışan çift panelli dosya transfer motoru (**NCommander TransferEngine**) üzerinde çok katmanlı bir sertleştirme, performans optimizasyonu ve veri güvenliği operasyonu gerçekleştirilmiştir.

@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v2.5.3**
+- **Güncel Sürüm:** **v2.6.0**
 - **Sürümleme Kuralı:** `2.0.XX` biçiminde 2 haneli patch sürümleme; her derlemede +1 artar (örn. `2.0.15` -> `2.0.16`). Yeni özellik eklenmesi durumunda derleme öncesi kullanıcıya hatırlatılır.
 - **Çalışma Alanı:** `/media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama`
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,14 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 34. Kopyalama/Taşıma: Google Kota Dayanıklılığı ve Klasör Akışı Optimizasyonu, Faz A + Faz B (v2.6.0)
+- **Plan ve dal:** `docs/PLAN_TRANSFER_QUOTA_AND_FOLDER_OPTIMIZATION.md`; dal `feature/transfer-quota-and-folder-optimization` (paket başına commit). Uygulama durumu ve ölçümler planın §11'inde.
+- **Faz A (WP0, WP1, WP5, WP7, WP9):** Ölçüm altyapısı ve karakterizasyon testleri (`CountingSource`, genişletilmiş mock Drive, `TestChar_*`). `pkg/gdrive/errclass.go` ile tek hata sınıflandırması; Drive dolu/günlük limit/geçersiz kimlik/art arda 5 yetki hatasında iş temizce durur (`nc:job_halted`), devre kesiciyi yalnızca hız sınırı ve ağ hataları açar. İş ömürlü hedef klasör indeksi (5.000 dosya / 500 klasörde `CreateDirectory` 5.000 → 500), FTP hata yutmanın ve FTP/SFTP dosya başına klasör işleminin kaldırılması. İşin yarattığı boş klasörlerin iptal/hata sonrası temizliği (`cleanup_empty_created_dirs`, Drive'da çöp kutusu). İşçi sınırı 32'ye hizalandı (`>16 → 6` sıfırlaması kalktı), yığın bütçesi eşzamanlılık ipucuna bağlandı.
+- **Faz B (WP2, WP3, WP4, WP10):** Hesap bazlı `AccountThrottle` ve ortak `Retry-After` (en çok 5 dk), hesap/kaynak başına devre kesiciler (Gmail ayrı kısıtlayıcı). İsteğe bağlı otomatik eşzamanlılık (AIMD, `concurrency_mode`, varsayılan `fixed`). Kota ön kontrolü, `storage_space_guard` (paylaşılan sürücü hedeflerinde kapalı), kalıcı kayan 24 saatlik `DailyUploadTracker` (`daily_upload_soft_limit_gb`, varsayılan 700), `PAUSED_QUOTA` ile duraklat ve kaldığı yerden devam et. `queue.db` şeması sürüm 1'e otomatik yükselir (yedek: `queue.db.v0-<zaman>.bak`, otomatik silinmez). İş sonu istek istatistikleri logu ve `drive:throttle` bekleme göstergesi; 9 dil, frontend regresyon paketi 19.
+- **Düzeltme:** "Başarısız olanları yeniden dene" düğmesi başarıda bile hata gösteriyordu.
+- **Doğrulama sınırı:** Yalnızca mock Drive sunucusu ve otomatik testlerle doğrulandı; gerçek Google Drive'da, gerçek uygulama arayüzünde ve Windows'ta denenmedi.
+- **Yapılmadı (Faz C):** WP6 (idempotent oluşturma / çift öğe önleme, `files.generateIds` spike'ı, ortak klasör çözümleyici) ve WP8 (isteğe bağlı klasör ön hazırlığı) başlanmadı.
 
 ### 33. Linux .deb: Kurulumla Masaüstü Kısayolu (v2.5.3)
 - **Betikler:** `scripts/deb/postinst` (ilk kurulumda `desktop-shortcut.sh add`, menü/ikon önbelleği yenileme), `prerm` (kaldırmada `remove`), `desktop-shortcut.sh` (kullanıcıları `getent` ile bulur, `XDG_DESKTOP_DIR`'i okur, dosya işlemlerini `runuser` ile kullanıcı olarak yapar). `package_deb.sh` bunları pakete koyar.

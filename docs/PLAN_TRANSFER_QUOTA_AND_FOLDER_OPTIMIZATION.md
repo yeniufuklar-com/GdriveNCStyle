@@ -322,6 +322,57 @@ Aşağıdakiler bu planda **bilgiye dayalı varsayım** olarak geçer; ilgili pa
 
 ---
 
+## 11. Uygulama durumu ve ölçüm sonuçları (11 Kasım 2026)
+
+Sürüm v2.6.0 ile Faz A ve Faz B tamamlandı; Faz C başlanmadı. Tüm doğrulama sahte (mock) Drive sunucusu ve otomatik testlerle yapıldı.
+
+### 11.1 Paket durumu
+
+| Faz | Paket | Durum | Commit |
+|---|---|---|---|
+| A | WP0 — ölçüm altyapısı ve karakterizasyon testleri | Tamam | `6f15e7e` |
+| A | WP1 — hata sınıflandırma ve "kalıcı hatada dur" | Tamam | `ffbfc68`, düzeltme `152b4f7` |
+| A | WP5 — iş ömürlü klasör indeksi, FTP/SFTP düzeltmesi | Tamam | `24e083d`, düzeltme `508f31e` |
+| A | WP7 — yetim klasör temizliği | Tamam | `1c36cfa`, düzeltme `508f31e` |
+| A | WP9 — işçi sınırı ve yığın bütçesi | Tamam (kısmen, bkz. §11.3) | `4e3b763` |
+| B | WP2 — hesap bazlı koordinasyon, ortak `Retry-After` | Tamam | `7648dd5` |
+| B | WP3 — uyarlanabilir eşzamanlılık (AIMD) | Tamam | `dd759b2` |
+| B | WP4 — kota ön kontrolü, günlük sayaç, duraklat ve devam et | Tamam | `9cdeb0c`, düzeltme `385da94` |
+| B | WP10 — gözlemlenebilirlik | Tamam | `cd9e9b2` |
+| C | WP6 — idempotent oluşturma, çift öğe önleme | **Başlanmadı** | — |
+| C | WP8 — hibrit klasör ön hazırlığı (opsiyonel) | **Başlanmadı** | — |
+
+### 11.2 Ölçüm sonuçları (yalnızca mock sunucu)
+
+| Ölçüm | Sonuç |
+|---|---|
+| `Retry-After` duraklama penceresinde (170–172) aynı hesaba giden istek | **0** |
+| A hesabı hız sınırındayken B hesabının engellenme süresi | ≥ 15 sn → yaklaşık **20 ms** |
+| 400 dosya, sunucu sınırı 8: sabit 16 işçi | 7,6 sn, 69–90 hız sınırı hatası |
+| 400 dosya, sunucu sınırı 8: otomatik kip | 3,6 sn, 3–9 hız sınırı hatası |
+| Kısa hız sınırı döneminde başarısız dosya | 3 → **0** |
+| 5.000 dosya / 500 klasör, hedef `CreateDirectory` (WP5) | 5.000 → 500 |
+
+### 11.3 Plandan kabul edilen sapmalar
+
+- Yetki hataları (`PermissionDenied`) anında değil, **art arda 5 hatadan sonra** işi durdurur (tek seferlik yetki hatası dosya bazlı kalır).
+- FTP/SFTP `Upload` içindeki dosya başına klasör oluşturma kaldırıldı; klasör, iş ömürlü indeks üzerinden bir kez garanti edilir.
+- `cleanup_empty_created_dirs` ayarı yapılandırmada işaretçi (`*bool`) olarak saklanır (ayar yokken varsayılan açık).
+- Gmail, hesap bazlı `AccountThrottle`'dan ayrı kendi kısıtlayıcısını kullanır.
+- WP9'un `api_max_retries` / `api_max_backoff_seconds` ayarları ve `scripts/check_doc_refs.sh` betiği yapılmadı; belge düzeltmeleri bu sürümde iki özet belgenin başına "Düzeltme notu" olarak eklendi (gövdeleri değiştirilmedi).
+
+### 11.4 Açık kalanlar
+
+- Gerçek Google Drive'da hiçbir şey doğrulanmadı: günlük limit rakamı ve hata `reason` kodu, 24 saatlik bekleme, paylaşılan sürücü kota davranışı, ayar sabitleri (60 sn yeniden deneme bütçesi, 10 sn deneme isteği, 20 başarı, 30 sn artış yasağı).
+- Arayüz gerçek uygulamada denenmedi.
+- Çeviriler ana dili konuşanlarca gözden geçirilmedi.
+- Yükleme sekmesi duraklatmada boş klasör bırakabilir.
+- `queue.db.v0-*.bak` yedekleri hiçbir zaman silinmez.
+- Bazı testler gerçek saate bağlıdır.
+- Faz C (WP6, WP8) ve §5.4 elle doğrulama listesi bekliyor.
+
+---
+
 ## Ek A — Referans konumlar (v2.5.3, `6e0f38b`)
 
 | Konu | Konum |
