@@ -532,6 +532,7 @@ export namespace gdrive {
 	    daily_used: number;
 	    daily_limit: number;
 	    daily_would_exceed: boolean;
+	    shared_drive: boolean;
 	    warn: boolean;
 	    error?: string;
 	
@@ -552,6 +553,7 @@ export namespace gdrive {
 	        this.daily_used = source["daily_used"];
 	        this.daily_limit = source["daily_limit"];
 	        this.daily_would_exceed = source["daily_would_exceed"];
+	        this.shared_drive = source["shared_drive"];
 	        this.warn = source["warn"];
 	        this.error = source["error"];
 	    }

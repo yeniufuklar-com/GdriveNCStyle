@@ -16,6 +16,10 @@ import (
 	"gdrive_mirror_wails/pkg/gdrive"
 )
 
+// testHookBeforeTask (tests only; nil in production) runs right before a
+// task is executed; a non-nil error is used as the task's error.
+var testHookBeforeTask atomic.Pointer[func(TransferTask) error]
+
 // taskOutcome records whether a task's bytes reached the target (a skipped
 // file, a failed upload or a parent-only move write nothing).
 type taskOutcome struct {
@@ -47,6 +51,19 @@ func (s *GDriveFileSource) StorageQuota(ctx context.Context) (int64, int64, erro
 	return gdrive.DriveStorageQuota(ctx, srv)
 }
 
+// TargetInSharedDrive reports whether the folder dir is in a Shared Drive
+// (WP4 review: its files do not use the user's My Drive quota).
+func (s *GDriveFileSource) TargetInSharedDrive(ctx context.Context, dir string) (bool, error) {
+	id, err := s.ResolveFolderID(ctx, dir)
+	if err != nil {
+		return false, err
+	}
+	s.cacheMu.RLock()
+	srv := s.srv
+	s.cacheMu.RUnlock()
+	return gdrive.FolderInSharedDrive(ctx, srv, id)
+}
+
 // newJobQuota returns the quota state of a job writing to a Drive target
 // (nil otherwise) and whether the job is a same-account Drive move (parents
 // change only: nothing is uploaded or added to the storage).
@@ -59,8 +76,15 @@ func (e *TransferEngine) newJobQuota(job TransferJob) (*gdrive.RunQuota, bool) {
 	if src, ok := job.SrcFs.(*GDriveFileSource); ok && src != nil && job.Op == OpMove {
 		sameAccountMove = src == tgt || src.AccountID() == tgt.AccountID()
 	}
-	guard := gdrive.NewStorageSpaceGuard(tgt.StorageQuota, e.clockNow)
-	guard.SetLogger(e.log)
+	var guard *gdrive.StorageSpaceGuard
+	if !e.noSpaceGuard.Load() {
+		targetDir := job.TargetDir
+		query := gdrive.SharedDriveAwareQuota(func(ctx context.Context) (bool, error) {
+			return tgt.TargetInSharedDrive(ctx, targetDir)
+		}, tgt.StorageQuota, e.log)
+		guard = gdrive.NewStorageSpaceGuard(query, e.clockNow)
+		guard.SetLogger(e.log)
+	}
 	return gdrive.NewRunQuota(tgt.AccountID(), e.quotaTracker.Load(), guard, e.clockNow), sameAccountMove
 }
 
@@ -85,18 +109,43 @@ func (m *Manager) SetDailyUploadTracker(t *gdrive.DailyUploadTracker) {
 
 // resumeRecord starts job record j again from where it stopped: completed
 // files are skipped, the original worker count / speed limit / conflict
-// policy are kept (defaults for records written before WP4), and the old
-// record is replaced by the new job's record.
-func (m *Manager) resumeRecord(ctx context.Context, qdb *QueueDB, j TransferJobRecord) error {
+// policy are kept (defaults for records written before WP4).
+//
+// Review fixes: the job is first claimed atomically (status in from ->
+// RESUMING), so concurrent resumes of the same job (resume prompt + drawer
+// button + startup recovery) start it exactly once; a losing caller does
+// nothing and returns nil. The new record is created together with moving
+// the COMPLETED items of the old one (ReplaceJobForResume), so the completed
+// set survives a new pause or a crash. A job this session already runs or
+// queues is never resumed.
+func (m *Manager) resumeRecord(ctx context.Context, qdb *QueueDB, j TransferJobRecord, from []string) error {
+	m.resumeMu.Lock()
+	defer m.resumeMu.Unlock()
+	if m.resumedIDs[j.ID] || m.transferEngine.HasJob(j.ID) {
+		return nil
+	}
+	claimed, err := qdb.ClaimJobForResume(j.ID, from)
+	if err != nil {
+		return err
+	}
+	if !claimed {
+		return nil // another caller resumed it (or its status changed)
+	}
+	started := false
+	defer func() {
+		if !started {
+			_ = qdb.ReleaseResumeClaim(j.ID)
+		}
+	}()
+
 	details, items := ParseQueueItemsJSON(j.ItemsJSON)
 	if len(items) == 0 {
 		return fmt.Errorf("kurtarılan işin öğe listesi ayrıştırılamadı (İş ID: %s)", j.ID)
 	}
-
-	// A halted job keeps its finished files recorded COMPLETED: read them
-	// BEFORE the old record is deleted so the resumed run skips them. If they
-	// cannot be read, do not resume: redoing completed files would duplicate
-	// them (keep_both) or rewrite them (overwrite).
+	// Completed files are read BEFORE the record is replaced so the resumed
+	// run skips them. If they cannot be read, do not resume: redoing
+	// completed files would duplicate them (keep_both) or rewrite them
+	// (overwrite).
 	completed, err := qdb.GetCompletedItemPaths(j.ID)
 	if err != nil {
 		return fmt.Errorf("kurtarılan işin tamamlanan dosyaları okunamadı, iş yeniden başlatılmadı (İş ID: %s): %w", j.ID, err)
@@ -119,7 +168,7 @@ func (m *Manager) resumeRecord(ctx context.Context, qdb *QueueDB, j TransferJobR
 		speed = 0
 	}
 
-	// Resolve the sources before the old record is dropped: an account that
+	// Resolve the sources before the old record is replaced: an account that
 	// is not available yet must not lose the job.
 	src, err := m.GetSource(j.SrcKind)
 	if err != nil {
@@ -130,14 +179,19 @@ func (m *Manager) resumeRecord(ctx context.Context, qdb *QueueDB, j TransferJobR
 		return err
 	}
 
-	_ = qdb.DeleteJob(j.ID)
-
 	itemsPayload := make([]string, len(details))
 	for idx, d := range details {
 		b, _ := json.Marshal(d)
 		itemsPayload[idx] = string(b)
 	}
-	m.transferEngine.StartTransferSkipping(ctx, op, src, itemsPayload, tgt, j.TargetDir, conflict, workers, speed, completed)
+	if err := m.transferEngine.startTransfer(ctx, op, src, itemsPayload, tgt, j.TargetDir, conflict, workers, speed, completed, j.ID); err != nil {
+		return err
+	}
+	started = true
+	if m.resumedIDs == nil {
+		m.resumedIDs = map[string]bool{}
+	}
+	m.resumedIDs[j.ID] = true
 	return nil
 }
 
@@ -171,20 +225,31 @@ func (m *Manager) ResumeQueueJob(ctx context.Context, jobID string) error {
 	if qdb == nil {
 		return fmt.Errorf("kuyruk veritabanı başlatılmamış")
 	}
+	if m.alreadyResumed(jobID) {
+		return nil // resumed a moment ago by another caller
+	}
 	j, err := qdb.GetJob(jobID)
 	if err != nil {
 		return err
 	}
 	if j == nil {
+		if m.alreadyResumed(jobID) {
+			return nil
+		}
 		return fmt.Errorf("iş bulunamadı: %s", jobID)
 	}
-	switch {
-	case j.Status == JobStatusPausedQuota:
-	case j.Status == JobStatusPending && !m.transferEngine.HasJob(jobID):
+	switch j.Status {
+	case JobStatusPausedQuota, JobStatusPending, JobStatusResuming:
 	default:
 		return fmt.Errorf("iş devam ettirilebilir durumda değil (%s: %s)", jobID, j.Status)
 	}
-	return m.resumeRecord(ctx, qdb, *j)
+	return m.resumeRecord(ctx, qdb, *j, []string{JobStatusPausedQuota, JobStatusPending})
+}
+
+func (m *Manager) alreadyResumed(jobID string) bool {
+	m.resumeMu.Lock()
+	defer m.resumeMu.Unlock()
+	return m.resumedIDs[jobID]
 }
 
 // QuotaResumeWatcher reports PAUSED_QUOTA jobs whose resume time has come,
@@ -232,4 +297,16 @@ func (w *QuotaResumeWatcher) Due(now time.Time) []TransferJobRecord {
 		out = append(out, j)
 	}
 	return out
+}
+
+// SetStorageSpaceGuard turns the in-job free space guard on or off (config
+// "storage_space_guard", default on).
+func (e *TransferEngine) SetStorageSpaceGuard(on bool) { e.noSpaceGuard.Store(!on) }
+
+// SetStorageSpaceGuard turns the NCommander free space guard on or off.
+func (m *Manager) SetStorageSpaceGuard(on bool) {
+	if m == nil || m.transferEngine == nil {
+		return
+	}
+	m.transferEngine.SetStorageSpaceGuard(on)
 }

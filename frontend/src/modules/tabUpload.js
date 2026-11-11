@@ -1172,7 +1172,9 @@ export function setupUploadTab(switchTabFunc) {
             // for an (almost) full Drive or an exhausted daily soft limit; the
             // run itself stops before the Drive is full). Never blocks on error.
             try {
-                const quota = await NCPreflightDriveQuota('local', 'gdrive', 'copy', 0, false);
+                // The target folder by ID: a Shared Drive folder is not
+                // judged by the My Drive quota.
+                const quota = await NCPreflightDriveQuota('local', 'gdrive', 'id:' + targetDriveID, 'copy', 0, false);
                 const warnText = quotaPreflightWarning(quota);
                 if (warnText && !(await showAppConfirm(warnText, t('nc_quota_preflight_title', 'Drive kotası uyarısı')))) {
                     return;

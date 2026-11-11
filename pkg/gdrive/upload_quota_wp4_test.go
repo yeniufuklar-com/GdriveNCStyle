@@ -103,3 +103,36 @@ func TestUploadEngine_UnlimitedStorage_NotBlocked(t *testing.T) {
 		t.Fatalf("unlimited storage halted: %v", fin)
 	}
 }
+
+// Review 4: uploading into a Shared Drive folder ignores the (full) My Drive
+// quota; the storage_space_guard setting turns the guard off.
+func TestUploadEngine_SharedDriveTarget_GuardOff(t *testing.T) {
+	m := simulation.NewMockDriveServer(nil)
+	t.Cleanup(m.Close)
+	m.SetStorageQuota(1, 1, false)
+	m.AddFile(&simulation.MockFile{ID: "sd_root", Name: "Team", MimeType: simulation.FolderMimeType, Parents: []string{"root"}, DriveID: "sd1"})
+	srv, err := m.DriveServiceWithBackoff(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emit, ch := finishCatcher(t, "upload:finished")
+	ue := gdrive.NewUploadEngine(srv, nil, emit)
+	ue.StartUpload(context.Background(), []string{writeUploadDir(t, 4)}, "sd_root", nil, "always_overwrite", 2, 0)
+	fin, _ := waitFinish(t, ch, 20*time.Second, ue.Stop)
+	if fin["halt_code"] != nil || m.Calls(simulation.EndpointAbout) != 0 {
+		t.Fatalf("Shared Drive upload stopped by the My Drive quota: %v (about=%d)", fin, m.Calls(simulation.EndpointAbout))
+	}
+
+	m2 := simulation.NewMockDriveServer(nil)
+	t.Cleanup(m2.Close)
+	m2.SetStorageQuota(1, 1, false)
+	srv2, _ := m2.DriveServiceWithBackoff(context.Background(), nil)
+	emit2, ch2 := finishCatcher(t, "upload:finished")
+	ue2 := gdrive.NewUploadEngine(srv2, nil, emit2)
+	ue2.SetStorageSpaceGuard(false)
+	ue2.StartUpload(context.Background(), []string{writeUploadDir(t, 3)}, "root", nil, "always_overwrite", 2, 0)
+	fin2, _ := waitFinish(t, ch2, 20*time.Second, ue2.Stop)
+	if fin2["halt_code"] != nil || m2.Calls(simulation.EndpointAbout) != 0 {
+		t.Fatalf("guard off must not stop or query: %v", fin2)
+	}
+}

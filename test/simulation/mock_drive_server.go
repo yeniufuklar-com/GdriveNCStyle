@@ -46,6 +46,8 @@ type MockFile struct {
 	Trashed      bool              `json:"trashed"`
 	Content      []byte            `json:"-"`
 	Properties   map[string]string `json:"properties,omitempty"`
+	// DriveID marks an item of a Shared Drive (files.get "driveId").
+	DriveID string `json:"driveId,omitempty"`
 }
 
 // IsFolder reports whether the item is a Drive folder.

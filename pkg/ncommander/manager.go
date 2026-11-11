@@ -27,6 +27,10 @@ type Manager struct {
 	mu             sync.RWMutex
 	// now is the clock for pause/resume decisions (nil = time.Now; tests).
 	now func() time.Time
+	// resumeMu serializes resumes; resumedIDs: job records this session
+	// already resumed (replaced), so a late duplicate request is a no-op.
+	resumeMu   sync.Mutex
+	resumedIDs map[string]bool
 }
 
 func NewManager(driveSrv *drive.Service, logger func(string, string), eventEmitter func(string, interface{})) *Manager {
@@ -375,7 +379,11 @@ func (m *Manager) ResumeUnfinishedJobs(ctx context.Context) error {
 		if j.IsScheduledPause(now) {
 			continue
 		}
-		if err := m.resumeRecord(ctx, qdb, j); err != nil && m.logger != nil {
+		// A job of this session (running or queued) is not a leftover.
+		if m.transferEngine.HasJob(j.ID) {
+			continue
+		}
+		if err := m.resumeRecord(ctx, qdb, j, []string{JobStatusPending, JobStatusRunning, JobStatusPausedQuota}); err != nil && m.logger != nil {
 			m.logger("ERROR", fmt.Sprintf("NCommander: Kurtarılan iş başlatılamadı (İş ID: %s): %v", j.ID, err))
 		}
 	}

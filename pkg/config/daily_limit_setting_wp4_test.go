@@ -59,3 +59,33 @@ func TestWP4_DailySoftLimit_FrontendSaveKeepsStoredValue(t *testing.T) {
 		t.Fatal("no stored value: default")
 	}
 }
+
+// WP4 review: "storage_space_guard" (default on) turns the free space guard
+// and the pre-flight storage check off; config.json only, kept on UI saves.
+func TestWP4_StorageSpaceGuardSetting(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{`{}`, true},
+		{`{"storage_space_guard":false}`, false},
+		{`{"storage_space_guard":true}`, true},
+		{`{"storage_space_guard":null}`, true},
+	} {
+		cfg, err := LoadConfigFromPath(writeConfigJSON(t, tc.body))
+		if err != nil || cfg.StorageSpaceGuardEnabled() != tc.want {
+			t.Fatalf("%s: enabled=%v err=%v, want %v", tc.body, cfg.StorageSpaceGuardEnabled(), err, tc.want)
+		}
+	}
+	var nilCfg *AppConfig
+	if !nilCfg.StorageSpaceGuardEnabled() {
+		t.Fatal("nil config: default on")
+	}
+	var incoming AppConfig
+	_ = json.Unmarshal([]byte(`{"selected_language":"tr"}`), &incoming)
+	off := false
+	KeepBackendOnlySettings(&incoming, &AppConfig{StorageSpaceGuard: &off})
+	if incoming.StorageSpaceGuardEnabled() {
+		t.Fatal("stored false must survive the UI save")
+	}
+}

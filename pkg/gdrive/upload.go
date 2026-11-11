@@ -50,6 +50,7 @@ type UploadEngine struct {
 	// space guard).
 	quotaTracker atomic.Pointer[DailyUploadTracker]
 	runQuota     atomic.Pointer[RunQuota]
+	noSpaceGuard atomic.Bool // config "storage_space_guard" off
 
 	Logger       func(level string, msg string)
 	EventEmitter func(event string, data interface{})
@@ -126,13 +127,24 @@ func (u *UploadEngine) SetDailyUploadTracker(t *DailyUploadTracker) {
 	u.quotaTracker.Store(t)
 }
 
-// beginRunQuota installs the quota state of a new run (WP4).
-func (u *UploadEngine) beginRunQuota() {
+// SetStorageSpaceGuard turns the free space guard on or off (config
+// "storage_space_guard", default on).
+func (u *UploadEngine) SetStorageSpaceGuard(on bool) { u.noSpaceGuard.Store(!on) }
+
+// beginRunQuota installs the quota state of a new run (WP4). The free space
+// guard is off for a Shared Drive target folder and when the setting is off.
+func (u *UploadEngine) beginRunQuota(rootFolderID string) {
 	srv := u.service()
-	guard := NewStorageSpaceGuard(func(ctx context.Context) (int64, int64, error) {
-		return DriveStorageQuota(ctx, srv)
-	}, nil)
-	guard.SetLogger(u.log)
+	var guard *StorageSpaceGuard
+	if !u.noSpaceGuard.Load() {
+		query := SharedDriveAwareQuota(func(ctx context.Context) (bool, error) {
+			return FolderInSharedDrive(ctx, srv, rootFolderID)
+		}, func(ctx context.Context) (int64, int64, error) {
+			return DriveStorageQuota(ctx, srv)
+		}, u.log)
+		guard = NewStorageSpaceGuard(query, nil)
+		guard.SetLogger(u.log)
+	}
 	u.runQuota.Store(NewRunQuota("", u.quotaTracker.Load(), guard, nil))
 }
 
@@ -237,7 +249,7 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 		return
 	}
 	beginRunHalter(&u.halter, &u.halted)
-	u.beginRunQuota()
+	u.beginRunQuota(rootTargetDriveFolderID)
 
 	u.isPaused.Store(false)
 	u.stopRequested.Store(false)
@@ -370,7 +382,7 @@ func (u *UploadEngine) StartUploadExplicitTasks(ctx context.Context, tasks []Upl
 		return
 	}
 	beginRunHalter(&u.halter, &u.halted)
-	u.beginRunQuota()
+	u.beginRunQuota(rootTargetDriveFolderID)
 
 	u.isPaused.Store(false)
 	u.stopRequested.Store(false)

@@ -344,6 +344,59 @@ func DriveStorageQuota(ctx context.Context, srv *drive.Service) (int64, int64, e
 	return about.StorageQuota.Limit, about.StorageQuota.Usage, nil
 }
 
+// FolderInSharedDrive reports whether folderID lives in a Shared Drive
+// (files.get driveId). Files there do not count towards the user's My Drive
+// storage quota, so the free space guard does not apply. "root"/"" is My
+// Drive.
+func FolderInSharedDrive(ctx context.Context, srv *drive.Service, folderID string) (bool, error) {
+	if folderID == "" || folderID == "root" {
+		return false, nil
+	}
+	if srv == nil {
+		return false, errors.New("Google Drive servisi yok")
+	}
+	call := srv.Files.Get(folderID).Fields("id,driveId").SupportsAllDrives(true)
+	if ctx != nil {
+		call = call.Context(ctx)
+	}
+	f, err := call.Do()
+	if err != nil {
+		return false, err
+	}
+	return f.DriveId != "", nil
+}
+
+// SharedDriveAwareQuota wraps query for a job writing into one target folder:
+// the first call checks (once) whether the target is in a Shared Drive. For
+// a Shared Drive target, or when that check fails (fail open: the Drive's own
+// 403 is still handled, WP1), it answers "unlimited" and never reads the My
+// Drive quota.
+func SharedDriveAwareQuota(inShared func(ctx context.Context) (bool, error), query StorageQuotaFunc, logf func(level, msg string)) StorageQuotaFunc {
+	var once sync.Once
+	skip := false
+	return func(ctx context.Context) (int64, int64, error) {
+		once.Do(func() {
+			shared, err := inShared(ctx)
+			switch {
+			case err != nil:
+				skip = true
+				if logf != nil {
+					logf("WARNING", fmt.Sprintf("Hedef klasörün paylaşılan sürücüde olup olmadığı okunamadı; boş alan denetimi bu iş için kapalı: %v", err))
+				}
+			case shared:
+				skip = true
+				if logf != nil {
+					logf("INFO", "Hedef bir paylaşılan sürücüde: kişisel Drive kotası denetlenmiyor.")
+				}
+			}
+		})
+		if skip {
+			return 0, 0, nil
+		}
+		return query(ctx)
+	}
+}
+
 // StorageSpaceGuard stops a Drive job before the Drive is full when the total
 // size is not known up front (streaming scan). The free space is read at the
 // first file, again after every SpaceCheckEveryBytes written and when the
@@ -362,6 +415,7 @@ type StorageSpaceGuard struct {
 	doneSince   int64 // bytes written since the last successful read
 	inFlight    int64 // bytes of files being written
 	queries     int64
+	refreshing  chan struct{} // closed when the in-flight quota read ends
 	logf        func(level, msg string)
 }
 
@@ -393,11 +447,24 @@ func (g *StorageSpaceGuard) Queries() int64 {
 	return g.queries
 }
 
-func (g *StorageSpaceGuard) refreshLocked(ctx context.Context) {
+// refresh reads the quota WITHOUT holding g.mu (review: an account in a
+// rate-limit pause must not park every worker on the guard lock). Only one
+// read is in flight (g.refreshing); the caller must hold g.mu, which is
+// released during the read and held again on return.
+func (g *StorageSpaceGuard) refreshUnlocking(ctx context.Context) {
+	done := make(chan struct{})
+	g.refreshing = done
 	g.queries++
 	g.attempted = true
 	g.lastAttempt = g.now()
+	sinceAtStart := g.doneSince
+	g.mu.Unlock()
+
 	limit, usage, err := g.query(ctx)
+
+	g.mu.Lock()
+	g.refreshing = nil
+	close(done)
 	if err != nil {
 		// Keep the previous answer (if any); never block on a failed read.
 		if g.logf != nil {
@@ -408,12 +475,18 @@ func (g *StorageSpaceGuard) refreshLocked(ctx context.Context) {
 	g.known = true
 	g.unlimited = limit <= 0
 	g.free = limit - usage
-	g.doneSince = 0
+	// Bytes written while the read was in flight may be missing from usage.
+	g.doneSince -= sinceAtStart
+	if g.doneSince < 0 {
+		g.doneSince = 0
+	}
 }
 
 // Reserve admits a file of size bytes, or returns an error wrapping
 // ErrStorageWouldFill when it would not fit. An admitted file must be
-// released with Release.
+// released with Release. While another caller reads the quota, a caller with
+// an earlier answer goes on with it; before the first answer (or when its
+// estimate says "does not fit") it waits for that read.
 func (g *StorageSpaceGuard) Reserve(ctx context.Context, size int64) error {
 	if g == nil || g.query == nil {
 		return nil
@@ -421,16 +494,46 @@ func (g *StorageSpaceGuard) Reserve(ctx context.Context, size int64) error {
 	if size < 0 {
 		size = 0
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	refreshed := false
-	if !g.attempted || g.doneSince >= SpaceCheckEveryBytes || g.now().Sub(g.lastAttempt) >= SpaceCheckMaxAge {
-		g.refreshLocked(ctx)
-		refreshed = true
-	}
 	fits := func() bool { return !g.known || g.unlimited || g.free-g.doneSince-g.inFlight >= size }
-	if !fits() && !refreshed {
-		g.refreshLocked(ctx) // the local estimate may be stale: ask once more
+	recheck := false // a fresh answer was needed because the estimate did not fit
+	for {
+		if g.refreshing != nil {
+			// Another caller reads the quota. With an earlier answer that
+			// fits, go on with it; otherwise wait for the read.
+			if g.known && fits() {
+				break
+			}
+			if g.known {
+				recheck = true
+			}
+			ch := g.refreshing
+			g.mu.Unlock()
+			select {
+			case <-ch:
+			case <-ctx.Done():
+			}
+			g.mu.Lock()
+			if ctx.Err() != nil {
+				g.inFlight += size // cancelled: the task fails on its own context
+				return nil
+			}
+			continue
+		}
+		if !g.attempted || g.doneSince >= SpaceCheckEveryBytes || g.now().Sub(g.lastAttempt) >= SpaceCheckMaxAge {
+			g.refreshUnlocking(ctx)
+			continue
+		}
+		if !fits() && !recheck {
+			recheck = true
+			g.refreshUnlocking(ctx) // the local estimate may be stale: ask once more
+			continue
+		}
+		break
 	}
 	if !fits() {
 		return fmt.Errorf("%w (boş: %s, işlemde: %s, gereken: %s)", ErrStorageWouldFill,
@@ -554,6 +657,10 @@ type QuotaPreflightInput struct {
 	SizeKnown    bool  // Required is the full size (no folders to scan)
 	DailyUsed    int64 // counter of the target account
 	DailyLimit   int64 // soft limit (0 = off)
+	// SkipStorage: no storage check (Shared Drive target, its check failed,
+	// or storage_space_guard off); SharedDrive is reported to the UI.
+	SkipStorage bool
+	SharedDrive bool
 }
 
 // QuotaPreflightResult is returned to the UI before a Drive job starts.
@@ -569,6 +676,7 @@ type QuotaPreflightResult struct {
 	DailyUsed           int64  `json:"daily_used"`
 	DailyLimit          int64  `json:"daily_limit"`
 	DailyWouldExceed    bool   `json:"daily_would_exceed"`
+	SharedDrive         bool   `json:"shared_drive"` // target in a Shared Drive: My Drive quota not checked
 	Warn                bool   `json:"warn"`
 	Error               string `json:"error,omitempty"`
 }
@@ -578,8 +686,10 @@ type QuotaPreflightResult struct {
 // unknown total only an (almost) full Drive or an exhausted daily soft limit
 // warn; the in-job guard covers the rest.
 func EvaluateQuotaPreflight(in QuotaPreflightInput) QuotaPreflightResult {
-	r := QuotaPreflightResult{Required: in.Required, SizeKnown: in.SizeKnown, DailyUsed: in.DailyUsed, DailyLimit: in.DailyLimit}
-	if in.QuotaErr != nil {
+	r := QuotaPreflightResult{Required: in.Required, SizeKnown: in.SizeKnown, DailyUsed: in.DailyUsed, DailyLimit: in.DailyLimit, SharedDrive: in.SharedDrive}
+	if in.SkipStorage {
+		// no storage check
+	} else if in.QuotaErr != nil {
 		r.Error = in.QuotaErr.Error()
 	} else {
 		r.Checked = true

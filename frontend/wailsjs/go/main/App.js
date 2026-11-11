@@ -222,8 +222,8 @@ export function NCPauseTransfer() {
   return window['go']['main']['App']['NCPauseTransfer']();
 }
 
-export function NCPreflightDriveQuota(arg1, arg2, arg3, arg4, arg5) {
-  return window['go']['main']['App']['NCPreflightDriveQuota'](arg1, arg2, arg3, arg4, arg5);
+export function NCPreflightDriveQuota(arg1, arg2, arg3, arg4, arg5, arg6) {
+  return window['go']['main']['App']['NCPreflightDriveQuota'](arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
 export function NCRename(arg1, arg2, arg3) {

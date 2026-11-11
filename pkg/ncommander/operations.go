@@ -53,8 +53,11 @@ type TransferJob struct {
 	WorkerCount    int
 	MaxSpeedMBps   int
 	// AlreadyCompleted holds source paths a previous (halted) run of this job
-	// already transferred; they are skipped and recorded COMPLETED again.
+	// already transferred; they are skipped and recorded COMPLETED again
+	// unless CompletedCarried (their COMPLETED items were moved to this job
+	// when its record was created).
 	AlreadyCompleted map[string]struct{}
+	CompletedCarried bool
 }
 
 // TransferEngine manages multi-worker concurrent file transfers between any FileSource backends (Local, GDrive, FTP, SFTP)
@@ -106,6 +109,8 @@ type TransferEngine struct {
 	// = not counted) and the clock (nil = time.Now; tests inject a fake).
 	quotaTracker atomic.Pointer[gdrive.DailyUploadTracker]
 	now          func() time.Time
+	// noSpaceGuard: config "storage_space_guard" is off (zero value: on).
+	noSpaceGuard atomic.Bool
 
 	lastEmitTime    time.Time
 	lastBytes       int64
@@ -1042,6 +1047,27 @@ func (e *TransferEngine) StartTransferSkipping(
 	maxSpeedMBps int,
 	alreadyCompleted map[string]struct{},
 ) {
+	_ = e.startTransfer(ctx, op, srcFs, items, tgtFs, targetDir, conflict, workerCount, maxSpeedMBps, alreadyCompleted, "")
+}
+
+// startTransfer is StartTransferSkipping that, with replacesJobID set,
+// creates the job record by ReplaceJobForResume: the record of the job being
+// resumed is replaced and its COMPLETED items move to the new job in one
+// transaction. On a database error nothing is started and the old record
+// stays (the error is returned).
+func (e *TransferEngine) startTransfer(
+	ctx context.Context,
+	op OperationType,
+	srcFs FileSource,
+	items []string,
+	tgtFs FileSource,
+	targetDir string,
+	conflict ConflictAction,
+	workerCount int,
+	maxSpeedMBps int,
+	alreadyCompleted map[string]struct{},
+	replacesJobID string,
+) error {
 	var details []QueueItemDetail
 	var cleanPaths []string
 
@@ -1128,8 +1154,16 @@ func (e *TransferEngine) StartTransferSkipping(
 		MaxSpeedMBps: maxSpeedMBps,
 	}
 
+	carried := false
 	if e.queueDB != nil {
-		_ = e.queueDB.EnqueueJob(rec)
+		if replacesJobID != "" {
+			if err := e.queueDB.ReplaceJobForResume(replacesJobID, rec); err != nil {
+				return fmt.Errorf("devam ettirilen iş kaydı oluşturulamadı (İş ID: %s): %w", replacesJobID, err)
+			}
+			carried = true
+		} else {
+			_ = e.queueDB.EnqueueJob(rec)
+		}
 	}
 
 	job := TransferJob{
@@ -1146,6 +1180,7 @@ func (e *TransferEngine) StartTransferSkipping(
 		WorkerCount:      workerCount,
 		MaxSpeedMBps:     maxSpeedMBps,
 		AlreadyCompleted: alreadyCompleted,
+		CompletedCarried: carried,
 	}
 
 	opTitle := "Kopyalama"
@@ -1168,7 +1203,7 @@ func (e *TransferEngine) StartTransferSkipping(
 			"target_dir":  targetDir,
 		})
 		e.emitProgressThrottled(true)
-		return
+		return nil
 	}
 	e.isPaused.Store(false)
 	e.stopRequested.Store(false)
@@ -1334,6 +1369,7 @@ func (e *TransferEngine) StartTransferSkipping(
 			}
 		}
 	}()
+	return nil
 }
 
 // haltCodePermissionSource is the nc:job_halted code for a move whose source
@@ -1550,7 +1586,7 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 				if _, done := job.AlreadyCompleted[task.SourcePath]; done {
 					// Resumed job: transferred by the earlier (halted) run.
 					targetDirs.markFilled(task.TargetDir) // WP7: holds that file
-					if e.queueDB != nil && job.ID != "" {
+					if e.queueDB != nil && job.ID != "" && !job.CompletedCarried {
 						_ = e.queueDB.RecordItem(job.ID, task.SourcePath, task.TargetDir, task.Size, "COMPLETED", "")
 					}
 					e.processedBytes.Add(task.Size)
@@ -1604,7 +1640,26 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 
 				taskStarted := time.Now()
 				outcome := &taskOutcome{}
-				err := e.executeTaskWithDirs(withTaskOutcome(transferCtx, outcome), workerID, task, conflict, targetDirs)
+				// Review: a panicking task still gives back its breaker canary
+				// and its quota reservation (the worker's recover then ends
+				// the worker; the gate slot is released by its defer).
+				err := func() (err error) {
+					defer func() {
+						if r := recover(); r != nil {
+							releaseCanaries(jobCBs, canaries)
+							if counted {
+								jobQuota.After(task.Size, outcome.written.Load())
+							}
+							panic(r)
+						}
+					}()
+					if hook := testHookBeforeTask.Load(); hook != nil {
+						if herr := (*hook)(task); herr != nil {
+							return herr
+						}
+					}
+					return e.executeTaskWithDirs(withTaskOutcome(transferCtx, outcome), workerID, task, conflict, targetDirs)
+				}()
 				if counted {
 					jobQuota.After(task.Size, outcome.written.Load())
 				}

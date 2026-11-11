@@ -97,6 +97,16 @@ type AppConfig struct {
 	// (no UI control); kept across UI saves by KeepBackendOnlySettings.
 	// Google's real limit is not hard-coded (plan §9: unverified).
 	DailyUploadSoftLimitGB *int `json:"daily_upload_soft_limit_gb,omitempty"`
+	// StorageSpaceGuard (WP4 review): the in-job free space guard and the
+	// pre-flight storage check (default ON; absent/null = on). Turn it off
+	// when about.storageQuota does not reflect the target (e.g. unusual
+	// workspace storage). config.json only; kept by KeepBackendOnlySettings.
+	StorageSpaceGuard *bool `json:"storage_space_guard,omitempty"`
+}
+
+// StorageSpaceGuardEnabled reports the storage_space_guard setting (default on).
+func (c *AppConfig) StorageSpaceGuardEnabled() bool {
+	return c == nil || c.StorageSpaceGuard == nil || *c.StorageSpaceGuard
 }
 
 // DefaultDailyUploadSoftLimitGB is the default daily soft limit (WP4).
@@ -136,7 +146,7 @@ func (c *AppConfig) CleanupEmptyCreatedDirsEnabled() bool {
 // KeepBackendOnlySettings copies settings that the frontend does not manage
 // (it builds its config object from scratch, so such fields arrive absent)
 // from onDisk into cfg when cfg does not carry them: cleanup_empty_created_dirs
-// (WP7) and daily_upload_soft_limit_gb (WP4). It also keeps a stored concurrency_mode (WP3) when the payload has
+// (WP7), daily_upload_soft_limit_gb and storage_space_guard (WP4). It also keeps a stored concurrency_mode (WP3) when the payload has
 // none (the current UI always sends it; an older frontend does not), and
 // normalizes the result. Without this every auto-save from the UI would drop
 // a value the user set in config.json.
@@ -152,6 +162,10 @@ func KeepBackendOnlySettings(cfg *AppConfig, onDisk *AppConfig) {
 		cfg.ConcurrencyMode = onDisk.ConcurrencyMode
 	}
 	cfg.ConcurrencyMode = NormalizeConcurrencyMode(cfg.ConcurrencyMode)
+	if cfg.StorageSpaceGuard == nil && onDisk != nil && onDisk.StorageSpaceGuard != nil {
+		v := *onDisk.StorageSpaceGuard
+		cfg.StorageSpaceGuard = &v
+	}
 	if cfg.DailyUploadSoftLimitGB == nil && onDisk != nil && onDisk.DailyUploadSoftLimitGB != nil {
 		v := *onDisk.DailyUploadSoftLimitGB
 		cfg.DailyUploadSoftLimitGB = &v

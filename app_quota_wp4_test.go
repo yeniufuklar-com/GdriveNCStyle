@@ -125,19 +125,19 @@ func TestWP4_NCPreflightDriveQuota(t *testing.T) {
 	const gib = int64(1) << 30
 	m.SetStorageQuota(100*gib, 95*gib, false)
 
-	r, err := app.NCPreflightDriveQuota("local", "gdrive:acc1", "copy", 10*gib, true)
+	r, err := app.NCPreflightDriveQuota("local", "gdrive:acc1", "/", "copy", 10*gib, true)
 	if err != nil || r == nil || !r.Checked || !r.Warn || !r.StorageInsufficient || r.Free != 5*gib {
 		t.Fatalf("10 GiB into 5 GiB free must warn: %+v (%v)", r, err)
 	}
-	r, _ = app.NCPreflightDriveQuota("local", "gdrive:acc1", "copy", 0, false)
+	r, _ = app.NCPreflightDriveQuota("local", "gdrive:acc1", "/", "copy", 0, false)
 	if r.Warn {
 		t.Fatalf("unknown total with free space must not warn: %+v", r)
 	}
-	r, _ = app.NCPreflightDriveQuota("gdrive:acc1", "gdrive:acc1", "move", 10*gib, true)
+	r, _ = app.NCPreflightDriveQuota("gdrive:acc1", "gdrive:acc1", "/", "move", 10*gib, true)
 	if r.Checked || r.Warn {
 		t.Fatalf("a same-account Drive move uses no storage: no check, got %+v", r)
 	}
-	r, _ = app.NCPreflightDriveQuota("gdrive:acc1", "local", "copy", 10*gib, true)
+	r, _ = app.NCPreflightDriveQuota("gdrive:acc1", "local", "/", "copy", 10*gib, true)
 	if r.Checked || r.Warn {
 		t.Fatalf("non-Drive target: no check, got %+v", r)
 	}
@@ -145,7 +145,7 @@ func TestWP4_NCPreflightDriveQuota(t *testing.T) {
 	m.SetStorageQuota(0, 0, false)
 	app.quotaTracker.SetSoftLimitBytes(20 * gib)
 	app.quotaTracker.Record("acc1", 15*gib)
-	r, _ = app.NCPreflightDriveQuota("local", "gdrive:acc1", "copy", 10*gib, true)
+	r, _ = app.NCPreflightDriveQuota("local", "gdrive:acc1", "/", "copy", 10*gib, true)
 	if !r.Warn || !r.DailyWouldExceed || r.DailyUsed != 15*gib || r.DailyLimit != 20*gib || !r.Unlimited {
 		t.Fatalf("daily soft limit overrun must warn: %+v", r)
 	}
@@ -153,7 +153,7 @@ func TestWP4_NCPreflightDriveQuota(t *testing.T) {
 	app.accountServiceFactory = func(context.Context, string) (*drive.Service, *gdrive.GDriveAccountProfile, error) {
 		return nil, nil, errRealAuthDisabled
 	}
-	r, err = app.NCPreflightDriveQuota("local", "gdrive:acc2", "copy", 10*gib, true)
+	r, err = app.NCPreflightDriveQuota("local", "gdrive:acc2", "/", "copy", 10*gib, true)
 	if err != nil || r == nil || r.Warn {
 		t.Fatalf("unreachable account must not warn/block: %+v (%v)", r, err)
 	}
@@ -185,5 +185,42 @@ func TestWP4_SaveConfig_DailySoftLimit(t *testing.T) {
 	disk, _ := config.LoadConfig()
 	if disk.DailyUploadSoftLimitGB == nil || *disk.DailyUploadSoftLimitGB != 0 {
 		t.Fatalf("stored limit lost: %v", disk.DailyUploadSoftLimitGB)
+	}
+}
+
+// Review 4: a Shared Drive target folder is not checked against the user's
+// My Drive quota; storage_space_guard=false skips the storage check.
+func TestWP4_NCPreflightDriveQuota_SharedDriveAndSettingOff(t *testing.T) {
+	app := isolateApp(t, NewApp())
+	m := simulation.NewMockDriveServer(nil)
+	t.Cleanup(m.Close)
+	srv, err := m.DriveService(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.accountServiceFactory = func(_ context.Context, id string) (*drive.Service, *gdrive.GDriveAccountProfile, error) {
+		return srv, &gdrive.GDriveAccountProfile{ID: id, Email: "wp4@example.com"}, nil
+	}
+	const gib = int64(1) << 30
+	m.SetStorageQuota(100*gib, 100*gib, false) // My Drive full
+	m.AddFile(&simulation.MockFile{ID: "sd_root", Name: "Team", MimeType: simulation.FolderMimeType, Parents: []string{"root"}, DriveID: "sd1"})
+
+	r, err := app.NCPreflightDriveQuota("local", "gdrive:acc1", "/Team", "copy", 10*gib, true)
+	if err != nil || r.Warn || r.StorageInsufficient || !r.SharedDrive || m.Calls(simulation.EndpointAbout) != 0 {
+		t.Fatalf("Shared Drive target: no storage check/warning, got %+v (about=%d, err=%v)", r, m.Calls(simulation.EndpointAbout), err)
+	}
+	r, _ = app.NCPreflightDriveQuota("local", "gdrive:acc1", "id:sd_root", "copy", 10*gib, true)
+	if r.Warn || !r.SharedDrive {
+		t.Fatalf("upload-style id: target in a Shared Drive: %+v", r)
+	}
+	r, _ = app.NCPreflightDriveQuota("local", "gdrive:acc1", "/", "copy", 10*gib, true)
+	if !r.Warn || !r.StorageInsufficient {
+		t.Fatalf("My Drive target with a full quota must still warn: %+v", r)
+	}
+	app.setStorageSpaceGuard(false)
+	before := m.Calls(simulation.EndpointAbout)
+	r, _ = app.NCPreflightDriveQuota("local", "gdrive:acc1", "/", "copy", 10*gib, true)
+	if r.Warn || r.Checked || m.Calls(simulation.EndpointAbout) != before {
+		t.Fatalf("storage_space_guard=false: no storage check, got %+v", r)
 	}
 }

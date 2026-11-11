@@ -2189,7 +2189,7 @@ export async function confirmDriveQuota(srcPanel, tgtPanel, opType, selectedEntr
     if (!tgtPanel || !String(tgtPanel.source || '').startsWith('gdrive')) return true;
     try {
         const est = estimateSelectionBytes(selectedEntries, srcPanel && srcPanel.filteredEntries);
-        const r = await callApp('NCPreflightDriveQuota', srcPanel.source, tgtPanel.source, opType, est.bytes, est.known);
+        const r = await callApp('NCPreflightDriveQuota', srcPanel.source, tgtPanel.source, tgtPanel.currentPath, opType, est.bytes, est.known);
         const text = quotaPreflightWarning(r);
         if (!text) return true;
         return await showAppConfirm(text, t('nc_quota_preflight_title', 'Drive kotası uyarısı'));
@@ -4288,12 +4288,13 @@ export async function retryFailedItems(jobId) {
     try {
         const targetId = jobId || ncState.activeJobId || '';
         await callApp('NCRetryFailedItems', targetId);
-        showToast(t('nc_retry_success', 'Başarısız dosyalar yeniden aktarım kuyruğuna alındı.'), 'info');
+        // (was showToast, which is not defined in this module: ReferenceError)
+        logAction('INFO', t('nc_retry_success', 'Başarısız dosyalar yeniden aktarım kuyruğuna alındı.'));
         await refreshQueueDrawer();
         await refreshFailedItems(targetId);
     } catch (err) {
         console.error('[FailedTransfers] NCRetryFailedItems error:', err);
-        showToast(t('nc_retry_error', 'Hatalı dosyalar sıraya alınamadı: ' + err), 'error');
+        showAppAlert(`${t('nc_retry_error', 'Hatalı dosyalar sıraya alınamadı')}: ${String((err && err.message) || err)}`, 'Hata');
     }
 }
 

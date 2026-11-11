@@ -107,6 +107,7 @@ type App struct {
 	// upload tab; persisted in queue.db once it is open) and the watcher
 	// that reports paused jobs whose resume time has come.
 	quotaTracker     *gdrive.DailyUploadTracker
+	spaceGuardOff    atomic.Bool // config storage_space_guard=false
 	quotaWatchMu     sync.Mutex
 	quotaWatcher     *ncommander.QuotaResumeWatcher
 	quotaWatchCancel context.CancelFunc
@@ -696,6 +697,7 @@ func NewApp() *App {
 		// WP3: fixed / auto (AIMD) concurrency, default fixed (§8-D1).
 		app.ncManager.SetConcurrencyMode(concurrencyModeOf(cfg, nil))
 		app.ncManager.SetDailyUploadTracker(app.quotaTracker) // WP4
+		app.setStorageSpaceGuard(cfg.StorageSpaceGuardEnabled())
 	}
 	// WP10: Google rate-limit pauses are shown in the UI (drive:throttle).
 	app.attachThrottleEvents(gdrive.DefaultThrottles)
@@ -853,6 +855,15 @@ func (a *App) stopQuotaResumeWatcher() {
 	}
 }
 
+// setStorageSpaceGuard applies config storage_space_guard (WP4 review) to
+// NCommander and the pre-flight; the upload engine gets it at each start.
+func (a *App) setStorageSpaceGuard(on bool) {
+	a.spaceGuardOff.Store(!on)
+	if a.ncManager != nil {
+		a.ncManager.SetStorageSpaceGuard(on)
+	}
+}
+
 // defaultAccountID returns the default Google account ID ("" if none): the
 // daily counter key of the App's default Drive service (upload tab, default
 // NCommander source).
@@ -943,9 +954,11 @@ func (a *App) shutdown(ctx context.Context) {
 	a.stopTrayWatcher()
 	a.stopQuotaResumeWatcher()
 	a.StopAllOperations()
-	if a.quotaTracker != nil {
-		a.quotaTracker.SetStore(nil) // queue.db closes below
-	}
+	// Review: files that finish while the engines stop still record their
+	// queue items and daily-counter bytes in queue.db. Wait (bounded) for
+	// the engines before closing it; the tracker keeps the store (writes
+	// after Close are dropped silently by QueueDB, never a panic).
+	a.waitOperationsStopped(shutdownDrainTimeout)
 	if a.ncManager != nil {
 		if qdb := a.ncManager.GetQueueDB(); qdb != nil {
 			_ = qdb.Checkpoint()
@@ -954,6 +967,17 @@ func (a *App) shutdown(ctx context.Context) {
 	}
 	if tm := a.getTrayManager(); tm != nil {
 		tm.Stop()
+	}
+}
+
+// shutdownDrainTimeout bounds how long shutdown waits for stopping engines.
+const shutdownDrainTimeout = 3 * time.Second
+
+// waitOperationsStopped polls until no engine runs or timeout passes.
+func (a *App) waitOperationsStopped(timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
+	for a.IsAnyOperationRunning() && time.Now().Before(deadline) {
+		time.Sleep(25 * time.Millisecond)
 	}
 }
 
@@ -1286,7 +1310,7 @@ func (a *App) SaveConfig(cfg config.AppConfig) error {
 
 	// Settings the UI does not manage arrive absent: keep the stored value.
 	// (concurrency_mode is UI-managed; an older frontend omits it: keep it.)
-	if cfg.CleanupEmptyCreatedDirs == nil || strings.TrimSpace(cfg.ConcurrencyMode) == "" || cfg.DailyUploadSoftLimitGB == nil {
+	if cfg.CleanupEmptyCreatedDirs == nil || strings.TrimSpace(cfg.ConcurrencyMode) == "" || cfg.DailyUploadSoftLimitGB == nil || cfg.StorageSpaceGuard == nil {
 		onDisk, _ := config.LoadConfig()
 		config.KeepBackendOnlySettings(&cfg, onDisk)
 	}
@@ -1294,6 +1318,7 @@ func (a *App) SaveConfig(cfg config.AppConfig) error {
 	if a.quotaTracker != nil {
 		a.quotaTracker.SetSoftLimitBytes(cfg.DailyUploadSoftLimitBytes()) // WP4
 	}
+	a.setStorageSpaceGuard(cfg.StorageSpaceGuardEnabled())
 	if a.ncManager != nil {
 		a.ncManager.SetCleanupEmptyCreatedDirs(cfg.CleanupEmptyCreatedDirsEnabled())
 		a.ncManager.SetConcurrencyMode(cfg.ConcurrencyMode)
@@ -1538,6 +1563,7 @@ func (a *App) SyncCompareUpload(localRootPath string, driveFolderID string, diff
 	}
 	a.LogToUI("INFO", fmt.Sprintf("Karşılaştırma Fark Yüklemesi başlatılıyor: %d dosya (Hedef Drive ID: %s, Worker: %d)...", len(tasks), driveFolderID, workerCount))
 	ue.SetConcurrencyMode(concurrencyModeOf(cfg, err)) // WP3
+	ue.SetStorageSpaceGuard(!a.spaceGuardOff.Load())   // WP4 review
 	ue.StartUploadExplicitTasks(a.opCtx(), tasks, driveFolderID, conflictMode, workerCount, maxSpeedMBps)
 	return "OK"
 }
@@ -1946,6 +1972,7 @@ func (a *App) StartUpload(localPaths []string, rootTargetDriveFolderID string, c
 	}
 	a.LogToUI("INFO", fmt.Sprintf("Lokal -> GDrive Yükleme başlatılıyor... Seçilen Yol Sayısı: %d (Hedef ID: %s, Çakışma Modu: %s, Worker: %d, Hız: %s)", len(localPaths), rootTargetDriveFolderID, conflictMode, workerCount, speedLog))
 	ue.SetConcurrencyMode(concurrencyModeOf(cfg, err)) // WP3
+	ue.SetStorageSpaceGuard(!a.spaceGuardOff.Load())   // WP4 review
 	ue.StartUpload(a.opCtx(), localPaths, rootTargetDriveFolderID, customSelections, conflictMode, workerCount, maxSpeedMBps)
 	return "OK"
 }
@@ -2515,7 +2542,12 @@ func (a *App) driveAccountOfKind(kind string) string {
 // warning" (the in-job guard still stops the job before the Drive is full).
 // targetKind/srcKind are NCommander source kinds ("gdrive", "gdrive:<id>",
 // "local", ...); the upload tab passes "local" / "gdrive".
-func (a *App) NCPreflightDriveQuota(srcKind string, targetKind string, opType string, estimatedBytes int64, sizeKnown bool) (*gdrive.QuotaPreflightResult, error) {
+//
+// targetDir is the target folder (NCommander path, or "id:<folderID>" from
+// the upload tab): a folder in a Shared Drive is not checked against the
+// user's My Drive quota (review fix); storage_space_guard=false skips the
+// storage check too. The daily soft limit is checked in every case.
+func (a *App) NCPreflightDriveQuota(srcKind string, targetKind string, targetDir string, opType string, estimatedBytes int64, sizeKnown bool) (*gdrive.QuotaPreflightResult, error) {
 	empty := &gdrive.QuotaPreflightResult{Required: estimatedBytes, SizeKnown: sizeKnown}
 	if a.ncManager == nil || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(targetKind)), "gdrive") {
 		return empty, nil
@@ -2542,16 +2574,27 @@ func (a *App) NCPreflightDriveQuota(srcKind string, targetKind string, opType st
 	}
 	ctx, cancel := context.WithTimeout(a.opCtx(), 20*time.Second)
 	defer cancel()
-	limit, usage, qerr := g.StorageQuota(ctx)
+	in := gdrive.QuotaPreflightInput{Required: estimatedBytes, SizeKnown: sizeKnown}
+	if a.spaceGuardOff.Load() {
+		in.SkipStorage = true
+	} else if shared, serr := g.TargetInSharedDrive(ctx, targetDir); serr != nil || shared {
+		// Shared Drive (or unknown): never judged by the My Drive quota.
+		in.SkipStorage, in.SharedDrive = true, shared
+		if serr != nil {
+			empty.Error = serr.Error()
+		}
+	} else {
+		in.Limit, in.Usage, in.QuotaErr = g.StorageQuota(ctx)
+	}
 	account := g.AccountID()
 	if account == "" {
 		account = a.driveAccountOfKind(targetKind)
 	}
-	r := gdrive.EvaluateQuotaPreflight(gdrive.QuotaPreflightInput{
-		Limit: limit, Usage: usage, QuotaErr: qerr,
-		Required: estimatedBytes, SizeKnown: sizeKnown,
-		DailyUsed: a.quotaTracker.Used(account), DailyLimit: a.quotaTracker.SoftLimitBytes(),
-	})
+	in.DailyUsed, in.DailyLimit = a.quotaTracker.Used(account), a.quotaTracker.SoftLimitBytes()
+	r := gdrive.EvaluateQuotaPreflight(in)
+	if r.Error == "" {
+		r.Error = empty.Error
+	}
 	return &r, nil
 }
 

@@ -113,6 +113,11 @@ const (
 	// NULL: manual resume after freeing space). Resumed only with the user's
 	// consent, from where it stopped.
 	JobStatusPausedQuota = "PAUSED_QUOTA"
+	// JobStatusResuming (WP4 review): claimed by one resume call (atomic,
+	// so the same job is never started twice). Only transient: a resume
+	// replaces the record, a failed one puts it back; a crash in between
+	// is undone when queue.db is opened (back to PAUSED_QUOTA / PENDING).
+	JobStatusResuming = "RESUMING"
 )
 
 // TransferJobRecord represents a queued or processed transfer job in SQLite
@@ -319,8 +324,17 @@ func (q *QueueDB) initSchema() error {
 		}
 		version = m.version
 	}
+	// A resume that was interrupted (crash) leaves its claim: undo it so the
+	// job is offered again.
+	if _, err := q.db.Exec(`UPDATE queue_jobs SET status = ` + resumeClaimRestore + ` WHERE status = 'RESUMING';`); err != nil {
+		return err
+	}
 	return nil
 }
+
+// resumeClaimRestore is the status a RESUMING job goes back to: a paused job
+// keeps its pause reason, anything else becomes PENDING.
+const resumeClaimRestore = `CASE WHEN pause_reason <> '' THEN 'PAUSED_QUOTA' ELSE 'PENDING' END`
 
 // backupLocked writes a consistent copy of the database before a migration.
 func (q *QueueDB) backupLocked(fromVersion int) error {
@@ -474,8 +488,9 @@ func (q *QueueDB) GetPendingJobs() ([]TransferJobRecord, error) {
 	return q.queryJobsLocked(`SELECT ` + jobColumns + ` FROM queue_jobs WHERE status = 'PENDING' ORDER BY priority DESC, created_at ASC;`)
 }
 
-// GetQueueJobs returns the jobs shown in the queue drawer: PENDING first
-// (queue order), then PAUSED_QUOTA (WP4) by resume time.
+// GetQueueJobs returns the jobs shown in the queue drawer: PENDING jobs
+// first, then PAUSED_QUOTA (WP4); within each group by priority (desc),
+// creation time, then resume time (no resume time last).
 func (q *QueueDB) GetQueueJobs() ([]TransferJobRecord, error) {
 	if q == nil {
 		return nil, nil
@@ -489,8 +504,8 @@ func (q *QueueDB) GetQueueJobs() ([]TransferJobRecord, error) {
 		ORDER BY CASE status WHEN 'PAUSED_QUOTA' THEN 1 ELSE 0 END, priority DESC, created_at ASC, COALESCE(resume_after, '9999');`)
 }
 
-// GetUnfinishedJobs returns all jobs marked as PENDING, RUNNING or
-// PAUSED_QUOTA for crash recovery / resume.
+// GetUnfinishedJobs returns all jobs marked as PENDING, RUNNING,
+// PAUSED_QUOTA or RESUMING for crash recovery / resume.
 func (q *QueueDB) GetUnfinishedJobs() ([]TransferJobRecord, error) {
 	if q == nil {
 		return nil, nil
@@ -501,7 +516,7 @@ func (q *QueueDB) GetUnfinishedJobs() ([]TransferJobRecord, error) {
 	if q.db == nil {
 		return nil, nil
 	}
-	return q.queryJobsLocked(`SELECT ` + jobColumns + ` FROM queue_jobs WHERE status IN ('PENDING', 'RUNNING', 'PAUSED_QUOTA') ORDER BY priority DESC, created_at ASC;`)
+	return q.queryJobsLocked(`SELECT ` + jobColumns + ` FROM queue_jobs WHERE status IN ('PENDING', 'RUNNING', 'PAUSED_QUOTA', 'RESUMING') ORDER BY priority DESC, created_at ASC;`)
 }
 
 // GetDuePausedJobs returns the PAUSED_QUOTA jobs whose resume time is set and
@@ -763,6 +778,87 @@ func (q *QueueDB) GetCompletedItemPaths(jobID string) (map[string]struct{}, erro
 		out[p] = struct{}{}
 	}
 	return out, rows.Err()
+}
+
+// ClaimJobForResume atomically moves jobID from one of the from statuses to
+// RESUMING. Exactly one concurrent caller gets true.
+func (q *QueueDB) ClaimJobForResume(jobID string, from []string) (bool, error) {
+	if q == nil {
+		return false, nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.db == nil || len(from) == 0 {
+		return false, nil
+	}
+	args := []interface{}{time.Now().UTC().Format(time.RFC3339), jobID}
+	for _, st := range from {
+		args = append(args, st)
+	}
+	res, err := q.db.Exec(`UPDATE queue_jobs SET status = 'RESUMING', updated_at = ? WHERE id = ? AND status IN (`+
+		strings.TrimSuffix(strings.Repeat("?,", len(from)), ",")+`);`, args...)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// ReleaseResumeClaim gives a claimed (RESUMING) job back: PAUSED_QUOTA when
+// it was paused, PENDING otherwise.
+func (q *QueueDB) ReleaseResumeClaim(jobID string) error {
+	if q == nil {
+		return nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.db == nil {
+		return nil
+	}
+	_, err := q.db.Exec(`UPDATE queue_jobs SET status = `+resumeClaimRestore+` WHERE id = ? AND status = 'RESUMING';`, jobID)
+	return err
+}
+
+// ReplaceJobForResume inserts rec (the resumed job) and, in the same
+// transaction, moves the COMPLETED items of oldID to it and deletes oldID
+// with its other items. The completed set is therefore never lost: not when
+// the new job pauses again before reaching those files, not on a crash.
+func (q *QueueDB) ReplaceJobForResume(oldID string, rec TransferJobRecord) error {
+	if q == nil {
+		return nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.db == nil {
+		return nil
+	}
+	if rec.Status == "" {
+		rec.Status = JobStatusPending
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	tx, err := q.db.Begin()
+	if err != nil {
+		return err
+	}
+	stmts := []struct {
+		q    string
+		args []interface{}
+	}{
+		{`INSERT INTO queue_jobs (id, op_type, src_kind, tgt_kind, items_json, target_dir, conflict_policy, status, created_at, updated_at, priority,
+			worker_count, max_speed_mbps, pause_reason, resume_after) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', NULL);`,
+			[]interface{}{rec.ID, rec.OpType, rec.SrcKind, rec.TgtKind, rec.ItemsJSON, rec.TargetDir, rec.ConflictPolicy, rec.Status,
+				nowStr, nowStr, rec.Priority, rec.WorkerCount, rec.MaxSpeedMBps}},
+		{`UPDATE queue_items SET job_id = ? WHERE job_id = ? AND status = 'COMPLETED';`, []interface{}{rec.ID, oldID}},
+		{`DELETE FROM queue_items WHERE job_id = ?;`, []interface{}{oldID}},
+		{`DELETE FROM queue_jobs WHERE id = ?;`, []interface{}{oldID}},
+	}
+	for _, st := range stmts {
+		if _, err := tx.Exec(st.q, st.args...); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // ClearJobsExceptScheduled deletes every job (and its items) except the

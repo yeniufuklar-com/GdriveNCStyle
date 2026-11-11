@@ -1139,8 +1139,14 @@ for (const m of ['NCResumeQueueJob', 'NCPreflightDriveQuota']) {
     assert.ok(appJsBind.includes(`export function ${m}(`) && appJsBind.includes(`['${m}']`), `wailsjs App.js must export ${m}`);
     assert.ok(appDts.includes(`export function ${m}(`), `wailsjs App.d.ts must declare ${m}`);
 }
-assert.ok(/export function NCPreflightDriveQuota\(arg1:string,arg2:string,arg3:string,arg4:number,arg5:boolean\):Promise<gdrive\.QuotaPreflightResult>/.test(appDts),
-    'NCPreflightDriveQuota typing must match the Go signature');
+assert.ok(/export function NCPreflightDriveQuota\(arg1:string,arg2:string,arg3:string,arg4:string,arg5:number,arg6:boolean\):Promise<gdrive\.QuotaPreflightResult>/.test(appDts),
+    'NCPreflightDriveQuota typing must match the Go signature (src, target kind, target dir, op, bytes, size known)');
+assert.ok(appJsBind.includes("['NCPreflightDriveQuota'](arg1, arg2, arg3, arg4, arg5, arg6)"), 'App.js must pass all 6 pre-flight arguments');
+assert.ok(modelsTs18.includes('this.shared_drive = source["shared_drive"]'), 'models.ts QuotaPreflightResult must know shared_drive');
+// Review 4: the target folder goes to the pre-flight (Shared Drive detection)
+assert.ok(/callApp\('NCPreflightDriveQuota', srcPanel\.source, tgtPanel\.source, tgtPanel\.currentPath,/.test(tabNCommanderJs),
+    'NCommander pre-flight must pass the target folder');
+assert.ok(fs.readFileSync(path.join(__dirname, 'src', 'modules', 'tabUpload.js'), 'utf8').includes("NCPreflightDriveQuota('local', 'gdrive', 'id:' + targetDriveID,"), 'upload pre-flight must pass the target folder id');
 const jobRecTs = modelsTs18.slice(modelsTs18.indexOf('export class TransferJobRecord'), modelsTs18.indexOf('export class TransferStatusSummary'));
 for (const f of ['worker_count', 'max_speed_mbps', 'pause_reason', 'resume_after']) {
     assert.ok(new RegExp(`this\\.${f} = (this\\.convertValues\\()?source\\["${f}"\\]`).test(jobRecTs), `models.ts TransferJobRecord must know ${f}`);
@@ -1255,6 +1261,11 @@ for (const lang of supportedLangs) {
 for (const key of quotaKeys) {
     assert.ok(quotaSeen[key].size >= 8, `${key} must be translated (not copied) across languages`);
 }
+
+// Review 7: no undefined toast helper (ReferenceError on "retry failed items")
+const ncCodeOnly = tabNCommanderJs.replace(/\/\/[^\n]*/g, '');
+assert.ok(!/\bshowToast\s*\(/.test(ncCodeOnly) || /function\s+showToast\b|import\s*\{[^}]*\bshowToast\b/.test(ncCodeOnly),
+    'tabNCommander.js must not call an undefined showToast');
 
 console.log('✅ Suite 18 passed: Quota pre-flight, paused queue cards, resume prompt and 9-language keys verified.');
 

@@ -180,7 +180,7 @@ func (t *BackoffTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			th.noteRequest()
 		}
 
-		resp, err := t.Base.RoundTrip(req)
+		resp, err := t.baseRoundTrip(req, th, ticket)
 
 		// Check if error or status is retryable
 		shouldRetry := false
@@ -346,6 +346,22 @@ func (t *BackoffTransport) capRetryAfter(d time.Duration) time.Duration {
 // admit waits for the account throttle (if any) and paces non-media
 // requests. When the account got paused while this request was pacing, the
 // ticket is handed back and the request waits again.
+// baseRoundTrip calls Base.RoundTrip; if it panics, the throttle ticket
+// (possibly the account's probe after a pause) is handed back before the
+// panic goes on, so the other requests of the account are not held until the
+// probe timeout. Release is a no-op for a ticket already released.
+func (t *BackoffTransport) baseRoundTrip(req *http.Request, th *AccountThrottle, ticket ThrottleTicket) (*http.Response, error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if th != nil {
+				th.Release(ticket)
+			}
+			panic(r)
+		}
+	}()
+	return t.Base.RoundTrip(req)
+}
+
 func (t *BackoffTransport) admit(req *http.Request) (ThrottleTicket, error) {
 	// Smooth burst rate (media upload/download streams are exempt from the 25ms pace barrier)
 	isMediaStream := req.URL != nil && (strings.Contains(req.URL.Path, "/upload/") || req.URL.Query().Get("alt") == "media")
