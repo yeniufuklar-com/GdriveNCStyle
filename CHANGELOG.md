@@ -3,6 +3,23 @@
 Bu projedeki tüm önemli değişiklikler bu dosyada belgelenecektir.
 Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve [SemVer](https://semver.org/lang/tr/) sürümleme modeline dayanır.
 
+## [2.7.0] - 2026-11-11
+
+### Added
+- **Çift dosya/klasör önleme**: Google Drive'daki her klasör oluşturma, dosya yükleme ve sunucu tarafı kopyalama artık önceden üretilmiş bir Drive kimliğiyle yapılır ve bu kimlik yeniden denemelerde aynen kullanılır. Sunucu öğeyi oluşturduktan sonra yanıt kaybolsa bile çift dosya ya da klasör oluşmaz. Kimlik zaten kullanılıyorsa (409) mevcut öğe yalnızca ad, üst klasör, tür ve boyut/MD5 eşleşirse benimsenir. NCommander, "Lokalden GDrive'a" sekmesi ve Gmail ek kaydedici bu korumadan yararlanır.
+- **Ayar `strict_idempotent_create`** (`config.json`, arayüzde yok): varsayılan açık; `false` yapılırsa önceki davranış aynen geri gelir.
+
+### Changed
+- **Kimliksiz POST artık körlemesine yeniden denenmez**: 5xx veya sonucu belirsiz ağ hatasından sonra uygulama önce ad/üst klasör (dosyada ayrıca MD5) ile öğenin oluşup oluşmadığını doğrular. Aynı adlı birden fazla öğe varsa sessizce birini seçmek yerine log'a "Mükerrer klasörleri birleştir" aracını öneren bir mesaj yazar.
+- **Ortak klasör çözümleyici**: "Lokalden GDrive'a" sekmesi ve NCommander hesap başına tek bir klasör çözümleyici kullanır; iki motor aynı hedef yolu oluşturduğunda tek klasör oluşur.
+
+### Fixed
+- **Günlük yükleme yumuşak limiti**: Aynı anda başlayan birkaç dosya limiti birlikte aşabiliyordu; kontrol ve rezervasyon artık tek adımda (atomik) yapılır.
+
+### Notes
+- **Doğrulama Notu**: Koruma, gerçek bir Google Drive test hesabında uygulamanın kendi kod yollarıyla doğrulandı: normal akış, klasör/yükleme/kopyada kayıp yanıt, iki motorun aynı klasörü eşzamanlı oluşturması ve ayar kapalıyken eski çift klasör davranışının yeniden üretilmesi (kontrol). Henüz doğrulanmadı: paylaşılan sürücüler, parça ortasında kesilen çok büyük (resumable) yüklemeler, saatler sonra kullanılan kimlikler ve aynı klasörü aynı anda oluşturan iki ayrı uygulama süreci. Koruma süreç başınadır (süreçler arası ortak önbellek yok).
+- **Bilinen sınır**: Günlük limit için uçuştaki baytlar iş başına tutulur; aynı hesaba aynı anda yazan iki ayrı iş limiti, eşzamanlı dosya sayısı kadar aşabilir.
+
 ## [2.6.2] - 2026-11-11
 
 ### Fixed

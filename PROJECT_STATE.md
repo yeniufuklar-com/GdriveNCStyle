@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v2.6.2**
+- **Güncel Sürüm:** **v2.7.0**
 - **Sürümleme Kuralı:** `2.0.XX` biçiminde 2 haneli patch sürümleme; her derlemede +1 artar (örn. `2.0.15` -> `2.0.16`). Yeni özellik eklenmesi durumunda derleme öncesi kullanıcıya hatırlatılır.
 - **Çalışma Alanı:** `/media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama`
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,12 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 37. İdempotent Drive Oluşturma, Çift Öğe Önleme ve Günlük Limit Düzeltmesi (v2.7.0)
+- **Çift öğe önleme (WP6):** Klasör/dosya oluşturma ve sunucu kopyası hesap başına kimlik havuzundan (`files.generateIds`) alınan kimlikle yapılır; kimlik mantıksal işlemin tüm yeniden denemelerinde korunur, `409 fileIdInUse` yalnızca ad/üst/tür/boyut-MD5 eşleşirse benimsenir. Kimliksiz POST 5xx/belirsiz ağ hatasında yeniden gönderilmez (`ErrOutcomeUnknown`), önce ad ile doğrulanır; birden fazla eşleşmede `ErrAmbiguousTarget` ve birleştirme aracı önerisi. Ortak `FolderResolver` (yükleme sekmesi + NCommander, hesap başına tek). Ayar: `strict_idempotent_create` (`config.json`, varsayılan açık).
+- **WP4 düzeltmesi:** `RunQuota.Before` kontrol+rezervasyonu atomik yapar (eşzamanlı işçiler günlük yumuşak limiti aşabiliyordu).
+- **Faz C durumu:** Faz C tamamlandı; yalnızca WP8 (hibrit klasör ön hazırlığı) bilerek atlandı, çünkü ölçümler küçük işlerde kazanç göstermedi.
+- **Doğrulama sınırı:** Gerçek Drive test hesabında uygulamanın kod yollarıyla doğrulandı (plan §11.6); paylaşılan sürücü, parça ortasında kesilen büyük yükleme, saatler sonra kimlik ve iki ayrı süreç doğrulanmadı.
 
 ### 36. Kuyruk "Göz At" Düğmesi ve Duraklatma Durum Metni Düzeltmeleri (v2.6.2)
 - **Arayüz:** `.nc-queue-btn-preview` `.btn-compact`'ten gelen `width:100%` değerini `width:auto; flex:0 0 auto` ile geçersiz kılar (düğme artık kartı doldurmaz). Duraklatma/durdurma mesajı `setNcStatusText` ile `.nc-op-halt-text` sınıfını alır: en fazla 2 satır (`line-clamp`), tam metin `title` içinde; normal metinde `setProgressFileText` sınıfı kaldırır. Regresyon paketine ilgili denetimler eklendi.
