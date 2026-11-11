@@ -470,6 +470,17 @@ func main() {
 		os.Exit(2)
 	}
 	tf.Close()
+	if os.Getenv("GDT_SPIKE_MODE") == "final" {
+		rootID := os.Getenv("GDT_SPIKE_ROOT")
+		out := os.Getenv("GDT_SPIKE_OUT")
+		if rootID == "" || out == "" {
+			fmt.Println("GDT_SPIKE_MODE=final requires GDT_SPIKE_ROOT and GDT_SPIKE_OUT")
+			os.Exit(2)
+		}
+		// In-memory token source (refreshes are never written to disk).
+		runFinal(ctx, cfg.TokenSource(ctx, tok), tokPath, rootID, out)
+		return
+	}
 	// In-memory token source only: a refresh is never written back to disk.
 	httpClient := oauth2.NewClient(ctx, cfg.TokenSource(ctx, tok))
 	httpClient.Timeout = 60 * time.Second

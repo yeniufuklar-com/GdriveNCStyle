@@ -415,7 +415,7 @@ Sürüm v2.6.0 ile Faz A ve Faz B tamamlandı. Faz C'den WP6 uygulandı (henüz 
 
 ### 11.4 Açık kalanlar
 
-- Gerçek Google Drive'da yalnızca WP6 spike'ı (S6.1: kimlikli oluşturma, 409, okuma-yazma tutarlılığı) doğrulandı. Doğrulanmayanlar: günlük limit rakamı ve hata `reason` kodu, 24 saatlik bekleme, paylaşılan sürücü kota davranışı, ayar sabitleri (60 sn yeniden deneme bütçesi, 10 sn deneme isteği, 20 başarı, 30 sn artış yasağı).
+- Gerçek Google Drive'da yalnızca WP6 doğrulandı (spike S6.1/S6.1b ve uygulama kod yollarıyla son kontrol, §11.6). Doğrulanmayanlar: günlük limit rakamı ve hata `reason` kodu, 24 saatlik bekleme, paylaşılan sürücü kota davranışı, ayar sabitleri (60 sn yeniden deneme bütçesi, 10 sn deneme isteği, 20 başarı, 30 sn artış yasağı).
 - Arayüz gerçek uygulamada denenmedi.
 - Çeviriler ana dili konuşanlarca gözden geçirilmedi.
 - Yükleme sekmesi duraklatmada boş klasör bırakabilir.
@@ -441,6 +441,21 @@ Sürüm v2.6.0 ile Faz A ve Faz B tamamlandı. Faz C'den WP6 uygulandı (henüz 
   - *Bilinen, değiştirilmeyen (L5 notu):* günlük pencere boşken (kullanılan = 0) ilk dosya her zaman kabul edilir (limitten büyük tek dosya hiç çalışamaz olmasın diye); uçuştaki baytlar **iş başına** tutulur, aynı hesaba aynı anda yazan iki ayrı iş/motor birbirinin uçuştaki dosyalarını görmez (yumuşak limit bu durumda en fazla eşzamanlı dosya sayısı kadar aşılabilir). L6 ve L7 inceleme maddeleri için kod değişikliği gerekmedi (inceleme kararı).
   - *Bilinen, değiştirilmeyen (L6, L7 — inceleme kararı):* (L6) NCommander'da devam ettirilebilir yüklemenin *başlatma* isteği 409 alırsa sahiplenilen dosya "bu işin oluşturduğu" sayılır ve bütünlük denetimi onu silebilir; bu yalnızca havuz kimliği çakışmasında olur, pratikte beklenmez. (L7) Havuz ve çözümleyici token dosyasına göre anahtarlanır; aynı token dosyası başka bir Google hesabıyla yeniden yetkilendirilirse eski hesabın kimlikleri ve klasör önbelleği taşınabilir; sonuç veri kaybı değil 404 veya kimliksiz yola düşmedir.
 - **Ek düzeltme (WP4):** `RunQuota.Before` kontrol ile uçuştaki rezervasyonu tek adımda yapmıyordu; eşzamanlı işçiler günlük yumuşak limiti birlikte aşabiliyordu (`TestEngine_DailySoftLimit_PausesBeforeExceeding` ara sıra "uploads = 11"). Kontrol+rezervasyon ve sayma+serbest bırakma artık aynı kilit altında; `TestRunQuota_ConcurrentBefore_NeverPassesSoftLimit` düzeltme öncesi kırmızıydı (11 kabul, beklenen 9).
+
+### 11.6 Gerçek Drive son kontrol (WP6, 11 Kasım 2026, `a12f58d`)
+
+Aynı test hesabı, §5.4-A kuralları. Ham API çağrısı değil, **uygulamanın kendi kod yolları** kullanıldı: NCommander `GDriveFileSource` (`EnsureDirectory`, `Upload`, `ServerSideCopy`) ve yükleme sekmesi `UploadEngine.EnsureDriveFolder`. Servis `auth.go` ile aynı katmanlarla kuruldu (oauth2 → `BackoffTransport` + hesap kısıtlayıcısı, `BindServiceThrottle` → hesap başına tek kimlik havuzu ve klasör çözümleyici); token yalnızca bellekte. `BackoffTransport`'un altına sayan ve tek seferlik hata enjekte eden bir `RoundTripper` kondu: "kayıp yanıt" denemesinde gerçek POST Drive'a ulaşır ve işlenir, yanıt atılır ve uygulamaya bağlantı hatası (`connection reset`) döner. Betik: `scripts/spikes/wp6_s61/final.go` (`GDT_SPIKE_MODE=final`, `spike` etiketi). Klasör: spike kökü altında `wp6-final-20261111T134805Z` (`<spike-folder-id>`). Toplam 57 istek, ~50 sn (~1,1 istek/sn; 429/403 yok); 17 nesne (klasör dahil); hiçbir şey silinmedi. `strict_idempotent_create` açık (4. madde hariç).
+
+| # | Kontrol | Beklenen | Gözlenen | Sonuç |
+|---|---|---|---|---|
+| 1 | NCommander: iç içe 2 klasör + 3 küçük dosya + 1 sunucu kopyası | Her öğe 1 kez; `generateIds` çağrılır; tüm create/copy gövdelerinde `id` | n1=1, n2=1, dosya=3, kopya=1; `generateIds` 1 kez (100'lük havuz); 6/6 create/copy POST'u kimlikli, hepsi 200; 8 istek | ✅ |
+| 2a | Klasör oluşturmada kayıp yanıt | Aynı kimlikle yeniden deneme → 409 → benimse; 1 klasör, hata yok | `create 200 (yanıt atıldı)` → ~1 sn sonra aynı kimlikle `409` → `get 200` → benimsendi; **1** klasör | ✅ |
+| 2b | Dosya yüklemede (çok parçalı, tek istek) kayıp yanıt | Aynı | `upload 200 (atıldı)` → `409` → `get 200`; **1** dosya; çok parçalı gövde yeniden denemede doğru gönderildi | ✅ |
+| 2c | Sunucu kopyasında kayıp yanıt | Aynı | `copy 200 (atıldı)` → `409` → `get 200`; **1** kopya | ✅ |
+| 3 | Yükleme sekmesi (4 goroutine) + NCommander (4 goroutine) aynı anda `cross/a/b` | Her seviyede tek klasör; 8 çağıranın hepsi aynı kimlik | cross=1, a=1, b=1; 8/8 aynı kimlik; yalnızca 3 create POST'u (kimlikli) | ✅ |
+| 4 | Kontrol: ayar **kapalı**, klasör oluşturmada kayıp yanıt | Eski davranış: kimliksiz POST yeniden gönderilir → 2 klasör | `create 200 (atıldı)` → `create 200` (kimliksiz); **2** klasör | ✅ (test yolu gerçekten sınıyor) |
+
+**Not:** Testteki istek hızlandırıcı (700 ms aralık) 3. maddede istekleri ağda sıraya koyar; goroutine'ler mantıksal olarak aynı anda yarışır, tekilleştirmeyi ortak çözümleyici yapar. Doğrulanmayanlar: büyük (resumable, parçalı) yüklemede parça ortasında kayıp yanıt; paylaşılan sürücü; uygulamanın arayüzden tam iş akışı (GUI çalıştırılmadı).
 
 ---
 
