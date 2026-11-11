@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"gdrive_mirror_wails/pkg/gdrive"
 	"gdrive_mirror_wails/test/simulation"
 	"gdrive_mirror_wails/test/simulation/testutil"
 	"google.golang.org/api/drive/v3"
@@ -35,7 +36,14 @@ func newBackoffMock(t *testing.T) (*simulation.MockDriveServer, *drive.Service) 
 
 // K2: a folder-create POST whose outcome is ambiguous (server committed, then
 // 5xx or connection loss) is re-sent unconditionally -> duplicate folders.
+//
+// WP6 changed this on purpose: with strict_idempotent_create on (default) an
+// ID-less POST is no longer re-sent after an uncertain failure
+// (ErrOutcomeUnknown; see idempotent_wp6_test.go for the new behaviour). The
+// test now pins that the setting OFF restores the v2.5.3 behaviour exactly.
 func TestChar_BackoffRetriesPOSTOnServerError(t *testing.T) {
+	gdrive.SetStrictIdempotentCreate(false)
+	t.Cleanup(func() { gdrive.SetStrictIdempotentCreate(true) })
 	cases := []struct {
 		name         string
 		mode         simulation.FaultMode

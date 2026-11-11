@@ -30,6 +30,7 @@ const (
 	EndpointResumableInit  Endpoint = "upload.resumable.init"
 	EndpointResumableChunk Endpoint = "upload.resumable.chunk"
 	EndpointChanges        Endpoint = "changes"
+	EndpointGenerateIDs    Endpoint = "files.generateIds" // WP6
 	EndpointOther          Endpoint = "other"
 )
 
@@ -86,6 +87,9 @@ func ClassifyRequest(r *http.Request) Endpoint {
 		}
 		switch r.Method {
 		case http.MethodGet:
+			if parts[0] == "generateIds" {
+				return EndpointGenerateIDs
+			}
 			if q.Get("alt") == "media" {
 				return EndpointFilesDownload
 			}

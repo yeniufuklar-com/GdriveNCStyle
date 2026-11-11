@@ -237,19 +237,44 @@ func (t *DailyUploadTracker) Record(account string, n int64) {
 		return
 	}
 	key := t.key(account)
+	start := t.addLocal(key, n)
+	t.persist(key, start, n)
+}
+
+// addLocal adds n bytes to the in-memory window of an already resolved key
+// and returns the bucket start (for persist). No I/O except the one-time
+// load of a key never seen before (see warm).
+func (t *DailyUploadTracker) addLocal(key string, n int64) time.Time {
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	now := t.now()
 	start := now.Truncate(UsageBucketSize)
 	t.bucketsLocked(key, now)[start.Unix()] += n
+	return start
+}
+
+// persist writes a counted amount to the store (disk I/O; call without
+// other locks held).
+func (t *DailyUploadTracker) persist(key string, start time.Time, n int64) {
+	t.mu.Lock()
 	store := t.store
 	t.mu.Unlock()
-	if store != nil {
-		if err := store.AddUploadUsage(key, start.UTC(), n); err != nil {
-			t.mu.Lock()
-			t.log("WARNING", fmt.Sprintf("Günlük yükleme sayacı kaydedilemedi (%s): %v", key, err))
-			t.mu.Unlock()
-		}
+	if store == nil {
+		return
 	}
+	if err := store.AddUploadUsage(key, start.UTC(), n); err != nil {
+		t.mu.Lock()
+		t.log("WARNING", fmt.Sprintf("Günlük yükleme sayacı kaydedilemedi (%s): %v", key, err))
+		t.mu.Unlock()
+	}
+}
+
+// warm loads the window of key from the store if not loaded yet, so later
+// calls under a caller's lock do no disk I/O.
+func (t *DailyUploadTracker) warm(key string) {
+	t.mu.Lock()
+	t.bucketsLocked(key, t.now())
+	t.mu.Unlock()
 }
 
 // Used returns the bytes counted for account in the current 24 h window.
@@ -274,7 +299,11 @@ func (t *DailyUploadTracker) Check(account string, next int64) QuotaCheck {
 	if t == nil {
 		return QuotaCheck{OK: true}
 	}
-	key := t.key(account)
+	return t.checkKey(t.key(account), next)
+}
+
+// checkKey is Check for an already resolved key (no resolver call).
+func (t *DailyUploadTracker) checkKey(key string, next int64) QuotaCheck {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.now()
@@ -606,18 +635,35 @@ func (q *RunQuota) Before(ctx context.Context, size int64) error {
 	if q == nil {
 		return nil
 	}
-	q.mu.Lock()
-	inFlight := q.inFlight
-	q.mu.Unlock()
-	if c := q.tracker.Check(q.account, inFlight+size); !c.OK {
-		return &DailySoftLimitError{Used: c.Used, Limit: c.Limit}
+	// The soft-limit check and the in-flight reservation are one atomic
+	// step: two workers checking at the same time could otherwise both see
+	// room for one more file and together pass the limit (WP6 review: the
+	// flaky "uploads = 11, want exactly 10" was this overshoot).
+	// The account key is resolved (may take App locks) and the window loaded
+	// (disk I/O) BEFORE q.mu is taken.
+	var key string
+	if q.tracker != nil {
+		key = q.tracker.key(q.account)
+		q.tracker.warm(key)
 	}
-	if err := q.guard.Reserve(ctx, size); err != nil {
-		return err
-	}
 	q.mu.Lock()
+	if q.tracker != nil {
+		if c := q.tracker.checkKey(key, q.inFlight+size); !c.OK {
+			q.mu.Unlock()
+			return &DailySoftLimitError{Used: c.Used, Limit: c.Limit}
+		}
+	}
 	q.inFlight += size
 	q.mu.Unlock()
+	if err := q.guard.Reserve(ctx, size); err != nil {
+		q.mu.Lock()
+		q.inFlight -= size
+		if q.inFlight < 0 {
+			q.inFlight = 0
+		}
+		q.mu.Unlock()
+		return err
+	}
 	return nil
 }
 
@@ -627,16 +673,31 @@ func (q *RunQuota) After(size int64, written bool) {
 	if q == nil {
 		return
 	}
+	// Counting the written bytes and ending the in-flight reservation happen
+	// under the same lock as Before's check, so a concurrent Before never
+	// sees the file in neither (under-count) nor both (premature pause).
+	// Key resolution and the store write (disk I/O) stay outside q.mu; only
+	// the in-memory count is done under it.
+	count := written && q.tracker != nil && size > 0
+	var key string
+	if count {
+		key = q.tracker.key(q.account)
+		q.tracker.warm(key)
+	}
+	var start time.Time
 	q.mu.Lock()
+	if count {
+		start = q.tracker.addLocal(key, size)
+	}
 	q.inFlight -= size
 	if q.inFlight < 0 {
 		q.inFlight = 0
 	}
 	q.mu.Unlock()
-	q.guard.Release(size, written)
-	if written {
-		q.tracker.Record(q.account, size)
+	if count {
+		q.tracker.persist(key, start, size)
 	}
+	q.guard.Release(size, written)
 }
 
 // ResumeAfter returns when a run halted with info may be offered to resume

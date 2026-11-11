@@ -713,6 +713,9 @@ func NewApp() *App {
 		app.ncManager.SetDailyUploadTracker(app.quotaTracker) // WP4
 		app.setStorageSpaceGuard(cfg.StorageSpaceGuardEnabled())
 	}
+	// WP6: idempotent Drive creates (config.json only, default on).
+	gdrive.SetStrictIdempotentCreate(cfg.StrictIdempotentCreateEnabled())
+	gdrive.SetIdempotentCreateLogger(app.LogToUI)
 	// WP10: Google rate-limit pauses are shown in the UI (drive:throttle).
 	app.attachThrottleEvents(gdrive.DefaultThrottles)
 	app.minimizeToTray.Store(minToTray)
@@ -1322,7 +1325,7 @@ func (a *App) SaveConfig(cfg config.AppConfig) error {
 
 	// Settings the UI does not manage arrive absent: keep the stored value.
 	// (concurrency_mode is UI-managed; an older frontend omits it: keep it.)
-	if cfg.CleanupEmptyCreatedDirs == nil || strings.TrimSpace(cfg.ConcurrencyMode) == "" || cfg.DailyUploadSoftLimitGB == nil || cfg.StorageSpaceGuard == nil {
+	if cfg.CleanupEmptyCreatedDirs == nil || strings.TrimSpace(cfg.ConcurrencyMode) == "" || cfg.DailyUploadSoftLimitGB == nil || cfg.StorageSpaceGuard == nil || cfg.StrictIdempotentCreate == nil {
 		onDisk, _ := config.LoadConfig()
 		config.KeepBackendOnlySettings(&cfg, onDisk)
 	}
@@ -1331,6 +1334,7 @@ func (a *App) SaveConfig(cfg config.AppConfig) error {
 		a.quotaTracker.SetSoftLimitBytes(cfg.DailyUploadSoftLimitBytes()) // WP4
 	}
 	a.setStorageSpaceGuard(cfg.StorageSpaceGuardEnabled())
+	gdrive.SetStrictIdempotentCreate(cfg.StrictIdempotentCreateEnabled()) // WP6
 	if a.ncManager != nil {
 		a.ncManager.SetCleanupEmptyCreatedDirs(cfg.CleanupEmptyCreatedDirsEnabled())
 		a.ncManager.SetConcurrencyMode(cfg.ConcurrencyMode)

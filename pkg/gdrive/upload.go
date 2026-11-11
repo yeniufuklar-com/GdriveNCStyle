@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -802,7 +803,20 @@ func (u *UploadEngine) getOrCreateDriveFolderID(ctx context.Context, rootDriveFo
 		}
 
 		// Call getOrCreateSubfolder under mutex lock so ONLY 1 worker creates the folder on Drive!
-		driveID, err := getOrCreateSubfolder(ctx, u.srv, currentParentID, part)
+		// WP6: with strict idempotent creation the account's shared folder
+		// resolver is used instead, so NCommander creating the same folder
+		// at the same time ends up with the same single folder.
+		var driveID string
+		var err error
+		if StrictIdempotentCreate() {
+			driveID, _, err = FolderResolverFor(u.srv).Ensure(ctx, u.srv, currentParentID, strings.TrimSpace(part), EnsureFolderOptions{
+				CaseInsensitiveFallback: true,
+				Owner:                   fmt.Sprintf("upload:%p", u),
+				Logger:                  u.Logger,
+			})
+		} else {
+			driveID, err = getOrCreateSubfolder(ctx, u.srv, currentParentID, part)
+		}
 		if err != nil {
 			if authMsg, ok := describeAuthError(err, currentPath); ok {
 				u.log("ERROR", fmt.Sprintf("Drive üzerinde klasör oluşturulamadı: %s: %v", authMsg, err))
@@ -1014,15 +1028,55 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 		}
 		resFile, err = updateCall.Do()
 	} else {
-		// Create new file
-		createCall := srv.Files.Create(driveFile).Media(rateLimitedFile, mediaOptions...)
-		if ctx != nil {
-			createCall = createCall.Context(ctx)
+		// Create new file. WP6: with a pre-generated ID (same ID for every
+		// retry); the local file is re-read from the start when the
+		// operation has to be sent again.
+		var res CreateResult
+		attempt := 0
+		// The local MD5 is only needed when the result must be verified
+		// (409 on our ID, or found by name after an uncertain create): a
+		// same-named file is adopted only with the same content (WP6 review
+		// M2). Computed lazily, at most once.
+		var md5Once sync.Once
+		var localMD5 string
+		res, err = CreateIdempotent(ctx, srv, CreateSpec{
+			Kind:     CreateFile,
+			ParentID: targetDriveFolderID,
+			Name:     uploadFileName,
+			Size:     task.LocalSize,
+			MD5: func() string {
+				md5Once.Do(func() {
+					if sum, mErr := CalculateFileMD5(task.LocalPath); mErr == nil {
+						localMD5 = sum
+					}
+				})
+				return localMD5
+			},
+			Logger: u.Logger,
+		}, func(callCtx context.Context, id string) (*drive.File, error) {
+			attempt++
+			body := rateLimitedFile
+			if attempt > 1 {
+				if _, seekErr := file.Seek(0, io.SeekStart); seekErr != nil {
+					return nil, seekErr
+				}
+				body = NewRateLimitedReader(ctx, file, u.RateLimiter)
+			}
+			meta := *driveFile
+			meta.Id = id
+			createCall := srv.Files.Create(&meta).Media(body, mediaOptions...)
+			if callCtx != nil {
+				createCall = createCall.Context(callCtx)
+			}
+			if progressUpdater != nil {
+				createCall = createCall.ProgressUpdater(progressUpdater)
+			}
+			return createCall.Do()
+		})
+		resFile = res.File
+		if err == nil && resFile == nil {
+			err = fmt.Errorf("Drive yanıtı boş döndü ('%s')", uploadFileName)
 		}
-		if progressUpdater != nil {
-			createCall = createCall.ProgressUpdater(progressUpdater)
-		}
-		resFile, err = createCall.Do()
 	}
 
 	if err != nil {

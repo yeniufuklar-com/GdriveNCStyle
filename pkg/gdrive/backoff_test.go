@@ -168,7 +168,10 @@ func TestBackoffTransport_WithRequestBodyRewind(t *testing.T) {
 	transport.InitialInterval = 20 * time.Millisecond
 	client := &http.Client{Transport: transport}
 
-	req, _ := http.NewRequest(http.MethodPost, ts.URL, strings.NewReader("test body payload"))
+	// WP6: an ID-less POST is no longer re-sent after a 5xx (see
+	// idempotent_wp6_test.go); the body rewind is exercised with a POST that
+	// carries a pre-generated ID, which is retried as before.
+	req, _ := http.NewRequestWithContext(WithPresetFileID(context.Background(), "preset-id"), http.MethodPost, ts.URL, strings.NewReader("test body payload"))
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

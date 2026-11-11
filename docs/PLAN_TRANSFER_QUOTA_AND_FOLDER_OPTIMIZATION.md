@@ -368,7 +368,7 @@ Aşağıdakiler bu planda **bilgiye dayalı varsayım** olarak geçer; ilgili pa
 
 ## 11. Uygulama durumu ve ölçüm sonuçları (11 Kasım 2026)
 
-Sürüm v2.6.0 ile Faz A ve Faz B tamamlandı; Faz C başlanmadı. Tüm doğrulama sahte (mock) Drive sunucusu ve otomatik testlerle yapıldı.
+Sürüm v2.6.0 ile Faz A ve Faz B tamamlandı. Faz C'den WP6 uygulandı (henüz commit edilmedi, sürüm yükseltilmedi; gerçek Drive son kontrolü sahipte); WP8 başlanmadı. Tüm doğrulama sahte (mock) Drive sunucusu ve otomatik testlerle yapıldı.
 
 ### 11.1 Paket durumu
 
@@ -383,7 +383,7 @@ Sürüm v2.6.0 ile Faz A ve Faz B tamamlandı; Faz C başlanmadı. Tüm doğrula
 | B | WP3 — uyarlanabilir eşzamanlılık (AIMD) | Tamam | `dd759b2` |
 | B | WP4 — kota ön kontrolü, günlük sayaç, duraklat ve devam et | Tamam | `9cdeb0c`, düzeltme `385da94` |
 | B | WP10 — gözlemlenebilirlik | Tamam | `cd9e9b2` |
-| C | WP6 — idempotent oluşturma, çift öğe önleme | **Spike S6.1 tamam (olumlu), uygulama başlanmadı** | — (bkz. WP6 "S6.1 sonuçları") |
+| C | WP6 — idempotent oluşturma, çift öğe önleme | **Uygulandı (mock ile doğrulandı); gerçek Drive son kontrolü bekliyor** — spike S6.1/S6.1b olumlu | commit bekliyor (bkz. §11.5) |
 | C | WP8 — hibrit klasör ön hazırlığı (opsiyonel) | **Başlanmadı** | — |
 
 ### 11.2 Ölçüm sonuçları (yalnızca mock sunucu)
@@ -404,6 +404,14 @@ Sürüm v2.6.0 ile Faz A ve Faz B tamamlandı; Faz C başlanmadı. Tüm doğrula
 - `cleanup_empty_created_dirs` ayarı yapılandırmada işaretçi (`*bool`) olarak saklanır (ayar yokken varsayılan açık).
 - Gmail, hesap bazlı `AccountThrottle`'dan ayrı kendi kısıtlayıcısını kullanır.
 - WP9'un `api_max_retries` / `api_max_backoff_seconds` ayarları ve `scripts/check_doc_refs.sh` betiği yapılmadı; belge düzeltmeleri bu sürümde iki özet belgenin başına "Düzeltme notu" olarak eklendi (gövdeleri değiştirilmedi).
+- **WP6:** Kendi havuz kimliğimizle alınan `409 fileIdInUse` sonrası (ad/üst/tür/md5 eşleşirse) benimsenen öğe "bu işin oluşturduğu" sayılır (kimlik yalnızca bu işleme verilmiştir; yetim temizliği onu silebilir). Ad ile listeleyerek benimsenen (belirsiz sonuç sonrası) veya başka motorun/kullanıcının oluşturduğu klasör **hiçbir zaman** "oluşturuldu" sayılmaz.
+- **WP6:** Aynı kimlik, bir mantıksal işlemin tüm taşıma yeniden denemelerinde ve taşımanın açtığı yeni resumable oturumda korunur. Kullanıcının "başarısızları yeniden dene"si veya yeni iş yeni bir mantıksal işlemdir (yeni kimlik); orada koruma mevcut "hedefte var mı?" kontrolüdür.
+- **WP6:** Normal klasör aramasında (doğrulama yolu dışında) önceden var olan aynı adlı çift klasörlerde bugünkü gibi ilki kullanılır, ancak artık bir kez uyarı loglanır ve "Mükerrer klasörleri birleştir" aracı önerilir. `ErrAmbiguous` yalnızca belirsiz sonuç sonrası doğrulamada (birden fazla eşleşme) döner.
+- **WP6:** Kimliksiz POST katı kuralı tüm POST'lara uygulanır; şu uçlar idempotent sayılır ve eskisi gibi yeniden denenir: `/modify`, `/batchModify`, `/trash`, `/untrash`, `/batchDelete`, `/permissions`, `/watch`, `/stop`. Gmail etiket oluşturma `ErrOutcomeUnknown` alırsa etiketi bir kez listeleyip bulur.
+- **WP6:** `400 fileIdNotUsable` sonrası hesabın kimlik havuzu boşaltılır ve **10 dk** kullanılmaz; başarısız havuz doldurma sonrası 30 sn bekleme. Kimlikli oluşturmada kota/hız dışı `403` (yetki/bilinmeyen; paylaşılan sürücü olasılığı) da bir kez kimliksiz yoldan denenir, havuz boşaltılmaz.
+- **WP6:** NCommander `Upload` kaynak akışı geri sarılamadığından kimliksiz yedek yol yalnızca akış henüz okunmadıysa (resumable başlatma reddi) aynı işlemde denenir; aksi hâlde dosya bu sefer hata alır, sonraki deneme havuz kapalı olduğundan doğrudan kimliksiz yoldan gider. Yükleme sekmesi yerel dosyayı baştan okuyarak yedek yolu her zaman dener.
+- **WP6:** Ortak klasör çözümleyicinin kayıtları: üst klasörün tam listesine sahip çağıran (NCommander yetkili indeks) için yalnızca o listeden **sonra** yazılmış kayıtlar geçerlidir; diğer çağıranlar için 10 dk. Yeniden adlandırma/taşıma/çöpe atma/silme (NCommander, Drive istemcisi, birleştirme aracı) ilgili kaydı düşürür.
+- **WP6:** Kullanıcının "Yeni klasör" komutu (`CreateDriveFolder`) kimlikle oluşturur ama ad araması yapmaz (bilerek aynı adlı klasör açılabilir, eskisi gibi).
 
 ### 11.4 Açık kalanlar
 
@@ -413,7 +421,26 @@ Sürüm v2.6.0 ile Faz A ve Faz B tamamlandı; Faz C başlanmadı. Tüm doğrula
 - Yükleme sekmesi duraklatmada boş klasör bırakabilir.
 - `queue.db.v0-*.bak` yedekleri hiçbir zaman silinmez.
 - Bazı testler gerçek saate bağlıdır.
-- Faz C (WP6, WP8) ve §5.4 elle doğrulama listesi bekliyor.
+- WP8 ve §5.4 elle doğrulama listesi bekliyor; WP6'nın gerçek Drive son kontrolü (sahip tarafından) bekliyor. Doğrulanmayanlar: paylaşılan sürücüde kimlikli oluşturma/kopyalama ve yedek yolun orada gerçekten devreye girmesi, kimliklerin saatler/günler sonra geçerliliği, iki ayrı uygulama örneğinin (iki süreç) aynı klasörü aynı anda oluşturması (süreçler arası ortak önbellek yok; yalnızca her işlemin kendi kimliği korur).
+
+### 11.5 WP6 uygulama notları (11 Kasım 2026)
+
+- **Kimlik havuzu** (`pkg/gdrive/idempotent.go`, `IDPool`): hesap başına (hesabın `AccountThrottle`'ına, yoksa servise bağlı), tembel doldurma (`files.generateIds`, 100'lük), eşzamanlı güvenli, bir kimlik bir kez verilir.
+- **Taşıma kuralı** (`backoff.go`): kimlik taşıyan POST (bağlam işareti `WithPresetFileID` veya JSON gövdede `id`) idempotenttir, eskisi gibi yeniden denenir. Kimliksiz, idempotent olmayan POST yalnızca kesin işlenmediğinde (429, 403 hız sınırı, istek yazılmadan oluşan bağlantı hatası — `httptrace.WroteRequest`) yeniden denenir; 5xx / yazıldıktan sonra kopan bağlantıda `ErrOutcomeUnknown` döner (sınıf: Transient/Network, kesici ve motor davranışı değişmez).
+- **Mantıksal oluşturma** (`CreateIdempotent`): havuz kimliğiyle gönder → `409 fileIdInUse`'ta `files.get` ile ad/üst/tür/(boyut, md5) karşılaştırıp yalnızca eşleşirse benimse, aksi hâlde `ErrPresetIDConflict` → `400 fileIdNotUsable`'da havuzu boşalt ve bir kez kimliksiz yol: `ErrOutcomeUnknown`'da `files.list` (üst+ad, çöpte değil; dosyada boyut/md5 süzgeci), 1 eşleşme → benimse, 0 → ~1 sn sonra tekrar sorgu, yine 0 → bir kez oluştur, >1 → `ErrAmbiguousTarget` + Türkçe birleştirme önerisi.
+- **Ortak çözümleyici** (`pkg/gdrive/folder_resolver.go`, `FolderResolver`): hesap başına önbellek + tekil uçuş; yükleme sekmesi (`getOrCreateDriveFolderID`) ve NCommander (`ensureDirectory` → `ensureDirViaResolver`) kullanır. Yalnızca kendi `Create`'i klasörü üreten çağıran "oluşturuldu" bildirir (WP7 izleme).
+- **Dönüştürülen çağrı yerleri:** NCommander klasör (`ensureDirectory`), dosya (`Upload`), sunucu kopyası (`ServerSideCopy`, `CrossAccountServerSideCopy` — hedef hesabın havuzu), yükleme sekmesi klasör ve dosya, kullanıcı "Yeni klasör" (`CreateDriveFolder`), Gmail ek kaydedici (2 klasör + dosya). Kimliksiz kalanlar: ayar kapalıyken eski yollar (`getOrCreateSubfolder`, eski `ensureDirectory` dalı), içerik güncelleme (`Files.Update`+medya, PATCH), `Permissions.Create`, Gmail `Labels.Create` (Drive kimliği yok), `scripts/spikes`.
+- **Ayar:** `strict_idempotent_create` (config.json, işaretçi; yok/null = açık; `KeepBackendOnlySettings` ile korunur). Kapalı = WP6 öncesi davranış (testle sabit: `TestChar_BackoffRetriesPOSTOnServerError`, `TestChar_UploadAndNCCreateDuplicateFolders`, `TestWP6_SettingOff_OldBehaviour`).
+- **Mock:** `files.generateIds`, kimlikli create/copy/çok parçalı/resumable, `409 fileIdInUse`, `400 fileIdNotUsable` (`SetPresetIDsUnusable`), kimlik sonlandırmada bağlanır (S6.1b).
+- **Bağımsız inceleme düzeltmeleri (11 Kasım 2026):**
+  - *H1 — doğrulanamayan oluşturmadan sonra yeni kimlikle çift:* hesap başına "belirsiz sonuç" kaydı (`IDPool.pending`, anahtar: tür+üst+ad, 2 sa). Kimlikli oluşturma belirsiz biterse (yeniden denemeler ve `get` başarısız, ya da bağlam iptali) aynı mantıksal hedefin sonraki oluşturması **aynı kimliği** yeniden kullanır (→ 409 → doğrulayıp benimser); kimliksiz oluşturma belirsiz biterse sonraki deneme (yetkili indeks olsa bile) önce ad ile arar. Klasör, NCommander dosya yüklemesi ve yükleme sekmesi aynı yoldan geçer. Yeniden kullanılan kimlik başka içerik taşıyorsa (eski içerikli yükleme) veya artık kabul edilmiyorsa yeni kimliğe geçilir.
+  - *H2 — liste sürerken başka motorun oluşturduğu klasör:* yetkili indeksin "tamlık zamanı" artık listenin **ilk sayfası istenmeden önce** (yeni klasörde `Create`'ten önce) alınır.
+  - *M1:* Ortak çözümleyici bir klasörü hangi motora verdiğini kaydeder; NCommander yetim temizliği başka motora (ör. yükleme sekmesine) verilmiş klasörü çöpe atmaz. Yeniden adlandırma/taşıma/çöpe atma/silmede çözümleyici kaydı işlemden önce **ve sonra** düşürülür.
+  - *M2:* Ad ile doğrulamada dosya yalnızca MD5'i bilinen ve eşit ise benimsenir (yükleme sekmesi yerel MD5'i yalnızca gerektiğinde hesaplar); MD5 bilinmiyorsa (ör. Google Dokümanı kopyası) benimsenmez, işlem `ErrOutcomeUnknown` ile hata verir ve yeniden gönderilmez.
+  - *L1–L5:* İptal edilen liderin yerine geçen bekleyen arama yapar; kimlik havuzu doldurulurken bekleyenler kendi bağlamlarına uyar (kilit ağ çağrısında tutulmaz); NCommander'ın çözümleyiciye bildirdiği kayıt indeksin liste zamanıyla damgalanır; `ForgetID` ters indeksle çalışır; `RunQuota` hesap anahtarı çözümünü (App kilitleri) ve sayaç deposu G/Ç'sini kendi kilidi dışında yapar, kontrol+rezervasyon ve sayma+serbest bırakma yine atomiktir.
+  - *Bilinen, değiştirilmeyen (L5 notu):* günlük pencere boşken (kullanılan = 0) ilk dosya her zaman kabul edilir (limitten büyük tek dosya hiç çalışamaz olmasın diye); uçuştaki baytlar **iş başına** tutulur, aynı hesaba aynı anda yazan iki ayrı iş/motor birbirinin uçuştaki dosyalarını görmez (yumuşak limit bu durumda en fazla eşzamanlı dosya sayısı kadar aşılabilir). L6 ve L7 inceleme maddeleri için kod değişikliği gerekmedi (inceleme kararı).
+  - *Bilinen, değiştirilmeyen (L6, L7 — inceleme kararı):* (L6) NCommander'da devam ettirilebilir yüklemenin *başlatma* isteği 409 alırsa sahiplenilen dosya "bu işin oluşturduğu" sayılır ve bütünlük denetimi onu silebilir; bu yalnızca havuz kimliği çakışmasında olur, pratikte beklenmez. (L7) Havuz ve çözümleyici token dosyasına göre anahtarlanır; aynı token dosyası başka bir Google hesabıyla yeniden yetkilendirilirse eski hesabın kimlikleri ve klasör önbelleği taşınabilir; sonuç veri kaybı değil 404 veya kimliksiz yola düşmedir.
+- **Ek düzeltme (WP4):** `RunQuota.Before` kontrol ile uçuştaki rezervasyonu tek adımda yapmıyordu; eşzamanlı işçiler günlük yumuşak limiti birlikte aşabiliyordu (`TestEngine_DailySoftLimit_PausesBeforeExceeding` ara sıra "uploads = 11"). Kontrol+rezervasyon ve sayma+serbest bırakma artık aynı kilit altında; `TestRunQuota_ConcurrentBefore_NeverPassesSoftLimit` düzeltme öncesi kırmızıydı (11 kabul, beklenen 9).
 
 ---
 

@@ -3,13 +3,16 @@ package gdrive
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
 	"math/rand"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -150,6 +153,10 @@ func (t *BackoffTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		}
 	}
 
+	// WP6: a non-idempotent POST (create/copy without a pre-generated ID) is
+	// re-sent only when the server certainly did not process it.
+	strict := StrictIdempotentCreate() && requiresCertainRetry(req)
+
 	th := t.Throttle
 	retries := 0                   // retries done so far (backoff exponent)
 	var rateLimitedSince time.Time // first rate-limited response of this request
@@ -180,7 +187,18 @@ func (t *BackoffTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			th.noteRequest()
 		}
 
-		resp, err := t.baseRoundTrip(req, th, ticket)
+		attemptReq := req
+		var wrote atomic.Bool
+		if strict {
+			attemptReq = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+				WroteRequest: func(info httptrace.WroteRequestInfo) {
+					if info.Err == nil {
+						wrote.Store(true)
+					}
+				},
+			}))
+		}
+		resp, err := t.baseRoundTrip(attemptReq, th, ticket)
 
 		// Check if error or status is retryable
 		shouldRetry := false
@@ -234,6 +252,26 @@ func (t *BackoffTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 				// Retry-After (delta-seconds or HTTP-date) if returned by Google API
 				retryAfterDuration = t.capRetryAfter(ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now()))
 			}
+		}
+
+		// WP6: an uncertain failure of a non-idempotent POST is not retried:
+		// the server may have created the item already (a 429 / rate-limited
+		// 403 is a refusal, and a transport error before the request was
+		// fully written cannot have been processed).
+		if shouldRetry && strict && !rateLimited && (err == nil || wrote.Load()) {
+			status := 0
+			if resp != nil {
+				status = resp.StatusCode
+				if resp.Body != nil {
+					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+					_ = resp.Body.Close()
+				}
+			}
+			if th != nil {
+				th.Release(ticket)
+			}
+			t.log("WARNING", fmt.Sprintf("⚠️ Google API isteğinin sonucu belirsiz [%s] (İstek: %s %s); yinelenen öğe oluşmaması için yeniden gönderilmiyor, doğrulanacak.", reason, req.Method, req.URL.Path))
+			return nil, &OutcomeUnknownError{Method: req.Method, Path: req.URL.Path, Status: status, Cause: err}
 		}
 
 		// Backoff delay of this attempt (Retry-After wins).
@@ -434,4 +472,45 @@ func RetryWithBackoff(ctx context.Context, maxAttempts int, initialInterval time
 		}
 	}
 	return nil
+}
+
+// idempotentPOSTSuffixes are POST endpoints that do not create a new item
+// (re-sending them cannot leave a duplicate): Gmail label changes and trash,
+// Drive permission create (Drive keeps one permission per grantee), watch /
+// stop channels.
+var idempotentPOSTSuffixes = []string{"/modify", "/batchModify", "/trash", "/untrash", "/batchDelete", "/permissions", "/watch", "/stop"}
+
+// requiresCertainRetry reports whether req is a non-idempotent POST: any POST
+// except the idempotent endpoints above and a create/copy carrying a
+// pre-generated file ID (WithPresetFileID marker, or an "id" in a buffered
+// JSON body).
+func requiresCertainRetry(req *http.Request) bool {
+	if req == nil || req.Method != http.MethodPost {
+		return false
+	}
+	if presetFileID(req.Context()) != "" {
+		return false
+	}
+	p := ""
+	if req.URL != nil {
+		p = strings.TrimRight(req.URL.Path, "/")
+	}
+	for _, suf := range idempotentPOSTSuffixes {
+		if strings.HasSuffix(p, suf) {
+			return false
+		}
+	}
+	if req.GetBody != nil && strings.Contains(req.Header.Get("Content-Type"), "application/json") {
+		if body, err := req.GetBody(); err == nil {
+			b, _ := io.ReadAll(io.LimitReader(body, 64*1024))
+			_ = body.Close()
+			var probe struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal(b, &probe) == nil && probe.ID != "" {
+				return false
+			}
+		}
+	}
+	return true
 }

@@ -28,6 +28,9 @@ const (
 	ReasonBadRequest                  = "badRequest"
 	ReasonAuthError                   = "authError"
 	ReasonBackendError                = "backendError"
+	// WP6 (real-Drive spike S6.1): create/copy with a pre-generated ID.
+	ReasonFileIDInUse     = "fileIdInUse"
+	ReasonFileIDNotUsable = "fileIdNotUsable"
 	// ReasonRateLimitExceeded429 is the HTTP 429 flavour of rateLimitExceeded
 	// (Drive returns the same reason with either 403 or 429).
 	ReasonRateLimitExceeded429 = "rateLimitExceeded/429"
@@ -60,6 +63,8 @@ var catalog = map[string]ErrorSpec{
 	ReasonBadRequest:                  {Code: 400, Domain: "global", Reason: "badRequest", Message: "Bad Request"},
 	ReasonAuthError:                   {Code: 401, Domain: "global", Reason: "authError", Message: "Invalid Credentials"},
 	ReasonBackendError:                {Code: 500, Domain: "global", Reason: "backendError", Message: "Backend Error"},
+	ReasonFileIDInUse:                 {Code: 409, Domain: "global", Reason: "fileIdInUse", Message: "A file already exists with the provided ID."},
+	ReasonFileIDNotUsable:             {Code: 400, Domain: "global", Reason: "fileIdNotUsable", Message: "The provided file ID is not usable."},
 }
 
 // LookupError returns the catalogued spec for a reason key (see the Reason*

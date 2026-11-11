@@ -103,6 +103,19 @@ type AppConfig struct {
 	// when about.storageQuota does not reflect the target (e.g. unusual
 	// workspace storage). config.json only; kept by KeepBackendOnlySettings.
 	StorageSpaceGuard *bool `json:"storage_space_guard,omitempty"`
+	// StrictIdempotentCreate (WP6): create Drive files/folders and server-side
+	// copies with pre-generated IDs, never re-send an ID-less create after an
+	// uncertain failure, and share one folder resolver per account between
+	// the upload tab and NCommander (no duplicate items). Default ON
+	// (absent/null = on); false restores the pre-WP6 behaviour exactly.
+	// config.json only (no UI control); kept by KeepBackendOnlySettings.
+	StrictIdempotentCreate *bool `json:"strict_idempotent_create,omitempty"`
+}
+
+// StrictIdempotentCreateEnabled reports the strict_idempotent_create setting
+// (default on).
+func (c *AppConfig) StrictIdempotentCreateEnabled() bool {
+	return c == nil || c.StrictIdempotentCreate == nil || *c.StrictIdempotentCreate
 }
 
 // StorageSpaceGuardEnabled reports the storage_space_guard setting (default on).
@@ -147,7 +160,8 @@ func (c *AppConfig) CleanupEmptyCreatedDirsEnabled() bool {
 // KeepBackendOnlySettings copies settings that the frontend does not manage
 // (it builds its config object from scratch, so such fields arrive absent)
 // from onDisk into cfg when cfg does not carry them: cleanup_empty_created_dirs
-// (WP7), daily_upload_soft_limit_gb and storage_space_guard (WP4). It also keeps a stored concurrency_mode (WP3) when the payload has
+// (WP7), daily_upload_soft_limit_gb and storage_space_guard (WP4),
+// strict_idempotent_create (WP6). It also keeps a stored concurrency_mode (WP3) when the payload has
 // none (the current UI always sends it; an older frontend does not), and
 // normalizes the result. Without this every auto-save from the UI would drop
 // a value the user set in config.json.
@@ -170,6 +184,10 @@ func KeepBackendOnlySettings(cfg *AppConfig, onDisk *AppConfig) {
 	if cfg.DailyUploadSoftLimitGB == nil && onDisk != nil && onDisk.DailyUploadSoftLimitGB != nil {
 		v := *onDisk.DailyUploadSoftLimitGB
 		cfg.DailyUploadSoftLimitGB = &v
+	}
+	if cfg.StrictIdempotentCreate == nil && onDisk != nil && onDisk.StrictIdempotentCreate != nil {
+		v := *onDisk.StrictIdempotentCreate
+		cfg.StrictIdempotentCreate = &v
 	}
 }
 

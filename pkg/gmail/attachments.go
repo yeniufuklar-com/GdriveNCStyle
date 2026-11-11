@@ -3,7 +3,10 @@ package gmail
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
 	"encoding/base64"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"html"
 	"image"
@@ -1016,17 +1019,61 @@ func (e *GmailAttachmentEngine) uploadAttachmentToDrive(filename string, data []
 		}
 	}
 
-	fileMeta := &drive.File{
-		Name:    filename,
-		Parents: []string{parentFolderID},
-	}
-
-	_, createErr := e.driveSrv.Files.Create(fileMeta).
-		Media(bytes.NewReader(data), googleapi.ContentType(mimeType)).
-		Fields("id").
-		Do()
+	// WP6: created with a pre-generated ID (a retry never leaves two copies).
+	sum := md5.Sum(data)
+	md5Hex := hex.EncodeToString(sum[:])
+	_, createErr := gdrive.CreateIdempotent(context.Background(), e.driveSrv, gdrive.CreateSpec{
+		Kind:     gdrive.CreateFile,
+		ParentID: parentFolderID,
+		Name:     filename,
+		Size:     int64(len(data)),
+		MD5:      func() string { return md5Hex },
+		Logger:   e.log,
+	}, func(ctx context.Context, id string) (*drive.File, error) {
+		fileMeta := &drive.File{
+			Id:      id,
+			Name:    filename,
+			Parents: []string{parentFolderID},
+		}
+		return e.driveSrv.Files.Create(fileMeta).
+			Context(ctx).
+			Media(bytes.NewReader(data), googleapi.ContentType(mimeType)).
+			Fields("id").
+			Do()
+	})
 
 	return createErr
+}
+
+// createFolderIdempotent (WP6) creates folder name under parentID ("" or
+// "root" = My Drive) with a pre-generated ID.
+func (e *GmailAttachmentEngine) createFolderIdempotent(srv *drive.Service, name string, parentID string) (string, error) {
+	specParent := parentID
+	if specParent == "" {
+		specParent = "root"
+	}
+	res, err := gdrive.CreateIdempotent(context.Background(), srv, gdrive.CreateSpec{
+		Kind:     gdrive.CreateFolder,
+		ParentID: specParent,
+		Name:     name,
+		MimeType: "application/vnd.google-apps.folder",
+		Size:     -1,
+		Logger:   e.log,
+	}, func(ctx context.Context, id string) (*drive.File, error) {
+		fileMeta := &drive.File{
+			Id:       id,
+			Name:     name,
+			MimeType: "application/vnd.google-apps.folder",
+		}
+		if parentID != "" && parentID != "root" {
+			fileMeta.Parents = []string{parentID}
+		}
+		return srv.Files.Create(fileMeta).Context(ctx).Fields("id").Do()
+	})
+	if err != nil {
+		return "", err
+	}
+	return res.File.Id, nil
 }
 
 // getOrCreateDriveFolder uses an in-memory thread-safe cache for 0ms folder lookups
@@ -1059,21 +1106,13 @@ func (e *GmailAttachmentEngine) getOrCreateDriveFolder(srv *drive.Service, folde
 		return fID, nil
 	}
 
-	fileMeta := &drive.File{
-		Name:     folderName,
-		MimeType: "application/vnd.google-apps.folder",
-	}
-	if parentID != "" && parentID != "root" {
-		fileMeta.Parents = []string{parentID}
-	}
-
-	created, createErr := srv.Files.Create(fileMeta).Fields("id").Do()
+	createdID, createErr := e.createFolderIdempotent(srv, folderName, parentID)
 	if createErr != nil {
 		return "", createErr
 	}
 
-	e.folderCache.Store(cacheKey, created.Id)
-	return created.Id, nil
+	e.folderCache.Store(cacheKey, createdID)
+	return createdID, nil
 }
 
 func (e *GmailAttachmentEngine) getOrCreateSubjectFolder(srv *drive.Service, cleanSubj string, msgDate time.Time, groupingBaseID string) (string, error) {
@@ -1117,21 +1156,13 @@ func (e *GmailAttachmentEngine) getOrCreateSubjectFolder(srv *drive.Service, cle
 	datePrefix := fmt.Sprintf("[%s] ", msgDate.Format("2006-01-02"))
 	finalFolderTitle := datePrefix + cleanSubj
 
-	fileMeta := &drive.File{
-		Name:     finalFolderTitle,
-		MimeType: "application/vnd.google-apps.folder",
-	}
-	if groupingBaseID != "" && groupingBaseID != "root" {
-		fileMeta.Parents = []string{groupingBaseID}
-	}
-
-	created, createErr := srv.Files.Create(fileMeta).Fields("id").Do()
+	createdID, createErr := e.createFolderIdempotent(srv, finalFolderTitle, groupingBaseID)
 	if createErr != nil {
 		return "", createErr
 	}
 
-	e.folderCache.Store(cacheKey, created.Id)
-	return created.Id, nil
+	e.folderCache.Store(cacheKey, createdID)
+	return createdID, nil
 }
 
 func isScopeError(err error) bool {
@@ -1164,6 +1195,17 @@ func (e *GmailAttachmentEngine) getOrCreateGmailLabel(labelName string) (string,
 	if createErr != nil {
 		if isScopeError(createErr) {
 			return "", fmt.Errorf("OAuth izinleri yetersiz (Gmail izni eksik); hesabı Hesaplar bölümünden yeniden bağlayıp (aynı e-posta ile 'Hesap Ekle') tarayıcıda Gmail izinlerini verin: %w", createErr)
+		}
+		// WP6: the create was not re-sent after an uncertain failure; the
+		// label may exist now. Look it up once instead of failing.
+		if errors.Is(createErr, gdrive.ErrOutcomeUnknown) {
+			if res, lerr := e.gmailSrv.Users.Labels.List("me").Do(); lerr == nil {
+				for _, lbl := range res.Labels {
+					if strings.EqualFold(lbl.Name, labelName) {
+						return lbl.Id, nil
+					}
+				}
+			}
 		}
 		return "", createErr
 	}

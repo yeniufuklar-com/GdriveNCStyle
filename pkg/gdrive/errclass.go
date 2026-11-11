@@ -341,6 +341,18 @@ func Classify(err error) ErrorInfo {
 		return newInfo(ClassStorageFull, ReasonStoragePreflight, 0)
 	}
 
+	// WP6: a non-idempotent POST that was not re-sent after an uncertain
+	// failure. Same class as the underlying failure (5xx: Transient, transport
+	// error: Network), so breakers and engines react as before; the transport
+	// itself never re-sends it (callers verify first, see CreateIdempotent).
+	var ouErr *OutcomeUnknownError
+	if errors.As(err, &ouErr) && ouErr != nil {
+		if ouErr.Status != 0 {
+			return newInfo(ClassTransient, "outcome_unknown", ouErr.Status)
+		}
+		return newInfo(ClassNetwork, "outcome_unknown", 0)
+	}
+
 	// oauth2 token endpoint. Only a definitive invalid_grant is AuthInvalid
 	// (same rule as token removal, IsDefinitiveTokenRejection); configuration
 	// errors (invalid_client, ...) stay Unknown, server errors Transient.

@@ -279,7 +279,13 @@ func TestBreaker_StorageQuotaDoesNotTripAndJobHalts(t *testing.T) {
 // with the same name under the same parent.
 // --------------------------------------------------------------------------
 
+//
+// WP6 fixed this on purpose (shared per-account gdrive.FolderResolver, see
+// idempotent_wp6_test.go: TestCrossEngine_*). The test now pins that
+// strict_idempotent_create OFF restores the v2.5.3 behaviour exactly.
 func TestChar_UploadAndNCCreateDuplicateFolders(t *testing.T) {
+	gdrive.SetStrictIdempotentCreate(false)
+	t.Cleanup(func() { gdrive.SetStrictIdempotentCreate(true) })
 	ctx := context.Background()
 
 	t.Run("stale_authoritative_index_sequential", func(t *testing.T) {
