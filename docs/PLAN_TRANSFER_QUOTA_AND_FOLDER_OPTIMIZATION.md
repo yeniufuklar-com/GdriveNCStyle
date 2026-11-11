@@ -173,6 +173,35 @@ Boyut: S ≈ ≤1 gün, M ≈ 2-3 gün, L ≈ 4+ gün (ajan destekli, test ve in
 **Kabul:** Belirsiz ağ hatasında ve iki motorlu eşzamanlı yazmada çift öğe oluşmaz (mock'ta kanıtlı; gerçek Drive spike'ıyla doğrulanmış).
 **Risk:** En büyük davranış değişikliği; bayrakla yayınlanır.
 
+#### S6.1 sonuçları (gerçek Drive, 11 Kasım 2026)
+**Ortam:** Sahibin ayrılmış test hesabı (`acc_1789260045325`), §5.4-A kurallarıyla. Betik `scripts/spikes/wp6_s61/main.go` (`//go:build spike`; çalıştırma: `go run -tags spike ./scripts/spikes/wp6_s61`, token ve istemci dosyası ortam değişkeniyle verilen **kopyalardan** okunur, yenilenen token diske yazılmaz). Uygulamanın kapsamlarıyla (`drive` + `gmail.modify`) kimlik doğrulandı, hata yok. Tüm nesneler `GDriveTools-TEST/spike-S61-20261111T…Z/` altında (kök kimliği `<spike-folder-id>`; `GDriveTools-TEST` bu çalıştırmada yaratıldı). Toplam 108 istek, ~102 sn (ortalama ~1,06 istek/sn), 37 başarılı oluşturma; hiçbir şey silinmedi/çöpe atılmadı. Ham sonuç JSON'u depoya alınmadı.
+
+| # | Deneme | Sonuç (gerçek Drive) |
+|---|---|---|
+| 1 | `files.generateIds` (`space=drive`, `type=files`, count=10) ve parametresiz (count=5) | İkisi de **200**, ~210–240 ms. Üretilen kimlikler hem klasör hem dosya için kullanılabildi; parametresiz üretilen kimlik de klasörde çalıştı. |
+| 2 | Hazır kimlikle klasör, sonra **aynı kimlikle** tekrar (aynı ad / farklı ad / farklı üst klasör) | İlk: **200**. Sonrakilerin hepsi **409**, `reason=fileIdInUse`, mesaj "A file already exists with the provided ID." (~440–600 ms). Üst klasörde **tam 1** nesne kaldı; ad değişmedi. |
+| 2b | Klasörün kimliğiyle **dosya** oluşturma | **409 `fileIdInUse`** (tür fark etmez). |
+| 2c | İki goroutine aynı anda aynı kimlikle klasör | Biri **200**, diğeri **409 `fileIdInUse`**; sonuç **1** nesne. |
+| 3 | Hazır kimlikle küçük dosya, uygulamanın yolu `Create(...).Media(r)` (8 MB altı, `ChunkSize` yok → tek istek), ayrıca zorlanmış resumable (`ResumableMedia`) ve `Media(r, ChunkSize(256 KB))` | Üç kipte de ilk **200**; aynı kimlikle ikinci deneme (aynı içerik) ve üçüncü (farklı içerik) **409 `fileIdInUse`**. Her durumda **1** nesne; içerik (md5) **ilk yüklemeninki**, 409 içeriği değiştirmez. Yükleme süresi ~1,1–2,5 sn. |
+| 4 | Kontrol: kimliksiz, aynı ad + aynı üst, iki kez (klasör ve dosya) | Hepsi **200**; **2** klasör (farklı kimlikler) ve **2** dosya. İş paketinin önkoşulu (Drive çift öğeye izin verir) doğrulandı. |
+| 5 | Okuma-yazma tutarlılığı: oluşturma döndükten hemen sonra `files.get` (kimlikle), ardından `files.list` (`'<üst>' in parents and name='<ad>' and trashed=false`); 0/50/100/250/500/1000/2000/5000 ms planı | Klasör 15/15, dosya 5/5: `get` **200** (217–319 ms); **ilk** `list` (oluşturmadan 217–319 ms sonra başladı) nesneyi **her seferinde buldu**; sonraki adımlara gerek kalmadı. Gecikmeli görünme **gözlenmedi**. |
+| 6a | Uydurma (üretilmemiş) kimlik | **400 `fileIdNotUsable`** ("The provided file ID is not usable."). Sunucu kimliğin kendi ürettiği bir kimlik olmasını doğruluyor. |
+| 6b | Üretilen kimliğin ~99 sn sonra kullanılması | **200** (bu kadar kısa sürede geçerliliğini yitirmiyor; daha uzun süre denenmedi). |
+
+**Karar (S6.1):**
+- **(c) yolu uygulanabilir.** Aynı kimlikle tekrar `Create` deterministik olarak `409 fileIdInUse` verir ve ikinci nesne oluşmaz; klasör, tek istekli medya yüklemesi ve resumable yüklemede aynı. Belirsiz ağ hatasından sonra aynı kimlikle yeniden denemek güvenlidir. Eşzamanlı iki yazıcıda da tek nesne kalır.
+- **(b) yolu, bu ölçümlerde güvenilir** (20/20 denemede ~250 ms içinde `list` ile görünür). Ancak bu tek hesap, tek istemci, düşük yükte ölçüldü; yalnızca (b)'ye dayanmak iki motorun aynı anda oluşturmasını (yarış) çözmez — iki taraf da "yok" görüp oluşturabilir. (c) ise yarışı da sunucuda çözer.
+
+**WP6 tasarımına etkisi (öneri):**
+1. (c)'yi birincil yol yap: kimlik havuzu (hesap başına, `generateIds` count ≤ 1000, burada 10 ile denendi); `Create` hep kimlikli; aynı mantıksal oluşturma için **aynı kimlik** tüm yeniden denemelerde korunur (yeni kimlik alınırsa koruma kaybolur).
+2. `409 fileIdInUse` → `files.get(id)` ile benimse; ancak **körü körüne değil**: ad, üst klasör ve (dosyada) boyut/md5 beklenenle karşılaştırılır. 409 farklı üst klasör/ad/türde de dönüyor; eşleşmezse bu bir kimlik çakışması/hata sayılır, sessizce benimsenmez. Dosyada 409 içeriği güncellemez.
+3. `400 fileIdNotUsable` → kimlik havuzu bozuk/uygunsuz demektir: havuz boşaltılır, kimliksiz (b) yoluna düşülür; döngü yok.
+4. (a) taşıma sınıflandırması kalır, ama kimlikli `Create` artık idempotent sayılır ve 5xx/belirsiz ağ hatasında normal yeniden denenir; `ErrOutcomeUnknown` yalnızca kimliksiz POST'lar (ör. `Copy`, havuz boşken) için gerekir.
+5. (b) yedek yol olarak kalır (kimliksiz Copy, havuz kullanılamazken); okuma-yazma gecikmesi gözlenmediğinden ek bekleme gerekmez, yine de "bulunamadı" sonrası tek bir kısa (≈1 sn) tekrar sorgu ucuz bir emniyet payıdır.
+6. `Copy` (sunucu tarafı kopya) için kimlikli davranış bu spike'ta **denenmedi**; uygulamadan önce aynı betiğe küçük bir ek denemeyle doğrulanmalı.
+
+**Doğrulanmadı:** paylaşılan sürücüde (Shared Drive) kimlikli oluşturma; kimliklerin saatler/günler sonra geçerliliği; `files.copy` + kimlik; resumable oturum **yarıda** kesilip aynı kimlikle yeni oturum açılması (kimlik oturum sırasında rezerve mi); yüksek yükte/başka istemciden `list` görünürlüğü; Google'ın resmi belgelerindeki ifade (yalnızca gözlem).
+
 ### WP7 — Yetim klasör temizliği (M)
 **Amaç:** F4.
 **Tasarım:** İşin **kendi yarattığı** hedef klasörler izlenir (`EnsureDirectory` "yaratıldı mı" bilgisini döndürür; Local/SFTP için `Stat` ön kontrolü; Drive indeksinden; FTP'de belirsizse izlenmez). İş hata/iptal/durdurmayla bittiğinde, izlenenler **derinden yüzeye** doğru, yalnızca hâlâ **boşsa** `RemoveEmptyDirectory` ile kaldırılır (Drive'da çöp kutusu). İşin yaratmadığı klasöre hiçbir zaman dokunulmaz. Ayar `cleanup_empty_created_dirs` (**varsayılan §8-D3**).
@@ -306,10 +335,10 @@ Dal: `feature/transfer-quota-and-folder-optimization` (tek dal; paket başına c
 Aşağıdakiler bu planda **bilgiye dayalı varsayım** olarak geçer; ilgili pakette Google'ın güncel belgelerinden ve gerçek hesapta doğrulanır:
 1. Günlük yükleme sınırı (yaygın bilgi: 750 GB/gün) ve sunucu tarafı kopyaların buna sayılıp sayılmadığı; sıfırlama saati.
 2. Kullanıcı başına istek sınırı (yaygın bilgi: 60 sn'de 12.000 sorgu) ve oluşturma işlemlerinin ayrıca daha düşük sürdürülebilir hızı.
-3. `files.generateIds` ve aynı kimlikle ikinci `Create`'in 409 dönmesi.
+3. `files.generateIds` ve aynı kimlikle ikinci `Create`'in 409 dönmesi. — **Gerçek Drive'da doğrulandı (S6.1):** 409 `fileIdInUse`, klasör ve dosyada (tek istek ve resumable), tek nesne kalır; uydurma kimlik 400 `fileIdNotUsable`. Paylaşılan sürücü ve `Copy` doğrulanmadı.
 4. Hata `reason` değerlerinin tam listesi (`storageQuotaExceeded`, `dailyLimitExceeded`, yükleme sınırı vb.) ve JSON biçimleri.
 5. Hizmete özgü toplu istek ucunun (`/batch/drive/v3`) güncel durumu (meta veri işlemleri için olası ek optimizasyon; bu planda **yok**, ölçüm sonrası değerlendirilir).
-6. Yeni yaratılan klasörün `files.list` içinde gecikmeli görünme olasılığı.
+6. Yeni yaratılan klasörün `files.list` içinde gecikmeli görünme olasılığı. — **Gerçek Drive'da gözlenmedi (S6.1):** 15 klasör + 5 dosyada, oluşturmadan ~220–320 ms sonraki ilk `list` her seferinde buldu; `get` her seferinde 200. Tek hesap/tek istemci/düşük yükte ölçüldü.
 
 ---
 
@@ -339,7 +368,7 @@ Sürüm v2.6.0 ile Faz A ve Faz B tamamlandı; Faz C başlanmadı. Tüm doğrula
 | B | WP3 — uyarlanabilir eşzamanlılık (AIMD) | Tamam | `dd759b2` |
 | B | WP4 — kota ön kontrolü, günlük sayaç, duraklat ve devam et | Tamam | `9cdeb0c`, düzeltme `385da94` |
 | B | WP10 — gözlemlenebilirlik | Tamam | `cd9e9b2` |
-| C | WP6 — idempotent oluşturma, çift öğe önleme | **Başlanmadı** | — |
+| C | WP6 — idempotent oluşturma, çift öğe önleme | **Spike S6.1 tamam (olumlu), uygulama başlanmadı** | — (bkz. WP6 "S6.1 sonuçları") |
 | C | WP8 — hibrit klasör ön hazırlığı (opsiyonel) | **Başlanmadı** | — |
 
 ### 11.2 Ölçüm sonuçları (yalnızca mock sunucu)
@@ -363,7 +392,7 @@ Sürüm v2.6.0 ile Faz A ve Faz B tamamlandı; Faz C başlanmadı. Tüm doğrula
 
 ### 11.4 Açık kalanlar
 
-- Gerçek Google Drive'da hiçbir şey doğrulanmadı: günlük limit rakamı ve hata `reason` kodu, 24 saatlik bekleme, paylaşılan sürücü kota davranışı, ayar sabitleri (60 sn yeniden deneme bütçesi, 10 sn deneme isteği, 20 başarı, 30 sn artış yasağı).
+- Gerçek Google Drive'da yalnızca WP6 spike'ı (S6.1: kimlikli oluşturma, 409, okuma-yazma tutarlılığı) doğrulandı. Doğrulanmayanlar: günlük limit rakamı ve hata `reason` kodu, 24 saatlik bekleme, paylaşılan sürücü kota davranışı, ayar sabitleri (60 sn yeniden deneme bütçesi, 10 sn deneme isteği, 20 başarı, 30 sn artış yasağı).
 - Arayüz gerçek uygulamada denenmedi.
 - Çeviriler ana dili konuşanlarca gözden geçirilmedi.
 - Yükleme sekmesi duraklatmada boş klasör bırakabilir.
