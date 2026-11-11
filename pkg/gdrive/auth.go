@@ -32,16 +32,18 @@ import (
 // avoid launching a real browser and fake the interactive OAuth web flow.
 var (
 	dataDir          = appdir.Dir
+	legacyLookups    = appdir.LegacyLookups
 	openBrowserFunc  = openBrowser
 	tokenFromWebFunc = getTokenFromWeb
 )
 
 // GetCredentialsFilePath returns credentials.json in the application data
-// directory. Existing copies in the working directory and in ./build/bin
-// (developer runs) are still honoured when the data directory has none.
+// directory. In the exe-dir layout, existing copies in the working directory
+// and in ./build/bin (developer runs) are still honoured when the data
+// directory has none; in the user-config layout only the data dir is used.
 func GetCredentialsFilePath() string {
 	p := filepath.Join(dataDir(), "credentials.json")
-	if _, err := os.Stat(p); err == nil {
+	if _, err := os.Stat(p); err == nil || !legacyLookups() {
 		return p
 	}
 	if _, err := os.Stat("credentials.json"); err == nil {
@@ -83,6 +85,10 @@ func ValidateAndSaveCredentials(data []byte) (string, error) {
 		return "", err
 	}
 	targetPath := GetCredentialsFilePath()
+	if !legacyLookups() {
+		// User-config layout: never write outside the data directory.
+		targetPath = filepath.Join(dataDir(), "credentials.json")
+	}
 	if err := os.WriteFile(targetPath, data, 0600); err != nil {
 		return "", fmt.Errorf("credentials.json kaydedilemedi (%s): %w", targetPath, err)
 	}
@@ -96,9 +102,15 @@ func ResolveTokenPath(tokenFile string) string {
 		return GetTokenFilePath()
 	}
 
-	// 1. If the path exists as-is, return it
-	if _, err := os.Stat(tokenFile); err == nil {
-		return tokenFile
+	legacy := legacyLookups()
+
+	// 1. If the path exists as-is, return it. A relative path is resolved
+	// against the working directory, which is only trusted in the exe-dir
+	// layout.
+	if legacy || filepath.IsAbs(tokenFile) {
+		if _, err := os.Stat(tokenFile); err == nil {
+			return tokenFile
+		}
 	}
 
 	// 2. Normalize path separators (convert Windows backslashes)
@@ -113,16 +125,18 @@ func ResolveTokenPath(tokenFile string) string {
 		return candidate
 	}
 
-	// 4. Check relative to working directory
-	relCandidate := filepath.Join("tokens", fileName)
-	if _, err := os.Stat(relCandidate); err == nil {
-		return relCandidate
-	}
+	if legacy {
+		// 4. Check relative to working directory
+		relCandidate := filepath.Join("tokens", fileName)
+		if _, err := os.Stat(relCandidate); err == nil {
+			return relCandidate
+		}
 
-	// 5. Check in build/bin/tokens (dev mode)
-	devCandidate := filepath.Join("build", "bin", "tokens", fileName)
-	if _, err := os.Stat(devCandidate); err == nil {
-		return devCandidate
+		// 5. Check in build/bin/tokens (dev mode)
+		devCandidate := filepath.Join("build", "bin", "tokens", fileName)
+		if _, err := os.Stat(devCandidate); err == nil {
+			return devCandidate
+		}
 	}
 
 	// 6. Check in base directory directly

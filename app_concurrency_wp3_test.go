@@ -6,19 +6,15 @@ package main
 
 import (
 	"os"
-	"path/filepath"
 	"testing"
 
+	"gdrive_mirror_wails/pkg/appdir"
 	"gdrive_mirror_wails/pkg/config"
 	"gdrive_mirror_wails/pkg/ncommander"
 )
 
 func TestWP3_SaveConfig_ConcurrencyMode(t *testing.T) {
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfgPath := filepath.Join(filepath.Dir(exe), config.ConfigFileName)
+	cfgPath := appdir.Path(config.ConfigFileName)
 	if _, err := os.Stat(cfgPath); err == nil {
 		t.Skipf("refusing to overwrite an existing %s", cfgPath)
 	}

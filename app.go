@@ -1379,11 +1379,17 @@ func (a *App) GetLanguageFile(langCode string) (string, error) {
 	}
 
 	// 1. FIRST PRIORITY: Read DISK file (User's custom edits in lang/*.json take immediate effect!)
-	// Order: working directory, application data directory, then the
-	// executable's directory when it differs (e.g. packaged next to the binary).
+	// Exe-dir layout (Windows, build/bin, portable): working directory, then
+	// the data directory (= the executable's directory), as before.
+	// User-config layout (installed Linux copy): the working directory is
+	// never consulted; <data dir>/lang (user overrides), then the
+	// executable's directory (e.g. packaged next to the binary).
 	baseName := fmt.Sprintf("lang_%s.json", langCode)
-	fileName := filepath.Join("lang", baseName)
-	bytes, err := os.ReadFile(fileName)
+	var bytes []byte
+	err := os.ErrNotExist
+	if appdir.LegacyLookups() {
+		bytes, err = os.ReadFile(filepath.Join("lang", baseName))
+	}
 	if err != nil {
 		bytes, err = os.ReadFile(appdir.Path("lang", baseName))
 	}

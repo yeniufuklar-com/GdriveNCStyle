@@ -45,6 +45,8 @@ func isolateUserDirs(t *testing.T) (home string) {
 	home = t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("APPIMAGE", "")
+	t.Setenv("APPDIR", "")
 	return home
 }
 
@@ -136,8 +138,10 @@ func TestResolve_ExistingOpenConfigDirIsTightened(t *testing.T) {
 func TestResolve_WindowsAlwaysExeDir(t *testing.T) {
 	cfgCalls := 0
 	env := Env{
-		GOOS:       "windows",
-		Executable: func() (string, error) { return filepath.Join("C:", "Program Files", "GDriveTools", "GDriveTools.exe"), nil },
+		GOOS: "windows",
+		Executable: func() (string, error) {
+			return filepath.Join("C:", "Program Files", "GDriveTools", "GDriveTools.exe"), nil
+		},
 		UserConfigDir: func() (string, error) {
 			cfgCalls++
 			return "/should/not/be/used", nil
@@ -169,6 +173,19 @@ func TestResolve_DecisionTable(t *testing.T) {
 	badDir := func(string) error { return os.ErrPermission }
 	yes := func(string) bool { return true }
 	no := func(string) bool { return false }
+	noEnv := func(string) string { return "" }
+	appImage := func(k string) string {
+		if k == "APPIMAGE" {
+			return "/home/u/GDriveTools.AppImage"
+		}
+		return ""
+	}
+	appDir := func(k string) string {
+		if k == "APPDIR" {
+			return "/tmp/appimage_extracted_x"
+		}
+		return ""
+	}
 
 	cases := []struct {
 		name   string
@@ -183,6 +200,15 @@ func TestResolve_DecisionTable(t *testing.T) {
 		{"read-only, no config dir", Env{GOOS: "linux", Executable: exe, UserConfigDir: noCfg, Writable: no, EnsurePrivateDir: okDir}, "/opt/app", SourceFallback},
 		{"read-only, config dir not creatable", Env{GOOS: "linux", Executable: exe, UserConfigDir: cfg, Writable: no, EnsurePrivateDir: badDir}, "/opt/app", SourceFallback},
 		{"nothing at all", Env{GOOS: "linux", Executable: noExe, UserConfigDir: noCfg, Writable: no, EnsurePrivateDir: badDir}, ".", SourceFallback},
+		// M1: existing app data in the exe dir wins over a failed probe.
+		{"existing data, probe fails", Env{GOOS: "linux", Executable: exe, UserConfigDir: cfg, Writable: no, EnsurePrivateDir: okDir, HasAppData: yes, Getenv: noEnv}, "/opt/app", SourceExeDir},
+		{"no data, probe fails", Env{GOOS: "linux", Executable: exe, UserConfigDir: cfg, Writable: no, EnsurePrivateDir: okDir, HasAppData: no, Getenv: noEnv}, "/home/u/.config/GDriveTools", SourceUserConfig},
+		// H2: inside an AppImage the exe dir is never used, even when it is
+		// writable (extract-and-run) or seems to hold data.
+		{"AppImage writable exe dir", Env{GOOS: "linux", Executable: exe, UserConfigDir: cfg, Writable: yes, EnsurePrivateDir: okDir, HasAppData: no, Getenv: appImage}, "/home/u/.config/GDriveTools", SourceUserConfig},
+		{"AppImage APPDIR with data", Env{GOOS: "linux", Executable: exe, UserConfigDir: cfg, Writable: yes, EnsurePrivateDir: okDir, HasAppData: yes, Getenv: appDir}, "/home/u/.config/GDriveTools", SourceUserConfig},
+		{"AppImage, no config dir", Env{GOOS: "linux", Executable: exe, UserConfigDir: noCfg, Writable: yes, EnsurePrivateDir: okDir, HasAppData: yes, Getenv: appImage}, "/opt/app", SourceFallback},
+		{"windows ignores AppImage env", Env{GOOS: "windows", Executable: exe, UserConfigDir: cfg, Writable: no, EnsurePrivateDir: okDir, HasAppData: no, Getenv: appImage}, "/opt/app", SourceExeDir},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -242,5 +268,133 @@ func TestInfo_CachedAndOverride(t *testing.T) {
 	restore()
 	if got := Info(); got != first {
 		t.Fatalf("restore: got %+v, want %+v", got, first)
+	}
+}
+
+func TestHasAppData(t *testing.T) {
+	dir := t.TempDir()
+	if HasAppData(dir) {
+		t.Fatal("empty dir reported as data dir")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "unrelated.txt"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if HasAppData(dir) {
+		t.Fatal("unrelated file counted as app data")
+	}
+	for _, name := range []string{"config.json", "accounts.json", "credentials.json", "queue.db"} {
+		d := t.TempDir()
+		if err := os.WriteFile(filepath.Join(d, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !HasAppData(d) {
+			t.Errorf("%s not recognised", name)
+		}
+	}
+	d := t.TempDir()
+	if err := os.Mkdir(filepath.Join(d, "tokens"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !HasAppData(d) {
+		t.Error("tokens/ not recognised")
+	}
+}
+
+// M1 with the real filesystem: a read-only exe dir that already holds
+// accounts keeps being used; no config dir is created.
+func TestResolve_ReadOnlyExeDirWithExistingData(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permissions only")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root can write to read-only directories")
+	}
+	home := isolateUserDirs(t)
+	exeDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(exeDir, "accounts.json"), []byte("[]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(exeDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(exeDir, 0o755) })
+	r := Resolve(realEnv(exeDir))
+	if r.Dir != exeDir || r.Source != SourceExeDir {
+		t.Fatalf("got %+v, want existing exe dir %s", r, exeDir)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", AppDirName)); !os.IsNotExist(err) {
+		t.Fatalf("config dir must not be created (err %v)", err)
+	}
+}
+
+// H2 with the real filesystem: --appimage-extract-and-run gives a writable
+// temp exe dir; $APPIMAGE must send the data to the config dir instead.
+func TestResolve_AppImageExtractAndRun(t *testing.T) {
+	if !xdgOS() {
+		t.Skip("XDG config dir only")
+	}
+	isolateUserDirs(t)
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	exeDir := t.TempDir() // writable, like a /tmp extraction
+	t.Setenv("APPIMAGE", filepath.Join(t.TempDir(), "GDriveTools.AppImage"))
+	r := Resolve(realEnv(exeDir))
+	if want := filepath.Join(xdg, AppDirName); r.Dir != want || r.Source != SourceUserConfig {
+		t.Fatalf("got %+v, want %s", r, want)
+	}
+	t.Setenv("APPIMAGE", "")
+	t.Setenv("APPDIR", exeDir)
+	if r := Resolve(realEnv(exeDir)); r.Source != SourceUserConfig {
+		t.Fatalf("APPDIR only: got %+v", r)
+	}
+}
+
+// L5: a config dir that stays group/other-accessible is rejected.
+func TestEnsurePrivateDir_FailsWhenStillOpen(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permissions only")
+	}
+	dir := filepath.Join(t.TempDir(), AppDirName)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	orig := chmod
+	chmod = func(string, os.FileMode) error { return os.ErrPermission } // not the owner
+	t.Cleanup(func() { chmod = orig })
+	if err := ensurePrivateDir(dir); err == nil {
+		t.Fatal("ensurePrivateDir accepted a 0755 dir it could not tighten")
+	}
+	chmod = orig
+	if err := ensurePrivateDir(dir); err != nil {
+		t.Fatalf("tightenable dir rejected: %v", err)
+	}
+	assertPerm(t, dir, 0o700)
+
+	// The resolver then falls back instead of using the open dir.
+	env := Env{
+		GOOS:             "linux",
+		Executable:       func() (string, error) { return "/opt/app/GDriveTools", nil },
+		UserConfigDir:    func() (string, error) { return filepath.Dir(dir), nil },
+		Writable:         func(string) bool { return false },
+		EnsurePrivateDir: func(string) error { return os.ErrPermission },
+	}
+	if r := Resolve(env); r.Source != SourceFallback {
+		t.Fatalf("got %+v, want fallback", r)
+	}
+}
+
+func TestLegacyLookups(t *testing.T) {
+	for _, c := range []struct {
+		src  Source
+		want bool
+	}{{SourceExeDir, true}, {SourceFallback, true}, {SourceOverride, true}, {SourceUserConfig, false}} {
+		restore := OverrideResult(Result{Dir: t.TempDir(), Source: c.src})
+		if got := LegacyLookups(); got != c.want {
+			t.Errorf("%v: LegacyLookups() = %v, want %v", c.src, got, c.want)
+		}
+		restore()
 	}
 }

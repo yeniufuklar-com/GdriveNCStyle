@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"gdrive_mirror_wails/pkg/appdir"
 	"gdrive_mirror_wails/pkg/config"
 	"gdrive_mirror_wails/pkg/gdrive"
 
@@ -24,23 +25,29 @@ import (
 // TestMain isolates the root package tests from the developer's real
 // credentials.json, tokens/, accounts.json and config.json.
 //
-// pkg/gdrive and pkg/config resolve their files next to the executable (the
-// go-build temp dir of the test binary) and, for gdrive, fall back to the
-// current working directory (./credentials.json, ./build/bin/...). The repo
+// pkg/gdrive and pkg/config resolve their files in the application data
+// directory (pinned to the temp dir below via appdir.Override) and, for
+// gdrive in the exe-dir layout, fall back to the current working directory (./credentials.json, ./build/bin/...). The repo
 // root contains a REAL credentials.json and build/bin/{tokens,accounts.json},
 // so the tests run from an empty temporary working directory. As a last line
 // of defence the run is aborted if any credential/account file is reachable:
 // without credentials.json gdrive.GetDriveServiceWithTokenFile fails before any
 // OAuth flow or browser launch can happen.
 func TestMain(m *testing.M) {
-	orig, err := os.Getwd()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "TestMain: Getwd:", err)
-		os.Exit(2)
-	}
+	// First of all, pin the application data directory to a temp dir so no
+	// test can resolve, create or write the real one (build/bin or
+	// ~/.config/GDriveTools), even if the test binary's directory is not
+	// writable. The same dir is the working directory below, so the
+	// developer fallbacks (./accounts.json, ./tokens) and the data dir agree.
 	tmp, err := os.MkdirTemp("", "gdrive_app_test_cwd_*")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain: MkdirTemp:", err)
+		os.Exit(2)
+	}
+	_ = appdir.Override(tmp) // process-wide for this test binary
+	orig, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "TestMain: Getwd:", err)
 		os.Exit(2)
 	}
 	if err := os.Chdir(tmp); err != nil {

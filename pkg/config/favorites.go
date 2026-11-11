@@ -50,7 +50,7 @@ func GetFavoritesFilePath() string {
 	return appdir.Path(FavoritesFileName)
 }
 
-// LoadFavorites reads favorites from favorites.json. If missing, checks UserConfigDir.
+// LoadFavorites reads favorites from favorites.json in the application data directory.
 func LoadFavorites() (*FavoritesData, error) {
 	favoritesMutex.RLock()
 	defer favoritesMutex.RUnlock()
@@ -62,17 +62,6 @@ func LoadFavorites() (*FavoritesData, error) {
 	}
 
 	data, err := os.ReadFile(favPath)
-	if err != nil {
-		// Try UserConfigDir fallback
-		if uDir, uErr := os.UserConfigDir(); uErr == nil {
-			fallbackPath := filepath.Join(uDir, "GDriveTools", FavoritesFileName)
-			if fbData, fbErr := os.ReadFile(fallbackPath); fbErr == nil {
-				data = fbData
-				err = nil
-			}
-		}
-	}
-
 	if err != nil {
 		if os.IsNotExist(err) {
 			return favs, nil
@@ -94,7 +83,7 @@ func LoadFavorites() (*FavoritesData, error) {
 	return favs, nil
 }
 
-// SaveFavorites writes favorites to favorites.json in the working directory (with fallback).
+// SaveFavorites writes favorites to favorites.json in the application data directory.
 func SaveFavorites(data *FavoritesData) error {
 	favoritesMutex.Lock()
 	defer favoritesMutex.Unlock()
@@ -117,15 +106,5 @@ func SaveFavorites(data *FavoritesData) error {
 		_ = os.MkdirAll(dir, 0755)
 	}
 
-	writeErr := fsutil.WriteFileAtomic(targetPath, jsonData, 0600)
-	if writeErr != nil && os.IsPermission(writeErr) {
-		// Fallback to UserConfigDir
-		if uDir, uErr := os.UserConfigDir(); uErr == nil {
-			fallbackDir := filepath.Join(uDir, "GDriveTools")
-			_ = os.MkdirAll(fallbackDir, 0755)
-			return fsutil.WriteFileAtomic(filepath.Join(fallbackDir, FavoritesFileName), jsonData, 0600)
-		}
-	}
-
-	return writeErr
+	return fsutil.WriteFileAtomic(targetPath, jsonData, 0600)
 }

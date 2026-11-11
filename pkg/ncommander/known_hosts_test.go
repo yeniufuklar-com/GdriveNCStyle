@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"gdrive_mirror_wails/pkg/appdir"
 	"gdrive_mirror_wails/pkg/config"
 )
 
@@ -23,9 +24,13 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "TestMain: MkdirTemp:", err)
 		os.Exit(2)
 	}
+	// Pin the application data directory too, so nothing in this package
+	// can resolve or create the real one (build/bin, ~/.config/GDriveTools).
+	restoreDataDir := appdir.Override(dir)
 	restore := SetKnownHostsPath(filepath.Join(dir, "known_hosts.json"))
 	code := m.Run()
 	restore()
+	restoreDataDir()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)
 }

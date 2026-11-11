@@ -2,9 +2,10 @@ package main
 
 import (
 	"os"
-	"path/filepath"
 	goruntime "runtime"
 	"testing"
+
+	"gdrive_mirror_wails/pkg/appdir"
 )
 
 // 2nd round, item 4: tokens/ holds OAuth refresh tokens; it must be created
@@ -15,11 +16,7 @@ func TestBootstrapEnvironment_TokensDirPrivate(t *testing.T) {
 	if goruntime.GOOS == "windows" {
 		t.Skip("POSIX permissions only")
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	tokensDir := filepath.Join(filepath.Dir(exe), "tokens")
+	tokensDir := appdir.Path("tokens")
 	app := isolateApp(t, NewApp())
 
 	// Fresh creation.

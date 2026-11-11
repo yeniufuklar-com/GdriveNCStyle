@@ -41,11 +41,12 @@ type AccountManager struct {
 }
 
 // GetAccountsFilePath returns accounts.json in the application data
-// directory. Existing copies in the working directory and in ./build/bin
-// (developer runs) are still honoured when the data directory has none.
+// directory. In the exe-dir layout, existing copies in the working directory
+// and in ./build/bin (developer runs) are still honoured when the data
+// directory has none; in the user-config layout only the data dir is used.
 func GetAccountsFilePath() string {
 	p := filepath.Join(dataDir(), AccountsFileName)
-	if _, err := os.Stat(p); err == nil {
+	if _, err := os.Stat(p); err == nil || !legacyLookups() {
 		return p
 	}
 	if _, err := os.Stat(AccountsFileName); err == nil {
@@ -58,11 +59,13 @@ func GetAccountsFilePath() string {
 	return p
 }
 
-// GetTokensDirPath returns tokens/ in the application data directory (or an
-// existing ./build/bin/tokens for developer runs), creating it 0700.
+// GetTokensDirPath returns tokens/ in the application data directory (or, in
+// the exe-dir layout, an existing ./build/bin/tokens for developer runs),
+// creating it 0700.
 func GetTokensDirPath() string {
 	tokensDir := filepath.Join(dataDir(), "tokens")
-	if _, err := os.Stat(tokensDir); err == nil {
+	if _, err := os.Stat(tokensDir); err == nil || !legacyLookups() {
+		_ = os.MkdirAll(tokensDir, 0700)
 		return tokensDir
 	}
 	devTokensDir := filepath.Join("build", "bin", "tokens")
@@ -99,7 +102,10 @@ func (m *AccountManager) loadOrMigrate() {
 
 	baseDir := dataDir()
 	legacyRootToken := filepath.Join(baseDir, "token.json")
-	if _, err := os.Stat(legacyRootToken); os.IsNotExist(err) {
+	// ./token.json in the working directory is only adopted in the exe-dir
+	// layout; in the user-config layout the working directory is usually
+	// $HOME and its files must never be moved.
+	if _, err := os.Stat(legacyRootToken); os.IsNotExist(err) && legacyLookups() {
 		if _, err2 := os.Stat("token.json"); err2 == nil {
 			legacyRootToken = "token.json"
 		}

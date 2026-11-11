@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"gdrive_mirror_wails/pkg/appdir"
 	"gdrive_mirror_wails/pkg/config"
 	"gdrive_mirror_wails/pkg/gdrive"
 	"gdrive_mirror_wails/pkg/ncommander"
@@ -160,11 +161,7 @@ func TestWP4_NCPreflightDriveQuota(t *testing.T) {
 }
 
 func TestWP4_SaveConfig_DailySoftLimit(t *testing.T) {
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfgPath := filepath.Join(filepath.Dir(exe), config.ConfigFileName)
+	cfgPath := appdir.Path(config.ConfigFileName)
 	if _, err := os.Stat(cfgPath); err == nil {
 		t.Skipf("refusing to overwrite an existing %s", cfgPath)
 	}
