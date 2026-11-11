@@ -3,6 +3,15 @@
 Bu projedeki tüm önemli değişiklikler bu dosyada belgelenecektir.
 Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve [SemVer](https://semver.org/lang/tr/) sürümleme modeline dayanır.
 
+## [2.6.2] - 2026-11-11
+
+### Fixed
+- **Kuyruk çekmecesinde "🔍 Göz At" düğmesi**: Bekleyen iş kartlarındaki düğme tüm kart genişliğine yayılıyordu; artık yalnızca içeriği kadar yer kaplar.
+- **Aktarım durum çubuğunda uzun duraklatma/durdurma mesajı**: Uzun mesaj tek satırda sözcüğün ortasında kesiliyordu; artık en fazla iki satıra sarılır, sığmayan kısım üç nokta ile gösterilir ve metnin tamamı fare ipucunda (tooltip) okunur.
+
+### Notes
+- **Doğrulama Notu**: Düzeltmeler başsız (headless) Chrome ve otomatik testlerle doğrulandı; gerçek Windows penceresinde henüz denenmedi.
+
 ## [2.6.1] - 2026-11-11
 
 ### Fixed

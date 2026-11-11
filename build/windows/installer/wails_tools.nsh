@@ -11,10 +11,10 @@
     !define INFO_COMPANYNAME "Yeni Ufuklar Bilgisayar Bilişim Teknolojileri"
 !endif
 !ifndef INFO_PRODUCTNAME
-    !define INFO_PRODUCTNAME "GDrive Araçları v2.6.1"
+    !define INFO_PRODUCTNAME "GDrive Araçları v2.6.2"
 !endif
 !ifndef INFO_PRODUCTVERSION
-    !define INFO_PRODUCTVERSION "2.6.1"
+    !define INFO_PRODUCTVERSION "2.6.2"
 !endif
 !ifndef INFO_COPYRIGHT
     !define INFO_COPYRIGHT "Copyright 2026 Yeni Ufuklar Bilgisayar Bilişim Teknolojileri"
