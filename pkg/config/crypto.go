@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"gdrive_mirror_wails/pkg/appdir"
 	"gdrive_mirror_wails/pkg/fsutil"
 )
 
@@ -24,11 +25,7 @@ const (
 
 // getMasterKeyFilePath returns the path to the device-unique random master key file.
 func getMasterKeyFilePath() string {
-	exe, err := os.Executable()
-	if err == nil {
-		return filepath.Join(filepath.Dir(exe), MasterKeyFile)
-	}
-	return MasterKeyFile
+	return appdir.Path(MasterKeyFile)
 }
 
 // masterKeyPathFn is a test hook for the master key file location.

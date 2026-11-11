@@ -40,13 +40,13 @@ type AccountManager struct {
 	logger   func(string, string)
 }
 
+// GetAccountsFilePath returns accounts.json in the application data
+// directory. Existing copies in the working directory and in ./build/bin
+// (developer runs) are still honoured when the data directory has none.
 func GetAccountsFilePath() string {
-	exe, err := executablePath()
-	if err == nil {
-		p := filepath.Join(filepath.Dir(exe), AccountsFileName)
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
+	p := filepath.Join(dataDir(), AccountsFileName)
+	if _, err := os.Stat(p); err == nil {
+		return p
 	}
 	if _, err := os.Stat(AccountsFileName); err == nil {
 		return AccountsFileName
@@ -55,19 +55,13 @@ func GetAccountsFilePath() string {
 	if _, err := os.Stat(binP); err == nil {
 		return binP
 	}
-	if err == nil {
-		return filepath.Join(filepath.Dir(exe), AccountsFileName)
-	}
-	return AccountsFileName
+	return p
 }
 
+// GetTokensDirPath returns tokens/ in the application data directory (or an
+// existing ./build/bin/tokens for developer runs), creating it 0700.
 func GetTokensDirPath() string {
-	exe, err := executablePath()
-	baseDir := "."
-	if err == nil {
-		baseDir = filepath.Dir(exe)
-	}
-	tokensDir := filepath.Join(baseDir, "tokens")
+	tokensDir := filepath.Join(dataDir(), "tokens")
 	if _, err := os.Stat(tokensDir); err == nil {
 		return tokensDir
 	}
@@ -103,11 +97,7 @@ func (m *AccountManager) loadOrMigrate() {
 	tokensDir := GetTokensDirPath()
 	legacyDefaultToken := filepath.Join(tokensDir, "token_default.json")
 
-	exe, errExe := executablePath()
-	baseDir := "."
-	if errExe == nil {
-		baseDir = filepath.Dir(exe)
-	}
+	baseDir := dataDir()
 	legacyRootToken := filepath.Join(baseDir, "token.json")
 	if _, err := os.Stat(legacyRootToken); os.IsNotExist(err) {
 		if _, err2 := os.Stat("token.json"); err2 == nil {

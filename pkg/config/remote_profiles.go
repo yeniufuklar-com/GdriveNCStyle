@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"gdrive_mirror_wails/pkg/appdir"
 	"gdrive_mirror_wails/pkg/fsutil"
 )
 
@@ -14,13 +15,9 @@ const RemoteProfilesFileName = "remote_profiles.json"
 
 var remoteProfilesMutex sync.RWMutex
 
-// GetRemoteProfilesFilePath returns the path to remote_profiles.json adjacent to the executable or in current dir.
+// GetRemoteProfilesFilePath returns the path to remote_profiles.json in the application data directory.
 func GetRemoteProfilesFilePath() string {
-	exe, err := os.Executable()
-	if err == nil {
-		return filepath.Join(filepath.Dir(exe), RemoteProfilesFileName)
-	}
-	return RemoteProfilesFileName
+	return appdir.Path(RemoteProfilesFileName)
 }
 
 // saveRemoteProfilesToPathUnlocked writes profiles without locking remoteProfilesMutex. Caller must hold the lock.

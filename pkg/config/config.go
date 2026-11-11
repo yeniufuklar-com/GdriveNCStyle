@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"gdrive_mirror_wails/pkg/appdir"
 	"gdrive_mirror_wails/pkg/fsutil"
 )
 
@@ -175,11 +176,7 @@ func KeepBackendOnlySettings(cfg *AppConfig, onDisk *AppConfig) {
 const ConfigFileName = "config.json"
 
 func getConfigFilePath() string {
-	exe, err := os.Executable()
-	if err == nil {
-		return filepath.Join(filepath.Dir(exe), ConfigFileName)
-	}
-	return ConfigFileName
+	return appdir.Path(ConfigFileName)
 }
 
 func LoadConfig() (*AppConfig, error) {

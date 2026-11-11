@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"gdrive_mirror_wails/pkg/appdir"
 )
 
 type FileLogger struct {
@@ -20,11 +22,7 @@ type FileLogger struct {
 }
 
 func getLogDirPath() string {
-	exe, err := os.Executable()
-	if err == nil {
-		return filepath.Join(filepath.Dir(exe), "logs")
-	}
-	return "logs"
+	return appdir.Path("logs")
 }
 
 func parseLogLevel(level string) int {

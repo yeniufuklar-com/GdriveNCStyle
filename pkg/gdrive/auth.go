@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"gdrive_mirror_wails/pkg/appdir"
 	"gdrive_mirror_wails/pkg/fsutil"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
@@ -30,18 +31,18 @@ import (
 // Package-internal hooks so tests can isolate the filesystem location,
 // avoid launching a real browser and fake the interactive OAuth web flow.
 var (
-	executablePath   = os.Executable
+	dataDir          = appdir.Dir
 	openBrowserFunc  = openBrowser
 	tokenFromWebFunc = getTokenFromWeb
 )
 
+// GetCredentialsFilePath returns credentials.json in the application data
+// directory. Existing copies in the working directory and in ./build/bin
+// (developer runs) are still honoured when the data directory has none.
 func GetCredentialsFilePath() string {
-	exe, err := executablePath()
-	if err == nil {
-		p := filepath.Join(filepath.Dir(exe), "credentials.json")
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
+	p := filepath.Join(dataDir(), "credentials.json")
+	if _, err := os.Stat(p); err == nil {
+		return p
 	}
 	if _, err := os.Stat("credentials.json"); err == nil {
 		return "credentials.json"
@@ -50,10 +51,7 @@ func GetCredentialsFilePath() string {
 	if _, err := os.Stat(binP); err == nil {
 		return binP
 	}
-	if err == nil {
-		return filepath.Join(filepath.Dir(exe), "credentials.json")
-	}
-	return "credentials.json"
+	return p
 }
 
 // CheckCredentialsExist returns true if a valid credentials.json file exists and is parseable.
@@ -107,12 +105,8 @@ func ResolveTokenPath(tokenFile string) string {
 	clean := strings.ReplaceAll(tokenFile, "\\", "/")
 	fileName := path.Base(clean)
 
-	// 3. Check in tokens dir relative to executable
-	exe, err := executablePath()
-	baseDir := "."
-	if err == nil {
-		baseDir = filepath.Dir(exe)
-	}
+	// 3. Check in tokens dir of the application data directory
+	baseDir := dataDir()
 
 	candidate := filepath.Join(baseDir, "tokens", fileName)
 	if _, err := os.Stat(candidate); err == nil {
@@ -141,11 +135,7 @@ func ResolveTokenPath(tokenFile string) string {
 }
 
 func GetTokenFilePath() string {
-	exe, err := executablePath()
-	baseDir := "."
-	if err == nil {
-		baseDir = filepath.Dir(exe)
-	}
+	baseDir := dataDir()
 
 	// 1. Try to read accounts.json and find the default profile
 	accFile := GetAccountsFilePath()

@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"gdrive_mirror_wails/pkg/appdir"
 	"gdrive_mirror_wails/pkg/config"
 	"gdrive_mirror_wails/pkg/gdrive"
 	"gdrive_mirror_wails/pkg/gmail"
@@ -431,28 +432,34 @@ func sanitizeMessage(msg string) string {
 	return strings.TrimSpace(clean)
 }
 
-// BootstrapEnvironment initializes required runtime folders (lang/, logs/, tokens/) and extracts
-// embedded language dictionaries to disk if running in a fresh standalone installation directory.
+// BootstrapEnvironment initializes required runtime folders (lang/, logs/, tokens/) in the
+// application data directory (see pkg/appdir) and extracts embedded language dictionaries
+// to disk if running in a fresh portable/standalone directory.
 func (a *App) BootstrapEnvironment() {
-	exe, err := os.Executable()
-	baseDir := "."
-	if err == nil {
-		baseDir = filepath.Dir(exe)
-	}
+	dirInfo := appdir.Info()
+	baseDir := dirInfo.Dir
 
 	// 1. Ensure required runtime directories exist
 	langDir := filepath.Join(baseDir, "lang")
 	logsDir := filepath.Join(baseDir, "logs")
 	tokensDir := filepath.Join(baseDir, "tokens")
 
-	_ = os.MkdirAll(langDir, 0755)
+	// lang/ is only materialised in the portable layout (data dir == exe
+	// dir). In an installed copy (data dir under the user config dir) the
+	// embedded dictionaries are used directly, so a package upgrade is never
+	// shadowed by dictionaries extracted by an older version; files a user
+	// places in <data dir>/lang still take precedence (GetLanguageFile).
+	extractLang := appdir.IsExeDir()
+	if extractLang {
+		_ = os.MkdirAll(langDir, 0755)
+	}
 	_ = os.MkdirAll(logsDir, 0755)
 	// tokens/ holds OAuth refresh tokens: private to the user.
 	_ = os.MkdirAll(tokensDir, 0700)
 	a.tightenTokensDir(tokensDir)
 
-	// 2. Extract embedded language JSON files to disk if missing
-	if entries, readErr := fs.ReadDir(langFS, "lang"); readErr == nil {
+	// 2. Extract embedded language JSON files to disk if missing (portable layout only)
+	if entries, readErr := fs.ReadDir(langFS, "lang"); extractLang && readErr == nil {
 		for _, entry := range entries {
 			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 				continue
@@ -468,7 +475,21 @@ func (a *App) BootstrapEnvironment() {
 
 	// 3. Write initial startup bootstrap log
 	if a.fileLogger != nil {
-		a.fileLogger.Log("INFO", fmt.Sprintf("GDrive Araçları v%s başlatıldı. Çalışma dizini: '%s'", AppVersion, baseDir))
+		a.fileLogger.Log("INFO", fmt.Sprintf("GDrive Araçları v%s başlatıldı. %s", AppVersion, dataDirLogLine(dirInfo)))
+	}
+}
+
+// dataDirLogLine describes which data directory is in use and why.
+func dataDirLogLine(r appdir.Result) string {
+	switch r.Source {
+	case appdir.SourceExeDir:
+		return fmt.Sprintf("Veri dizini: '%s' (program klasörü)", r.Dir)
+	case appdir.SourceUserConfig:
+		return fmt.Sprintf("Veri dizini: '%s' (kullanıcı yapılandırma klasörü; program klasörü '%s' yazılabilir değil)", r.Dir, r.ExeDir)
+	case appdir.SourceOverride:
+		return fmt.Sprintf("Veri dizini: '%s' (test ayarı)", r.Dir)
+	default:
+		return fmt.Sprintf("Veri dizini: '%s' (yedek konum; program klasörü ve kullanıcı yapılandırma klasörü kullanılamadı)", r.Dir)
 	}
 }
 
@@ -521,11 +542,7 @@ func ownedByCurrentUser(fi os.FileInfo) bool {
 
 // GetSetupStatus returns the current readiness status of the application credentials, accounts, and environment.
 func (a *App) GetSetupStatus() SetupStatus {
-	exe, err := os.Executable()
-	baseDir := "."
-	if err == nil {
-		baseDir = filepath.Dir(exe)
-	}
+	baseDir := appdir.Dir()
 
 	hasCreds := gdrive.CheckCredentialsExist()
 	hasAccs := false
@@ -593,13 +610,10 @@ func (a *App) OpenGoogleCloudConsole() {
 	}
 }
 
-// OpenWorkingFolder opens the specified subfolder or application root in the operating system's file explorer.
+// OpenWorkingFolder opens the specified subfolder or the application data directory
+// (see pkg/appdir) in the operating system's file explorer.
 func (a *App) OpenWorkingFolder(folderName string) error {
-	exe, err := os.Executable()
-	baseDir := "."
-	if err == nil {
-		baseDir = filepath.Dir(exe)
-	}
+	baseDir := appdir.Dir()
 
 	target := baseDir
 	switch folderName {
@@ -732,12 +746,7 @@ func (a *App) startup(ctx context.Context) {
 		}
 
 		// Initialize SQLite persistent queue
-		exe, err := os.Executable()
-		baseDir := "."
-		if err == nil {
-			baseDir = filepath.Dir(exe)
-		}
-		if a.initQueueDB(filepath.Join(baseDir, "queue.db")) {
+		if a.initQueueDB(queueDBPath()) {
 			a.startQuotaResumeWatcher(quotaResumeCheckInterval)
 		}
 	}
@@ -777,6 +786,9 @@ func (a *App) startup(ctx context.Context) {
 // quotaResumeCheckInterval is how often paused jobs are checked for their
 // resume time (WP4).
 const quotaResumeCheckInterval = 30 * time.Second
+
+// queueDBPath is the persistent NCommander queue in the application data directory.
+func queueDBPath() string { return appdir.Path("queue.db") }
 
 // initQueueDB opens queue.db (migrating an old file, WP4), attaches it to the
 // daily upload counter and offers the unfinished jobs of the previous session
@@ -1367,13 +1379,17 @@ func (a *App) GetLanguageFile(langCode string) (string, error) {
 	}
 
 	// 1. FIRST PRIORITY: Read DISK file (User's custom edits in lang/*.json take immediate effect!)
-	fileName := fmt.Sprintf("lang/lang_%s.json", langCode)
+	// Order: working directory, application data directory, then the
+	// executable's directory when it differs (e.g. packaged next to the binary).
+	baseName := fmt.Sprintf("lang_%s.json", langCode)
+	fileName := filepath.Join("lang", baseName)
 	bytes, err := os.ReadFile(fileName)
 	if err != nil {
-		exePath, exeErr := os.Executable()
-		if exeErr == nil {
-			fileName = filepath.Join(filepath.Dir(exePath), "lang", fmt.Sprintf("lang_%s.json", langCode))
-			bytes, err = os.ReadFile(fileName)
+		bytes, err = os.ReadFile(appdir.Path("lang", baseName))
+	}
+	if err != nil {
+		if exeDir := appdir.ExeDir(); exeDir != "" && exeDir != appdir.Dir() {
+			bytes, err = os.ReadFile(filepath.Join(exeDir, "lang", baseName))
 		}
 	}
 	if err == nil && len(bytes) > 0 {

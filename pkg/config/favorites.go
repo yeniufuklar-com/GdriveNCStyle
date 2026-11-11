@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"gdrive_mirror_wails/pkg/appdir"
 	"gdrive_mirror_wails/pkg/fsutil"
 )
 
@@ -44,13 +45,9 @@ type FavoritesData struct {
 	CompareFavorites []CompareFavoritePair `json:"compare_favorites"`
 }
 
-// GetFavoritesFilePath returns the path to favorites.json adjacent to the executable or in current directory.
+// GetFavoritesFilePath returns the path to favorites.json in the application data directory.
 func GetFavoritesFilePath() string {
-	exe, err := os.Executable()
-	if err == nil {
-		return filepath.Join(filepath.Dir(exe), FavoritesFileName)
-	}
-	return FavoritesFileName
+	return appdir.Path(FavoritesFileName)
 }
 
 // LoadFavorites reads favorites from favorites.json. If missing, checks UserConfigDir.
