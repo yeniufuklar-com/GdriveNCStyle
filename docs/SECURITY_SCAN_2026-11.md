@@ -167,3 +167,47 @@ Notlar: (a) Go modül bump'ları (2-4) tek bir küçük, test edilmiş yama sür
 4. Güvenilmeyen arşiv (tar/zip) önizlemesi ve Gmail ayrıştırması için sınırlar (plan §3b) önceliklendir.
 5. npm tarafı: dev sunucu kullanımı dışında etkisi yok; Vite 5 -> 6 atlayışı ve `@capacitor/cli` güncellemesi sahibin onayıyla ayrı iş olarak planlansın. `npm audit fix --force` kullanma.
 6. Taramayı CI/yayın öncesi kontrol listesine ekle; sonuç görülmeden "temiz" iddia etme.
+
+## 8. Düzeltme sonrası yeniden tarama
+
+Yapılan değişiklik (yalnızca bu iki kalem): `go.mod`'a `toolchain go1.26.11` satırı eklendi (`go 1.26.0` yönergesi korundu) ve üç modül en küçük düzeltici sürüme yükseltildi. `frontend/package*.json` değiştirilmedi.
+
+| Öğe | Önce | Sonra |
+|---|---|---|
+| Go toolchain | go1.26.0 | go1.26.11 (`toolchain` satırı; `GOTOOLCHAIN=auto` ilk `go` komutunda indirir) |
+| golang.org/x/net | v0.58.0 | v0.60.0 |
+| golang.org/x/crypto | v0.55.0 | v0.57.0 (not: x/net v0.60.0 x/crypto >= v0.57.0 istiyor; v0.56.0 denendi, `go get` reddetti) |
+| google.golang.org/grpc | v1.83.0 | v1.83.1 |
+
+`go mod tidy` başka modül sürümü değiştirmedi (go.sum: yalnızca bu üç modülün satırları).
+
+Komutlar:
+
+```
+go mod edit -toolchain=go1.26.11
+go get golang.org/x/net@v0.60.0 golang.org/x/crypto@v0.57.0 google.golang.org/grpc@v1.83.1 && go mod tidy
+govulncheck ./...                  # Linux
+GOOS=windows govulncheck ./...     # Windows
+govulncheck -show verbose ./...    # ulaşılamayan bulgular
+```
+
+Son özet satırları (Linux ve Windows birebir aynı):
+
+> Your code is affected by 0 vulnerabilities.
+> This scan also found 1 vulnerability in packages you import and 8 vulnerabilities in modules you require, but your code doesn't appear to call these vulnerabilities.
+
+Kalan bulgular (hiçbiri çağrılmıyor / erişilemiyor; Linux ve Windows aynı küme):
+
+| OSV | Modül | Kullanılan | Düzeltme | Durum |
+|---|---|---|---|---|
+| GO-2026-6443 | google.golang.org/grpc | v1.83.1 | v1.83.2 | içe aktarılan pakette, çağrı yolu yok (sunucu tarafı panic; uygulama gRPC sunucusu çalıştırmıyor) |
+| GO-2026-6866 | golang.org/x/net | v0.60.0 | v0.62.0 | yalnızca modül düzeyi, erişilemez |
+| GO-2026-6860 | golang.org/x/net | v0.60.0 | v0.62.0 | yalnızca modül düzeyi, erişilemez |
+| GO-2026-6222 | golang.org/x/image | v0.41.0 | v0.45.0 | modül düzeyi, erişilemez |
+| GO-2026-5066, -5062, -5061 | golang.org/x/image | v0.41.0 | v0.43.0 | modül düzeyi, erişilemez |
+| GO-2026-4961 | golang.org/x/image | v0.41.0 | v0.42.0 | modül düzeyi, erişilemez |
+| GO-2026-5932 | golang.org/x/crypto | v0.57.0 | v0.58.1-0.20261009181718-2f1f834330b2 (henüz etiketli sürüm yok) | modül düzeyi, erişilemez |
+
+Sonuç: etkilenen (erişilebilir) zafiyet sayısı 43 -> 0. "Temiz" değil: 9 erişilemez bulgu kalıyor; bunlar için ayrı karar gerekir (özellikle x/image v0.45.0, x/net v0.62.0, grpc v1.83.2 küçük yükseltmeleri).
+
+Derleme sistemi notu: Sürümler artık Go >= 1.26.11 ile derlenmelidir. `toolchain` satırı sayesinde PATH'teki `go` (>= 1.21) gerekli sürümü otomatik indirir; `wails build` ve `scripts/build_linux.sh`, `build_windows.sh`, `build_full_distribution.sh` PATH'teki `go`'yu çağırdığı için ek ayar gerekmez (çalıştırılmadan, yalnızca okunarak incelendi; hiçbirinde Go sürümü/GOTOOLCHAIN sabitlenmemiş, `wails.json`'da da yok). Dikkat: `.github/workflows/ci.yml` ve `release.yml` `go-version: '1.22'` kullanıyor; `go.mod` `go 1.26.0` istediğinden bu zaten `GOTOOLCHAIN=auto` ile ilgili sürümü indirmeye dayanıyor. Ağ/`GOTOOLCHAIN=local` olan ortamlarda derleme başarısız olur; CI'da `go-version-file: go.mod` kullanmak daha açık olur (yapılmadı).
