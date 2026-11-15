@@ -89,6 +89,12 @@ Yol karşılaştırması büyük/küçük harfe duyarsız, normalize edilmiş (`
 - **Otomatik güncelleme yapılmaz.** Düzeltme gerektiren bulgular için ayrı, küçük ve test edilmiş sürüm artırımı önerilir; bağımlılık atlayışları (Wails, Vite) sizin onayınızla ayrı iş olur.
 - Sonuç görülmeden "temiz" ya da "açık var" iddia edilmez (rapor §10 madde 10'daki kural).
 
+### 2.1.1 Tarama sonucu ve alınan karar (15 Kasım 2026, `docs/SECURITY_SCAN_2026-11.md`)
+`govulncheck` (v1.9.0) Linux ve Windows'ta aynı **43 ulaşılabilir zafiyet** buldu: 31'i Go 1.26.0 standart kitaplığında, 5'i `golang.org/x/net` v0.58.0'da, 2'si `golang.org/x/crypto` v0.55.0'da, 1'i `google.golang.org/grpc` v1.83.0'da. `npm audit` 7 bulgu (1 kritik) verdi; hepsi derleme/geliştirme araçlarında (uygulama paketine girmiyor).
+**Karar (proje sahibi onayladı):** (1) Derleme Go sürümü **1.26.11**'e çıkarılır (`go.mod`'a `toolchain go1.26.11` satırı; `go` yönergesi 1.26.0 kalır); (2) `x/net` → v0.60.0, `x/crypto` → v0.56.0, `grpc` → v1.83.1 (en küçük düzeltme sürümleri; yalnızca küçük sıçrama). Bu iki iş **tek ve ayrı bir commit** olarak yapılır; sonra tarama yinelenip ulaşılabilir sayının düştüğü kanıtlanır. npm/vite/capacitor bu turda **yapılmaz** (yalnızca derleme zamanı; ayrı plan).
+**Kabul ölçütü:** tam test seti (yarış dedektörüyle, Windows `go vet`, simülasyon, arayüz) yeşil; tarama yeniden çalıştırıldığında Go standart kitaplığı bulguları sıfır, üç modülün bulguları sıfır; yeni bulgu çıkarsa raporlanır.
+**Risk ve azaltma:** `toolchain` satırı Go'nun yeni sürümü kendiliğinden indirmesine yol açar (ağ erişimi; ilk derlemede ~tek seferlik indirme) — derleme betikleri ve Wails CLI'ın `go`'yu bu şekilde bulması denenir; bir modül güncellemesi test kıran bir davranış değişikliği getirirse o modül tek tek geri alınır ve raporlanır.
+
 ### 2.2 Content-Security-Policy
 - **Bulgular:** `frontend/index.html`'de satır içi olay yöneticisi yok (`onclick=` vb. 0), tek modül betiği (`./src/main.js`), dış `http(s)` kaynağı yok; ancak `innerHTML` ~93 yerde kullanılıyor (kaçışlama `escapeHtml`'e bağlı) ve JS ile üretilen HTML'de `style="…"` öznitelikleri olabilir.
 - **Çalışma:** (1) kaynak envanteri: betik, stil (satır içi öznitelikler dahil), görsel (`data:`, `blob:`), `fetch`/WebSocket/Wails çalışma zamanı kaynakları, WebView2 (Windows) ve WebKitGTK (Linux) farkları. (2) Aday politika: `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'` — envantere göre gevşetilir/sıkılaştırılır; `'unsafe-eval'` kabul edilmez. (3) `<meta http-equiv="Content-Security-Policy">` olarak eklenir. (4) Başsız Chrome harness'ı + 20 regresyon paketi + konsol CSP ihlali taraması.
@@ -106,7 +112,7 @@ Yol karşılaştırması büyük/küçük harfe duyarsız, normalize edilmiş (`
 
 | Faz | İçerik | Risk | Önerilen sürüm |
 |---|---|---|---|
-| **F1** | 2.1 taramalar (yalnızca ölçüm), 3a, 3c, 3b denetimi + sınırlar | Düşük | v2.7.1 (yama) |
+| **F1** | 2.1 taramalar, **2.1.1 Go 1.26.11 + 3 modül güncellemesi (ayrı commit)**, 3a, 3c, 3b denetimi + sınırlar | Düşük–orta (bağımlılık güncellemesi) | v2.7.1 (yama) |
 | **F2** | Madde 1: Windows kurulu düzen + taşıma + installer | **Yüksek** (veri yeri değişir) | v2.8.0 (davranış değişikliği) |
 | **F3** | 2.2 CSP | Orta (arayüz) | v2.8.0 ile birlikte ya da ayrı yama |
 
@@ -127,7 +133,7 @@ Sıra gerekçesi: F1 düşük riskli ve hemen kazanç; F2 gerçek Windows doğru
 | D-W3 | Taşıma sonrası eski veri | Doğrulama sonrası **sil** (aksi halde sızıntı sürer); ilk sürümde silme yerine yeniden adlandırma ve kaldırmada silme seçeneği de mümkün |
 | D-W4 | Çoklu kullanıcı | İlk açan kullanıcı taşır, diğerleri boş başlar |
 | D-W5 | Faz sırası ve sürüm | F1→v2.7.1, F2(+F3)→v2.8.0 |
-| D-S1 | Bağımlılık düzeltmeleri | Tarama sonucu görülünce ayrı karar; otomatik güncelleme yok |
+| D-S1 | Bağımlılık düzeltmeleri | **Karar verildi (15 Kasım):** Go 1.26.11 toolchain + `x/net`, `x/crypto`, `grpc` küçük sürüm artışı → F1'e dahil (§2.1.1); npm/vite/capacitor kapsam dışı |
 
 ## 7. Kapsam dışı
 - Windows taşınabilir sürümün veri yerinin değiştirilmesi (K1), Linux düzeninin değiştirilmesi (K2).
