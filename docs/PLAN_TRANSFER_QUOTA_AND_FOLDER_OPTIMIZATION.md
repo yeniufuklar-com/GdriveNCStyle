@@ -1,6 +1,6 @@
 # Kopyalama/Taşıma: Google Kota Dayanıklılığı ve Klasör Akışı Optimizasyonu — Uygulama Planı
 
-> **Durum:** UYGULANDI — kararlar alındı (§8); WP8 dışındaki tüm paketler uygulandı (WP8 ölçüme göre bilerek atlandı, karar D7). Sürümler v2.6.0 – v2.7.0. Dal `master`'a **birleştirilmedi**. Ayrıntı: §11.
+> **Durum:** UYGULANDI — kararlar alındı (§8); WP8 dışındaki tüm paketler uygulandı (WP8 ölçüme göre bilerek atlandı, karar D7). Sürümler v2.6.0 – v2.7.0. Dal `master`'a `73fb00d` ile birleştirildi ve GitHub'a gönderildi. Ayrıntı: §11.
 > **Tarih:** 10 Kasım 2026 · **Taban:** `master` @ `6e0f38b` (v2.5.3) · **Dal:** `feature/transfer-quota-and-folder-optimization`
 > **Kaynak değerlendirmeler:**
 > 1. `docs/TRANSFER_HARDENING_AND_SAFETY_EXECUTIVE_SUMMARY.md` değerlendirmesi (kota/hata yönetimi)
@@ -174,7 +174,7 @@ Boyut: S ≈ ≤1 gün, M ≈ 2-3 gün, L ≈ 4+ gün (ajan destekli, test ve in
 **Risk:** En büyük davranış değişikliği; bayrakla yayınlanır.
 
 #### S6.1 sonuçları (gerçek Drive, 11 Kasım 2026)
-**Ortam:** Sahibin ayrılmış test hesabı (`acc_1789260045325`), §5.4-A kurallarıyla. Betik `scripts/spikes/wp6_s61/main.go` (`//go:build spike`; çalıştırma: `go run -tags spike ./scripts/spikes/wp6_s61`, token ve istemci dosyası ortam değişkeniyle verilen **kopyalardan** okunur, yenilenen token diske yazılmaz). Uygulamanın kapsamlarıyla (`drive` + `gmail.modify`) kimlik doğrulandı, hata yok. Tüm nesneler `GDriveTools-TEST/spike-S61-20261111T…Z/` altında (kök kimliği `<spike-folder-id>`; `GDriveTools-TEST` bu çalıştırmada yaratıldı). Toplam 108 istek, ~102 sn (ortalama ~1,06 istek/sn), 37 başarılı oluşturma; hiçbir şey silinmedi/çöpe atılmadı. Ham sonuç JSON'u depoya alınmadı.
+**Ortam:** Sahibin ayrılmış test hesabı (ayrılmış test hesabı kimliği (rapora yazılmadı)), §5.4-A kurallarıyla. Betik `scripts/spikes/wp6_s61/main.go` (`//go:build spike`; çalıştırma: `go run -tags spike ./scripts/spikes/wp6_s61`, token ve istemci dosyası ortam değişkeniyle verilen **kopyalardan** okunur, yenilenen token diske yazılmaz). Uygulamanın kapsamlarıyla (`drive` + `gmail.modify`) kimlik doğrulandı, hata yok. Tüm nesneler `GDriveTools-TEST/spike-S61-20261111T…Z/` altında (kök kimliği `<spike-folder-id>`; `GDriveTools-TEST` bu çalıştırmada yaratıldı). Toplam 108 istek, ~102 sn (ortalama ~1,06 istek/sn), 37 başarılı oluşturma; hiçbir şey silinmedi/çöpe atılmadı. Ham sonuç JSON'u depoya alınmadı.
 
 | # | Deneme | Sonuç (gerçek Drive) |
 |---|---|---|

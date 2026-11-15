@@ -3,6 +3,13 @@
 Bu projedeki tüm önemli değişiklikler bu dosyada belgelenecektir.
 Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve [SemVer](https://semver.org/lang/tr/) sürümleme modeline dayanır.
 
+## [Yayınlanmadı]
+
+### Added
+- **API Yeniden Deneme Ayarları**: `api_max_retries` (varsayılan 5, 0–10) ve `api_max_backoff_seconds` (varsayılan 32, 1–300) yalnızca `config.json`'dan ayarlanır (arayüzsüz). Drive ve Gmail istemcilerinin ortak bağlantı katmanına uygulanır; varsayılanlarda davranış değişmez. Paylaşılan `Retry-After` üst sınırı (5 dk) ve hız sınırı bekleme bütçesi (60 sn) bu ayarlardan etkilenmez.
+- **Belge Başvuru Denetimi**: `scripts/check_doc_refs.sh` plan ve özet belgelerinde adı geçen dosya, kod simgesi, test ve commit başvurularının var olduğunu denetler.
+- **Devir Teslim Raporu**: `docs/HANDOVER_2026-11.md`.
+
 ## [2.7.0] - 2026-11-11
 
 ### Added
