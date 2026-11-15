@@ -89,7 +89,13 @@ func ValidateAndSaveCredentials(data []byte) (string, error) {
 		// User-config layout: never write outside the data directory.
 		targetPath = filepath.Join(dataDir(), "credentials.json")
 	}
-	if err := os.WriteFile(targetPath, data, 0600); err != nil {
+	// Atomic write (temp file + rename) so an interrupted import never leaves a
+	// truncated credentials.json. Known trade-offs vs. a plain write:
+	//  - the directory must be writable, even if the existing file itself is;
+	//  - on Windows the rename can fail while another process (antivirus,
+	//    editor) holds the existing file open;
+	//  - a symlinked credentials.json is replaced by a regular file.
+	if err := fsutil.WriteFileAtomic(targetPath, data, 0600); err != nil {
 		return "", fmt.Errorf("credentials.json kaydedilemedi (%s): %w", targetPath, err)
 	}
 	return targetPath, nil
@@ -107,6 +113,21 @@ func ResolveTokenPath(tokenFile string) string {
 	// 1. If the path exists as-is, return it. A relative path is resolved
 	// against the working directory, which is only trusted in the exe-dir
 	// layout.
+	if legacy && !filepath.IsAbs(tokenFile) {
+		// Only the canonical stored forms "tokens/<base>" and "<base>" prefer
+		// the data directory, so a stray tokens/ folder in the cwd cannot
+		// shadow the real token. Any other relative path (e.g.
+		// "other/tokens/x.json") is an explicit location and keeps the
+		// cwd-relative lookup below.
+		clean := path.Clean(strings.ReplaceAll(tokenFile, "\\", "/"))
+		base := path.Base(clean)
+		if clean == base || clean == "tokens/"+base {
+			dataCandidate := filepath.Join(dataDir(), "tokens", base)
+			if _, err := os.Stat(dataCandidate); err == nil {
+				return dataCandidate
+			}
+		}
+	}
 	if legacy || filepath.IsAbs(tokenFile) {
 		if _, err := os.Stat(tokenFile); err == nil {
 			return tokenFile
