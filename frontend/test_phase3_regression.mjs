@@ -1451,6 +1451,26 @@ for (const key of pauseKeys20) {
     assert.ok(seen20[key].size >= 8, `${key} must be translated (not copied) across languages`);
 }
 
+// 6. Archive truncation hint: element, JS wiring, backend JSON names, 9-language keys.
+{
+    const idx = fs.readFileSync(path.join(rootDir, 'frontend', 'index.html'), 'utf8');
+    assert.ok(idx.includes('id="nc-prop-archive-more-indicator"'), 'index.html must define nc-prop-archive-more-indicator');
+    const ncSrc = fs.readFileSync(path.join(rootDir, 'frontend', 'src', 'modules', 'tabNCommander.js'), 'utf8');
+    for (const f of ['archive_partial', 'archive_has_more_files', 'archive_more_files_count', 'nc_prop_archive_more', 'nc_prop_archive_partial']) {
+        assert.ok(ncSrc.includes(f), `tabNCommander.js must use ${f}`);
+    }
+    const propsGo = fs.readFileSync(path.join(rootDir, 'pkg', 'ncommander', 'properties.go'), 'utf8');
+    for (const f of ['archive_partial', 'archive_has_more_files', 'archive_more_files_count']) {
+        assert.ok(propsGo.includes(`json:"${f},omitempty"`), `properties.go must carry ${f}`);
+    }
+    for (const lang of supportedLangs) {
+        const dict = JSON.parse(fs.readFileSync(path.join(rootDir, 'lang', `lang_${lang}.json`), 'utf8'));
+        for (const k of ['nc_prop_archive_more', 'nc_prop_archive_partial']) {
+            assert.ok(typeof dict[k] === 'string' && dict[k].includes('{n}'), `lang_${lang}.json ${k} must keep {n}`);
+        }
+    }
+}
+
 console.log('✅ Suite 20 passed: paused card layout, pause vs permanent wording, idle active card and 9-language keys verified.');
 
 console.log('\n=======================================================');

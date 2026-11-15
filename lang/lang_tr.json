@@ -428,5 +428,7 @@
   "nc_quota_preflight_full": "Hedef Google Drive neredeyse dolu (boş {free}). İş, alan dolmadan önce duraklatılacak.",
   "nc_quota_preflight_daily": "Bu hesabın son 24 saatteki yüklemesi {used} (günlük yumuşak limit {limit}). Limite ulaşınca iş duraklatılacak ve daha sonra kaldığı yerden devam ettirilebilecek.",
   "nc_quota_preflight_continue": "Yine de başlatılsın mı?",
-  "drive_throttle_waiting": "{account}: Google hız sınırı, {n} sn bekleniyor"
+  "drive_throttle_waiting": "{account}: Google hız sınırı, {n} sn bekleniyor",
+  "nc_prop_archive_more": "… ve {n} dosya daha",
+  "nc_prop_archive_partial": "Tarama erken durduruldu; arşivde en az {n} dosya var."
 }

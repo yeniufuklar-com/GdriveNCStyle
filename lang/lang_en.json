@@ -428,5 +428,7 @@
   "nc_quota_preflight_full": "The target Google Drive is almost full ({free} free). The job will be paused before the space runs out.",
   "nc_quota_preflight_daily": "This account uploaded {used} in the last 24 hours (daily soft limit {limit}). When the limit is reached the job will be paused and can be resumed later from where it stopped.",
   "nc_quota_preflight_continue": "Start anyway?",
-  "drive_throttle_waiting": "{account}: Google rate limit, waiting {n} s"
+  "drive_throttle_waiting": "{account}: Google rate limit, waiting {n} s",
+  "nc_prop_archive_more": "… and {n} more files",
+  "nc_prop_archive_partial": "Scan stopped early; the archive has at least {n} files."
 }

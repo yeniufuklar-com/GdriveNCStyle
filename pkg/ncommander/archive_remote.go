@@ -79,7 +79,7 @@ func InspectRemoteArchive(ctx context.Context, srv *drive.Service, fileID string
 		zr, err := zip.NewReader(rAt, fileSize)
 		if err == nil && zr != nil {
 			meta := &ArchiveMetadata{
-				SampleFiles: make([]ArchiveFileItem, 0, len(zr.File)),
+				SampleFiles: make([]ArchiveFileItem, 0, sampleCap(len(zr.File))),
 			}
 			for _, f := range zr.File {
 				isDir := f.FileInfo().IsDir()
@@ -87,9 +87,9 @@ func InspectRemoteArchive(ctx context.Context, srv *drive.Service, fileID string
 					meta.TotalFolders++
 				} else {
 					meta.TotalFiles++
-					meta.UncompressedSize += int64(f.UncompressedSize64)
+					meta.addUncompressed(f.UncompressedSize64)
 				}
-				meta.SampleFiles = append(meta.SampleFiles, ArchiveFileItem{
+				meta.addSample(ArchiveFileItem{
 					Name:        f.Name,
 					Size:        int64(f.UncompressedSize64),
 					SizeDisplay: FormatSizeDisplay(int64(f.UncompressedSize64), isDir),
@@ -125,7 +125,8 @@ func InspectRemoteArchive(ctx context.Context, srv *drive.Service, fileID string
 			return nil
 		}
 
-		headBuf, err := io.ReadAll(resp.Body)
+		// The server may ignore Range and answer 200 with the whole file.
+		headBuf, err := io.ReadAll(io.LimitReader(resp.Body, headSize))
 		if err != nil || len(headBuf) < 8 {
 			return nil
 		}
@@ -243,7 +244,7 @@ func scanRar5Buffer(buf []byte, compressedSize int64) *ArchiveMetadata {
 								meta.UncompressedSize += int64(unpSize)
 							}
 
-							meta.SampleFiles = append(meta.SampleFiles, ArchiveFileItem{
+							meta.addSample(ArchiveFileItem{
 								Name:        fileName,
 								Size:        int64(unpSize),
 								SizeDisplay: FormatSizeDisplay(int64(unpSize), isDir),
@@ -341,7 +342,7 @@ func scanRar4Buffer(buf []byte, compressedSize int64) *ArchiveMetadata {
 				}
 
 				if name != "" {
-					meta.SampleFiles = append(meta.SampleFiles, ArchiveFileItem{
+					meta.addSample(ArchiveFileItem{
 						Name:        name,
 						Size:        unpSize,
 						SizeDisplay: FormatSizeDisplay(unpSize, isDir),

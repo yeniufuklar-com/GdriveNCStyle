@@ -428,5 +428,7 @@
   "nc_quota_preflight_full": "El Google Drive de destino está casi lleno ({free} libres). El trabajo se pausará antes de que se agote el espacio.",
   "nc_quota_preflight_daily": "Esta cuenta subió {used} en las últimas 24 horas (límite diario flexible {limit}). Al alcanzar el límite el trabajo se pausará y podrá reanudarse más tarde desde donde se detuvo.",
   "nc_quota_preflight_continue": "¿Iniciar de todos modos?",
-  "drive_throttle_waiting": "{account}: límite de velocidad de Google, esperando {n} s"
+  "drive_throttle_waiting": "{account}: límite de velocidad de Google, esperando {n} s",
+  "nc_prop_archive_more": "… y {n} archivos más",
+  "nc_prop_archive_partial": "Análisis detenido antes de tiempo; el archivo contiene al menos {n} archivos."
 }
