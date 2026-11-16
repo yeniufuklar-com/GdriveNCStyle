@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v2.9.0**
+- **Güncel Sürüm:** **v2.9.1**
 - **Sürümleme Kuralı:** SemVer (`MAJOR.MINOR.PATCH`). Hedef sürüm numarası her derleme ve sürüm artırımından önce proje sahibine sorulur (AGENTS.md); derleme, Drive senkronu ve push için ayrıca açık onay gerekir. (Eski `2.0.XX` yazımı v2.4.0 öncesine aittir.)
 - **Çalışma Alanı:** `/media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama`
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,27 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 42. NCommander Dolu Klasör Silme Uyarısı ve Ön Yüz Onay Akışı (Unreleased)
+- **Ön yüz (`frontend/src/modules/tabNCommander.js`):** `performDelete` güncellendi:
+  - Eşzamanlı silme çağrılarını engelleyen `ncState.isDeleting` kilidi.
+  - Silme öncesinde `NCDeleteSummary` çağrısıyla taranan klasör içeriği (`logAction('INFO', t('nc_delete_scanning'))`).
+  - Dolu klasörler için tehlike stilinde (`showAppConfirm(..., { dangerous: true })`) detaylı onay:
+    - Tek dolu klasör (`nc_confirm_delete_nonempty_single` / `_trash`): dosya sayısı, alt klasör sayısı ve biçimlendirilmiş boyut gösterimi.
+    - Çoklu seçim (`nc_confirm_delete_nonempty_multi` / `_trash`): seçilen öğe, dolu klasör sayısı, toplam dosya, alt klasör ve boyut; `truncated` durumunda sayılarda `+` işareti (`10000+ dosya, 500+ alt klasör (5 GB+)`).
+    - Yalnızca dosya veya boş klasörde mevcut standart onay (`nc_confirm_delete` / Drive için `nc_confirm_delete_trash`).
+    - Özet taraması başarısız olursa güvenli varsayımla dolu kabul edilip `nc_delete_summary_failed` tehlike uyarısı.
+    - Silme işleminde korunan sistem klasörü hatası dönerse `nc_delete_protected_path` ile kullanıcı dostu hata uyarısı (`showAppAlert`).
+- **Wails JS/TS Bağlamaları (`frontend/wailsjs/`):**
+  - `frontend/wailsjs/go/main/App.js` ve `App.d.ts` içine `NCDeleteSummary` bağlaması.
+  - `frontend/wailsjs/go/models.ts` içine `ncommander.DeleteSummary` ve `ncommander.DeleteItemSummary` modelleri.
+- **Testler (`frontend/test_delete_nonempty.mjs`):**
+  - Wails bağlamaları ve TypeScript modellerinin sözleşme kontrolleri.
+  - i18n anahtarları ve yer tutucu ({count}, {name}, {files}, {dirs}, {size}, {path}) kontrolleri.
+  - Eşzamanlılık kilidi (`isDeleting`) doğrulaması.
+  - 4 senaryo testi: (1) boş klasör/yalnızca dosya, (2) tek dolu klasör (yerel ve Drive), (3) çoklu seçim + truncated (sayılarda `+`), (4) özet tarama hatası (güvenli uyarı).
+  - Korunan sistem yolu hata yakalama testi.
+  - Tüm testler (`test_delete_nonempty.mjs`, `test_share_menu.mjs`, `test_phase3_regression.mjs`) 100% başarıyla geçmektedir.
 
 ### 41. Google Drive "Paylaş" özelliği: Paylaş… penceresi ve Bağlantıyı kopyala (v2.9.0)
 - **Go (`pkg/ncommander/sharing.go`, `manager.go`, `app.go`):** `NCGetShareLinks/GetShareInfo/ShareAddPeople/ShareUpdateRole/ShareRemove/ShareSetGeneralAccess/CopyToClipboard`; hata biçimi `share_error:<kod>: <Türkçe ileti>`; yol kuralı `id:<driveId>` ya da sanal yol; tüm çağrılarda `SupportsAllDrives`; kısayollar hedef dosyaya yönlenir, kök paylaşılamaz. Genel erişimde daraltma önce geniş izni siler (fail-closed), devralınan izinlere dokunulmaz, aranabilir izin yeniden oluşturulur. `permissions.create` `shareDoOnce` ile tek denemeli; günlükte ham hata metni/e-posta/mesaj yok (`maskEmail`).

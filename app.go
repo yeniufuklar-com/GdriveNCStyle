@@ -33,7 +33,7 @@ import (
 //go:embed lang/*.json
 var langFS embed.FS
 
-const AppVersion = "2.9.0"
+const AppVersion = "2.9.1"
 
 func (a *App) GetAppVersion() string {
 	return AppVersion
@@ -2790,6 +2790,19 @@ func (a *App) NCDelete(sourceKind string, items []string) error {
 	}
 	a.LogToUI("INFO", fmt.Sprintf("NCommander: Silme işlemi tamamlandı (%d öğe)", len(items)))
 	return nil
+}
+
+// NCDeleteSummary inspects items to be deleted and returns count and size summary
+func (a *App) NCDeleteSummary(sourceKind string, items []string) (*ncommander.DeleteSummary, error) {
+	if a.ncManager == nil {
+		return nil, fmt.Errorf("NCommander başlatılamadı")
+	}
+	if !a.ensureSourceAuthenticated(sourceKind) {
+		return nil, fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
+	}
+	ctx, cancel := context.WithTimeout(a.opCtx(), 15*time.Second)
+	defer cancel()
+	return a.ncManager.DeleteSummary(ctx, sourceKind, items, 0)
 }
 
 // NCCreateFolder creates a new folder in the specified source and path

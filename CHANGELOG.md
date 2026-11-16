@@ -3,6 +3,21 @@
 Bu projedeki tüm önemli değişiklikler bu dosyada belgelenecektir.
 Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve [SemVer](https://semver.org/lang/tr/) sürümleme modeline dayanır.
 
+## [Unreleased]
+
+## [2.9.1] - 2026-11-16
+
+### Added
+- **NCommander Dolu Klasör Silme Uyarısı ve İçerik Özeti**: Yerel panel, Google Drive, SFTP ve FTP kaynaklarında silme işleminden önce `NCDeleteSummary` ile klasör içeriği denetlenir (`totalFiles`, `totalDirs`, `totalBytes`, `truncated`). Dolu klasörler tespit edildiğinde silme onay iletişim kutusu tehlike stilinde (`dangerous: true`) ve ayrıntılı içerik özetiyle (dosya sayısı, alt klasör sayısı, biçimlendirilmiş boyut) gösterilir. 10.000 limit aşıldığında sayılarda `+` işareti yer alır. Tarama başarısız olursa güvenli varsayımla silinecek klasörler dolu kabul edilir.
+- **Wails JS/TS Bağlamaları**: `App.js` ve `App.d.ts` içine `NCDeleteSummary`, `models.ts` içine `DeleteSummary` ve `DeleteItemSummary` sınıfları eklendi.
+- **Frontend Test Paketi**: `frontend/test_delete_nonempty.mjs` ile 4 silme senaryosu (boş klasör/dosya, tek dolu klasör, çoklu seçim + truncated, özet hatası), eşzamanlılık kilidi (`isDeleting`), Wails bağlamaları ve korunan sistem klasörü akışları doğrulandı.
+
+### Changed
+- **NCommander Silme Akışı (`performDelete`)**: Çift tıklama ve eşzamanlı silme tetiklemelerini önlemek için `ncState.isDeleting` eşzamanlılık kilidi eklendi. Google Drive paneli için çöp kutusu metinleri (`nc_confirm_delete_trash`, `nc_confirm_delete_nonempty_*_trash`), yerel/uzak paneller için kalıcı silme uyarıları kullanıldı.
+
+### Fixed
+- **Yerel Panelde Dolu Klasör Silme**: Yerel dosya kaynağında dolu klasörlerin silinebilmesi sağlandı; korunan sistem klasörleri (Windows sistem dizinleri, Linux kök/sistem yolları) için silme engeli ve arayüzde bilgilendirici hata mesajı (`nc_delete_protected_path`) eklendi.
+
 ## [2.9.0] - 2026-11-16
 
 ### Added
