@@ -3,6 +3,22 @@
 Bu projedeki tüm önemli değişiklikler bu dosyada belgelenecektir.
 Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve [SemVer](https://semver.org/lang/tr/) sürümleme modeline dayanır.
 
+## [2.9.0] - 2026-11-16
+
+### Added
+- **Google Drive "Paylaş" menüsü (NCommander ve Drive ağacı)**: Drive öğelerine sağ tıklayınca "🔗 Paylaş ▶" alt menüsü çıkar: **Paylaş…** (uygulama içi paylaşım penceresi) ve **Bağlantıyı kopyala** (tek veya çoklu seçimde bağlantıları panoya yazar; bağlantı Drive'ın verdiği `webViewLink` alanından alınır). Yerel/FTP/SFTP panellerinde, arşiv içinde, `..` satırında ve Drive kök klasöründe görünmez. Drive ağacı menüsünde klasörler için aynı iki öğe vardır.
+- **Paylaşım penceresi**: kişi ekleme (birden çok e-posta, Görüntüleyen/Yorumcu/Düzenleyen rolü, bildirim ve isteğe bağlı mesaj), erişimi olanlar listesi (rol değiştirme, kaldırma), genel erişim (Kısıtlanmış / Bağlantıya sahip herkes / Workspace alan adı), klasörlerde "içindeki her şey de paylaşılır" uyarısı, paylaşma yetkisi yoksa salt okunur görünüm. Çoklu seçimde sadeleştirilmiş kip (kişi ekleme ve genel erişim tüm öğelere uygulanır, öğe bazlı sonuç özeti).
+- **Güvenlik önlemleri**: "Bağlantıya sahip herkes" ve herkese açık bağlantının rolünü yükseltme onay ister; erişim daraltılırken önce geniş izin silinir (hata durumunda öğenin hâlâ paylaşıldığı söylenir); aranabilir (discoverable) izin yeniden oluşturularak yalnızca bağlantıyla erişilebilir yapılır; devralınan (üst klasör/ortak drive) izinlere dokunulmaz; sahiplik/yönetici rolü verilemez; kendi ve sahip izni değiştirilemez; e-posta adresleri günlüğe maskelenerek yazılır, mesaj metni yazılmaz.
+- **Go bağlamaları**: `NCGetShareLinks`, `NCGetShareInfo`, `NCShareAddPeople`, `NCShareUpdateRole`, `NCShareRemove`, `NCShareSetGeneralAccess`, `NCCopyToClipboard`. Yeni Drive izni gerektirmez (mevcut `drive` kapsamı yeterlidir).
+- 9 dilde 69 yeni arayüz metni (`nc_share_*`, `nc_ctx_share*`, `nc_ctx_copy_link`, `ctx_drive_share`, `ctx_drive_copy_link`).
+
+### Changed
+- **Bağlantı katmanı**: `permissions` POST isteği yalnızca `sendNotificationEmail=false` iken "yinelenebilir" sayılır; bildirimli paylaşım belirsiz bir ağ/5xx hatasında otomatik yeniden denenmez (davet e-postasının birden çok gitmesini önler). Hız sınırı yeniden denemeleri aynı kaldı.
+- NCommander sağ tık Favoriler alt menüsünün konumlandırma kodu, yeni Paylaş alt menüsüyle ortak bir işleve taşındı (davranış aynı).
+
+### Notes
+- **Doğrulama Notu**: Tüm Go testleri, `go vet` ve ön yüz regresyon testleri (21/21) geçti; Drive davranışı sahte (httptest) sunucuyla doğrulandı. Gerçek Drive hesabıyla ve arayüzde (alt menü konumu, pano, temalar, Esc/klavye) elle denenmedi.
+
 ## [2.8.0] - 2026-11-16
 
 ### Added

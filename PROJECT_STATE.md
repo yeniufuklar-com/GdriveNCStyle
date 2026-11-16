@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v2.8.0**
+- **Güncel Sürüm:** **v2.9.0**
 - **Sürümleme Kuralı:** SemVer (`MAJOR.MINOR.PATCH`). Hedef sürüm numarası her derleme ve sürüm artırımından önce proje sahibine sorulur (AGENTS.md); derleme, Drive senkronu ve push için ayrıca açık onay gerekir. (Eski `2.0.XX` yazımı v2.4.0 öncesine aittir.)
 - **Çalışma Alanı:** `/media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama`
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,12 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 41. Google Drive "Paylaş" özelliği: Paylaş… penceresi ve Bağlantıyı kopyala (v2.9.0)
+- **Go (`pkg/ncommander/sharing.go`, `manager.go`, `app.go`):** `NCGetShareLinks/GetShareInfo/ShareAddPeople/ShareUpdateRole/ShareRemove/ShareSetGeneralAccess/CopyToClipboard`; hata biçimi `share_error:<kod>: <Türkçe ileti>`; yol kuralı `id:<driveId>` ya da sanal yol; tüm çağrılarda `SupportsAllDrives`; kısayollar hedef dosyaya yönlenir, kök paylaşılamaz. Genel erişimde daraltma önce geniş izni siler (fail-closed), devralınan izinlere dokunulmaz, aranabilir izin yeniden oluşturulur. `permissions.create` `shareDoOnce` ile tek denemeli; günlükte ham hata metni/e-posta/mesaj yok (`maskEmail`).
+- **Bağlantı katmanı (`pkg/gdrive/backoff.go`):** `/permissions` POST'u yalnızca `sendNotificationEmail=false` iken idempotent; bildirimli paylaşımda belirsiz hatada yeniden gönderilmez (yinelenen davet e-postası).
+- **Ön yüz:** `frontend/src/modules/shareDialog.js` (yeni), `tabNCommander.js` (alt menü, `wireNCContextSubmenu`, `handleGlobalKeydown` paylaşım penceresi açıkken erken döner), `driveTreeContextMenu.js`, `index.html`, `style.css`; 9 dilde 69 anahtar. Testler: `frontend/test_share_menu.mjs`, `pkg/ncommander/sharing_test.go`, `app_share_test.go`, `pkg/gdrive/backoff_share_notify_test.go`.
+- **Doğrulama sınırı:** Gerçek Drive hesabıyla ve arayüzde elle denenmedi; Aşama 3 (sahiplik devri, süreli erişim, "paylaşılmış" simgesi) yapılmadı.
 
 ### 40. Sertleştirme Turu 2: arşiv sınırları, atomik credentials, bağımlılık güvenliği (v2.8.0)
 - **Arşiv sınırları (`pkg/ncommander/archive_limits.go`):** önizleme 25 MB görsel / 15 MB metin (düzenleme önizlemesi 10 MB), 100.000 girdi/klasör, 2.000 örnek dosya, harici araç çıktısı 32 MB, tar taraması 2 GB / 30 sn; aşımda `ErrArchiveLimit`, `Partial` toplamlar alt sınırdır ve arayüz "… ve N dosya daha" / "en az N" gösterir.
