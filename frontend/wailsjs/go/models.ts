@@ -822,6 +822,7 @@ export namespace ncommander {
 	    archive_sample_files?: ArchiveFileItem[];
 	    archive_has_more_files?: boolean;
 	    archive_more_files_count?: number;
+	    archive_partial?: boolean;
 	    doc_page_count?: number;
 	    doc_word_count?: number;
 	    doc_sheet_count?: number;
@@ -886,6 +887,7 @@ export namespace ncommander {
 	        this.archive_sample_files = this.convertValues(source["archive_sample_files"], ArchiveFileItem);
 	        this.archive_has_more_files = source["archive_has_more_files"];
 	        this.archive_more_files_count = source["archive_more_files_count"];
+	        this.archive_partial = source["archive_partial"];
 	        this.doc_page_count = source["doc_page_count"];
 	        this.doc_word_count = source["doc_word_count"];
 	        this.doc_sheet_count = source["doc_sheet_count"];
