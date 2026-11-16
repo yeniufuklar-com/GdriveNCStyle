@@ -68,11 +68,17 @@ func (s *LocalFileSource) List(ctx context.Context, path string) ([]FileEntry, e
 		}
 
 		fullPath := filepath.Join(cleanPath, de.Name())
+		isSymlink := de.Type()&os.ModeSymlink != 0
 		fi, err := de.Info()
 		var size int64
 		var modTime *time.Time
 		var modTimeStr string
 		var isDir = de.IsDir()
+		if isSymlink && !isDir {
+			if targetFi, sErr := os.Stat(fullPath); sErr == nil && targetFi.IsDir() {
+				isDir = true
+			}
+		}
 
 		if err == nil {
 			size = fi.Size()
@@ -86,6 +92,7 @@ func (s *LocalFileSource) List(ctx context.Context, path string) ([]FileEntry, e
 			Name:        de.Name(),
 			FullPath:    fullPath,
 			IsDir:       isDir,
+			IsSymlink:   isSymlink,
 			Size:        size,
 			SizeDisplay: FormatSizeDisplay(size, isDir),
 			TypeLabel:   ComputeTypeLabel(de.Name(), isDir),
@@ -263,21 +270,179 @@ func isRootOrVolume(clean string) bool {
 	return false
 }
 
+func isProtectedSystemPath(clean string) bool {
+	homeDir, _ := os.UserHomeDir()
+	sysRoot := os.Getenv("SystemRoot")
+	if sysRoot == "" {
+		sysRoot = os.Getenv("WINDIR")
+	}
+	return isProtectedSystemPathWithEnv(clean, runtime.GOOS, homeDir, sysRoot)
+}
+
+func isProtectedSystemPathWithEnv(clean, goos, homeDir, sysRoot string) bool {
+	if clean == "" {
+		return false
+	}
+
+	if goos == "windows" {
+		if sysRoot == "" {
+			sysRoot = `C:\Windows`
+		}
+		targets := []string{
+			sysRoot,
+			`C:\Program Files`,
+			`C:\Program Files (x86)`,
+			`C:\ProgramData`,
+			`C:\Users`,
+		}
+		if homeDir != "" {
+			targets = append(targets, homeDir)
+		}
+
+		cleanNorm := normalizeWindowsPathForCompare(clean)
+		for _, target := range targets {
+			if strings.EqualFold(cleanNorm, normalizeWindowsPathForCompare(target)) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Linux, Darwin, and other Unix-like systems
+	targets := []string{
+		"/bin",
+		"/boot",
+		"/dev",
+		"/etc",
+		"/lib",
+		"/lib64",
+		"/proc",
+		"/root",
+		"/sbin",
+		"/sys",
+		"/usr",
+		"/var",
+		"/home",
+		"/opt",
+	}
+
+	if goos == "darwin" {
+		targets = append(targets,
+			"/System",
+			"/Applications",
+			"/Library",
+			"/Users",
+			"/private",
+			"/private/etc",
+			"/private/var",
+		)
+	}
+
+	if homeDir != "" {
+		targets = append(targets, filepath.Clean(homeDir))
+	}
+
+	cleanNorm := filepath.Clean(clean)
+	for _, target := range targets {
+		if cleanNorm == filepath.Clean(target) {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeWindowsPathForCompare(p string) string {
+	p = strings.ReplaceAll(p, "/", "\\")
+	for strings.Contains(p, "\\\\") {
+		p = strings.ReplaceAll(p, "\\\\", "\\")
+	}
+	p = strings.TrimRight(p, "\\")
+	return p
+}
+
 func (s *LocalFileSource) Delete(ctx context.Context, path string) error {
 	clean := filepath.Clean(path)
 	if isRootOrVolume(clean) {
 		return fmt.Errorf("kök dizin silinemez: %s", path)
 	}
-	if _, err := os.Lstat(clean); err != nil {
+	if isProtectedSystemPath(clean) {
+		return fmt.Errorf("korunan sistem klasörü silinemez: %s", path)
+	}
+	fi, err := os.Lstat(clean)
+	if err != nil {
 		return err
 	}
-	return os.Remove(clean)
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return os.Remove(clean)
+	}
+	if realPath, err := filepath.EvalSymlinks(clean); err == nil {
+		realClean := filepath.Clean(realPath)
+		if isRootOrVolume(realClean) || isProtectedSystemPath(realClean) {
+			return fmt.Errorf("korunan sistem klasörü silinemez: %s", path)
+		}
+	}
+	return removeAllWithContext(ctx, clean)
+}
+
+func removeAllWithContext(ctx context.Context, dir string) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+
+	for _, de := range entries {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		childPath := filepath.Join(dir, de.Name())
+		// İçerideki symlink'leri asla takip etme, os.Remove ile yalnızca bağı sil.
+		if de.Type()&os.ModeSymlink != 0 || !de.IsDir() {
+			if err := removeFileOrSymlink(childPath); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		} else {
+			if err := removeAllWithContext(ctx, childPath); err != nil {
+				return err
+			}
+		}
+	}
+
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return removeFileOrSymlink(dir)
+}
+
+func removeFileOrSymlink(path string) error {
+	err := os.Remove(path)
+	if err == nil || os.IsNotExist(err) {
+		return nil
+	}
+	if runtime.GOOS == "windows" {
+		if chErr := os.Chmod(path, 0666); chErr == nil {
+			if retryErr := os.Remove(path); retryErr == nil || os.IsNotExist(retryErr) {
+				return nil
+			}
+		}
+	}
+	return err
 }
 
 func (s *LocalFileSource) RemoveEmptyDirectory(ctx context.Context, path string) error {
 	clean := filepath.Clean(path)
 	if isRootOrVolume(clean) {
 		return fmt.Errorf("kök dizin silinemez: %s", path)
+	}
+	if isProtectedSystemPath(clean) {
+		return fmt.Errorf("korunan sistem klasörü silinemez: %s", path)
 	}
 	return os.Remove(clean)
 }
@@ -322,16 +487,36 @@ func (s *LocalFileSource) Exists(ctx context.Context, path string) (bool, error)
 }
 
 func (s *LocalFileSource) Stat(ctx context.Context, path string) (*FileEntry, error) {
+	lfi, lerr := os.Lstat(path)
+	if lerr != nil {
+		return nil, lerr
+	}
+	isSymlink := lfi.Mode()&os.ModeSymlink != 0
+
 	info, err := os.Stat(path)
 	if err != nil {
+		if isSymlink {
+			t := lfi.ModTime()
+			return &FileEntry{
+				Name:        lfi.Name(),
+				FullPath:    path,
+				Size:        lfi.Size(),
+				IsDir:       false,
+				IsSymlink:   true,
+				ModifiedUtc: &t,
+				Extension:   strings.TrimPrefix(filepath.Ext(lfi.Name()), "."),
+			}, nil
+		}
 		return nil, err
 	}
+
 	t := info.ModTime()
 	entry := &FileEntry{
 		Name:        info.Name(),
 		FullPath:    path,
 		Size:        info.Size(),
 		IsDir:       info.IsDir(),
+		IsSymlink:   isSymlink,
 		ModifiedUtc: &t,
 		Extension:   strings.TrimPrefix(filepath.Ext(info.Name()), "."),
 	}

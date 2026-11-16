@@ -1066,17 +1066,17 @@ func TestGDriveFileSource_RemoveEmptyDirectory_IDPrefixAndNonEmpty(t *testing.T)
 				return resp, nil
 			}
 
-			// Files.Delete call
-			if req.Method == http.MethodDelete && strings.Contains(req.URL.Path, "/files/") {
+			// Files.Update (trashed: true) or Delete call
+			if (req.Method == http.MethodPatch || req.Method == http.MethodPut || req.Method == http.MethodDelete) && strings.Contains(req.URL.Path, "/files/") {
 				parts := strings.Split(req.URL.Path, "/")
 				targetID := parts[len(parts)-1]
 				mu.Lock()
 				deletedIDs = append(deletedIDs, targetID)
 				mu.Unlock()
 				resp := &http.Response{
-					StatusCode: http.StatusNoContent,
-					Header:     make(http.Header),
-					Body:       io.NopCloser(bytes.NewReader(nil)),
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"id":"` + targetID + `","trashed":true}`)),
 					Request:    req,
 				}
 				return resp, nil
@@ -1190,17 +1190,17 @@ func TestGDriveFileSource_Upload_IntegrityMismatchDeletesNewFile(t *testing.T) {
 				return resp, nil
 			}
 
-			// Files.Delete call
-			if req.Method == http.MethodDelete && strings.Contains(req.URL.Path, "/files/") {
+			// Files.Update (trashed: true) or Delete call
+			if (req.Method == http.MethodPatch || req.Method == http.MethodPut || req.Method == http.MethodDelete) && strings.Contains(req.URL.Path, "/files/") {
 				parts := strings.Split(req.URL.Path, "/")
 				targetID := parts[len(parts)-1]
 				mu.Lock()
 				deletedIDs = append(deletedIDs, targetID)
 				mu.Unlock()
 				resp := &http.Response{
-					StatusCode: http.StatusNoContent,
-					Header:     make(http.Header),
-					Body:       io.NopCloser(bytes.NewReader(nil)),
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"id":"` + targetID + `","trashed":true}`)),
 					Request:    req,
 				}
 				return resp, nil
@@ -1877,11 +1877,11 @@ func TestDelete_RegularFileIsDeleted(t *testing.T) {
 		t.Fatalf("Delete failed: %v", err)
 	}
 
-	if !deleteCalled.Load() {
-		t.Errorf("expected Files.Delete to be called for regular file")
+	if deleteCalled.Load() {
+		t.Errorf("expected Files.Delete NOT to be called for regular file (should be trashed)")
 	}
-	if patchCalled.Load() {
-		t.Errorf("expected Files.Update NOT to be called for regular file")
+	if !patchCalled.Load() {
+		t.Errorf("expected Files.Update (trashed: true) to be called for regular file")
 	}
 
 	// Index and cache cleanup check

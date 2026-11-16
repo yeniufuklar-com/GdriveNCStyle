@@ -91,12 +91,12 @@ func TestChallengerM4_2_OfflineMockIsolation_StrictZeroNetwork(t *testing.T) {
 			}, nil
 		}
 
-		// Handle Files.Delete
-		if req.Method == http.MethodDelete {
+		// Handle Files.Delete / Files.Update (trashed: true)
+		if req.Method == http.MethodDelete || req.Method == http.MethodPatch || req.Method == http.MethodPut {
 			return &http.Response{
-				StatusCode: http.StatusNoContent,
+				StatusCode: http.StatusOK,
 				Header:     make(http.Header),
-				Body:       io.NopCloser(strings.NewReader("")),
+				Body:       io.NopCloser(strings.NewReader(`{"id":"file_offline_1","trashed":true}`)),
 			}, nil
 		}
 
@@ -484,15 +484,8 @@ func TestChallengerM4_2_CrossTask_AtomicListPagination_ConcurrentLocalDeleteAndD
 				dirIndex := (id + i) % 15
 				targetDir := filepath.Join(tempDir, fmt.Sprintf("local_dir_%d", dirIndex))
 
-				// Non-empty directory delete must fail
-				err := localFs.Delete(ctx, targetDir)
-				if err == nil {
-					// Check if dir was empty or non-empty
-					entries, _ := os.ReadDir(targetDir)
-					if len(entries) > 0 {
-						t.Errorf("LocalFs.Delete deleted non-empty directory %s!", targetDir)
-					}
-				}
+				// Directory delete (recursive delete supported)
+				_ = localFs.Delete(ctx, targetDir)
 
 				// Deleting individual file succeeds
 				fileIndex := (id + i) % 4

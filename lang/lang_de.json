@@ -508,5 +508,13 @@
   "nc_share_err_unknown": "Ein unerwarteter Fehler ist aufgetreten.",
   "nc_share_ga_foreign_hint": "Dieser Zugriff gehört zu einer anderen Domain ({domain}). Die Wahl einer anderen Option ersetzt den Zugriff dieser Domain.",
   "nc_share_role_confirm": "Jeder mit dem Link kann dieses Element als „{role}“ verwenden. Möchten Sie fortfahren?",
-  "nc_share_discoverable_warning": "Dieses Element ist derzeit öffentlich (oder innerhalb der Domain) auffindbar. Durch erneutes Anwenden der Einstellung ist es nur noch per Link zugänglich."
+  "nc_share_discoverable_warning": "Dieses Element ist derzeit öffentlich (oder innerhalb der Domain) auffindbar. Durch erneutes Anwenden der Einstellung ist es nur noch per Link zugänglich.",
+  "nc_confirm_delete_nonempty_single": "Ordner '{name}' ist nicht leer: {files} Dateien, {dirs} Unterordner ({size}). Er und alle Inhalte werden UNWIDERRUFLICH gelöscht. Fortfahren?",
+  "nc_confirm_delete_nonempty_single_trash": "Ordner '{name}' ist nicht leer: {files} Dateien, {dirs} Unterordner ({size}). Er und alle Inhalte werden in den Papierkorb verschoben. Fortfahren?",
+  "nc_confirm_delete_nonempty_multi": "{count} Elemente ausgewählt; {nonEmpty} Ordner sind nicht leer. Insgesamt {files} Dateien und {dirs} Unterordner ({size}) werden UNWIDERRUFLICH gelöscht. Fortfahren?",
+  "nc_confirm_delete_nonempty_multi_trash": "{count} Elemente ausgewählt; {nonEmpty} Ordner sind nicht leer. Insgesamt {files} Dateien und {dirs} Unterordner ({size}) werden in den Papierkorb verschoben. Fortfahren?",
+  "nc_confirm_delete_trash": "Möchten Sie die ausgewählten {count} Elemente wirklich in den Papierkorb verschieben?",
+  "nc_delete_scanning": "Ordnerinhalt wird überprüft…",
+  "nc_delete_summary_failed": "Der Inhalt der ausgewählten Ordner konnte nicht vollständig überprüft werden ({count} Elemente). Ordner sind möglicherweise nicht leer und werden samt Inhalt gelöscht. Fortfahren?",
+  "nc_delete_protected_path": "Geschützter Systemordner kann nicht gelöscht werden: {path}"
 }

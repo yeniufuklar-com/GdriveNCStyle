@@ -2461,6 +2461,9 @@ func (e *TransferEngine) deleteSourceIfMove(ctx context.Context, task TransferTa
 	if task.Op != OpMove || e.stopRequested.Load() || (ctx != nil && ctx.Err() != nil) {
 		return nil
 	}
+	if task.IsDir {
+		return fmt.Errorf("taşıma sırasında klasör doğrudan Delete ile silinemez: %s", task.SourcePath)
+	}
 
 	// TOCTOU check on SourceLocal: verify size and modification time haven't changed since queued
 	if task.SourceFs.Kind() == SourceLocal {

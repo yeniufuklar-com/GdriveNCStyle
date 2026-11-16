@@ -728,11 +728,11 @@ func TestChallenge_RegularBinaryFileUsesStandardDelete(t *testing.T) {
 				t.Fatalf("expected Delete to succeed, got: %v", delErr)
 			}
 
-			if deleteCalls.Load() != 1 {
-				t.Errorf("expected 1 call to Files.Delete for %s, got %d", mime, deleteCalls.Load())
+			if deleteCalls.Load() != 0 {
+				t.Errorf("expected 0 calls to Files.Delete for %s, got %d", mime, deleteCalls.Load())
 			}
-			if patchCalls.Load() != 0 {
-				t.Errorf("expected 0 calls to Files.Update (PATCH trashed=true) for %s, got %d", mime, patchCalls.Load())
+			if patchCalls.Load() != 1 {
+				t.Errorf("expected 1 call to Files.Update (PATCH trashed=true) for %s, got %d", mime, patchCalls.Load())
 			}
 		})
 	}

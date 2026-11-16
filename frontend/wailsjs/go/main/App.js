@@ -162,6 +162,10 @@ export function NCDeleteRemoteProfile(arg1) {
   return window['go']['main']['App']['NCDeleteRemoteProfile'](arg1);
 }
 
+export function NCDeleteSummary(arg1, arg2) {
+  return window['go']['main']['App']['NCDeleteSummary'](arg1, arg2);
+}
+
 export function NCForgetKnownHost(arg1) {
   return window['go']['main']['App']['NCForgetKnownHost'](arg1);
 }

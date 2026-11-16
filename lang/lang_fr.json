@@ -508,5 +508,13 @@
   "nc_share_err_unknown": "Une erreur inattendue s'est produite.",
   "nc_share_ga_foreign_hint": "Cet accès appartient à un autre domaine ({domain}). Choisir une autre option remplacera l'accès de ce domaine.",
   "nc_share_role_confirm": "Toute personne disposant du lien pourra utiliser cet élément en tant que « {role} ». Voulez-vous continuer ?",
-  "nc_share_discoverable_warning": "Cet élément peut actuellement être trouvé publiquement (ou dans le domaine). Réappliquer le paramètre le rendra accessible uniquement par lien."
+  "nc_share_discoverable_warning": "Cet élément peut actuellement être trouvé publiquement (ou dans le domaine). Réappliquer le paramètre le rendra accessible uniquement par lien.",
+  "nc_confirm_delete_nonempty_single": "Le dossier '{name}' n'est pas vide : {files} fichiers, {dirs} sous-dossiers ({size}). Il sera supprimé DÉFINITIVEMENT ainsi que tout son contenu. Continuer ?",
+  "nc_confirm_delete_nonempty_single_trash": "Le dossier '{name}' n'est pas vide : {files} fichiers, {dirs} sous-dossiers ({size}). Il sera déplacé vers la corbeille ainsi que tout son contenu. Continuer ?",
+  "nc_confirm_delete_nonempty_multi": "{count} éléments sélectionnés ; {nonEmpty} dossiers ne sont pas vides. Un total de {files} fichiers et {dirs} sous-dossiers ({size}) seront supprimés DÉFINITIVEMENT. Continuer ?",
+  "nc_confirm_delete_nonempty_multi_trash": "{count} éléments sélectionnés ; {nonEmpty} dossiers ne sont pas vides. Un total de {files} fichiers et {dirs} sous-dossiers ({size}) seront déplacés vers la corbeille. Continuer ?",
+  "nc_confirm_delete_trash": "Êtes-vous sûr de vouloir déplacer les {count} éléments sélectionnés vers la corbeille ?",
+  "nc_delete_scanning": "Analyse du contenu du dossier en cours…",
+  "nc_delete_summary_failed": "Impossible de vérifier entièrement le contenu des dossiers sélectionnés ({count} éléments). Les dossiers peuvent ne pas être vides et seront supprimés avec leur contenu. Continuer ?",
+  "nc_delete_protected_path": "Le dossier système protégé ne peut pas être supprimé : {path}"
 }

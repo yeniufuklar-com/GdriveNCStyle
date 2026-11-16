@@ -37,6 +37,7 @@ export const ncState = {
     activeJobId: '',
     isBusy: false,
     isComparing: false,
+    isDeleting: false,
     drives: [],
     panels: {
         left: {
@@ -2401,23 +2402,98 @@ export async function performMove() {
 }
 
 export async function performDelete() {
+    if (ncState.isDeleting) return;
     const panel = ncState.panels[ncState.activePanelId];
+    if (!panel) return;
     const items = getEffectiveSelection(ncState.activePanelId);
-    if (items.length === 0) {
+    if (!items || items.length === 0) {
         showAppAlert(t('msg_select_at_least_one_folder', 'Seçim yapılmadı.'), 'Bilgi');
         return;
     }
 
-    const confirmMsg = t('nc_confirm_delete', 'Seçilen {count} öğeyi silmek istediğinize emin misiniz?').replace('{count}', items.length);
-    const confirmed = await showAppConfirm(confirmMsg, `${t('nc_f8', 'Sil')} (F8)`);
-    if (!confirmed) return;
-
+    ncState.isDeleting = true;
     try {
-        await callApp('NCDelete', panel.source, items);
-        panel.selectedItems.clear();
-        loadPanel(ncState.activePanelId, panel.currentPath);
-    } catch (err) {
-        showAppAlert(`Silme sırasında hata: ${err.message || String(err)}`, 'Hata');
+        logAction('INFO', t('nc_delete_scanning', 'Klasör içeriği denetleniyor…'));
+
+        let summary = null;
+        let summaryFailed = false;
+        try {
+            summary = await callApp('NCDeleteSummary', panel.source, items);
+        } catch (e) {
+            summaryFailed = true;
+        }
+
+        const isDrive = panel.source === 'gdrive';
+        const title = `${t('nc_f8', 'Sil')} (F8)`;
+        let confirmMsg = '';
+        let confirmOptions = {};
+
+        if (summaryFailed || !summary) {
+            confirmMsg = t(
+                'nc_delete_summary_failed',
+                'Seçilen klasörlerin içeriği tam olarak denetlenemedi ({count} öğe). Klasörler dolu olabilir ve içindekilerle birlikte silinecektir. Devam edilsin mi?'
+            ).replace('{count}', items.length);
+            confirmOptions = { dangerous: true };
+        } else if (summary.hasNonEmpty === true) {
+            const filesStr = summary.truncated ? `${summary.totalFiles}+` : String(summary.totalFiles);
+            const dirsStr = summary.truncated ? `${summary.totalDirs}+` : String(summary.totalDirs);
+            const sizeStr = summary.truncated ? `${formatBytes(summary.totalBytes)}+` : formatBytes(summary.totalBytes);
+            const nonEmptyItems = (summary.items || []).filter(it => it.nonEmpty);
+
+            if (items.length === 1 && (nonEmptyItems.length === 1 || nonEmptyItems.length === 0)) {
+                const key = isDrive ? 'nc_confirm_delete_nonempty_single_trash' : 'nc_confirm_delete_nonempty_single';
+                const defaultMsg = isDrive
+                    ? "'{name}' klasörü dolu: {files} dosya, {dirs} alt klasör ({size}). İçindekilerle birlikte çöp kutusuna taşınacak. Devam edilsin mi?"
+                    : "'{name}' klasörü dolu: {files} dosya, {dirs} alt klasör ({size}). İçindekilerle birlikte KALICI olarak silinecek. Devam edilsin mi?";
+                const name = (nonEmptyItems[0] && nonEmptyItems[0].name) ? nonEmptyItems[0].name : items[0];
+                confirmMsg = t(key, defaultMsg)
+                    .replace('{name}', name)
+                    .replace('{files}', filesStr)
+                    .replace('{dirs}', dirsStr)
+                    .replace('{size}', sizeStr);
+            } else {
+                const key = isDrive ? 'nc_confirm_delete_nonempty_multi_trash' : 'nc_confirm_delete_nonempty_multi';
+                const defaultMsg = isDrive
+                    ? '{count} öğe seçildi; bunlardan {nonEmpty} klasör dolu. Toplam {files} dosya, {dirs} alt klasör ({size}) çöp kutusuna taşınacak. Devam edilsin mi?'
+                    : '{count} öğe seçildi; bunlardan {nonEmpty} klasör dolu. Toplam {files} dosya, {dirs} alt klasör ({size}) KALICI olarak silinecek. Devam edilsin mi?';
+                confirmMsg = t(key, defaultMsg)
+                    .replace('{count}', items.length)
+                    .replace('{nonEmpty}', nonEmptyItems.length || 1)
+                    .replace('{files}', filesStr)
+                    .replace('{dirs}', dirsStr)
+                    .replace('{size}', sizeStr);
+            }
+            confirmOptions = { dangerous: true };
+        } else {
+            if (isDrive) {
+                confirmMsg = t('nc_confirm_delete_trash', 'Seçilen {count} öğeyi çöp kutusuna taşımak istediğinize emin misiniz?')
+                    .replace('{count}', items.length);
+            } else {
+                confirmMsg = t('nc_confirm_delete', 'Seçilen {count} öğeyi silmek istediğinize emin misiniz?')
+                    .replace('{count}', items.length);
+            }
+            confirmOptions = {};
+        }
+
+        const confirmed = await showAppConfirm(confirmMsg, title, confirmOptions);
+        if (!confirmed) return;
+
+        try {
+            await callApp('NCDelete', panel.source, items);
+            panel.selectedItems.clear();
+            loadPanel(ncState.activePanelId, panel.currentPath);
+        } catch (err) {
+            const errStr = err?.message || String(err);
+            if (errStr.includes('korunan sistem klasörü')) {
+                const protMsg = t('nc_delete_protected_path', 'Korunan sistem klasörü silinemez: {path}')
+                    .replace('{path}', items.length === 1 ? items[0] : (errStr.split(':').slice(1).join(':').trim() || items.join(', ')));
+                showAppAlert(protMsg, 'Hata');
+            } else {
+                showAppAlert(`Silme sırasında hata: ${errStr}`, 'Hata');
+            }
+        }
+    } finally {
+        ncState.isDeleting = false;
     }
 }
 

@@ -508,5 +508,13 @@
   "nc_share_err_unknown": "Beklenmeyen bir hata oluştu.",
   "nc_share_ga_foreign_hint": "Bu erişim başka bir alana ({domain}) ait. Başka bir seçenek seçmek bu alanın erişimini değiştirir.",
   "nc_share_role_confirm": "Bağlantıya sahip olan herkes bu öğeyi \"{role}\" yetkisiyle kullanabilecek. Devam etmek istiyor musunuz?",
-  "nc_share_discoverable_warning": "Bu öğe şu anda herkese açık olarak (veya alan içinde) aranıp bulunabiliyor. Ayarı yeniden uygulamak öğeyi yalnızca bağlantıyla erişilebilir yapar."
+  "nc_share_discoverable_warning": "Bu öğe şu anda herkese açık olarak (veya alan içinde) aranıp bulunabiliyor. Ayarı yeniden uygulamak öğeyi yalnızca bağlantıyla erişilebilir yapar.",
+  "nc_confirm_delete_nonempty_single": "'{name}' klasörü dolu: {files} dosya, {dirs} alt klasör ({size}). İçindekilerle birlikte KALICI olarak silinecek. Devam edilsin mi?",
+  "nc_confirm_delete_nonempty_single_trash": "'{name}' klasörü dolu: {files} dosya, {dirs} alt klasör ({size}). İçindekilerle birlikte çöp kutusuna taşınacak. Devam edilsin mi?",
+  "nc_confirm_delete_nonempty_multi": "{count} öğe seçildi; bunlardan {nonEmpty} klasör dolu. Toplam {files} dosya, {dirs} alt klasör ({size}) KALICI olarak silinecek. Devam edilsin mi?",
+  "nc_confirm_delete_nonempty_multi_trash": "{count} öğe seçildi; bunlardan {nonEmpty} klasör dolu. Toplam {files} dosya, {dirs} alt klasör ({size}) çöp kutusuna taşınacak. Devam edilsin mi?",
+  "nc_confirm_delete_trash": "Seçilen {count} öğeyi çöp kutusuna taşımak istediğinize emin misiniz?",
+  "nc_delete_scanning": "Klasör içeriği denetleniyor…",
+  "nc_delete_summary_failed": "Seçilen klasörlerin içeriği tam olarak denetlenemedi ({count} öğe). Klasörler dolu olabilir ve içindekilerle birlikte silinecektir. Devam edilsin mi?",
+  "nc_delete_protected_path": "Korunan sistem klasörü silinemez: {path}"
 }

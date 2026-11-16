@@ -508,5 +508,13 @@
   "nc_share_err_unknown": "Se produjo un error inesperado.",
   "nc_share_ga_foreign_hint": "Este acceso pertenece a otro dominio ({domain}). Elegir otra opción reemplazará el acceso de ese dominio.",
   "nc_share_role_confirm": "Cualquier persona con el enlace podrá usar este elemento como «{role}». ¿Desea continuar?",
-  "nc_share_discoverable_warning": "Este elemento se puede encontrar actualmente de forma pública (o dentro del dominio). Volver a aplicar el ajuste lo hará accesible solo mediante el enlace."
+  "nc_share_discoverable_warning": "Este elemento se puede encontrar actualmente de forma pública (o dentro del dominio). Volver a aplicar el ajuste lo hará accesible solo mediante el enlace.",
+  "nc_confirm_delete_nonempty_single": "La carpeta '{name}' no está vacía: {files} archivos, {dirs} subcarpetas ({size}). Se eliminará PERMANENTEMENTE junto con todo su contenido. ¿Continuar?",
+  "nc_confirm_delete_nonempty_single_trash": "La carpeta '{name}' no está vacía: {files} archivos, {dirs} subcarpetas ({size}). Se moverá a la papelera junto con todo su contenido. ¿Continuar?",
+  "nc_confirm_delete_nonempty_multi": "{count} elementos seleccionados; {nonEmpty} carpetas no están vacías. Un total de {files} archivos y {dirs} subcarpetas ({size}) se eliminarán PERMANENTEMENTE. ¿Continuar?",
+  "nc_confirm_delete_nonempty_multi_trash": "{count} elementos seleccionados; {nonEmpty} carpetas no están vacías. Un total de {files} archivos y {dirs} subcarpetas ({size}) se moverán a la papelera. ¿Continuar?",
+  "nc_confirm_delete_trash": "¿Está seguro de que desea mover los {count} elementos seleccionados a la papelera?",
+  "nc_delete_scanning": "Escaneando el contenido de la carpeta…",
+  "nc_delete_summary_failed": "No se pudo verificar completamente el contenido de las carpetas seleccionadas ({count} elementos). Las carpetas pueden no estar vacías y se eliminarán con su contenido. ¿Continuar?",
+  "nc_delete_protected_path": "La carpeta de sistema protegida no se puede eliminar: {path}"
 }

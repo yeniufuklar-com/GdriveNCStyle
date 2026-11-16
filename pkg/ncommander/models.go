@@ -39,6 +39,7 @@ type FileEntry struct {
 	Name        string     `json:"name"`
 	FullPath    string     `json:"full_path"`
 	IsDir       bool       `json:"is_dir"`
+	IsSymlink   bool       `json:"is_symlink,omitempty"`
 	Size        int64      `json:"size"`
 	SizeDisplay string     `json:"size_display"`
 	TypeLabel   string     `json:"type_label"`

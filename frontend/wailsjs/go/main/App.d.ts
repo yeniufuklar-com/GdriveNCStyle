@@ -86,6 +86,8 @@ export function NCDelete(arg1:string,arg2:Array<string>):Promise<void>;
 
 export function NCDeleteRemoteProfile(arg1:string):Promise<void>;
 
+export function NCDeleteSummary(arg1:string,arg2:Array<string>):Promise<ncommander.DeleteSummary>;
+
 export function NCForgetKnownHost(arg1:string):Promise<void>;
 
 export function NCGetContent(arg1:string,arg2:string):Promise<string>;

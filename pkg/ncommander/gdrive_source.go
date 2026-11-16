@@ -1411,12 +1411,7 @@ func (s *GDriveFileSource) Delete(ctx context.Context, virtualPath string) error
 
 	s.noteItemChanged(fileID)
 	defer s.noteItemChanged(fileID) // and again after the mutation (M1)
-	isNative := meta != nil && isGoogleWorkspaceNative(meta.MimeType)
-	if isNative {
-		_, err = srv.Files.Update(fileID, &drive.File{Trashed: true}).Context(ctx).SupportsAllDrives(true).Do()
-	} else {
-		err = srv.Files.Delete(fileID).Context(ctx).SupportsAllDrives(true).Do()
-	}
+	_, err = srv.Files.Update(fileID, &drive.File{Trashed: true}).Context(ctx).SupportsAllDrives(true).Do()
 
 	if err == nil {
 		s.InvalidateFolderCache(virtualPath)
@@ -1733,7 +1728,7 @@ func (s *GDriveFileSource) RemoveEmptyDirectory(ctx context.Context, virtualPath
 
 	s.noteItemChanged(folderID)
 	defer s.noteItemChanged(folderID) // and again after the mutation (M1)
-	err = srv.Files.Delete(folderID).Context(ctx).SupportsAllDrives(true).Do()
+	_, err = srv.Files.Update(folderID, &drive.File{Trashed: true}).Context(ctx).SupportsAllDrives(true).Do()
 	if err == nil {
 		if isID {
 			s.ClearFolderCache()

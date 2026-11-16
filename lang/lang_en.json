@@ -508,5 +508,13 @@
   "nc_share_err_unknown": "An unexpected error occurred.",
   "nc_share_ga_foreign_hint": "This access belongs to another domain ({domain}). Choosing a different option will replace that domain's access.",
   "nc_share_role_confirm": "Anyone with the link will be able to use this item as \"{role}\". Do you want to continue?",
-  "nc_share_discoverable_warning": "This item can currently be found publicly (or within the domain). Re-applying the setting makes it accessible by link only."
+  "nc_share_discoverable_warning": "This item can currently be found publicly (or within the domain). Re-applying the setting makes it accessible by link only.",
+  "nc_confirm_delete_nonempty_single": "Folder '{name}' is not empty: {files} files, {dirs} subfolders ({size}). It and all its contents will be PERMANENTLY deleted. Continue?",
+  "nc_confirm_delete_nonempty_single_trash": "Folder '{name}' is not empty: {files} files, {dirs} subfolders ({size}). It and all its contents will be moved to the trash. Continue?",
+  "nc_confirm_delete_nonempty_multi": "{count} items selected; {nonEmpty} folders are not empty. A total of {files} files and {dirs} subfolders ({size}) will be PERMANENTLY deleted. Continue?",
+  "nc_confirm_delete_nonempty_multi_trash": "{count} items selected; {nonEmpty} folders are not empty. A total of {files} files and {dirs} subfolders ({size}) will be moved to the trash. Continue?",
+  "nc_confirm_delete_trash": "Are you sure you want to move the selected {count} item(s) to the trash?",
+  "nc_delete_scanning": "Scanning folder contents…",
+  "nc_delete_summary_failed": "Could not verify the contents of the selected folders ({count} items). Folders may not be empty and will be deleted along with their contents. Continue?",
+  "nc_delete_protected_path": "Protected system folder cannot be deleted: {path}"
 }
