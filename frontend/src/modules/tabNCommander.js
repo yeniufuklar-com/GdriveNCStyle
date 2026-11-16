@@ -9,6 +9,7 @@ import { autoSaveConfig, getEffectiveMaxSpeedMBps, formatConcurrencyStatus } fro
 import { renderCompareResults, saveCompareHistory } from './tabCompare.js';
 import { logAction } from './logger.js';
 import { matchWildcard } from './filterUtils.js';
+import { openShareDialog, copyShareLinks } from './shareDialog.js';
 import { formatQuotaTime, formatQuotaBytes, formatPausedJobStatus, quotaPreflightWarning, estimateSelectionBytes } from './quota.js';
 
 // Safe wrapper for Wails App methods
@@ -2037,6 +2038,68 @@ export function invertSelection(panelId) {
     renderTable(panelId);
 }
 
+/**
+ * Wire hover open/position/close behaviour of a context submenu (shared by
+ * favorites and share): flips left / up and clamps height near screen edges.
+ */
+function wireNCContextSubmenu(parentEl, subEl, beforeOpen) {
+    if (!parentEl || !subEl) return;
+    parentEl.addEventListener('mouseenter', () => {
+        if (beforeOpen) beforeOpen();
+        subEl.style.display = 'block';
+        subEl.classList.remove('open-left', 'open-up');
+        subEl.style.maxHeight = '';
+        subEl.style.top = '';
+        subEl.style.bottom = '';
+
+        const rect = subEl.getBoundingClientRect();
+        const winW = window.innerWidth;
+        const winH = window.innerHeight;
+
+        // 1. Yatay akıllı taşma kontrolü (Sağ / Sol)
+        if (rect.right > winW - 10) {
+            subEl.classList.add('open-left');
+        } else {
+            subEl.classList.remove('open-left');
+        }
+
+        // 2. Dikey akıllı taşma ve yukarı açılma kontrolü (Yukarı / Aşağı)
+        if (rect.bottom > winH - 10) {
+            subEl.classList.add('open-up');
+
+            // Yukarı açıldığında ekranın üst sınırını aşıyor mu kontrol et
+            const flippedRect = subEl.getBoundingClientRect();
+            if (flippedRect.top < 10) {
+                const availableH = Math.max(160, winH - 20);
+                subEl.style.maxHeight = `${availableH}px`;
+                subEl.style.bottom = 'auto';
+                const parentRect = parentEl.getBoundingClientRect();
+                subEl.style.top = `${Math.max(-parentRect.top + 10, -parentRect.top + (winH - availableH) / 2)}px`;
+            }
+        } else {
+            // Aşağı açılırken pencere alt sınırına sıkışıyorsa max-height sınırla
+            const availableBelow = winH - rect.top - 15;
+            if (availableBelow < rect.height) {
+                subEl.style.maxHeight = `${Math.max(160, availableBelow)}px`;
+            }
+        }
+    });
+    parentEl.addEventListener('mouseleave', (e) => {
+        if (!e.relatedTarget || !subEl.contains(e.relatedTarget)) {
+            subEl.style.display = 'none';
+            subEl.classList.remove('open-up');
+            subEl.style.maxHeight = '';
+        }
+    });
+    subEl.addEventListener('mouseleave', (e) => {
+        if (!e.relatedTarget || !parentEl.contains(e.relatedTarget)) {
+            subEl.style.display = 'none';
+            subEl.classList.remove('open-up');
+            subEl.style.maxHeight = '';
+        }
+    });
+}
+
 let lastNCContextMenuOpenTime = 0;
 
 /**
@@ -2053,13 +2116,21 @@ export function showContextMenu(clientX, clientY) {
         console.error('[NCommander] renderFavoritesSubmenu error:', err);
     }
 
-    const sub = document.getElementById('nc-ctx-favorites-submenu');
-    if (sub) {
-        sub.style.display = 'none';
-        sub.classList.remove('open-left', 'open-up');
-        sub.style.maxHeight = '';
-        sub.style.top = '';
-        sub.style.bottom = '';
+    ['nc-ctx-favorites-submenu', 'nc-ctx-share-submenu'].forEach((subId) => {
+        const sub = document.getElementById(subId);
+        if (sub) {
+            sub.style.display = 'none';
+            sub.classList.remove('open-left', 'open-up');
+            sub.style.maxHeight = '';
+            sub.style.top = '';
+            sub.style.bottom = '';
+        }
+    });
+
+    // Share submenu: only for Google Drive panels (not inside archives) with a real selection
+    const shareMenu = document.getElementById('nc-ctx-share-menu');
+    if (shareMenu) {
+        shareMenu.style.display = canShareSelection(ncState.activePanelId) ? '' : 'none';
     }
 
     lastNCContextMenuOpenTime = Date.now();
@@ -2093,10 +2164,49 @@ export function hideContextMenu() {
     if (menu) {
         menu.style.display = 'none';
     }
-    const sub = document.getElementById('nc-ctx-favorites-submenu');
-    if (sub) {
-        sub.style.display = 'none';
+    ['nc-ctx-favorites-submenu', 'nc-ctx-share-submenu'].forEach((subId) => {
+        const sub = document.getElementById(subId);
+        if (sub) {
+            sub.style.display = 'none';
+        }
+    });
+}
+
+/**
+ * Build share items ({path, name, is_dir}) for the effective selection of a
+ * panel, skipping the ".." entry. Path rule: id:<drive_id> when known.
+ */
+function getShareItems(panelId) {
+    const panel = ncState.panels[panelId];
+    if (!panel) return [];
+    let entries = [];
+    if (panel.selectedItems && panel.selectedItems.size > 0) {
+        entries = panel.filteredEntries.filter(e => panel.selectedItems.has(getEntryKey(e)));
     }
+    if (entries.length === 0) {
+        const cur = panel.filteredEntries[panel.selectedIndex];
+        if (cur) entries = [cur];
+    }
+    return entries
+        .filter(e => e && e.name !== '..')
+        .map(e => ({
+            path: e.drive_id ? `id:${e.drive_id}` : e.full_path,
+            name: e.name,
+            is_dir: Boolean(e.is_dir)
+        }));
+}
+
+function isShareableSource(panel) {
+    const src = String((panel && panel.source) || '');
+    if (src !== 'gdrive' && !src.startsWith('gdrive:')) return false;
+    if (String(panel.currentPath || '').includes('::')) return false;
+    return true;
+}
+
+function canShareSelection(panelId) {
+    const panel = ncState.panels[panelId];
+    if (!panel || !isShareableSource(panel)) return false;
+    return getShareItems(panelId).length > 0;
 }
 
 /**
@@ -5092,64 +5202,31 @@ function setupDOMListeners() {
         promptAddFavorite(ncState.activePanelId);
     });
 
-    const favCtxMenu = document.getElementById('nc-ctx-favorites-menu');
-    const favCtxSub = document.getElementById('nc-ctx-favorites-submenu');
-    if (favCtxMenu && favCtxSub) {
-        favCtxMenu.addEventListener('mouseenter', () => {
-            renderFavoritesSubmenu(ncState.activePanelId);
-            favCtxSub.style.display = 'block';
-            favCtxSub.classList.remove('open-left', 'open-up');
-            favCtxSub.style.maxHeight = '';
-            favCtxSub.style.top = '';
-            favCtxSub.style.bottom = '';
+    wireNCContextSubmenu(
+        document.getElementById('nc-ctx-favorites-menu'),
+        document.getElementById('nc-ctx-favorites-submenu'),
+        () => renderFavoritesSubmenu(ncState.activePanelId)
+    );
+    wireNCContextSubmenu(
+        document.getElementById('nc-ctx-share-menu'),
+        document.getElementById('nc-ctx-share-submenu')
+    );
 
-            const rect = favCtxSub.getBoundingClientRect();
-            const winW = window.innerWidth;
-            const winH = window.innerHeight;
-
-            // 1. Yatay akıllı taşma kontrolü (Sağ / Sol)
-            if (rect.right > winW - 10) {
-                favCtxSub.classList.add('open-left');
-            } else {
-                favCtxSub.classList.remove('open-left');
-            }
-
-            // 2. Dikey akıllı taşma ve yukarı açılma kontrolü (Yukarı / Aşağı)
-            if (rect.bottom > winH - 10) {
-                favCtxSub.classList.add('open-up');
-
-                // Yukarı açıldığında ekranın üst sınırını aşıyor mu kontrol et
-                const flippedRect = favCtxSub.getBoundingClientRect();
-                if (flippedRect.top < 10) {
-                    const availableH = Math.max(160, winH - 20);
-                    favCtxSub.style.maxHeight = `${availableH}px`;
-                    favCtxSub.style.bottom = 'auto';
-                    const parentRect = favCtxMenu.getBoundingClientRect();
-                    favCtxSub.style.top = `${Math.max(-parentRect.top + 10, -parentRect.top + (winH - availableH) / 2)}px`;
-                }
-            } else {
-                // Aşağı açılırken pencere alt sınırına sıkışıyorsa max-height sınırla
-                const availableBelow = winH - rect.top - 15;
-                if (availableBelow < rect.height) {
-                    favCtxSub.style.maxHeight = `${Math.max(160, availableBelow)}px`;
-                }
-            }
-        });
-        favCtxMenu.addEventListener('mouseleave', (e) => {
-            if (!e.relatedTarget || !favCtxSub.contains(e.relatedTarget)) {
-                favCtxSub.style.display = 'none';
-                favCtxSub.classList.remove('open-up');
-                favCtxSub.style.maxHeight = '';
-            }
-        });
-        favCtxSub.addEventListener('mouseleave', (e) => {
-            if (!e.relatedTarget || !favCtxMenu.contains(e.relatedTarget)) {
-                favCtxSub.style.display = 'none';
-                favCtxSub.classList.remove('open-up');
-                favCtxSub.style.maxHeight = '';
-            }
-        });
-    }
+    // Share (Google Drive) Context Menu Handlers
+    document.getElementById('nc-ctx-share')?.addEventListener('click', () => {
+        hideContextMenu();
+        const panel = ncState.panels[ncState.activePanelId];
+        if (!panel || !isShareableSource(panel)) return;
+        const items = getShareItems(ncState.activePanelId);
+        if (items.length) openShareDialog(panel.source, items);
+    });
+    document.getElementById('nc-ctx-copy-link')?.addEventListener('click', () => {
+        hideContextMenu();
+        const panel = ncState.panels[ncState.activePanelId];
+        if (!panel || !isShareableSource(panel)) return;
+        const items = getShareItems(ncState.activePanelId);
+        if (items.length) copyShareLinks(panel.source, items);
+    });
 
     document.getElementById('nc-ctx-select-all')?.addEventListener('click', () => {
         hideContextMenu();
@@ -5542,6 +5619,11 @@ function promptSelectPattern(panelId, select) {
  */
 function handleGlobalKeydown(e) {
     if (state.activeTab !== 'ncommander') return;
+
+    // The share dialog owns the keyboard while open (its own Esc handler closes it);
+    // no NC shortcut (F-keys, Delete, Tab, Ctrl+A, quick search...) may fire behind it.
+    const shareModalEl = document.getElementById('nc-share-modal');
+    if (shareModalEl && shareModalEl.style.display && shareModalEl.style.display !== 'none') return;
 
     if (e.key === 'Escape') {
         hideContextMenu();

@@ -1094,6 +1094,165 @@ export namespace ncommander {
 		    return a;
 		}
 	}
+	export class ShareAddRequest {
+	    emails: string[];
+	    role: string;
+	    notify: boolean;
+	    message: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ShareAddRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.emails = source["emails"];
+	        this.role = source["role"];
+	        this.notify = source["notify"];
+	        this.message = source["message"];
+	    }
+	}
+	export class ShareGeneralAccess {
+	    type: string;
+	    role?: string;
+	    domain?: string;
+	    permission_id?: string;
+	    discoverable: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ShareGeneralAccess(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.type = source["type"];
+	        this.role = source["role"];
+	        this.domain = source["domain"];
+	        this.permission_id = source["permission_id"];
+	        this.discoverable = source["discoverable"];
+	    }
+	}
+	export class SharePermission {
+	    id: string;
+	    type: string;
+	    role: string;
+	    email?: string;
+	    display_name?: string;
+	    domain?: string;
+	    is_owner: boolean;
+	    is_me: boolean;
+	    inherited: boolean;
+	    editable: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new SharePermission(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.type = source["type"];
+	        this.role = source["role"];
+	        this.email = source["email"];
+	        this.display_name = source["display_name"];
+	        this.domain = source["domain"];
+	        this.is_owner = source["is_owner"];
+	        this.is_me = source["is_me"];
+	        this.inherited = source["inherited"];
+	        this.editable = source["editable"];
+	    }
+	}
+	export class ShareInfo {
+	    drive_id: string;
+	    name: string;
+	    is_dir: boolean;
+	    mime_type: string;
+	    web_view_link: string;
+	    can_share: boolean;
+	    is_shared_drive_item: boolean;
+	    account_domain?: string;
+	    account_is_workspace: boolean;
+	    general_access: ShareGeneralAccess;
+	    permissions: SharePermission[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ShareInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.drive_id = source["drive_id"];
+	        this.name = source["name"];
+	        this.is_dir = source["is_dir"];
+	        this.mime_type = source["mime_type"];
+	        this.web_view_link = source["web_view_link"];
+	        this.can_share = source["can_share"];
+	        this.is_shared_drive_item = source["is_shared_drive_item"];
+	        this.account_domain = source["account_domain"];
+	        this.account_is_workspace = source["account_is_workspace"];
+	        this.general_access = this.convertValues(source["general_access"], ShareGeneralAccess);
+	        this.permissions = this.convertValues(source["permissions"], SharePermission);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ShareLinkResult {
+	    path: string;
+	    name: string;
+	    link: string;
+	    error_code?: string;
+	    error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ShareLinkResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.name = source["name"];
+	        this.link = source["link"];
+	        this.error_code = source["error_code"];
+	        this.error = source["error"];
+	    }
+	}
+	export class ShareOpResult {
+	    path: string;
+	    name: string;
+	    ok: boolean;
+	    error_code?: string;
+	    error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ShareOpResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.name = source["name"];
+	        this.ok = source["ok"];
+	        this.error_code = source["error_code"];
+	        this.error = source["error"];
+	    }
+	}
+	
 	export class TransferJobRecord {
 	    id: string;
 	    op_type: string;

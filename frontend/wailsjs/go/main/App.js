@@ -142,6 +142,10 @@ export function NCCopy(arg1, arg2, arg3, arg4, arg5) {
   return window['go']['main']['App']['NCCopy'](arg1, arg2, arg3, arg4, arg5);
 }
 
+export function NCCopyToClipboard(arg1) {
+  return window['go']['main']['App']['NCCopyToClipboard'](arg1);
+}
+
 export function NCCreateFolder(arg1, arg2, arg3) {
   return window['go']['main']['App']['NCCreateFolder'](arg1, arg2, arg3);
 }
@@ -196,6 +200,14 @@ export function NCGetPreview(arg1, arg2) {
 
 export function NCGetRemoteProfiles() {
   return window['go']['main']['App']['NCGetRemoteProfiles']();
+}
+
+export function NCGetShareInfo(arg1, arg2) {
+  return window['go']['main']['App']['NCGetShareInfo'](arg1, arg2);
+}
+
+export function NCGetShareLinks(arg1, arg2) {
+  return window['go']['main']['App']['NCGetShareLinks'](arg1, arg2);
 }
 
 export function NCGetTransferStatus() {
@@ -260,6 +272,22 @@ export function NCSaveContent(arg1, arg2, arg3) {
 
 export function NCSaveRemoteProfile(arg1) {
   return window['go']['main']['App']['NCSaveRemoteProfile'](arg1);
+}
+
+export function NCShareAddPeople(arg1, arg2, arg3) {
+  return window['go']['main']['App']['NCShareAddPeople'](arg1, arg2, arg3);
+}
+
+export function NCShareRemove(arg1, arg2, arg3) {
+  return window['go']['main']['App']['NCShareRemove'](arg1, arg2, arg3);
+}
+
+export function NCShareSetGeneralAccess(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['NCShareSetGeneralAccess'](arg1, arg2, arg3, arg4);
+}
+
+export function NCShareUpdateRole(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['NCShareUpdateRole'](arg1, arg2, arg3, arg4);
 }
 
 export function NCStartCopy(arg1, arg2, arg3, arg4, arg5, arg6, arg7) {

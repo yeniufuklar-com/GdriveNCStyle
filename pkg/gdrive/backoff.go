@@ -560,8 +560,10 @@ func RetryWithBackoff(ctx context.Context, maxAttempts int, initialInterval time
 
 // idempotentPOSTSuffixes are POST endpoints that do not create a new item
 // (re-sending them cannot leave a duplicate): Gmail label changes and trash,
-// Drive permission create (Drive keeps one permission per grantee), watch /
-// stop channels.
+// Drive permission create, watch / stop channels. Drive keeps one permission
+// per grantee, but every re-sent permissions.create with notification enabled
+// mails the invitee again, so "/permissions" counts as idempotent only when
+// the request carries sendNotificationEmail=false (the default is true).
 var idempotentPOSTSuffixes = []string{"/modify", "/batchModify", "/trash", "/untrash", "/batchDelete", "/permissions", "/watch", "/stop"}
 
 // requiresCertainRetry reports whether req is a non-idempotent POST: any POST
@@ -580,9 +582,13 @@ func requiresCertainRetry(req *http.Request) bool {
 		p = strings.TrimRight(req.URL.Path, "/")
 	}
 	for _, suf := range idempotentPOSTSuffixes {
-		if strings.HasSuffix(p, suf) {
-			return false
+		if !strings.HasSuffix(p, suf) {
+			continue
 		}
+		if suf == "/permissions" && (req.URL == nil || req.URL.Query().Get("sendNotificationEmail") != "false") {
+			break // may send an invitation e-mail: needs a certain retry
+		}
+		return false
 	}
 	if req.GetBody != nil && strings.Contains(req.Header.Get("Content-Type"), "application/json") {
 		if body, err := req.GetBody(); err == nil {

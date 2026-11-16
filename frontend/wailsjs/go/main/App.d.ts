@@ -76,6 +76,8 @@ export function NCConnectRemote(arg1:config.RemoteServerProfile):Promise<string>
 
 export function NCCopy(arg1:string,arg2:Array<string>,arg3:string,arg4:string,arg5:string):Promise<void>;
 
+export function NCCopyToClipboard(arg1:string):Promise<void>;
+
 export function NCCreateFolder(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function NCDeduplicateFiles(arg1:string,arg2:string,arg3:Array<string>):Promise<ncommander.DeduplicateFilesResult>;
@@ -103,6 +105,10 @@ export function NCGetPendingJobs():Promise<Array<ncommander.TransferJobRecord>>;
 export function NCGetPreview(arg1:string,arg2:string):Promise<ncommander.FilePreview>;
 
 export function NCGetRemoteProfiles():Promise<Array<config.RemoteServerProfile>>;
+
+export function NCGetShareInfo(arg1:string,arg2:string):Promise<ncommander.ShareInfo>;
+
+export function NCGetShareLinks(arg1:string,arg2:Array<string>):Promise<Array<ncommander.ShareLinkResult>>;
 
 export function NCGetTransferStatus():Promise<ncommander.TransferStatusSummary>;
 
@@ -135,6 +141,14 @@ export function NCRetryFailedItems(arg1:string):Promise<void>;
 export function NCSaveContent(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function NCSaveRemoteProfile(arg1:config.RemoteServerProfile):Promise<void>;
+
+export function NCShareAddPeople(arg1:string,arg2:Array<string>,arg3:ncommander.ShareAddRequest):Promise<Array<ncommander.ShareOpResult>>;
+
+export function NCShareRemove(arg1:string,arg2:string,arg3:string):Promise<void>;
+
+export function NCShareSetGeneralAccess(arg1:string,arg2:Array<string>,arg3:string,arg4:string):Promise<Array<ncommander.ShareOpResult>>;
+
+export function NCShareUpdateRole(arg1:string,arg2:string,arg3:string,arg4:string):Promise<void>;
 
 export function NCStartCopy(arg1:string,arg2:Array<string>,arg3:string,arg4:string,arg5:string,arg6:number,arg7:number):Promise<void>;
 

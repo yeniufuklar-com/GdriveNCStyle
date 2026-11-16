@@ -3,6 +3,7 @@ import { state, formatDisplayName } from './state.js';
 import { showAppAlert, showAppPrompt } from './dialogs.js';
 import { logAction } from './logger.js';
 import { openPropertiesModal } from './tabNCommander.js';
+import { openShareDialog, copyShareLinks } from './shareDialog.js';
 
 let currentContextDriveFolderID = '';
 let currentContextDriveFolderName = '';
@@ -43,11 +44,14 @@ export function openDriveContextMenu(e, folderID, folderName, nodeElement, refre
     driveFolderContextMenu.style.left = `${x}px`;
     driveFolderContextMenu.style.top = `${y}px`;
 
-    if (folderID === 'root' || (folderID === state.configuredRootID && folderName && folderName.includes('Kök'))) {
-        if (ctxDriveRenameFolder) ctxDriveRenameFolder.style.display = 'none';
-    } else {
-        if (ctxDriveRenameFolder) ctxDriveRenameFolder.style.display = 'block';
-    }
+    const isRootFolder = folderID === 'root' || (folderID === state.configuredRootID && folderName && folderName.includes('Kök'));
+    const rootDisplay = isRootFolder ? 'none' : 'block';
+    if (ctxDriveRenameFolder) ctxDriveRenameFolder.style.display = rootDisplay;
+    // The root folder cannot be shared (same condition as rename)
+    const ctxDriveShare = document.getElementById('ctx-drive-share');
+    const ctxDriveCopyLink = document.getElementById('ctx-drive-copy-link');
+    if (ctxDriveShare) ctxDriveShare.style.display = rootDisplay;
+    if (ctxDriveCopyLink) ctxDriveCopyLink.style.display = rootDisplay;
 }
 
 export function hideDriveContextMenu() {
@@ -151,6 +155,24 @@ export function setupDriveContextMenuListeners(getTargetTreeNodeFullPath) {
             }
         });
     }
+
+    const shareItemForContextFolder = () => [{
+        path: `id:${currentContextDriveFolderID}`,
+        name: currentContextDriveFolderName || '',
+        is_dir: true
+    }];
+    document.getElementById('ctx-drive-share')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        hideDriveContextMenu();
+        if (!currentContextDriveFolderID || currentContextDriveFolderID === 'root') return;
+        openShareDialog('gdrive', shareItemForContextFolder());
+    });
+    document.getElementById('ctx-drive-copy-link')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        hideDriveContextMenu();
+        if (!currentContextDriveFolderID || currentContextDriveFolderID === 'root') return;
+        copyShareLinks('gdrive', shareItemForContextFolder());
+    });
 
     const ctxDriveProperties = document.getElementById('ctx-drive-properties');
 

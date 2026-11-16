@@ -2906,6 +2906,81 @@ func (a *App) NCGetItemProperties(sourceKind string, paths []string) (*ncommande
 	return a.ncManager.GetItemProperties(a.opCtx(), sourceKind, paths)
 }
 
+// NCGetShareLinks returns the Drive web links (webViewLink) of the given items.
+func (a *App) NCGetShareLinks(sourceKind string, paths []string) ([]ncommander.ShareLinkResult, error) {
+	if a.ncManager == nil {
+		return nil, fmt.Errorf("NCommander başlatılamadı")
+	}
+	if !a.ensureSourceAuthenticated(sourceKind) {
+		return nil, fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
+	}
+	return a.ncManager.GetShareLinks(a.opCtx(), sourceKind, paths)
+}
+
+// NCGetShareInfo returns the sharing state (people, general access) of one item.
+func (a *App) NCGetShareInfo(sourceKind string, path string) (*ncommander.ShareInfo, error) {
+	if a.ncManager == nil {
+		return nil, fmt.Errorf("NCommander başlatılamadı")
+	}
+	if !a.ensureSourceAuthenticated(sourceKind) {
+		return nil, fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
+	}
+	return a.ncManager.GetShareInfo(a.opCtx(), sourceKind, path)
+}
+
+// NCShareAddPeople shares the given items with the e-mail addresses in req.
+func (a *App) NCShareAddPeople(sourceKind string, paths []string, req ncommander.ShareAddRequest) ([]ncommander.ShareOpResult, error) {
+	if a.ncManager == nil {
+		return nil, fmt.Errorf("NCommander başlatılamadı")
+	}
+	if !a.ensureSourceAuthenticated(sourceKind) {
+		return nil, fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
+	}
+	return a.ncManager.ShareAddPeople(a.opCtx(), sourceKind, paths, req)
+}
+
+// NCShareUpdateRole changes the role of one permission of an item.
+func (a *App) NCShareUpdateRole(sourceKind string, path string, permissionID string, role string) error {
+	if a.ncManager == nil {
+		return fmt.Errorf("NCommander başlatılamadı")
+	}
+	if !a.ensureSourceAuthenticated(sourceKind) {
+		return fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
+	}
+	return a.ncManager.ShareUpdateRole(a.opCtx(), sourceKind, path, permissionID, role)
+}
+
+// NCShareRemove removes one permission of an item.
+func (a *App) NCShareRemove(sourceKind string, path string, permissionID string) error {
+	if a.ncManager == nil {
+		return fmt.Errorf("NCommander başlatılamadı")
+	}
+	if !a.ensureSourceAuthenticated(sourceKind) {
+		return fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
+	}
+	return a.ncManager.ShareRemove(a.opCtx(), sourceKind, path, permissionID)
+}
+
+// NCShareSetGeneralAccess switches items between restricted / anyone / domain access.
+func (a *App) NCShareSetGeneralAccess(sourceKind string, paths []string, accessType string, role string) ([]ncommander.ShareOpResult, error) {
+	if a.ncManager == nil {
+		return nil, fmt.Errorf("NCommander başlatılamadı")
+	}
+	if !a.ensureSourceAuthenticated(sourceKind) {
+		return nil, fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
+	}
+	return a.ncManager.ShareSetGeneralAccess(a.opCtx(), sourceKind, paths, accessType, role)
+}
+
+// NCCopyToClipboard puts text on the system clipboard through the Wails runtime.
+func (a *App) NCCopyToClipboard(text string) error {
+	rctx := a.runtimeCtx()
+	if rctx == nil {
+		return fmt.Errorf("Uygulama henüz hazır değil")
+	}
+	return runtime.ClipboardSetText(rctx, text)
+}
+
 // NCCalculateFolderStats recursively calculates file count, folder count, and total byte size for a folder
 func (a *App) NCCalculateFolderStats(sourceKind string, folderPath string) (map[string]interface{}, error) {
 	if a.ncManager == nil {

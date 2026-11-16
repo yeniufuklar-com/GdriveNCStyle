@@ -648,3 +648,81 @@ func (m *Manager) OpenFile(ctx context.Context, sourceKind string, itemPath stri
 	}
 	return src.OpenDefault(ctx, itemPath)
 }
+
+// shareSource returns the Google Drive source for sharing operations; any other
+// source kind yields a share_error:unsupported_source error.
+func (m *Manager) shareSource(sourceKind string) (*GDriveFileSource, error) {
+	unsupported := newShareError(ShareErrUnsupportedSource, "Paylaşım yalnızca Google Drive öğeleri için kullanılabilir.")
+	if !strings.HasPrefix(strings.ToLower(sourceKind), "gdrive") {
+		return nil, unsupported
+	}
+	src, err := m.GetSource(sourceKind)
+	if err != nil {
+		return nil, err
+	}
+	g, ok := src.(*GDriveFileSource)
+	if !ok || g == nil {
+		return nil, unsupported
+	}
+	return g, nil
+}
+
+func (m *Manager) shareLogger() func(string, string) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.logger
+}
+
+// GetShareLinks returns the web links of the given Drive items.
+func (m *Manager) GetShareLinks(ctx context.Context, sourceKind string, paths []string) ([]ShareLinkResult, error) {
+	g, err := m.shareSource(sourceKind)
+	if err != nil {
+		return nil, err
+	}
+	return g.ShareGetLinks(ctx, paths, m.shareLogger())
+}
+
+// GetShareInfo returns the sharing state of one Drive item.
+func (m *Manager) GetShareInfo(ctx context.Context, sourceKind, p string) (*ShareInfo, error) {
+	g, err := m.shareSource(sourceKind)
+	if err != nil {
+		return nil, err
+	}
+	return g.ShareGetInfo(ctx, p, m.shareLogger())
+}
+
+// ShareAddPeople grants access to the given e-mail addresses.
+func (m *Manager) ShareAddPeople(ctx context.Context, sourceKind string, paths []string, req ShareAddRequest) ([]ShareOpResult, error) {
+	g, err := m.shareSource(sourceKind)
+	if err != nil {
+		return nil, err
+	}
+	return g.ShareAddPeople(ctx, paths, req, m.shareLogger())
+}
+
+// ShareUpdateRole changes the role of one permission.
+func (m *Manager) ShareUpdateRole(ctx context.Context, sourceKind, p, permissionID, role string) error {
+	g, err := m.shareSource(sourceKind)
+	if err != nil {
+		return err
+	}
+	return g.ShareUpdateRole(ctx, p, permissionID, role, m.shareLogger())
+}
+
+// ShareRemove removes one permission.
+func (m *Manager) ShareRemove(ctx context.Context, sourceKind, p, permissionID string) error {
+	g, err := m.shareSource(sourceKind)
+	if err != nil {
+		return err
+	}
+	return g.ShareRemove(ctx, p, permissionID, m.shareLogger())
+}
+
+// ShareSetGeneralAccess switches items between restricted / anyone / domain.
+func (m *Manager) ShareSetGeneralAccess(ctx context.Context, sourceKind string, paths []string, accessType, role string) ([]ShareOpResult, error) {
+	g, err := m.shareSource(sourceKind)
+	if err != nil {
+		return nil, err
+	}
+	return g.ShareSetGeneralAccess(ctx, paths, accessType, role, m.shareLogger())
+}

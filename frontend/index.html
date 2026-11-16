@@ -1124,6 +1124,12 @@
         <div class="context-menu-item" id="ctx-drive-rename-folder">
             <span data-i18n="ctx_drive_rename_folder">✏️ Klasör İsmini Değiştir...</span>
         </div>
+        <div class="context-menu-item" id="ctx-drive-share">
+            <span data-i18n="ctx_drive_share">🔗 Paylaş…</span>
+        </div>
+        <div class="context-menu-item" id="ctx-drive-copy-link">
+            <span data-i18n="ctx_drive_copy_link">🔗 Bağlantıyı kopyala</span>
+        </div>
         <div class="context-menu-separator"></div>
         <div class="context-menu-item" id="ctx-drive-properties">
             <span data-i18n="ctx_drive_properties">⚙️ Özellikler...</span> <kbd>Alt+Enter</kbd>
@@ -1156,6 +1162,17 @@
         </div>
         <div class="context-menu-item" id="nc-ctx-delete">
             <span data-i18n="nc_ctx_delete">🗑️ Sil</span> <kbd>F8</kbd>
+        </div>
+        <div class="context-menu-item nc-has-submenu" id="nc-ctx-share-menu" style="display: none;">
+            <span data-i18n="nc_ctx_share">🔗 Paylaş</span> <span class="nc-submenu-arrow" style="margin-left: auto;">▶</span>
+            <div class="context-submenu" id="nc-ctx-share-submenu" style="display: none;">
+                <div class="context-menu-item" id="nc-ctx-share">
+                    <span data-i18n="nc_ctx_share_open">Paylaş…</span>
+                </div>
+                <div class="context-menu-item" id="nc-ctx-copy-link">
+                    <span data-i18n="nc_ctx_copy_link">Bağlantıyı kopyala</span>
+                </div>
+            </div>
         </div>
         <div class="context-menu-separator"></div>
         <div class="context-menu-item" id="nc-ctx-compare">
@@ -1540,6 +1557,70 @@
             </div>
             <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 8px;">
                 <button id="btn-compare-favorites-close-footer" class="btn btn-secondary" data-i18n="btn_close">Kapat</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- NCommander Share Modal -->
+    <div id="nc-share-modal" class="modal-overlay" style="display: none; z-index: 10010;">
+        <div class="modal-card nc-share-card" style="max-width: 520px; width: 94vw; max-height: 88vh; display: flex; flex-direction: column;">
+            <div class="modal-header" style="flex-shrink: 0;">
+                <h3 id="nc-share-title" style="font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"></h3>
+                <button id="btn-nc-share-close" class="btn btn-sm btn-outline" data-i18n-title="nc_share_close" title="Kapat">✕</button>
+            </div>
+            <div class="modal-body nc-share-body" style="padding: 16px; overflow-y: auto; flex: 1; min-height: 0; font-size: 13px;">
+                <div id="nc-share-loading" class="nc-share-note" style="display: none;" data-i18n="nc_share_loading">Paylaşım bilgileri yükleniyor…</div>
+                <div id="nc-share-notice" class="nc-share-notice" style="display: none;"></div>
+                <div id="nc-share-folder-note" class="nc-share-note" style="display: none;" data-i18n="nc_share_folder_note">Bu klasörün içindeki her şey de paylaşılır.</div>
+
+                <div id="nc-share-add-section" class="nc-share-section" style="display: none;">
+                    <div class="nc-share-section-title" data-i18n="nc_share_add_title">Kişi ekle</div>
+                    <div class="nc-share-row">
+                        <input type="text" id="nc-share-emails" class="nc-share-input nc-share-mut" autocomplete="off" spellcheck="false" data-i18n-placeholder="nc_share_emails_placeholder" placeholder="E-posta adresleri (virgül, noktalı virgül veya boşlukla ayırın)">
+                        <select id="nc-share-add-role" class="nc-share-select nc-share-mut" data-i18n-title="nc_share_role_label" title="Rol">
+                            <option value="reader" data-i18n="nc_share_role_reader">Görüntüleyen</option>
+                            <option value="commenter" data-i18n="nc_share_role_commenter">Yorumcu</option>
+                            <option value="writer" data-i18n="nc_share_role_writer">Düzenleyen</option>
+                        </select>
+                    </div>
+                    <label class="nc-share-check">
+                        <input type="checkbox" id="nc-share-notify" class="nc-share-mut" checked>
+                        <span data-i18n="nc_share_notify">Bildirim gönder</span>
+                    </label>
+                    <textarea id="nc-share-message" class="nc-share-input nc-share-mut" rows="2" data-i18n-placeholder="nc_share_message_placeholder" placeholder="İsteğe bağlı mesaj"></textarea>
+                    <div id="nc-share-add-error" class="nc-share-error" style="display: none;"></div>
+                    <div class="nc-share-actions">
+                        <button id="btn-nc-share-add" class="btn btn-sm btn-primary nc-share-mut" data-i18n="nc_share_btn_add">Paylaş</button>
+                    </div>
+                </div>
+
+                <div id="nc-share-people-section" class="nc-share-section" style="display: none;">
+                    <div class="nc-share-section-title" data-i18n="nc_share_people_title">Erişimi olan kişiler</div>
+                    <div id="nc-share-people-list" class="nc-share-people"></div>
+                </div>
+
+                <div id="nc-share-general-section" class="nc-share-section" style="display: none;">
+                    <div class="nc-share-section-title" data-i18n="nc_share_general_title">Genel erişim</div>
+                    <div class="nc-share-row">
+                        <select id="nc-share-ga-type" class="nc-share-select nc-share-mut"></select>
+                        <select id="nc-share-ga-role" class="nc-share-select nc-share-mut" data-i18n-title="nc_share_role_label" title="Rol" style="display: none;">
+                            <option value="reader" data-i18n="nc_share_role_reader">Görüntüleyen</option>
+                            <option value="commenter" data-i18n="nc_share_role_commenter">Yorumcu</option>
+                            <option value="writer" data-i18n="nc_share_role_writer">Düzenleyen</option>
+                        </select>
+                        <button id="btn-nc-share-ga-apply" class="btn btn-sm btn-primary nc-share-mut" style="display: none;" data-i18n="nc_share_apply">Uygula</button>
+                    </div>
+                    <div id="nc-share-ga-hint" class="nc-share-note"></div>
+                </div>
+
+                <div id="nc-share-results" class="nc-share-section" style="display: none;">
+                    <div class="nc-share-section-title" data-i18n="nc_share_results_title">Sonuç</div>
+                    <div id="nc-share-results-list" class="nc-share-people"></div>
+                </div>
+            </div>
+            <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 8px; flex-shrink: 0;">
+                <button id="btn-nc-share-copy-link" class="btn btn-outline" data-i18n="nc_share_btn_copy_link">🔗 Bağlantıyı kopyala</button>
+                <button id="btn-nc-share-done" class="btn btn-primary" data-i18n="nc_share_btn_done">Bitti</button>
             </div>
         </div>
     </div>
