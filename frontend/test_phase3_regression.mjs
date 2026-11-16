@@ -1471,7 +1471,47 @@ for (const key of pauseKeys20) {
     }
 }
 
-console.log('✅ Suite 20 passed: paused card layout, pause vs permanent wording, idle active card and 9-language keys verified.');
+// 7. Windows data folder migration notice: literal placeholder filling
+//    (function replacer), statuses, no setup guide over a pending migration,
+//    9-language keys with their placeholders.
+{
+    const settingsSrc = fs.readFileSync(path.join(rootDir, 'frontend', 'src', 'modules', 'settings.js'), 'utf8');
+    const fillMatch = settingsSrc.match(/export function fillMigrationPlaceholders\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+    assert.ok(fillMatch, 'fillMigrationPlaceholders must be exported from settings.js');
+    const fill = new Function(...fillMatch[1].split(',').map((x) => x.trim()), fillMatch[2]);
+    const st = { migration_source: "C:\\Program Files\\GDriveTools$&$1$'$`", base_dir: 'C:\\Users\\u$$\\AppData', migration_error: 'x $& y' };
+    assert.equal(fill('{source}|{target}|{error}|{source}', st),
+        "C:\\Program Files\\GDriveTools$&$1$'$`|C:\\Users\\u$$\\AppData|x $& y|C:\\Program Files\\GDriveTools$&$1$'$`",
+        'placeholders must be filled literally, every occurrence');
+    assert.equal(fill('no placeholders', st), 'no placeholders');
+    assert.equal(fill('{source}', {}), '');
+    assert.ok(fillMatch[2].includes('(_, key) => values[key])'), 'a function replacer must be used');
+    for (const s of ['failed', 'cleanup_failed', 'elevated', 'datadir_unusable', 'other_instance', 'datadir_roaming', 'shelved']) {
+        assert.ok(settingsSrc.includes(`${s}: [`), `notice for status ${s} must exist`);
+    }
+    const guide = settingsSrc.match(/export async function checkAndShowInitialSetupGuide\(\)\s*\{([\s\S]*?)\n\}/);
+    assert.ok(guide && guide[1].includes('await migrationNoticePromise') && guide[1].includes('MIGRATION_BLOCKING_STATUSES'),
+        'the setup guide must wait for the migration notice and skip while a migration is pending');
+    assert.ok(/const MIGRATION_BLOCKING_STATUSES = \['failed', 'elevated', 'datadir_unusable', 'other_instance'\]/.test(settingsSrc));
+    assert.ok(/const MIGRATION_QUIT_STATUSES = \['other_instance'\]/.test(settingsSrc) && /MIGRATION_QUIT_STATUSES\.includes\(kind\)[\s\S]{0,80}Quit\(\)/.test(settingsSrc),
+        'a second instance blocked by the session guard must close after the notice');
+    const appGo = fs.readFileSync(path.join(rootDir, 'app.go'), 'utf8');
+    for (const f of ['migration_status', 'migration_source', 'migration_error']) {
+        assert.ok(appGo.includes(`json:"${f}"`), `SetupStatus must carry ${f}`);
+    }
+    const keys = { datadir_migration_title: [], datadir_migration_failed: ['{source}', '{target}', '{error}'],
+        datadir_migration_cleanup_failed: ['{source}', '{target}', '{error}'], datadir_migration_elevated: ['{source}'], datadir_unusable: ['{source}'],
+        datadir_other_instance: [], datadir_roaming: ['{target}'], datadir_migration_shelved: ['{target}', '{error}'] };
+    for (const lang of supportedLangs) {
+        const dict = JSON.parse(fs.readFileSync(path.join(rootDir, 'lang', `lang_${lang}.json`), 'utf8'));
+        for (const [k, ph] of Object.entries(keys)) {
+            assert.ok(typeof dict[k] === 'string' && dict[k].length > 0, `lang_${lang}.json must define ${k}`);
+            for (const p of ph) assert.ok(dict[k].includes(p), `lang_${lang}.json ${k} must keep ${p}`);
+        }
+    }
+}
+
+console.log('✅ Suite 20 passed: paused card layout, pause vs permanent wording, idle active card, data folder notice and 9-language keys verified.');
 
 console.log('\n=======================================================');
 console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED (20/20)!');

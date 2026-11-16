@@ -4,8 +4,22 @@
 // remote_profiles.json, known_hosts.json, .master_key and lang/.
 //
 // Rule:
-//   - Windows: always the executable's directory (the installer grants Users
-//     modify rights on it; VirtualStore handling stays in the caller).
+//   - Windows, installed layout: when the executable's directory lies under
+//     a Program Files folder (known-folder API first, %ProgramFiles%,
+//     %ProgramFiles(x86)% and %ProgramW6432% as fallback) and there is no
+//     portable.flag next to the executable, the per-user
+//     %LOCALAPPDATA%\GDriveTools (created on demand); if that is unusable
+//     %APPDATA%\GDriveTools (UserDirFallback); if neither is usable the
+//     executable's directory is kept but flagged SourceWindowsNoUserDir so
+//     the app can show a hard error instead of silently failing writes. Program Files is not
+//     writable for normal users and must not be made writable for them (the
+//     installer used to grant Users modify rights there, which exposed the
+//     program files and every user's tokens). Existing data in the
+//     executable's directory is moved by the caller (pkg/datamigrate), so the
+//     "existing data wins" rule below is deliberately NOT applied here.
+//   - Windows otherwise (portable ZIP, build/bin, any other folder, or
+//     %LOCALAPPDATA% unusable): the executable's directory, exactly as
+//     before (VirtualStore handling stays in the caller).
 //   - Other OSes, inside an AppImage ($APPIMAGE or $APPDIR set): always
 //     <os.UserConfigDir()>/GDriveTools. The executable's directory is either
 //     a read-only mount or, with --appimage-extract-and-run, a temporary
@@ -22,8 +36,10 @@
 // The result is resolved once per process and cached; tests can replace it
 // with Override.
 //
-// This package must only import the standard library so every other package
-// (config, logger, gdrive, ncommander, main) can use it without cycles.
+// This package must only import the standard library (plus, in its
+// Windows-only known-folder file, golang.org/x/sys/windows) so every other
+// package (config, logger, gdrive, ncommander, main) can use it without
+// cycles.
 package appdir
 
 import (
@@ -50,6 +66,14 @@ const (
 	SourceFallback
 	// SourceOverride: set by Override (tests).
 	SourceOverride
+	// SourceWindowsInstalled: %LOCALAPPDATA%\GDriveTools (or, with
+	// Result.UserDirFallback, %APPDATA%\GDriveTools) because the executable
+	// is installed under Program Files (Windows only).
+	SourceWindowsInstalled
+	// SourceWindowsNoUserDir: installed under Program Files but no per-user
+	// directory is usable; Dir is the (normally read-only) executable's
+	// directory and the app reports a hard error (Windows only).
+	SourceWindowsNoUserDir
 )
 
 func (s Source) String() string {
@@ -62,6 +86,10 @@ func (s Source) String() string {
 		return "fallback"
 	case SourceOverride:
 		return "override"
+	case SourceWindowsInstalled:
+		return "windows-installed"
+	case SourceWindowsNoUserDir:
+		return "windows-no-user-dir"
 	}
 	return "unknown"
 }
@@ -71,6 +99,9 @@ type Result struct {
 	Dir    string // data directory
 	Source Source
 	ExeDir string // directory of the executable ("" when unknown)
+	// UserDirFallback: Windows installed layout using the roaming
+	// %APPDATA%\GDriveTools because %LOCALAPPDATA% was unusable.
+	UserDirFallback bool
 }
 
 // Env holds the inputs of Resolve so the decision can be tested with an
@@ -86,8 +117,24 @@ type Env struct {
 	EnsurePrivateDir func(dir string) error
 	// HasAppData reports whether dir already contains app data.
 	HasAppData func(dir string) bool
-	// Getenv reads an environment variable (AppImage detection).
+	// Getenv reads an environment variable (AppImage detection; on Windows
+	// %ProgramFiles%, %ProgramFiles(x86)%, %ProgramW6432% and %LOCALAPPDATA%).
+	// nil means "no environment": the Windows installed layout is then never
+	// detected.
 	Getenv func(key string) string
+	// FileExists reports whether a regular file exists (Windows:
+	// portable.flag next to the executable). nil means "no file".
+	FileExists func(path string) bool
+	// EnsureUserDir creates the Windows per-user data directory
+	// (%LOCALAPPDATA%\GDriveTools) and checks that it is writable. nil means
+	// the real implementation.
+	EnsureUserDir func(dir string) error
+	// EvalSymlinks resolves links in the executable's directory (Windows
+	// installed-layout detection also looks at the resolved path). Optional.
+	EvalSymlinks func(path string) (string, error)
+	// KnownFolder resolves a Windows known folder (SHGetKnownFolderPath).
+	// nil, or an error, falls back to the environment variables.
+	KnownFolder func(id KnownFolderID) (string, error)
 }
 
 // appDataMarkers are the entries whose presence marks a directory as an
@@ -122,6 +169,10 @@ func DefaultEnv() Env {
 		EnsurePrivateDir: ensurePrivateDir,
 		HasAppData:       HasAppData,
 		Getenv:           os.Getenv,
+		FileExists:       regularFileExists,
+		EnsureUserDir:    ensureUserDir,
+		EvalSymlinks:     filepath.EvalSymlinks,
+		KnownFolder:      knownFolder,
 	}
 }
 
@@ -138,6 +189,14 @@ func Resolve(env Env) Result {
 	if env.GOOS == "windows" {
 		if exeDir == "" {
 			return Result{Dir: ".", Source: SourceFallback}
+		}
+		switch dir, layout := WindowsInstalledDataDir(env, exeDir); layout {
+		case WindowsInstalledLocal:
+			return Result{Dir: dir, Source: SourceWindowsInstalled, ExeDir: exeDir}
+		case WindowsInstalledRoaming:
+			return Result{Dir: dir, Source: SourceWindowsInstalled, ExeDir: exeDir, UserDirFallback: true}
+		case WindowsInstalledNoUserDir:
+			return Result{Dir: exeDir, Source: SourceWindowsNoUserDir, ExeDir: exeDir}
 		}
 		return Result{Dir: exeDir, Source: SourceExeDir, ExeDir: exeDir}
 	}
@@ -181,6 +240,33 @@ func ProbeWritable(dir string) bool {
 	name := f.Name()
 	_ = f.Close()
 	return os.Remove(name) == nil
+}
+
+// regularFileExists reports whether path names an existing non-directory.
+func regularFileExists(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && !fi.IsDir()
+}
+
+// ensureUserDir creates the Windows per-user data directory and checks that
+// it is a writable directory. Windows ACLs of %LOCALAPPDATA% already make it
+// private to the user, so no mode bits are checked (they are meaningless
+// there).
+func ensureUserDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return &os.PathError{Op: "stat", Path: dir, Err: os.ErrInvalid}
+	}
+	if !ProbeWritable(dir) {
+		return &os.PathError{Op: "probe", Path: dir, Err: os.ErrPermission}
+	}
+	return nil
 }
 
 // ensurePrivateDir creates dir with 0700 and tightens an existing directory
@@ -258,10 +344,11 @@ func LegacyLookups() bool {
 }
 
 // IsExeDir reports whether the data directory is the executable's directory
-// (portable / developer layout, and always on Windows).
+// (portable / developer layout; on Windows everything except the installed
+// Program Files layout).
 func IsExeDir() bool {
 	r := Info()
-	return r.ExeDir != "" && r.Dir == r.ExeDir
+	return r.ExeDir != "" && r.Dir == r.ExeDir && r.Source != SourceWindowsNoUserDir
 }
 
 // Override replaces the cached data directory (tests). The returned function

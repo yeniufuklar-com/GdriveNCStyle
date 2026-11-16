@@ -430,5 +430,13 @@
   "nc_quota_preflight_continue": "¿Iniciar de todos modos?",
   "drive_throttle_waiting": "{account}: límite de velocidad de Google, esperando {n} s",
   "nc_prop_archive_more": "… y {n} archivos más",
-  "nc_prop_archive_partial": "Análisis detenido antes de tiempo; el archivo contiene al menos {n} archivos."
+  "nc_prop_archive_partial": "Análisis detenido antes de tiempo; el archivo contiene al menos {n} archivos.",
+  "datadir_migration_title": "Migración de datos",
+  "datadir_migration_failed": "No se pudieron mover su configuración y sus cuentas desde la carpeta antigua del programa ({source}) a la nueva carpeta de datos ({target}). Sus datos antiguos no se eliminaron; la aplicación lo reintentará en el próximo inicio. Cierre y vuelva a abrir la aplicación antes de añadir cuentas nuevas. Detalles: {error}",
+  "datadir_migration_cleanup_failed": "Sus datos se movieron a la nueva carpeta de datos ({target}), pero algunas copias antiguas ({source}) no se eliminaron: sus equivalentes en la nueva carpeta no se pudieron verificar o cambiaron después del traslado. El desinstalador tampoco elimina estas copias de forma predeterminada. Tras confirmar que la aplicación funciona bien en la nueva ubicación, puede eliminar manualmente los elementos indicados. Detalles: {error}",
+  "datadir_migration_elevated": "La aplicación se está ejecutando como administrador; sus datos no se movieron esta vez y no se eliminó nada. Cierre la aplicación y ábrala de nuevo como usuario normal (no como administrador). Datos antiguos: {source}",
+  "datadir_unusable": "No se pudo crear la carpeta de datos del usuario; no se pueden guardar la configuración ni las cuentas. La carpeta del programa ({source}) no es escribible. Compruebe que la carpeta %LOCALAPPDATA% sea accesible.",
+  "datadir_other_instance": "Hay otra ventana de GDrive Tools abierta y sus datos aún deben moverse a la nueva carpeta. Esta ventana se cerrará. Cierre todas las ventanas de GDrive Tools: la aplicación puede estar minimizada en la bandeja del sistema; haga clic derecho en el icono de GDrive Tools junto al reloj y elija Salir. Si no hay icono, finalice el proceso GDriveTools.exe en el Administrador de tareas. Después, vuelva a abrir la aplicación.",
+  "datadir_roaming": "Su configuración se guarda en la carpeta del perfil móvil porque la carpeta local de datos de aplicación no se puede usar (o sus datos ya están allí): {target}",
+  "datadir_migration_shelved": "Sus datos se movieron a la nueva carpeta de datos ({target}). Los archivos que dejó en esta carpeta un intento fallido anterior no se eliminaron, sino que se apartaron (se guardan 14 días): {error}"
 }

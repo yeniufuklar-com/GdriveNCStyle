@@ -31,6 +31,7 @@ import {
     updateConcurrentWorkersDisplay,
     updateMaxSpeedDisplay,
     checkAndShowInitialSetupGuide,
+    showDataDirMigrationNotice,
     sliderPosToSpeedMBps,
     speedMBpsToSliderPos,
     getEffectiveMaxSpeedMBps,
@@ -691,6 +692,8 @@ async function loadInitialData() {
         }
 
         await loadLanguage(state.currentLang);
+        // Not awaited: the notice must not hold up the initial data load.
+        showDataDirMigrationNotice();
 
         const isAuth = await EnsureAuthenticated();
         if (isAuth) {

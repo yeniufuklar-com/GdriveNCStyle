@@ -2,6 +2,7 @@
 // Settings, Configuration, Modals and Speed/Worker sliders module
 
 import { GetConfig, SaveConfig } from '../../wailsjs/go/main/App.js';
+import { Quit } from '../../wailsjs/runtime/runtime.js';
 import { state } from './state.js';
 import { t } from './i18n.js';
 import { showAppAlert } from './dialogs.js';
@@ -470,16 +471,80 @@ export function hideSetupGuideModal() {
     if (modal) modal.style.display = 'none';
 }
 
+// Data directory states that must not be followed by the setup guide: the
+// user's accounts exist but are not (yet) in the data directory, so adding
+// accounts now would only create a second, unrelated set.
+const MIGRATION_BLOCKING_STATUSES = ['failed', 'elevated', 'datadir_unusable', 'other_instance'];
+let migrationNoticePromise = null;
+
 export async function checkAndShowInitialSetupGuide() {
     try {
         if (!window.go?.main?.App?.GetSetupStatus) return;
+        // Never open the guide over (or behind) the migration notice: wait
+        // until it was dismissed, and skip the guide entirely while the
+        // migration is pending.
+        if (migrationNoticePromise) {
+            const shown = await migrationNoticePromise;
+            if (MIGRATION_BLOCKING_STATUSES.includes(shown)) return;
+        }
         const status = await window.go.main.App.GetSetupStatus();
+        if (status && MIGRATION_BLOCKING_STATUSES.includes(status.migration_status)) return;
         if (status && (!status.has_credentials || !status.has_accounts)) {
             await showSetupGuideModal();
         }
     } catch (_) {}
 }
 
+// Fills {source}, {target} and {error}. A function replacer inserts the
+// values literally (paths and error texts may contain "$&", "$1", "$'").
+export function fillMigrationPlaceholders(text, status) {
+    const values = {
+        source: (status && status.migration_source) || '',
+        target: (status && status.base_dir) || '',
+        error: (status && status.migration_error) || ''
+    };
+    return String(text || '').replace(/\{(source|target|error)\}/g, (_, key) => values[key]);
+}
+
+const MIGRATION_NOTICES = {
+    failed: ['datadir_migration_failed', 'Ayarlarınız ve hesaplarınız eski program klasöründen ({source}) yeni veri klasörüne ({target}) taşınamadı. Eski verileriniz silinmedi; uygulama bir sonraki açılışta taşımayı yeniden deneyecek. Yeni hesap eklemeden önce uygulamayı kapatıp yeniden açın. Ayrıntı: {error}'],
+    cleanup_failed: ['datadir_migration_cleanup_failed', 'Verileriniz yeni veri klasörüne ({target}) taşındı, ancak bazı eski kopyalar ({source}) silinmedi: yeni klasördeki karşılıkları doğrulanamadı ya da taşımadan sonra değişti. Bu kopyalar program kaldırılırken de varsayılan olarak silinmez. Uygulamanın yeni konumda düzgün çalıştığını doğruladıktan sonra listelenen öğeleri elle silebilirsiniz. Ayrıntı: {error}'],
+    shelved: ['datadir_migration_shelved', 'Verileriniz yeni veri klasörüne ({target}) taşındı. Bu klasörde önceki başarısız bir denemeden kalan dosyalar silinmedi, kenara alındı (14 gün saklanır): {error}'],
+    elevated: ['datadir_migration_elevated', 'Uygulama yönetici olarak çalışıyor; verileriniz bu açılışta taşınmadı ve hiçbir şey silinmedi. Uygulamayı kapatıp normal kullanıcı olarak (yönetici olarak değil) yeniden açın. Eski veriler: {source}'],
+    datadir_unusable: ['datadir_unusable', 'Kullanıcı veri klasörü oluşturulamadı; ayarlar ve hesaplar kaydedilemez. Program klasörü ({source}) yazılabilir değil. %LOCALAPPDATA% klasörünün erişilebilir olduğunu denetleyin.'],
+    other_instance: ['datadir_other_instance', 'Başka bir GDrive Araçları penceresi açık ve verilerinizin yeni klasöre taşınması gerekiyor. Bu pencere kapanacak. Tüm GDrive Araçları pencerelerini kapatın: uygulama sistem tepsisine küçültülmüş olabilir; saatin yanındaki GDrive Araçları simgesine sağ tıklayıp Çık\'ı seçin. Simge yoksa Görev Yöneticisi\'nden GDriveTools.exe işlemini sonlandırın. Ardından uygulamayı yeniden açın.'],
+    datadir_roaming: ['datadir_roaming', 'Yerel uygulama veri klasörü kullanılamadığı için (ya da verileriniz zaten oradadır) ayarlar dolaşan profil klasöründe tutuluyor: {target}']
+};
+
+// Statuses after whose notice this instance must close (another instance
+// holds the old data in memory and would overwrite the migrated files).
+const MIGRATION_QUIT_STATUSES = ['other_instance'];
+
+// Windows installed layout: tells the user once per start about the data
+// directory (migration failed / old copy not removed / elevated process /
+// no usable per-user folder). Resolves with the status that was shown.
+export function showDataDirMigrationNotice() {
+    migrationNoticePromise = (async () => {
+        try {
+            if (!window.go?.main?.App?.GetSetupStatus) return '';
+            const status = await window.go.main.App.GetSetupStatus();
+            const kind = status && status.migration_status;
+            const notice = kind && MIGRATION_NOTICES[kind];
+            if (!notice) return kind || '';
+            await showAppAlert(
+                fillMigrationPlaceholders(t(notice[0]) || notice[1], status),
+                t('datadir_migration_title') || 'Veri taşıma'
+            );
+            if (MIGRATION_QUIT_STATUSES.includes(kind)) {
+                try { Quit(); } catch (_) {}
+            }
+            return kind;
+        } catch (_) {
+            return '';
+        }
+    })();
+    return migrationNoticePromise;
+}
 
 function escapeHtml(str) {
     if (!str) return '';

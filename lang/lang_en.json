@@ -430,5 +430,13 @@
   "nc_quota_preflight_continue": "Start anyway?",
   "drive_throttle_waiting": "{account}: Google rate limit, waiting {n} s",
   "nc_prop_archive_more": "… and {n} more files",
-  "nc_prop_archive_partial": "Scan stopped early; the archive has at least {n} files."
+  "nc_prop_archive_partial": "Scan stopped early; the archive has at least {n} files.",
+  "datadir_migration_title": "Data migration",
+  "datadir_migration_failed": "Your settings and accounts could not be moved from the old program folder ({source}) to the new data folder ({target}). Your old data was not deleted; the app will retry on the next start. Close and reopen the app before adding new accounts. Details: {error}",
+  "datadir_migration_cleanup_failed": "Your data was moved to the new data folder ({target}), but some old copies ({source}) were not deleted: their counterparts in the new folder could not be verified or changed after the move. These copies are not deleted by the uninstaller by default either. After confirming the app works correctly in the new location, you can delete the listed items manually. Details: {error}",
+  "datadir_migration_elevated": "The app is running as administrator; your data was not moved this time and nothing was deleted. Close the app and reopen it as a normal user (not as administrator). Old data: {source}",
+  "datadir_unusable": "The user data folder could not be created; settings and accounts cannot be saved. The program folder ({source}) is not writable. Check that the %LOCALAPPDATA% folder is accessible.",
+  "datadir_other_instance": "Another GDrive Tools window is open and your data still has to be moved to the new folder. This window will close. Close all GDrive Tools windows: the app may be minimized to the system tray; right-click the GDrive Tools icon next to the clock and choose Exit. If there is no icon, end the GDriveTools.exe process in Task Manager. Then open the app again.",
+  "datadir_roaming": "Your settings are kept in the roaming profile folder because the local application data folder is not usable (or your data is already there): {target}",
+  "datadir_migration_shelved": "Your data was moved to the new data folder ({target}). Files left in this folder by an earlier failed attempt were not deleted but moved aside (kept for 14 days): {error}"
 }

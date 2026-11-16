@@ -636,6 +636,9 @@ export namespace main {
 	    default_lang: string;
 	    app_version: string;
 	    base_dir: string;
+	    migration_status: string;
+	    migration_source: string;
+	    migration_error: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new SetupStatus(source);
@@ -648,6 +651,9 @@ export namespace main {
 	        this.default_lang = source["default_lang"];
 	        this.app_version = source["app_version"];
 	        this.base_dir = source["base_dir"];
+	        this.migration_status = source["migration_status"];
+	        this.migration_source = source["migration_source"];
+	        this.migration_error = source["migration_error"];
 	    }
 	}
 
