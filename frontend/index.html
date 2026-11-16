@@ -3,6 +3,37 @@
 <head>
     <meta charset="UTF-8"/>
     <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+    <!--
+      Content-Security-Policy (hardening plan 2, phase F3). This meta tag is the
+      ONLY place the policy is defined (no header in Go / wails.json). It applies
+      to WebView2 (http://wails.localhost), WebKitGTK and WKWebView (wails://wails)
+      alike, because 'self' resolves to whatever origin the page was served from.
+
+      Wails notes (v2.15 source): the asset server inserts /wails/runtime.js and
+      /wails/ipc.js as external same-origin <script src> tags at the top of <head>
+      (before this tag), IPC goes through chrome.webview / webkit.messageHandlers
+      postMessage (not fetch/WebSocket), and Go->JS calls use the native
+      ExecuteScript / evaluateJavaScript APIs, which the page CSP does not govern.
+      So no wails:, ipc: or http://wails.localhost source is needed here.
+
+      Strict by design: scripts only from the bundle ('self'), never
+      'unsafe-inline' or 'unsafe-eval' for scripts, no remote origin anywhere,
+      no plugins, frames, workers or media, no <base> or form submissions.
+
+      Loosened on purpose, and why:
+        style-src 'unsafe-inline'  index.html and the JS-generated markup
+                                   (innerHTML templates) use many style="..."
+                                   attributes; without this they are dropped.
+                                   CSS cannot run script, so the risk is limited
+                                   to visual spoofing by injected markup.
+        img-src data:              the NCommander F3 preview shows images the
+                                   backend returns as base64 data: URIs.
+      frame-ancestors is ignored in a meta policy, so it is not listed.
+
+      Blank / broken UI after a change? Open DevTools in a dev build (wails dev)
+      and look for "Refused to ..." console messages; relax only this tag.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; media-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"/>
     <title>GDrive Araçları v2.7.0</title>
     <link rel="stylesheet" href="./src/style.css">
 </head>

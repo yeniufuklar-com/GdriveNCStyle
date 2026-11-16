@@ -173,6 +173,44 @@ Bu kuralları değiştiren her iş açık bir karar ve yeni test gerektirir. Tes
 | 10 | `strict_idempotent_create` kapalıyken davranış WP6 öncesiyle birebir aynı. | `pkg/gdrive/idempotent.go` | `TestWP6_SettingOff_OldBehaviour`, `TestChar_BackoffRetriesPOSTOnServerError`, `TestChar_UploadAndNCCreateDuplicateFolders` |
 | 11 | Kalıcı hata sınıfları (Drive dolu, günlük limit, yetki) yeniden denenmez ve kesiciyi açmaz. | `backoff.go`, `circuit_breaker.go`, `errclass.go` | `TestEngine_StorageFull_HaltsJobWithPendingRemainder`, `test/simulation/halt_wp1_test.go` |
 | 12 | Günlük yumuşak limitte kontrol + rezervasyon atomik. | `RunQuota` (`quota_guard.go`) | `TestRunQuota_ConcurrentBefore_NeverPassesSoftLimit`, `TestEngine_DailySoftLimit_PausesBeforeExceeding` |
+| 14 | Arayüz Content-Security-Policy altında çalışır (§4.1): betik yalnızca paketten (`script-src 'self'`), `'unsafe-eval'`, betikte `'unsafe-inline'` ve uzak kaynak yok; `index.html`'de satır içi betik/`on*=` yok; JS'de `eval`/`new Function`/`document.write`/dize argümanlı zamanlayıcı yok. | `frontend/index.html` (CSP `<meta>`) | `frontend/test_phase3_regression.mjs` Suite 21 |
+
+### 4.1 Content-Security-Policy (plan 2 §2.2, F3)
+
+Politika yalnızca `frontend/index.html` başındaki `<meta http-equiv="Content-Security-Policy">` etiketindedir (Go tarafında, `wails.json`'da ya da asset sunucusunda başlık yok); bu yüzden WebView2 (`http://wails.localhost`), WebKitGTK ve WKWebView (`wails://wails`) için aynıdır, `'self'` her platformda sayfanın kendi kökenidir.
+
+```
+default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;
+font-src 'self'; connect-src 'self'; media-src 'none'; frame-src 'none'; worker-src 'none';
+object-src 'none'; base-uri 'none'; form-action 'none'
+```
+
+| Yönerge | Neden |
+|---|---|
+| `default-src 'self'` | Listelenmeyen her tür yalnızca paketten. |
+| `script-src 'self'` | Vite paketi ve Wails'in `/wails/runtime.js`, `/wails/ipc.js` dosyaları aynı kökenden, harici `<script src>`. Satır içi betik, `on*=` öznitelikleri, `eval`/`new Function`/dize zamanlayıcı engellenir: arayüze HTML enjekte edilse bile kod çalıştıramaz. |
+| `style-src 'self' 'unsafe-inline'` | **Bilinçli gevşetme.** `index.html` ve JS ile üretilen `innerHTML` şablonları çok sayıda `style="…"` özniteliği kullanır; bu olmadan başsız Chrome taramasında 11 adımda 477 stil ihlali çıktı. CSS betik çalıştıramaz; `img-src`/`default-src` uzak adresleri kapattığı için CSS ile dışarı veri sızdırma da engelli. |
+| `img-src 'self' data:` | NCommander F3 görsel önizlemesi arka uçtan gelen base64 `data:` adresidir. `blob:` kullanılmıyor, eklenmedi. |
+| `font-src 'self'` | Uzak yazı tipi yok. |
+| `connect-src 'self'` | Uygulama ağ isteği yapmaz; Wails IPC `chrome.webview.postMessage` / `webkit.messageHandlers` ile gider, CSP'ye tabi değildir. Go→JS çağrıları (`ExecuteScript`, `webkit_web_view_run_javascript`, `evaluateJavaScript`) yerel API'dir, sayfa CSP'si onları yönetmez. |
+| `media-src`, `frame-src`, `worker-src`, `object-src 'none'` | Ses/video, iframe, worker, eklenti yok (PDF önizlemesi metin bilgisidir, iframe değil). |
+| `base-uri 'none'`, `form-action 'none'` | Enjekte `<base>` ile göreli adres kaçırma ve form gönderimi kapalı. |
+
+`frame-ancestors` `<meta>` içinde yok sayıldığı için yazılmadı. Wails ek bir `wails:`/`ipc:`/`http://wails.localhost` kaynağı gerektirmiyor (v2.15 kaynağından: betikler aynı kökenden harici dosya; ayrıca asset sunucusu bu betikleri `<head>`'in en başına, CSP etiketinden önce ekler).
+
+**Boş/bozuk arayüz CSP yüzünden mi?** `wails dev` ile açın, sağ tık → İncele (ya da F12) → Console: `Refused to …` / `violates the following Content Security Policy directive` satırları hangi yönergenin neyi engellediğini söyler. Gevşetme yalnızca `index.html`'deki `<meta>` etiketinde yapılır; gerekçesi etiketin üstündeki yoruma ve Suite 21'e yazılır. `'unsafe-eval'`, betikte `'unsafe-inline'` ve uzak köken eklenmez (Suite 21 reddeder). Bilinen geliştirme notu: `wails dev` altında Vite HMR web soketi `connect-src 'self'` dışında kalabilir; arayüz yine çalışır, değişiklik sonrası elle yenilemek gerekebilir (doğrulanmadı).
+
+**Doğrulama:** Suite 21 (etiket, yönergeler, satır içi betik/olay işleyicisi yokluğu, JS'de `eval` benzeri kullanım yokluğu). Başsız Chrome ile derlenmiş sayfa üzerinde Wails bağlamaları taklit edilerek 5 sekme, 4 dil, tüm NCommander diyalogları ve kuyruk çekmecesi 51 adımda gezildi: 0 ihlal. Negatif sayfada satır içi betik, `onclick`, `eval`, `new Function`, dize `setTimeout`, uzak betik/görsel/fetch, `<object>`, `<iframe>`, `<base>` engellendi; CSP'siz kontrol sayfasında aynı denemeler çalıştı. Gerçek WebView2/WebKitGTK'da denenmedi.
+
+**Proje sahibi için elle doğrulama (Windows WebView2 ve Linux WebKitGTK, her ikisinde):**
+1. Uygulama açılır, beş sekme (GDrive'dan Lokale, Lokalden GDrive'a, Karşılaştır, Gmail, NCommander) boş kalmadan, stiller yerinde yüklenir.
+2. NCommander kuyruk çekmecesi açılır; Aktif/Başarısız sekmeleri ve bekleyen iş kartındaki "Göz At" önizlemesi görünür.
+3. F3 önizleme: bir görsel (PNG/JPG) resim olarak, bir metin dosyası metin olarak, bir PDF bilgi metniyle gösterilir; Alt+Enter Özellikler penceresi ve sekmeleri açılır.
+4. Tema penceresi açılır, renk değişikliği ve Sıfırla uygulanır.
+5. Ayarlar penceresi açılır/kaydedilir; dil seçici en az İngilizce ve Arapça'ya geçip Türkçe'ye döner, metinler değişir.
+6. NCommander'da F5 ile küçük bir kopyalama başlatılır; ilerleme çubuğu ve dosya adı canlı güncellenir, iş tamamlanır.
+
+Herhangi biri bozuksa DevTools konsolundaki `Refused to …` satırını kaydedin.
 
 ---
 

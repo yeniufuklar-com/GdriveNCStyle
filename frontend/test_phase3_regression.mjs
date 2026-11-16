@@ -1513,8 +1513,105 @@ for (const key of pauseKeys20) {
 
 console.log('✅ Suite 20 passed: paused card layout, pause vs permanent wording, idle active card, data folder notice and 9-language keys verified.');
 
+// =========================================================================
+// TEST SUITE 21: Content-Security-Policy (hardening plan 2, phase F3)
+// =========================================================================
+console.log('\n--- Suite 21: Content-Security-Policy Meta Tag & CSP-Safe Sources ---');
+{
+    const indexHtml = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+    // Comments explain the policy and quote directive names; judge markup only.
+    const markup = indexHtml.replace(/<!--[\s\S]*?-->/g, '');
+
+    // 1. Exactly one CSP meta tag, inside <head>, before the first script/stylesheet.
+    const metaRe = /<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]+)"\s*\/?>/gi;
+    const metas = [...markup.matchAll(metaRe)];
+    assert.equal(metas.length, 1, 'index.html must carry exactly one CSP <meta http-equiv> tag');
+    const metaPos = metas[0].index;
+    assert.ok(metaPos < markup.indexOf('</head>'), 'CSP meta must be inside <head>');
+    const firstScript = markup.search(/<script\b/i);
+    const firstStyle = markup.search(/<link\b[^>]*rel="stylesheet"/i);
+    assert.ok(firstScript === -1 || metaPos < firstScript, 'CSP meta must precede every <script> of the page');
+    assert.ok(firstStyle === -1 || metaPos < firstStyle, 'CSP meta must precede the stylesheet link');
+
+    // 2. Directive content.
+    const policy = metas[0][1];
+    const directives = new Map(policy.split(';').map((d) => d.trim()).filter(Boolean).map((d) => {
+        const [name, ...values] = d.split(/\s+/);
+        return [name.toLowerCase(), values];
+    }));
+    assert.deepEqual(directives.get('default-src'), ["'self'"], "default-src must be 'self'");
+    assert.deepEqual(directives.get('script-src'), ["'self'"], "script-src must be exactly 'self'");
+    assert.deepEqual(directives.get('object-src'), ["'none'"], "object-src must be 'none'");
+    assert.deepEqual(directives.get('base-uri'), ["'none'"], "base-uri must be 'none'");
+    assert.deepEqual(directives.get('form-action'), ["'none'"], "form-action must be 'none'");
+    assert.deepEqual(directives.get('connect-src'), ["'self'"], "connect-src must be 'self' (IPC is postMessage, not network)");
+    assert.deepEqual(directives.get('frame-src'), ["'none'"], "frame-src must be 'none' (no iframe previews)");
+    assert.deepEqual(directives.get('img-src'), ["'self'", 'data:'], "img-src must be 'self' data: (F3 image preview uses data: URIs)");
+    for (const name of ['script-src-elem', 'script-src-attr', 'worker-src']) {
+        const v = directives.get(name);
+        assert.ok(!v || !v.some((x) => x !== "'self'" && x !== "'none'"), `${name} must not widen script sources`);
+    }
+    assert.ok(!/unsafe-eval|wasm-unsafe-eval|unsafe-hashes|strict-dynamic/i.test(policy), 'policy must not allow eval-like execution');
+    for (const [name, values] of directives) {
+        if (name.startsWith('script-src') || name === 'default-src') {
+            assert.ok(!values.includes("'unsafe-inline'"), `${name} must not contain 'unsafe-inline'`);
+        }
+        for (const v of values) {
+            assert.ok(!/^(https?:|wss?:|\*|blob:|filesystem:)/i.test(v) && !/[a-z0-9-]+\.[a-z]{2,}/i.test(v),
+                `${name} must not list a remote origin, wildcard or blob: (found ${v})`);
+        }
+    }
+    assert.ok(!/frame-ancestors/i.test(policy), 'frame-ancestors is ignored in <meta>; do not pretend it protects anything');
+
+    // 3. index.html: no inline script bodies and no inline event handlers.
+    const scripts = [...markup.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+    assert.ok(scripts.length >= 1, 'index.html must still load the module entry script');
+    for (const [, attrs, body] of scripts) {
+        assert.ok(/\bsrc="/.test(attrs), `every <script> must be external (found <script${attrs}>)`);
+        assert.equal(body.trim(), '', 'external <script> tags must have an empty body');
+    }
+    const onAttr = markup.match(/<[a-z][^>]*\son[a-z]+\s*=/i);
+    assert.equal(onAttr, null, `index.html must not use inline on* event handler attributes (found ${onAttr && onAttr[0].slice(0, 80)})`);
+    assert.ok(!/javascript:/i.test(markup), 'index.html must not contain javascript: URLs');
+
+    // 4. Frontend JS: nothing the policy would refuse at runtime.
+    const jsFiles = [];
+    const walk = (dir) => {
+        for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+            const p = path.join(dir, ent.name);
+            if (ent.isDirectory()) walk(p);
+            else if (ent.name.endsWith('.js')) jsFiles.push(p);
+        }
+    };
+    walk(path.join(__dirname, 'src'));
+    walk(path.join(__dirname, 'wailsjs'));
+    assert.ok(jsFiles.length >= 15, `expected the frontend sources to be scanned (found ${jsFiles.length})`);
+    const forbidden = [
+        [/(^|[^.\w$])eval\s*\(/, 'eval('],
+        [/new\s+Function\s*\(/, 'new Function('],
+        [/document\.write(ln)?\s*\(/, 'document.write('],
+        [/\bset(Timeout|Interval)\s*\(\s*['"`]/, 'string-argument setTimeout/setInterval'],
+        [/\.setAttribute\s*\(\s*['"]on[a-z]+['"]/i, "setAttribute('on…')"],
+        [/javascript:/i, 'javascript: URL'],
+        [/\bimport\s*\(\s*['"`]https?:/, 'remote dynamic import'],
+    ];
+    for (const file of jsFiles) {
+        const code = fs.readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`])\/\/.*$/gm, '$1');
+        const rel = path.relative(__dirname, file);
+        for (const [re, label] of forbidden) {
+            assert.ok(!re.test(code), `${rel} must not use ${label} (blocked by the CSP)`);
+        }
+        // Inline handlers inside JS-built markup would be dropped by script-src 'self'.
+        const inlineHandler = code.match(/<[a-z][^<>]*\son(click|change|input|error|load|mouse\w*|key\w*|submit|focus|blur)\s*=\s*["'\\]/i);
+        assert.equal(inlineHandler, null, `${rel} must not build markup with inline on* handlers (found ${inlineHandler && inlineHandler[0].slice(0, 80)})`);
+        assert.ok(!/<script\b/i.test(code), `${rel} must not build <script> markup`);
+        assert.ok(!/https?:\/\/[^'"`\s]+\.(js|css|woff2?|png|jpe?g|svg)\b/i.test(code), `${rel} must not reference remote scripts, styles, fonts or images`);
+    }
+}
+console.log('✅ Suite 21 passed: CSP meta present and strict, no inline scripts/handlers, no eval-like or remote sources in frontend JS.');
+
 console.log('\n=======================================================');
-console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED (20/20)!');
+console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED (21/21)!');
 console.log('=======================================================\n');
 
 

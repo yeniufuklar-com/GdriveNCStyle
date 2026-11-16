@@ -9,6 +9,7 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 - **API Yeniden Deneme Ayarları**: `api_max_retries` (varsayılan 5, 0–10) ve `api_max_backoff_seconds` (varsayılan 32, 1–300) yalnızca `config.json`'dan ayarlanır (arayüzsüz). Drive ve Gmail istemcilerinin ortak bağlantı katmanına uygulanır; varsayılanlarda davranış değişmez. Paylaşılan `Retry-After` üst sınırı (5 dk) ve hız sınırı bekleme bütçesi (60 sn) bu ayarlardan etkilenmez.
 - **Belge Başvuru Denetimi**: `scripts/check_doc_refs.sh` plan ve özet belgelerinde adı geçen dosya, kod simgesi, test ve commit başvurularının var olduğunu denetler.
 - **Devir Teslim Raporu**: `docs/HANDOVER_2026-11.md`.
+- **Content-Security-Policy**: Arayüz artık bir CSP `<meta>` etiketiyle çalışır: betikler yalnızca uygulama paketinden yüklenir; satır içi betik, `eval` ve uzak kaynaklar engellenir (stil öznitelikleri ve önizleme görselleri için `data:` izinli). Arayüze bir şekilde HTML enjekte edilse bile kod çalıştıramaz. Ayrıntı: `docs/HANDOVER_2026-11.md` §4.1.
 
 ### Changed
 - **Windows kurulu sürümde veri klasörü**: `C:\Program Files` altına kurulan uygulama ayarlarını, hesaplarını, token'larını, şifreleme anahtarını ve kuyruğunu artık kullanıcıya özel `%LOCALAPPDATA%\GDriveTools` klasöründe tutar. Bu klasör kullanılamazsa `%APPDATA%\GDriveTools` kullanılır ve uygulama bunu bir uyarıyla bildirir; veriler bir kez bir klasöre yerleştikten sonra hep orada kalır (geçici bir sorun verileri iki klasöre bölmez). Hiçbir kullanıcı klasörü kullanılamazsa uygulama açık bir hata gösterir.
