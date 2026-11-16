@@ -36,7 +36,10 @@ type ArchiveMetadata struct {
 	CompressionRatio        string            `json:"compression_ratio,omitempty"`
 	SampleFiles             []ArchiveFileItem `json:"sample_files"`
 	HasMoreFiles            bool              `json:"has_more_files"`
-	MoreFilesCount          int               `json:"more_files_count"`
+	// Partial is set when the scan stopped early (byte/time/output cap); totals
+	// are then lower bounds.
+	Partial        bool `json:"partial,omitempty"`
+	MoreFilesCount int  `json:"more_files_count"`
 }
 
 // InspectArchive inspects compressed archives (.zip, .rar, .7z, .tar, .tar.gz, etc.)
@@ -91,7 +94,7 @@ func inspectZip(filePath string, compressedSize int64) *ArchiveMetadata {
 	defer r.Close()
 
 	meta := &ArchiveMetadata{
-		SampleFiles: make([]ArchiveFileItem, 0, len(r.File)),
+		SampleFiles: make([]ArchiveFileItem, 0, sampleCap(len(r.File))),
 	}
 
 	for _, f := range r.File {
@@ -100,10 +103,10 @@ func inspectZip(filePath string, compressedSize int64) *ArchiveMetadata {
 			meta.TotalFolders++
 		} else {
 			meta.TotalFiles++
-			meta.UncompressedSize += int64(f.UncompressedSize64)
+			meta.addUncompressed(f.UncompressedSize64)
 		}
 
-		meta.SampleFiles = append(meta.SampleFiles, ArchiveFileItem{
+		meta.addSample(ArchiveFileItem{
 			Name:        f.Name,
 			Size:        int64(f.UncompressedSize64),
 			SizeDisplay: FormatSizeDisplay(int64(f.UncompressedSize64), isDir),
@@ -157,15 +160,66 @@ func inspectTarBz2(filePath string, compressedSize int64) *ArchiveMetadata {
 	return scanTarStream(bz, compressedSize)
 }
 
+// errScanLimit is returned by limitedScanReader when the byte cap or the
+// deadline is hit.
+var errScanLimit = fmt.Errorf("tar scan limit reached")
+
+// limitedScanReader bounds the bytes consumed and the wall-clock time spent
+// while scanning a (possibly highly compressed) tar stream.
+type limitedScanReader struct {
+	r        io.Reader
+	read     int64
+	maxBytes int64
+	deadline time.Time
+	hit      bool
+}
+
+func (l *limitedScanReader) Read(p []byte) (int, error) {
+	if l.hit {
+		return 0, errScanLimit
+	}
+	if l.read >= l.maxBytes || time.Now().After(l.deadline) {
+		l.hit = true
+		return 0, errScanLimit
+	}
+	if rem := l.maxBytes - l.read; int64(len(p)) > rem {
+		p = p[:rem]
+	}
+	n, err := l.r.Read(p)
+	l.read += int64(n)
+	return n, err
+}
+
+// limitedScanSeeker additionally forwards Seek so archive/tar can skip entry
+// data instead of reading it (plain .tar files). Seeks are not counted against
+// the byte cap, but the deadline is still enforced.
+type limitedScanSeeker struct {
+	*limitedScanReader
+	s io.Seeker
+}
+
+func (l limitedScanSeeker) Seek(offset int64, whence int) (int64, error) {
+	if l.hit || time.Now().After(l.deadline) {
+		l.hit = true
+		return 0, errScanLimit
+	}
+	return l.s.Seek(offset, whence)
+}
+
 func scanTarStream(r io.Reader, compressedSize int64) *ArchiveMetadata {
-	tr := tar.NewReader(r)
+	lr := &limitedScanReader{r: r, maxBytes: maxArchiveScanBytes, deadline: time.Now().Add(archiveScanTimeout)}
+	var src io.Reader = lr
+	if sk, ok := r.(io.Seeker); ok {
+		src = limitedScanSeeker{lr, sk}
+	}
+	tr := tar.NewReader(src)
 	meta := &ArchiveMetadata{
 		SampleFiles: make([]ArchiveFileItem, 0, 32),
 	}
 
 	for {
 		hdr, err := tr.Next()
-		if err == io.EOF || err != nil {
+		if err != nil {
 			break
 		}
 
@@ -174,15 +228,23 @@ func scanTarStream(r io.Reader, compressedSize int64) *ArchiveMetadata {
 			meta.TotalFolders++
 		} else {
 			meta.TotalFiles++
-			meta.UncompressedSize += hdr.Size
+			if hdr.Size > 0 {
+				meta.addUncompressed(uint64(hdr.Size))
+			}
 		}
 
-		meta.SampleFiles = append(meta.SampleFiles, ArchiveFileItem{
+		meta.addSample(ArchiveFileItem{
 			Name:        hdr.Name,
 			Size:        hdr.Size,
 			SizeDisplay: FormatSizeDisplay(hdr.Size, isDir),
 			IsDir:       isDir,
 		})
+	}
+
+	if lr.hit {
+		// Partial result: scan stopped at the byte cap / deadline.
+		meta.HasMoreFiles = true
+		meta.Partial = true
 	}
 
 	meta.UncompressedSizeDisplay = FormatSizeDisplay(meta.UncompressedSize, false)
@@ -369,7 +431,7 @@ func scanRar5(filePath string, compressedSize int64) *ArchiveMetadata {
 								meta.UncompressedSize += int64(unpSize)
 							}
 
-							meta.SampleFiles = append(meta.SampleFiles, ArchiveFileItem{
+							meta.addSample(ArchiveFileItem{
 								Name:        fileName,
 								Size:        int64(unpSize),
 								SizeDisplay: FormatSizeDisplay(int64(unpSize), isDir),
@@ -490,7 +552,7 @@ func scanRar4(filePath string, compressedSize int64) *ArchiveMetadata {
 				}
 
 				if name != "" {
-					meta.SampleFiles = append(meta.SampleFiles, ArchiveFileItem{
+					meta.addSample(ArchiveFileItem{
 						Name:        name,
 						Size:        unpSize,
 						SizeDisplay: FormatSizeDisplay(unpSize, isDir),
@@ -561,16 +623,18 @@ func inspectViaCli(filePath string, compressedSize int64) *ArchiveMetadata {
 			lowBin := strings.ToLower(filepath.Base(execPath))
 			cmd := exec.CommandContext(ctx, execPath, archiveCliArgs(execPath, filePath)...)
 			cmd.WaitDelay = 2 * time.Second
-			out, err := cmd.Output()
+			out, truncated, err := runBoundedOutput(ctx, cmd, maxArchiveCliOutput)
 			if err == nil && len(out) > 0 {
 				if strings.Contains(lowBin, "unrar") {
 					meta := parseUnrarOutput(out, compressedSize)
 					if meta != nil && (meta.TotalFiles > 0 || meta.TotalFolders > 0) {
+						markTruncated(meta, truncated)
 						return meta
 					}
 				}
 				meta := parse7zOutput(out, compressedSize)
 				if meta != nil && (meta.TotalFiles > 0 || meta.TotalFolders > 0) {
+					markTruncated(meta, truncated)
 					return meta
 				}
 			}
@@ -599,6 +663,7 @@ func parseUnrarOutput(out []byte, compressedSize int64) *ArchiveMetadata {
 	}
 
 	scanner := bufio.NewScanner(bytes.NewReader(out))
+	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	var curName string
 	var curSize int64
 	var curIsDir bool
@@ -613,7 +678,7 @@ func parseUnrarOutput(out []byte, compressedSize int64) *ArchiveMetadata {
 					meta.TotalFiles++
 					meta.UncompressedSize += curSize
 				}
-				meta.SampleFiles = append(meta.SampleFiles, ArchiveFileItem{
+				meta.addSample(ArchiveFileItem{
 					Name:        curName,
 					Size:        curSize,
 					SizeDisplay: FormatSizeDisplay(curSize, curIsDir),
@@ -646,7 +711,7 @@ func parseUnrarOutput(out []byte, compressedSize int64) *ArchiveMetadata {
 			meta.TotalFiles++
 			meta.UncompressedSize += curSize
 		}
-		meta.SampleFiles = append(meta.SampleFiles, ArchiveFileItem{
+		meta.addSample(ArchiveFileItem{
 			Name:        curName,
 			Size:        curSize,
 			SizeDisplay: FormatSizeDisplay(curSize, curIsDir),
@@ -666,6 +731,7 @@ func parse7zOutput(out []byte, compressedSize int64) *ArchiveMetadata {
 	}
 
 	scanner := bufio.NewScanner(bytes.NewReader(out))
+	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	var curPath string
 	var curSize int64
 	var curIsDir bool
@@ -680,7 +746,7 @@ func parse7zOutput(out []byte, compressedSize int64) *ArchiveMetadata {
 					meta.TotalFiles++
 					meta.UncompressedSize += curSize
 				}
-				meta.SampleFiles = append(meta.SampleFiles, ArchiveFileItem{
+				meta.addSample(ArchiveFileItem{
 					Name:        curPath,
 					Size:        curSize,
 					SizeDisplay: FormatSizeDisplay(curSize, curIsDir),
@@ -710,7 +776,7 @@ func parse7zOutput(out []byte, compressedSize int64) *ArchiveMetadata {
 			meta.TotalFiles++
 			meta.UncompressedSize += curSize
 		}
-		meta.SampleFiles = append(meta.SampleFiles, ArchiveFileItem{
+		meta.addSample(ArchiveFileItem{
 			Name:        curPath,
 			Size:        curSize,
 			SizeDisplay: FormatSizeDisplay(curSize, curIsDir),
@@ -722,4 +788,73 @@ func parse7zOutput(out []byte, compressedSize int64) *ArchiveMetadata {
 	meta.CompressionRatio = calculateRatio(compressedSize, meta.UncompressedSize)
 
 	return meta
+}
+
+func markTruncated(meta *ArchiveMetadata, truncated bool) {
+	if truncated {
+		meta.Partial = true
+		meta.HasMoreFiles = true
+	}
+}
+
+// completeRecords cuts data back to the last blank line (end of a record in
+// 7z -slt / unrar lt output) so a half-read record is never parsed as a
+// 0-byte entry. Returns empty when no record is complete.
+func completeRecords(data []byte) []byte {
+	for i := len(data) - 1; i > 0; i-- {
+		if data[i] != '\n' {
+			continue
+		}
+		j := i - 1
+		if j >= 0 && data[j] == '\r' {
+			j--
+		}
+		if j >= 0 && data[j] == '\n' {
+			return data[:i+1]
+		}
+	}
+	return nil
+}
+
+// runBoundedOutput runs cmd and returns at most limit bytes of stdout. On
+// overflow the process is killed and only the complete records read so far are
+// returned with truncated=true and a nil error. stderr is discarded.
+func runBoundedOutput(ctx context.Context, cmd *exec.Cmd, limit int64) (data []byte, truncated bool, err error) {
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, false, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, false, err
+	}
+	// A grandchild may keep the pipe open after the process is killed on
+	// timeout; closing our end unblocks the read.
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = stdout.Close()
+		case <-done:
+		}
+	}()
+	data, readErr := io.ReadAll(io.LimitReader(stdout, limit+1))
+	close(done)
+	if ctx.Err() != nil {
+		readErr = ctx.Err()
+	}
+	overflow := int64(len(data)) > limit
+	if overflow {
+		data = completeRecords(data[:limit])
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	}
+	waitErr := cmd.Wait()
+	if overflow {
+		return data, true, nil
+	}
+	if readErr != nil {
+		return data, false, readErr
+	}
+	return data, false, waitErr
 }

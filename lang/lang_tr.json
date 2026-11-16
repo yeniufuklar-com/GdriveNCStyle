@@ -428,5 +428,15 @@
   "nc_quota_preflight_full": "Hedef Google Drive neredeyse dolu (boş {free}). İş, alan dolmadan önce duraklatılacak.",
   "nc_quota_preflight_daily": "Bu hesabın son 24 saatteki yüklemesi {used} (günlük yumuşak limit {limit}). Limite ulaşınca iş duraklatılacak ve daha sonra kaldığı yerden devam ettirilebilecek.",
   "nc_quota_preflight_continue": "Yine de başlatılsın mı?",
-  "drive_throttle_waiting": "{account}: Google hız sınırı, {n} sn bekleniyor"
+  "drive_throttle_waiting": "{account}: Google hız sınırı, {n} sn bekleniyor",
+  "nc_prop_archive_more": "… ve {n} dosya daha",
+  "nc_prop_archive_partial": "Tarama erken durduruldu; arşivde en az {n} dosya var.",
+  "datadir_migration_title": "Veri taşıma",
+  "datadir_migration_failed": "Ayarlarınız ve hesaplarınız eski program klasöründen ({source}) yeni veri klasörüne ({target}) taşınamadı. Eski verileriniz silinmedi; uygulama bir sonraki açılışta taşımayı yeniden deneyecek. Yeni hesap eklemeden önce uygulamayı kapatıp yeniden açın. Ayrıntı: {error}",
+  "datadir_migration_cleanup_failed": "Verileriniz yeni veri klasörüne ({target}) taşındı, ancak bazı eski kopyalar ({source}) silinmedi: yeni klasördeki karşılıkları doğrulanamadı ya da taşımadan sonra değişti. Bu kopyalar program kaldırılırken de varsayılan olarak silinmez. Uygulamanın yeni konumda düzgün çalıştığını doğruladıktan sonra listelenen öğeleri elle silebilirsiniz. Ayrıntı: {error}",
+  "datadir_migration_elevated": "Uygulama yönetici olarak çalışıyor; verileriniz bu açılışta taşınmadı ve hiçbir şey silinmedi. Uygulamayı kapatıp normal kullanıcı olarak (yönetici olarak değil) yeniden açın. Eski veriler: {source}",
+  "datadir_unusable": "Kullanıcı veri klasörü oluşturulamadı; ayarlar ve hesaplar kaydedilemez. Program klasörü ({source}) yazılabilir değil. %LOCALAPPDATA% klasörünün erişilebilir olduğunu denetleyin.",
+  "datadir_other_instance": "Başka bir GDrive Araçları penceresi açık ve verilerinizin yeni klasöre taşınması gerekiyor. Bu pencere kapanacak. Tüm GDrive Araçları pencerelerini kapatın: uygulama sistem tepsisine küçültülmüş olabilir; saatin yanındaki GDrive Araçları simgesine sağ tıklayıp Çık'ı seçin. Simge yoksa Görev Yöneticisi'nden GDriveTools.exe işlemini sonlandırın. Ardından uygulamayı yeniden açın.",
+  "datadir_roaming": "Yerel uygulama veri klasörü kullanılamadığı için (ya da verileriniz zaten oradadır) ayarlar dolaşan profil klasöründe tutuluyor: {target}",
+  "datadir_migration_shelved": "Verileriniz yeni veri klasörüne ({target}) taşındı. Bu klasörde önceki başarısız bir denemeden kalan dosyalar silinmedi, kenara alındı (14 gün saklanır): {error}"
 }

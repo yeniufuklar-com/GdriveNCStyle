@@ -3,7 +3,38 @@
 <head>
     <meta charset="UTF-8"/>
     <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
-    <title>GDrive Araçları v2.7.0</title>
+    <!--
+      Content-Security-Policy (hardening plan 2, phase F3). This meta tag is the
+      ONLY place the policy is defined (no header in Go / wails.json). It applies
+      to WebView2 (http://wails.localhost), WebKitGTK and WKWebView (wails://wails)
+      alike, because 'self' resolves to whatever origin the page was served from.
+
+      Wails notes (v2.15 source): the asset server inserts /wails/runtime.js and
+      /wails/ipc.js as external same-origin <script src> tags at the top of <head>
+      (before this tag), IPC goes through chrome.webview / webkit.messageHandlers
+      postMessage (not fetch/WebSocket), and Go->JS calls use the native
+      ExecuteScript / evaluateJavaScript APIs, which the page CSP does not govern.
+      So no wails:, ipc: or http://wails.localhost source is needed here.
+
+      Strict by design: scripts only from the bundle ('self'), never
+      'unsafe-inline' or 'unsafe-eval' for scripts, no remote origin anywhere,
+      no plugins, frames, workers or media, no <base> or form submissions.
+
+      Loosened on purpose, and why:
+        style-src 'unsafe-inline'  index.html and the JS-generated markup
+                                   (innerHTML templates) use many style="..."
+                                   attributes; without this they are dropped.
+                                   CSS cannot run script, so the risk is limited
+                                   to visual spoofing by injected markup.
+        img-src data:              the NCommander F3 preview shows images the
+                                   backend returns as base64 data: URIs.
+      frame-ancestors is ignored in a meta policy, so it is not listed.
+
+      Blank / broken UI after a change? Open DevTools in a dev build (wails dev)
+      and look for "Refused to ..." console messages; relax only this tag.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; media-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"/>
+    <title>GDrive Araçları v2.8.0</title>
     <link rel="stylesheet" href="./src/style.css">
 </head>
 <body>
@@ -11,7 +42,7 @@
         <!-- Top Header -->
         <header class="app-header">
             <div class="header-title">
-                <h1 data-i18n="app_title">GDrive Araçları v2.7.0</h1>
+                <h1 data-i18n="app_title">GDrive Araçları v2.8.0</h1>
                 <div class="header-right-tools">
                     <button id="btn-open-setup-guide" type="button" class="btn btn-sm btn-outline" style="font-size: 12px; padding: 4px 9px; display: flex; align-items: center; gap: 4px; border-color: rgba(255,255,255,0.35); color: #fff; background: rgba(255,255,255,0.1);" data-i18n="btn_setup_guide" title="İlk Kurulum & Başlangıç Rehberi">❓ Kurulum Rehberi</button>
                     <select id="lang-selector" class="lang-selector">
@@ -1680,6 +1711,7 @@
                         <div id="nc-prop-archive-files-list" style="max-height: 200px; overflow-y: auto; font-family: monospace; font-size: 11.5px; display: flex; flex-direction: column; gap: 3px; padding-right: 2px;">
                             <!-- Dynamic file items -->
                         </div>
+                        <div id="nc-prop-archive-more-indicator" style="display: none; margin-top: 4px; font-size: 11px; color: var(--text-muted); font-style: italic;"></div>
                     </div>
 
                     <table class="nc-prop-table" style="width: 100%; border-collapse: collapse; margin-top: 8px;">

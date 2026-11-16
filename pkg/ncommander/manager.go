@@ -537,7 +537,7 @@ func (m *Manager) GetContent(ctx context.Context, sourceKind string, itemPath st
 	if sourceKind == string(SourceLocal) && IsArchivePath(itemPath) && strings.Contains(itemPath, ArchiveSeparator) {
 		archiveFile, innerPath := SplitArchivePath(itemPath)
 		var buf bytes.Buffer
-		err := ExtractArchiveFile(archiveFile, innerPath, &buf)
+		err := extractArchiveFileLimit(archiveFile, innerPath, &buf, maxContentEditBytes)
 		if err != nil {
 			return "", err
 		}
@@ -555,13 +555,18 @@ func (m *Manager) GetPreview(ctx context.Context, sourceKind string, itemPath st
 	if sourceKind == string(SourceLocal) {
 		if IsArchivePath(itemPath) && strings.Contains(itemPath, ArchiveSeparator) {
 			archiveFile, innerPath := SplitArchivePath(itemPath)
+			name := filepath.Base(innerPath)
+			ext := strings.ToLower(filepath.Ext(name))
+			// Same limits as local previews: 25 MB images, 15 MB text.
+			limit := int64(maxArchiveTextPreviewBytes)
+			if _, isImg := imageExtensions[ext]; isImg {
+				limit = maxArchivePreviewBytes
+			}
 			var buf bytes.Buffer
-			err := ExtractArchiveFile(archiveFile, innerPath, &buf)
+			err := extractArchiveFileLimit(archiveFile, innerPath, &buf, limit)
 			if err != nil {
 				return nil, err
 			}
-			name := filepath.Base(innerPath)
-			ext := strings.ToLower(filepath.Ext(name))
 			size := int64(buf.Len())
 
 			if mimeType, isImg := imageExtensions[ext]; isImg {

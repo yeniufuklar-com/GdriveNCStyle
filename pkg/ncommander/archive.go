@@ -49,8 +49,22 @@ func ListArchiveEntries(archiveFile string, innerPath string) ([]FileEntry, erro
 	seenDirs := make(map[string]bool)
 	var entries []FileEntry
 
+	// Note: zip.OpenReader above has already allocated the whole central
+	// directory (known, pre-existing); the cap below bounds only the number of
+	// entries returned for the requested directory.
+	total := 0
+	addEntry := func(e FileEntry) {
+		total++
+		if total <= maxArchiveEntries {
+			entries = append(entries, e)
+		}
+	}
+
 	for _, f := range r.File {
-		entryName := strings.ReplaceAll(f.Name, "\\", "/")
+		entryName, ok := normalizeEntryName(f.Name)
+		if !ok {
+			continue // "..": would leave the archive's virtual root
+		}
 
 		// Check if inside innerPath
 		if innerNorm != "" && !strings.HasPrefix(entryName, innerNorm) {
@@ -71,7 +85,7 @@ func ListArchiveEntries(archiveFile string, innerPath string) ([]FileEntry, erro
 			if !seenDirs[firstPart] {
 				seenDirs[firstPart] = true
 				subFullPath := archiveFile + ArchiveSeparator + "/" + path.Join(innerNorm, firstPart)
-				entries = append(entries, FileEntry{
+				addEntry(FileEntry{
 					Name:        firstPart,
 					FullPath:    subFullPath,
 					IsDir:       true,
@@ -93,7 +107,7 @@ func ListArchiveEntries(archiveFile string, innerPath string) ([]FileEntry, erro
 				modTimeStr = f.Modified.Format("02.01.2006 15:04")
 			}
 			fullPath := archiveFile + ArchiveSeparator + "/" + path.Join(innerNorm, firstPart)
-			entries = append(entries, FileEntry{
+			addEntry(FileEntry{
 				Name:        firstPart,
 				FullPath:    fullPath,
 				IsDir:       false,
@@ -107,11 +121,51 @@ func ListArchiveEntries(archiveFile string, innerPath string) ([]FileEntry, erro
 		}
 	}
 
+	if total > maxArchiveEntries {
+		return nil, &archiveLimitError{fmt.Sprintf("Bu klasörde çok fazla öğe var (%d, en fazla 100.000). Listelenemiyor.", total)}
+	}
 	return entries, nil
 }
 
-// ExtractArchiveFile reads a specific file from inside an archive and writes to target writer
+// normalizeEntryName converts an archive entry name into a clean,
+// slash-separated relative name: backslashes become "/", leading "/" and "."
+// / empty components are dropped. ok is false when any component is exactly
+// "..", so such entries can never escape the virtual root.
+func normalizeEntryName(name string) (string, bool) {
+	parts := strings.Split(strings.ReplaceAll(name, "\\", "/"), "/")
+	out := parts[:0]
+	for _, p := range parts {
+		switch p {
+		case "", ".":
+			continue
+		case "..":
+			return "", false
+		}
+		out = append(out, p)
+	}
+	return strings.Join(out, "/"), true
+}
+
+// ExtractArchiveFile reads a specific file from inside an archive and writes to target writer.
+// Entries larger than maxArchivePreviewBytes are refused (ErrArchiveLimit).
 func ExtractArchiveFile(archiveFile string, innerPath string, target io.Writer) error {
+	return extractArchiveFileLimit(archiveFile, innerPath, target, maxArchivePreviewBytes)
+}
+
+// archiveTooLargeError: size==0 means the real size is unknown (copy-time cap
+// tripped on a lying/streamed entry), so only "larger than limit" is stated.
+func archiveTooLargeError(size uint64, limit int64) error {
+	if size == 0 {
+		return &archiveLimitError{fmt.Sprintf("Arşiv içindeki dosya önizleme için çok büyük (en az %d MB). Arşivi açarak görüntüleyin.", limit>>20)}
+	}
+	disp := FormatSizeDisplay(int64(min(size, uint64(1)<<62)), false)
+	return &archiveLimitError{fmt.Sprintf("Arşiv içindeki dosya önizleme için çok büyük (%s, en fazla %d MB). Arşivi açarak görüntüleyin.", disp, limit>>20)}
+}
+
+// extractArchiveFileLimit is ExtractArchiveFile with an explicit byte cap. The
+// cap is checked against the declared size up front and again while copying,
+// because declared sizes in a crafted header can lie.
+func extractArchiveFileLimit(archiveFile string, innerPath string, target io.Writer, limit int64) error {
 	r, err := zip.OpenReader(archiveFile)
 	if err != nil {
 		return err
@@ -122,16 +176,27 @@ func ExtractArchiveFile(archiveFile string, innerPath string, target io.Writer) 
 	innerNorm = strings.Trim(innerNorm, "/")
 
 	for _, f := range r.File {
-		fNorm := strings.ReplaceAll(f.Name, "\\", "/")
-		fNorm = strings.Trim(fNorm, "/")
+		fNorm, ok := normalizeEntryName(f.Name)
+		if !ok {
+			continue
+		}
 		if strings.EqualFold(fNorm, innerNorm) {
+			if f.UncompressedSize64 > uint64(limit) {
+				return archiveTooLargeError(f.UncompressedSize64, limit)
+			}
 			rc, err := f.Open()
 			if err != nil {
 				return err
 			}
 			defer rc.Close()
-			_, err = io.Copy(target, rc)
-			return err
+			n, err := io.Copy(target, io.LimitReader(rc, limit+1))
+			if err != nil {
+				return err
+			}
+			if n > limit {
+				return archiveTooLargeError(0, limit)
+			}
+			return nil
 		}
 	}
 

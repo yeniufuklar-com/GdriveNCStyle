@@ -33,7 +33,7 @@ import (
 //go:embed lang/*.json
 var langFS embed.FS
 
-const AppVersion = "2.7.0"
+const AppVersion = "2.8.0"
 
 func (a *App) GetAppVersion() string {
 	return AppVersion
@@ -45,6 +45,13 @@ type SetupStatus struct {
 	DefaultLang    string `json:"default_lang"`
 	AppVersion     string `json:"app_version"`
 	BaseDir        string `json:"base_dir"`
+	// Windows installed layout: outcome of the one-time move of the old
+	// data out of Program Files ("" = nothing to report, "failed",
+	// "cleanup_failed", "elevated", "datadir_unusable", "other_instance",
+	// "datadir_roaming"), the old location and the error text.
+	MigrationStatus string `json:"migration_status"`
+	MigrationSource string `json:"migration_source"`
+	MigrationError  string `json:"migration_error"`
 }
 
 type LocalItem struct {
@@ -112,6 +119,10 @@ type App struct {
 	quotaWatchMu     sync.Mutex
 	quotaWatcher     *ncommander.QuotaResumeWatcher
 	quotaWatchCancel context.CancelFunc
+
+	// Outcome of the startup data directory checks and migration (Windows
+	// installed layout); written once in NewApp, read-only afterwards.
+	dataMigration dataDirStartup
 
 	// Package-internal seams (nil = production default) so tests never reach
 	// real OAuth, credentials, tokens or the user's config files.
@@ -445,7 +456,8 @@ func (a *App) BootstrapEnvironment() {
 	tokensDir := filepath.Join(baseDir, "tokens")
 
 	// lang/ is only materialised in the portable layout (data dir == exe
-	// dir). In an installed copy (data dir under the user config dir) the
+	// dir). In an installed copy (data dir under the user config dir, or
+	// %LOCALAPPDATA%\GDriveTools for a Windows Program Files install) the
 	// embedded dictionaries are used directly, so a package upgrade is never
 	// shadowed by dictionaries extracted by an older version; files a user
 	// places in <data dir>/lang still take precedence (GetLanguageFile).
@@ -486,6 +498,13 @@ func dataDirLogLine(r appdir.Result) string {
 		return fmt.Sprintf("Veri dizini: '%s' (program klasörü)", r.Dir)
 	case appdir.SourceUserConfig:
 		return fmt.Sprintf("Veri dizini: '%s' (kullanıcı yapılandırma klasörü; program klasörü '%s' yazılabilir değil)", r.Dir, r.ExeDir)
+	case appdir.SourceWindowsInstalled:
+		if r.UserDirFallback {
+			return fmt.Sprintf("Veri dizini: '%s' (kurulu düzen: dolaşan profil klasörü, %%LOCALAPPDATA%% kullanılamadı; program klasörü '%s' yalnızca okunur)", r.Dir, r.ExeDir)
+		}
+		return fmt.Sprintf("Veri dizini: '%s' (kurulu düzen: kullanıcıya özel klasör; program klasörü '%s' yalnızca okunur)", r.Dir, r.ExeDir)
+	case appdir.SourceWindowsNoUserDir:
+		return fmt.Sprintf("Veri dizini: '%s' (HATA: kurulu düzen ama kullanıcıya özel klasör oluşturulamadı; program klasörü yazılabilir değil, ayarlar kaydedilemez)", r.Dir)
 	case appdir.SourceOverride:
 		return fmt.Sprintf("Veri dizini: '%s' (test ayarı)", r.Dir)
 	default:
@@ -555,12 +574,16 @@ func (a *App) GetSetupStatus() SetupStatus {
 		defLang = cfg.SelectedLanguage
 	}
 
+	migStatus, migSource, migErr := migrationUIStatus(a.dataMigration)
 	return SetupStatus{
-		HasCredentials: hasCreds,
-		HasAccounts:    hasAccs,
-		DefaultLang:    defLang,
-		AppVersion:     AppVersion,
-		BaseDir:        baseDir,
+		HasCredentials:  hasCreds,
+		HasAccounts:     hasAccs,
+		DefaultLang:     defLang,
+		AppVersion:      AppVersion,
+		BaseDir:         baseDir,
+		MigrationStatus: migStatus,
+		MigrationSource: migSource,
+		MigrationError:  migErr,
 	}
 }
 
@@ -610,9 +633,12 @@ func (a *App) OpenGoogleCloudConsole() {
 	}
 }
 
-// OpenWorkingFolder opens the specified subfolder or the application data directory
-// (see pkg/appdir) in the operating system's file explorer.
-func (a *App) OpenWorkingFolder(folderName string) error {
+// workingFolderTarget is the folder OpenWorkingFolder shows: the data
+// directory or one of its logs/tokens/lang subfolders (created if missing).
+// On Windows, in the exe-dir layout only, a folder whose writes were
+// redirected by UAC virtualization is shown from the VirtualStore instead;
+// the installed layout's per-user folder is never virtualised.
+func workingFolderTarget(goos, folderName, localAppData string) string {
 	baseDir := appdir.Dir()
 
 	target := baseDir
@@ -629,15 +655,19 @@ func (a *App) OpenWorkingFolder(folderName string) error {
 
 	_ = os.MkdirAll(target, 0755)
 
-	if goruntime.GOOS == "windows" {
-		localApp := os.Getenv("LOCALAPPDATA")
-		if localApp != "" {
-			vPath := filepath.Join(localApp, "VirtualStore", strings.TrimPrefix(target, filepath.VolumeName(target)))
-			if fi, err := os.Stat(vPath); err == nil && fi.IsDir() {
-				target = vPath
-			}
+	if goos == "windows" && appdir.IsExeDir() && localAppData != "" {
+		vPath := appdir.VirtualStoreDir(localAppData, target)
+		if fi, err := os.Stat(vPath); err == nil && fi.IsDir() {
+			target = vPath
 		}
 	}
+	return target
+}
+
+// OpenWorkingFolder opens the specified subfolder or the application data directory
+// (see pkg/appdir) in the operating system's file explorer.
+func (a *App) OpenWorkingFolder(folderName string) error {
+	target := workingFolderTarget(goruntime.GOOS, folderName, os.Getenv("LOCALAPPDATA"))
 
 	var cmd *exec.Cmd
 	switch goruntime.GOOS {
@@ -662,6 +692,18 @@ func concurrencyModeOf(cfg *config.AppConfig, err error) string {
 
 // NewApp creates a new App application struct
 func NewApp() *App {
+	// Windows installed layout: move the old data out of Program Files
+	// BEFORE anything below reads config.json, accounts.json, tokens or
+	// .master_key, and before startup opens queue.db. No-op elsewhere.
+	migration := migrateInstalledDataDir()
+	if migration.Blocked() {
+		// Another instance blocks a needed migration, or no per-user data
+		// directory is usable: do nothing at all here (no config, logger,
+		// directories, accounts, tokens, tray or queue). main shows a
+		// message and exits without starting the UI.
+		return &App{dataMigration: migration}
+	}
+
 	cfg, _ := config.LoadConfig()
 	enabled := true
 	minToTray := false
@@ -679,6 +721,7 @@ func NewApp() *App {
 	app := &App{
 		fileLogger:        logger.NewFileLogger(enabled),
 		globalRateLimiter: gdrive.NewRateLimiter(initialBps),
+		dataMigration:     migration,
 	}
 	logLvl := "normal"
 	if cfg != nil && cfg.LogLevel != "" {
@@ -694,6 +737,7 @@ func NewApp() *App {
 	}
 
 	app.BootstrapEnvironment()
+	app.logDataMigration(migration)
 
 	app.accountManager = gdrive.NewAccountManager(app.LogToUI)
 	// WP4: daily upload counter; queue.db is attached as its store at startup.
@@ -729,6 +773,14 @@ func NewApp() *App {
 // so we can call the runtime methods
 func (a *App) startup(ctx context.Context) {
 	a.setContext(ctx)
+	if a.dataMigration.Blocked() {
+		// main never starts the UI for a blocked instance; this is a last
+		// safety net if it ever does.
+		if ctx != nil {
+			runtime.Quit(ctx)
+		}
+		return
+	}
 	if a.ncManager != nil {
 		a.ncManager.SetCallbacks(a.LogToUI, a.emit)
 		if profiles, err := a.loadProfiles(); err == nil && len(profiles) > 0 {
@@ -750,8 +802,12 @@ func (a *App) startup(ctx context.Context) {
 			}
 		}
 
-		// Initialize SQLite persistent queue
-		if a.initQueueDB(queueDBPath()) {
+		// Initialize SQLite persistent queue (not in an instance that must
+		// close because another instance blocks the data migration: it must
+		// not create queue.db in the not yet migrated data directory).
+		if a.dataMigration.OtherInstance {
+			a.LogToUI("WARNING", "Kuyruk veritabanı açılmadı: başka bir GDrive Araçları penceresi açık ve veri taşıma bekliyor.")
+		} else if a.initQueueDB(queueDBPath()) {
 			a.startQuotaResumeWatcher(quotaResumeCheckInterval)
 		}
 	}
@@ -1389,7 +1445,7 @@ func (a *App) GetLanguageFile(langCode string) (string, error) {
 	// 1. FIRST PRIORITY: Read DISK file (User's custom edits in lang/*.json take immediate effect!)
 	// Exe-dir layout (Windows, build/bin, portable): working directory, then
 	// the data directory (= the executable's directory), as before.
-	// User-config layout (installed Linux copy): the working directory is
+	// User-config / Windows installed layout: the working directory is
 	// never consulted; <data dir>/lang (user overrides), then the
 	// executable's directory (e.g. packaged next to the binary).
 	baseName := fmt.Sprintf("lang_%s.json", langCode)

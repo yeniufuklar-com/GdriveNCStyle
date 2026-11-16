@@ -636,6 +636,9 @@ export namespace main {
 	    default_lang: string;
 	    app_version: string;
 	    base_dir: string;
+	    migration_status: string;
+	    migration_source: string;
+	    migration_error: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new SetupStatus(source);
@@ -648,6 +651,9 @@ export namespace main {
 	        this.default_lang = source["default_lang"];
 	        this.app_version = source["app_version"];
 	        this.base_dir = source["base_dir"];
+	        this.migration_status = source["migration_status"];
+	        this.migration_source = source["migration_source"];
+	        this.migration_error = source["migration_error"];
 	    }
 	}
 
@@ -816,6 +822,7 @@ export namespace ncommander {
 	    archive_sample_files?: ArchiveFileItem[];
 	    archive_has_more_files?: boolean;
 	    archive_more_files_count?: number;
+	    archive_partial?: boolean;
 	    doc_page_count?: number;
 	    doc_word_count?: number;
 	    doc_sheet_count?: number;
@@ -880,6 +887,7 @@ export namespace ncommander {
 	        this.archive_sample_files = this.convertValues(source["archive_sample_files"], ArchiveFileItem);
 	        this.archive_has_more_files = source["archive_has_more_files"];
 	        this.archive_more_files_count = source["archive_more_files_count"];
+	        this.archive_partial = source["archive_partial"];
 	        this.doc_page_count = source["doc_page_count"];
 	        this.doc_word_count = source["doc_word_count"];
 	        this.doc_sheet_count = source["doc_sheet_count"];

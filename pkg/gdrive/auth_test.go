@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -160,3 +162,204 @@ func TestResolveTokenPath(t *testing.T) {
 	}
 }
 
+const testCredsJSON = `{"installed":{"client_id":"id","client_secret":"sec","redirect_uris":["http://localhost"],"auth_uri":"https://accounts.google.com/o/oauth2/auth","token_uri":"https://oauth2.googleapis.com/token"}}`
+
+func TestValidateAndSaveCredentials_AtomicAndNoTemp(t *testing.T) {
+	exeDir, _, _ := isolateHooks(t)
+	origLegacy := legacyLookups
+	legacyLookups = func() bool { return false }
+	t.Cleanup(func() { legacyLookups = origLegacy })
+
+	p, err := ValidateAndSaveCredentials([]byte(testCredsJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p != filepath.Join(exeDir, "credentials.json") {
+		t.Fatalf("unexpected target %q", p)
+	}
+	if b, _ := os.ReadFile(p); string(b) != testCredsJSON {
+		t.Fatal("content mismatch")
+	}
+	ents, _ := os.ReadDir(exeDir)
+	if len(ents) != 1 {
+		t.Fatalf("temp leftovers: %v", ents)
+	}
+}
+
+// A failed import (target is a directory) must not damage anything or leave temp files.
+func TestValidateAndSaveCredentials_FailureLeavesNoTemp(t *testing.T) {
+	exeDir, _, _ := isolateHooks(t)
+	origLegacy := legacyLookups
+	legacyLookups = func() bool { return false }
+	t.Cleanup(func() { legacyLookups = origLegacy })
+
+	target := filepath.Join(exeDir, "credentials.json")
+	if err := os.Mkdir(target, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ValidateAndSaveCredentials([]byte(testCredsJSON)); err == nil {
+		t.Fatal("expected error")
+	}
+	ents, _ := os.ReadDir(exeDir)
+	if len(ents) != 1 || ents[0].Name() != "credentials.json" {
+		t.Fatalf("temp leftover: %v", ents)
+	}
+}
+
+// Proves only that a failed import (read-only dir) leaves the existing file
+// untouched and creates no temp file; it does not prove atomicity of success.
+func TestValidateAndSaveCredentials_ExistingSurvivesFailedWrite(t *testing.T) {
+	skipIfNoPermEnforcement(t)
+	exeDir, _, _ := isolateHooks(t)
+	origLegacy := legacyLookups
+	legacyLookups = func() bool { return false }
+	t.Cleanup(func() { legacyLookups = origLegacy })
+
+	target := filepath.Join(exeDir, "credentials.json")
+	if err := os.WriteFile(target, []byte(testCredsJSON), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(exeDir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(exeDir, 0700) })
+
+	newData := strings.Replace(testCredsJSON, `"id"`, `"other"`, 1)
+	if _, err := ValidateAndSaveCredentials([]byte(newData)); err == nil {
+		t.Fatal("expected write failure")
+	}
+	if b, _ := os.ReadFile(target); string(b) != testCredsJSON {
+		t.Fatal("existing credentials damaged")
+	}
+	_ = os.Chmod(exeDir, 0700)
+	if ents, _ := os.ReadDir(exeDir); len(ents) != 1 {
+		t.Fatalf("temp leftover: %v", ents)
+	}
+}
+
+func chdirTemp(t *testing.T) string {
+	t.Helper()
+	cwd := t.TempDir()
+	old, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(cwd); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(old) })
+	return cwd
+}
+
+func writeTok(t *testing.T, root, name, content string) string {
+	t.Helper()
+	p := filepath.Join(root, "tokens", name)
+	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func setLegacy(t *testing.T, v bool) {
+	t.Helper()
+	orig := legacyLookups
+	legacyLookups = func() bool { return v }
+	t.Cleanup(func() { legacyLookups = orig })
+}
+
+func TestResolveTokenPath_DataDirBeatsCwdDecoy(t *testing.T) {
+	data, _, _ := isolateHooks(t)
+	cwd := chdirTemp(t)
+	setLegacy(t, true)
+	writeTok(t, cwd, "token_a.json", "decoy")
+	real := writeTok(t, data, "token_a.json", "real")
+	if got := ResolveTokenPath("tokens/token_a.json"); got != real {
+		t.Fatalf("got %q want %q", got, real)
+	}
+}
+
+func TestResolveTokenPath_LegacyCwdFallback(t *testing.T) {
+	isolateHooks(t)
+	cwd := chdirTemp(t)
+	setLegacy(t, true)
+	writeTok(t, cwd, "token_b.json", "x")
+	if got := ResolveTokenPath("tokens/token_b.json"); got != "tokens/token_b.json" {
+		t.Fatalf("cwd fallback lost: %q", got)
+	}
+}
+
+func TestResolveTokenPath_InstalledLayoutIgnoresCwd(t *testing.T) {
+	data, _, _ := isolateHooks(t)
+	cwd := chdirTemp(t)
+	setLegacy(t, false)
+	writeTok(t, cwd, "token_c.json", "decoy")
+	want := filepath.Join(data, "tokens", "token_c.json")
+	if got := ResolveTokenPath("tokens/token_c.json"); got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+}
+
+func TestResolveTokenPath_AbsolutePathUnchanged(t *testing.T) {
+	data, _, _ := isolateHooks(t)
+	other := t.TempDir()
+	setLegacy(t, true)
+	writeTok(t, data, "token_d.json", "data")
+	abs := writeTok(t, other, "token_d.json", "abs")
+	if got := ResolveTokenPath(abs); got != abs {
+		t.Fatalf("got %q want %q", got, abs)
+	}
+}
+
+func TestResolveTokenPath_DeeperRelativePathKeepsCwdFirst(t *testing.T) {
+	data, _, _ := isolateHooks(t)
+	cwd := chdirTemp(t)
+	setLegacy(t, true)
+	writeTok(t, filepath.Join(cwd, "other"), "token_a.json", "cwd")
+	writeTok(t, data, "token_a.json", "data")
+	if got := ResolveTokenPath("other/tokens/token_a.json"); got != "other/tokens/token_a.json" {
+		t.Fatalf("explicit relative path must win over data dir, got %q", got)
+	}
+}
+
+// A concurrent reader must never observe a partially written credentials.json
+// while a large import overwrites an existing one.
+func TestValidateAndSaveCredentials_NoPartialReads(t *testing.T) {
+	exeDir, _, _ := isolateHooks(t)
+	setLegacy(t, false)
+	target := filepath.Join(exeDir, "credentials.json")
+	if err := os.WriteFile(target, []byte(testCredsJSON), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Large but valid JSON (padding in an extra field).
+	big := strings.Replace(testCredsJSON, `"id"`, `"big"`, 1)
+	big = big[:len(big)-1] + `,"pad":"` + strings.Repeat("x", 8<<20) + `"}`
+	stop := make(chan struct{})
+	bad := make(chan int, 1)
+	go func() {
+		defer close(bad)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			b, err := os.ReadFile(target)
+			if err == nil && len(b) != len(testCredsJSON) && len(b) != len(big) {
+				bad <- len(b)
+				return
+			}
+		}
+	}()
+	for i := 0; i < 5; i++ {
+		if _, err := ValidateAndSaveCredentials([]byte(big)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(stop)
+	if n, ok := <-bad; ok {
+		t.Fatalf("observed partial file of %d bytes", n)
+	}
+}

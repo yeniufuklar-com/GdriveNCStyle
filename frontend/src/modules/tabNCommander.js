@@ -2948,6 +2948,18 @@ export async function openPropertiesModal(customSource, customPaths) {
                         </div>
                     `).join('');
                 }
+                if (arcMoreInd) {
+                    let hint = '';
+                    if (props.archive_partial) {
+                        hint = t('nc_prop_archive_partial', 'Tarama erken durduruldu; arşivde en az {n} dosya var.')
+                            .replace('{n}', () => String(props.archive_file_count || 0));
+                    } else if (props.archive_has_more_files && (props.archive_more_files_count || 0) > 0) {
+                        hint = t('nc_prop_archive_more', '… ve {n} dosya daha')
+                            .replace('{n}', () => String(props.archive_more_files_count));
+                    }
+                    arcMoreInd.textContent = hint;
+                    arcMoreInd.style.display = hint ? 'block' : 'none';
+                }
             } else {
                 arcBox.style.display = 'none';
             }

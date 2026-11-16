@@ -428,5 +428,15 @@
   "nc_quota_preflight_full": "Das Ziel-Google-Drive ist fast voll ({free} frei). Der Auftrag wird angehalten, bevor der Speicher voll ist.",
   "nc_quota_preflight_daily": "Dieses Konto hat in den letzten 24 Stunden {used} hochgeladen (tägliches weiches Limit {limit}). Bei Erreichen des Limits wird der Auftrag angehalten und kann später dort fortgesetzt werden, wo er stoppte.",
   "nc_quota_preflight_continue": "Trotzdem starten?",
-  "drive_throttle_waiting": "{account}: Google-Ratenlimit, Wartezeit {n} s"
+  "drive_throttle_waiting": "{account}: Google-Ratenlimit, Wartezeit {n} s",
+  "nc_prop_archive_more": "… und {n} weitere Dateien",
+  "nc_prop_archive_partial": "Scan vorzeitig beendet; das Archiv enthält mindestens {n} Dateien.",
+  "datadir_migration_title": "Datenmigration",
+  "datadir_migration_failed": "Ihre Einstellungen und Konten konnten nicht aus dem alten Programmordner ({source}) in den neuen Datenordner ({target}) verschoben werden. Ihre alten Daten wurden nicht gelöscht; die App versucht es beim nächsten Start erneut. Schließen und öffnen Sie die App erneut, bevor Sie neue Konten hinzufügen. Details: {error}",
+  "datadir_migration_cleanup_failed": "Ihre Daten wurden in den neuen Datenordner ({target}) verschoben, einige alte Kopien ({source}) wurden jedoch nicht gelöscht: Ihre Gegenstücke im neuen Ordner konnten nicht überprüft werden oder haben sich nach dem Verschieben geändert. Auch die Deinstallation löscht diese Kopien standardmäßig nicht. Wenn die App am neuen Ort richtig funktioniert, können Sie die aufgeführten Elemente manuell löschen. Details: {error}",
+  "datadir_migration_elevated": "Die App läuft als Administrator; Ihre Daten wurden diesmal nicht verschoben und nichts wurde gelöscht. Schließen Sie die App und öffnen Sie sie als normaler Benutzer (nicht als Administrator) erneut. Alte Daten: {source}",
+  "datadir_unusable": "Der Benutzerdatenordner konnte nicht erstellt werden; Einstellungen und Konten können nicht gespeichert werden. Der Programmordner ({source}) ist nicht beschreibbar. Prüfen Sie, ob der Ordner %LOCALAPPDATA% zugänglich ist.",
+  "datadir_other_instance": "Ein anderes GDrive-Tools-Fenster ist geöffnet und Ihre Daten müssen noch in den neuen Ordner verschoben werden. Dieses Fenster wird geschlossen. Schließen Sie alle GDrive-Tools-Fenster: Die App ist möglicherweise in den Infobereich minimiert; klicken Sie mit der rechten Maustaste auf das GDrive-Tools-Symbol neben der Uhr und wählen Sie Beenden. Wenn kein Symbol vorhanden ist, beenden Sie den Prozess GDriveTools.exe im Task-Manager. Öffnen Sie die App danach erneut.",
+  "datadir_roaming": "Ihre Einstellungen werden im servergespeicherten Profilordner gespeichert, weil der lokale Anwendungsdatenordner nicht nutzbar ist (oder Ihre Daten bereits dort liegen): {target}",
+  "datadir_migration_shelved": "Ihre Daten wurden in den neuen Datenordner ({target}) verschoben. Dateien, die ein früherer fehlgeschlagener Versuch in diesem Ordner hinterlassen hat, wurden nicht gelöscht, sondern beiseitegelegt (14 Tage aufbewahrt): {error}"
 }

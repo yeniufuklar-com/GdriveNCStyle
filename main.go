@@ -2,6 +2,7 @@ package main
 
 import (
 	"embed"
+	"os"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -14,10 +15,13 @@ var assets embed.FS
 func main() {
 	// Create an instance of the app structure
 	app := NewApp()
+	if exitIfBlocked(app) {
+		os.Exit(blockedExitCode)
+	}
 
 	// Create application with options
 	err := wails.Run(&options.App{
-		Title:  "GDrive Araçları v2.7.0",
+		Title:  "GDrive Araçları v2.8.0",
 		Width:     980,
 		Height:    760,
 		MinWidth:  840,

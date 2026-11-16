@@ -73,6 +73,7 @@ type ItemProperties struct {
 	ArchiveSampleFiles             []ArchiveFileItem `json:"archive_sample_files,omitempty"`
 	ArchiveHasMoreFiles            bool              `json:"archive_has_more_files,omitempty"`
 	ArchiveMoreFilesCount          int               `json:"archive_more_files_count,omitempty"`
+	ArchivePartial                 bool              `json:"archive_partial,omitempty"`
 
 	// Document properties
 	DocPageCount   int    `json:"doc_page_count,omitempty"`
@@ -211,6 +212,7 @@ func (m *Manager) getLocalItemProperties(ctx context.Context, localPath string) 
 				props.ArchiveSampleFiles = arcMeta.SampleFiles
 				props.ArchiveHasMoreFiles = arcMeta.HasMoreFiles
 				props.ArchiveMoreFilesCount = arcMeta.MoreFilesCount
+				props.ArchivePartial = arcMeta.Partial
 			}
 		}
 
@@ -432,6 +434,7 @@ func (m *Manager) getGDriveItemProperties(ctx context.Context, src *GDriveFileSo
 				props.ArchiveSampleFiles = arcMeta.SampleFiles
 				props.ArchiveHasMoreFiles = arcMeta.HasMoreFiles
 				props.ArchiveMoreFilesCount = arcMeta.MoreFilesCount
+				props.ArchivePartial = arcMeta.Partial
 			}
 		}
 	}
