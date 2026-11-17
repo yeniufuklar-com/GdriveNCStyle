@@ -990,5 +990,83 @@ func TestNCShareServer_AnnotateEntries(t *testing.T) {
 	}
 }
 
+func TestNCShareConcurrency_DynamicUpdateShareAndServeHTTP(t *testing.T) {
+	mgr, info, _ := setupTestShareHost(t, NCSharePermRW, "")
+
+	payload, _, err := ParseMagnetURI(info.MagnetURI)
+	if err != nil {
+		t.Fatalf("ParseMagnetURI failed: %v", err)
+	}
+	token := payload.Token
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	var wg sync.WaitGroup
+
+	// Goroutine 1: Rapidly mutate share settings
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		perms := []string{NCSharePermRW, NCSharePermRO, NCSharePermDrop}
+		pins := []string{"", "1234", "9999"}
+		limits := []int{0, 10, 50}
+		idx := 0
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			default:
+				perm := perms[idx%len(perms)]
+				pin := pins[idx%len(pins)]
+				limit := limits[idx%len(limits)]
+				var pinPtr *string
+				if pin != "" {
+					pinPtr = &pin
+				}
+				_, _ = mgr.UpdateShare(info.ShareID, NCShareUpdateRequest{
+					Permission:  perm,
+					PIN:         pinPtr,
+					MaxUploadMB: &limit,
+				})
+				idx++
+				time.Sleep(1 * time.Millisecond)
+			}
+		}
+	}()
+
+	// Goroutines 2-5: Concurrent HTTP requests hitting ServeHTTP and handlers
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		gID := g
+		go func() {
+			defer wg.Done()
+			cliID := fmt.Sprintf("bench_client_%d", gID)
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				default:
+					// List files
+					resp := doRequest(t, http.MethodGet, mgr.BaseURL()+"/api/v1/share/"+info.ShareID+"/files", token, cliID, "1234", nil, nil)
+					if resp != nil {
+						_ = resp.Body.Close()
+					}
+					// Stat
+					statResp := doRequest(t, http.MethodGet, mgr.BaseURL()+"/api/v1/share/"+info.ShareID+"/stat?path=welcome.txt", token, cliID, "1234", nil, nil)
+					if statResp != nil {
+						_ = statResp.Body.Close()
+					}
+					time.Sleep(1 * time.Millisecond)
+				}
+			}
+		}()
+	}
+
+	wg.Wait()
+}
+
+
+
 
 

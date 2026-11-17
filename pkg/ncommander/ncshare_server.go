@@ -226,6 +226,54 @@ func (inst *NCShareHostInstance) ToShareInfo() NCShareInfo {
 	}
 }
 
+// NCShareSettingsSnapshot holds a point-in-time thread-safe snapshot of mutable share configuration.
+type NCShareSettingsSnapshot struct {
+	Permission  string
+	PINRequired bool
+	PINHash     string
+	PIN         string
+	PINSalt     string
+	MaxUploadMB int
+	ExpiresAt   *time.Time
+}
+
+// GetSettingsSnapshot returns a consistent point-in-time snapshot of mutable share settings under RLock.
+func (inst *NCShareHostInstance) GetSettingsSnapshot() NCShareSettingsSnapshot {
+	inst.mu.RLock()
+	defer inst.mu.RUnlock()
+	return NCShareSettingsSnapshot{
+		Permission:  inst.Permission,
+		PINRequired: inst.PINRequired,
+		PINHash:     inst.PINHash,
+		PIN:         inst.PIN,
+		PINSalt:     inst.PINSalt,
+		MaxUploadMB: inst.MaxUploadMB,
+		ExpiresAt:   inst.ExpiresAt,
+	}
+}
+
+// GetPermission returns the active permission level under RLock.
+func (inst *NCShareHostInstance) GetPermission() string {
+	inst.mu.RLock()
+	defer inst.mu.RUnlock()
+	return inst.Permission
+}
+
+// GetMaxUploadMB returns the max upload limit in MB under RLock.
+func (inst *NCShareHostInstance) GetMaxUploadMB() int {
+	inst.mu.RLock()
+	defer inst.mu.RUnlock()
+	return inst.MaxUploadMB
+}
+
+// GetPINSettings returns PIN protection settings under RLock.
+func (inst *NCShareHostInstance) GetPINSettings() (required bool, pinHash string, pinSalt string) {
+	inst.mu.RLock()
+	defer inst.mu.RUnlock()
+	return inst.PINRequired, inst.PINHash, inst.PINSalt
+}
+
+
 // ---------------------------------------------------------
 // NCShare Host Manager
 // ---------------------------------------------------------
@@ -797,10 +845,12 @@ func (m *NCShareHostManager) KickSession(shareID string, sessionID string) error
 func (m *NCShareHostManager) savePersistentSharesLocked() error {
 	var states []NCShareState
 	for _, inst := range m.shares {
+		inst.mu.RLock()
 		if !inst.Persistent {
+			inst.mu.RUnlock()
 			continue
 		}
-		states = append(states, NCShareState{
+		state := NCShareState{
 			ID:          inst.ShareID,
 			LocalPath:   inst.LocalPath,
 			Name:        inst.Name,
@@ -815,7 +865,9 @@ func (m *NCShareHostManager) savePersistentSharesLocked() error {
 			CreatedAt:   inst.CreatedAt,
 			ExpiresAt:   inst.ExpiresAt,
 			MaxUploadMB: inst.MaxUploadMB,
-		})
+		}
+		inst.mu.RUnlock()
+		states = append(states, state)
 	}
 
 	storageFile := NCShareStorageFile{
@@ -1092,13 +1144,16 @@ func (m *NCShareHostManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 3. Expiration Check
-	if inst.ExpiresAt != nil && time.Now().After(*inst.ExpiresAt) {
+	// 3. Take thread-safe settings snapshot
+	snap := inst.GetSettingsSnapshot()
+
+	// 4. Expiration Check
+	if snap.ExpiresAt != nil && time.Now().After(*snap.ExpiresAt) {
 		writeNCShareError(w, http.StatusGone, NCShareErrShareExpired, "share has expired")
 		return
 	}
 
-	// 4. Session & Revocation Check
+	// 5. Session & Revocation Check
 	clientID := r.Header.Get(HeaderNCShareClientID)
 	if clientID == "" {
 		clientID = "client-" + ExtractClientIP(r.RemoteAddr)
@@ -1112,17 +1167,17 @@ func (m *NCShareHostManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 5. PIN Verification
-	if inst.PINRequired {
+	// 6. PIN Verification
+	if snap.PINRequired {
 		pin := r.Header.Get(HeaderNCSharePIN)
 		if pin == "" {
 			pin = r.URL.Query().Get("pin")
 		}
-		expected := inst.PINHash
+		expected := snap.PINHash
 		if expected == "" {
-			expected = inst.PIN
+			expected = snap.PIN
 		}
-		if err := VerifyPIN(r.RemoteAddr, pin, expected, inst.PINSalt, m.limiter); err != nil {
+		if err := VerifyPIN(r.RemoteAddr, pin, expected, snap.PINSalt, m.limiter); err != nil {
 			if errors.Is(err, ErrPINLocked) {
 				writeNCShareError(w, http.StatusTooManyRequests, NCShareErrPINLocked, "too many failed PIN attempts")
 				return
@@ -1132,7 +1187,7 @@ func (m *NCShareHostManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 6. Update Guest Session
+	// 7. Update Guest Session
 	inst.mu.Lock()
 	sessID, hasSess := inst.ClientSess[clientID]
 	if !hasSess {
@@ -1154,9 +1209,9 @@ func (m *NCShareHostManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	inst.mu.Unlock()
 
-	w.Header().Set(HeaderNCSharePermissions, inst.Permission)
+	w.Header().Set(HeaderNCSharePermissions, snap.Permission)
 
-	// 7. Action Route Dispatch
+	// 8. Action Route Dispatch
 	endpoint := cleanPath
 	if strings.HasPrefix(endpoint, "/api/v1/share/"+inst.ShareID) {
 		endpoint = strings.TrimPrefix(endpoint, "/api/v1/share/"+inst.ShareID)
@@ -1167,27 +1222,27 @@ func (m *NCShareHostManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	switch endpoint {
 	case "info":
-		m.handleInfo(w, r, inst)
+		m.handleInfo(w, r, inst, snap)
 	case "files", "list":
-		m.handleFiles(w, r, inst, endpoint)
+		m.handleFiles(w, r, inst, snap, endpoint)
 	case "stat":
-		m.handleStat(w, r, inst)
+		m.handleStat(w, r, inst, snap)
 	case "download":
-		m.handleDownload(w, r, inst, sessID)
+		m.handleDownload(w, r, inst, snap, sessID)
 	case "upload":
-		m.handleUpload(w, r, inst, sessID)
+		m.handleUpload(w, r, inst, snap, sessID)
 	case "mkdir":
-		m.handleMkdir(w, r, inst)
+		m.handleMkdir(w, r, inst, snap)
 	case "rmdir":
-		m.handleRmdir(w, r, inst)
+		m.handleRmdir(w, r, inst, snap)
 	case "delete":
-		m.handleDelete(w, r, inst)
+		m.handleDelete(w, r, inst, snap)
 	case "rename":
-		m.handleRename(w, r, inst)
+		m.handleRename(w, r, inst, snap)
 	case "content":
-		m.handleContent(w, r, inst)
+		m.handleContent(w, r, inst, snap)
 	case "heartbeat":
-		m.handleHeartbeat(w, r, inst, sessID)
+		m.handleHeartbeat(w, r, inst, snap, sessID)
 	default:
 		writeNCShareError(w, http.StatusNotFound, NCShareErrNotFound, "endpoint not found")
 	}
@@ -1197,8 +1252,8 @@ func (m *NCShareHostManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // Endpoint Handlers
 // ---------------------------------------------------------
 
-func (m *NCShareHostManager) handleInfo(w http.ResponseWriter, r *http.Request, inst *NCShareHostInstance) {
-	if err := checkPermission(inst.Permission, "info"); err != nil {
+func (m *NCShareHostManager) handleInfo(w http.ResponseWriter, r *http.Request, inst *NCShareHostInstance, snap NCShareSettingsSnapshot) {
+	if err := checkPermission(snap.Permission, "info"); err != nil {
 		writeNCShareError(w, http.StatusForbidden, NCShareErrPermissionDenied, err.Error())
 		return
 	}
@@ -1206,8 +1261,8 @@ func (m *NCShareHostManager) handleInfo(w http.ResponseWriter, r *http.Request, 
 	writeNCShareJSON(w, http.StatusOK, info)
 }
 
-func (m *NCShareHostManager) handleFiles(w http.ResponseWriter, r *http.Request, inst *NCShareHostInstance, endpoint string) {
-	if err := checkPermission(inst.Permission, "list"); err != nil {
+func (m *NCShareHostManager) handleFiles(w http.ResponseWriter, r *http.Request, inst *NCShareHostInstance, snap NCShareSettingsSnapshot, endpoint string) {
+	if err := checkPermission(snap.Permission, "list"); err != nil {
 		writeNCShareError(w, http.StatusForbidden, NCShareErrPermissionDenied, err.Error())
 		return
 	}
@@ -1282,8 +1337,8 @@ func (m *NCShareHostManager) handleFiles(w http.ResponseWriter, r *http.Request,
 	}
 }
 
-func (m *NCShareHostManager) handleStat(w http.ResponseWriter, r *http.Request, inst *NCShareHostInstance) {
-	if err := checkPermission(inst.Permission, "stat"); err != nil {
+func (m *NCShareHostManager) handleStat(w http.ResponseWriter, r *http.Request, inst *NCShareHostInstance, snap NCShareSettingsSnapshot) {
+	if err := checkPermission(snap.Permission, "stat"); err != nil {
 		writeNCShareError(w, http.StatusForbidden, NCShareErrPermissionDenied, err.Error())
 		return
 	}
@@ -1345,8 +1400,8 @@ func (c *contextReadSeeker) Seek(offset int64, whence int) (int64, error) {
 	}
 }
 
-func (m *NCShareHostManager) handleDownload(w http.ResponseWriter, r *http.Request, inst *NCShareHostInstance, sessID string) {
-	if err := checkPermission(inst.Permission, "download"); err != nil {
+func (m *NCShareHostManager) handleDownload(w http.ResponseWriter, r *http.Request, inst *NCShareHostInstance, snap NCShareSettingsSnapshot, sessID string) {
+	if err := checkPermission(snap.Permission, "download"); err != nil {
 		writeNCShareError(w, http.StatusForbidden, NCShareErrPermissionDenied, err.Error())
 		return
 	}
@@ -1434,7 +1489,7 @@ func (m *NCShareHostManager) handleDownload(w http.ResponseWriter, r *http.Reque
 	})
 }
 
-func (m *NCShareHostManager) handleUpload(w http.ResponseWriter, r *http.Request, inst *NCShareHostInstance, sessID string) {
+func (m *NCShareHostManager) handleUpload(w http.ResponseWriter, r *http.Request, inst *NCShareHostInstance, snap NCShareSettingsSnapshot, sessID string) {
 	relPath := r.URL.Query().Get("path")
 	safePath, err := resolveSafeSharePath(inst.LocalPath, relPath)
 	if err != nil {
@@ -1442,7 +1497,7 @@ func (m *NCShareHostManager) handleUpload(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if inst.Permission == NCSharePermRO {
+	if snap.Permission == NCSharePermRO {
 		writeNCShareError(w, http.StatusForbidden, NCShareErrPermissionDenied, "uploads not allowed under read-only permission")
 		return
 	}
@@ -1452,18 +1507,18 @@ func (m *NCShareHostManager) handleUpload(w http.ResponseWriter, r *http.Request
 	exists := statErr == nil
 
 	if exists {
-		if err := checkPermission(inst.Permission, "upload_overwrite"); err != nil {
+		if err := checkPermission(snap.Permission, "upload_overwrite"); err != nil {
 			writeNCShareError(w, http.StatusConflict, NCShareErrConflictExists, "cannot overwrite existing file under drop permission")
 			return
 		}
 	} else {
-		if err := checkPermission(inst.Permission, "upload_new"); err != nil {
+		if err := checkPermission(snap.Permission, "upload_new"); err != nil {
 			writeNCShareError(w, http.StatusForbidden, NCShareErrPermissionDenied, err.Error())
 			return
 		}
 	}
 
-	if inst.MaxUploadMB > 0 && r.ContentLength > int64(inst.MaxUploadMB)*1024*1024 {
+	if snap.MaxUploadMB > 0 && r.ContentLength > int64(snap.MaxUploadMB)*1024*1024 {
 		writeNCShareError(w, http.StatusRequestEntityTooLarge, NCShareErrPayloadTooLarge, "upload exceeds maximum allowed file size")
 		return
 	}
@@ -1570,8 +1625,8 @@ func (m *NCShareHostManager) handleUpload(w http.ResponseWriter, r *http.Request
 	writeNCShareJSON(w, statusCode, resp)
 }
 
-func (m *NCShareHostManager) handleMkdir(w http.ResponseWriter, r *http.Request, inst *NCShareHostInstance) {
-	if err := checkPermission(inst.Permission, "mkdir"); err != nil {
+func (m *NCShareHostManager) handleMkdir(w http.ResponseWriter, r *http.Request, inst *NCShareHostInstance, snap NCShareSettingsSnapshot) {
+	if err := checkPermission(snap.Permission, "mkdir"); err != nil {
 		writeNCShareError(w, http.StatusForbidden, NCShareErrPermissionDenied, err.Error())
 		return
 	}
@@ -1610,8 +1665,8 @@ func (m *NCShareHostManager) handleMkdir(w http.ResponseWriter, r *http.Request,
 	})
 }
 
-func (m *NCShareHostManager) handleRmdir(w http.ResponseWriter, r *http.Request, inst *NCShareHostInstance) {
-	if err := checkPermission(inst.Permission, "rmdir"); err != nil {
+func (m *NCShareHostManager) handleRmdir(w http.ResponseWriter, r *http.Request, inst *NCShareHostInstance, snap NCShareSettingsSnapshot) {
+	if err := checkPermission(snap.Permission, "rmdir"); err != nil {
 		writeNCShareError(w, http.StatusForbidden, NCShareErrPermissionDenied, err.Error())
 		return
 	}
@@ -1654,8 +1709,8 @@ func (m *NCShareHostManager) handleRmdir(w http.ResponseWriter, r *http.Request,
 	writeNCShareJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func (m *NCShareHostManager) handleDelete(w http.ResponseWriter, r *http.Request, inst *NCShareHostInstance) {
-	if err := checkPermission(inst.Permission, "delete"); err != nil {
+func (m *NCShareHostManager) handleDelete(w http.ResponseWriter, r *http.Request, inst *NCShareHostInstance, snap NCShareSettingsSnapshot) {
+	if err := checkPermission(snap.Permission, "delete"); err != nil {
 		writeNCShareError(w, http.StatusForbidden, NCShareErrPermissionDenied, err.Error())
 		return
 	}
@@ -1688,8 +1743,8 @@ func (m *NCShareHostManager) handleDelete(w http.ResponseWriter, r *http.Request
 	writeNCShareJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func (m *NCShareHostManager) handleRename(w http.ResponseWriter, r *http.Request, inst *NCShareHostInstance) {
-	if err := checkPermission(inst.Permission, "rename"); err != nil {
+func (m *NCShareHostManager) handleRename(w http.ResponseWriter, r *http.Request, inst *NCShareHostInstance, snap NCShareSettingsSnapshot) {
+	if err := checkPermission(snap.Permission, "rename"); err != nil {
 		writeNCShareError(w, http.StatusForbidden, NCShareErrPermissionDenied, err.Error())
 		return
 	}
@@ -1749,11 +1804,11 @@ func (m *NCShareHostManager) handleRename(w http.ResponseWriter, r *http.Request
 	writeNCShareJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func (m *NCShareHostManager) handleContent(w http.ResponseWriter, r *http.Request, inst *NCShareHostInstance) {
+func (m *NCShareHostManager) handleContent(w http.ResponseWriter, r *http.Request, inst *NCShareHostInstance, snap NCShareSettingsSnapshot) {
 	relPath := r.URL.Query().Get("path")
 
 	if r.Method == http.MethodGet {
-		if err := checkPermission(inst.Permission, "get_content"); err != nil {
+		if err := checkPermission(snap.Permission, "get_content"); err != nil {
 			writeNCShareError(w, http.StatusForbidden, NCShareErrPermissionDenied, err.Error())
 			return
 		}
@@ -1789,7 +1844,7 @@ func (m *NCShareHostManager) handleContent(w http.ResponseWriter, r *http.Reques
 	}
 
 	if r.Method == http.MethodPost || r.Method == http.MethodPut {
-		if err := checkPermission(inst.Permission, "save_content"); err != nil {
+		if err := checkPermission(snap.Permission, "save_content"); err != nil {
 			writeNCShareError(w, http.StatusForbidden, NCShareErrPermissionDenied, err.Error())
 			return
 		}
@@ -1840,8 +1895,8 @@ func (m *NCShareHostManager) handleContent(w http.ResponseWriter, r *http.Reques
 	writeNCShareError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed")
 }
 
-func (m *NCShareHostManager) handleHeartbeat(w http.ResponseWriter, r *http.Request, inst *NCShareHostInstance, sessID string) {
-	if err := checkPermission(inst.Permission, "heartbeat"); err != nil {
+func (m *NCShareHostManager) handleHeartbeat(w http.ResponseWriter, r *http.Request, inst *NCShareHostInstance, snap NCShareSettingsSnapshot, sessID string) {
+	if err := checkPermission(snap.Permission, "heartbeat"); err != nil {
 		writeNCShareError(w, http.StatusForbidden, NCShareErrPermissionDenied, err.Error())
 		return
 	}
