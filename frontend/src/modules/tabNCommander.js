@@ -11,6 +11,18 @@ import { logAction } from './logger.js';
 import { matchWildcard } from './filterUtils.js';
 import { openShareDialog, copyShareLinks } from './shareDialog.js';
 import { formatQuotaTime, formatQuotaBytes, formatPausedJobStatus, quotaPreflightWarning, estimateSelectionBytes } from './quota.js';
+import {
+    openNCShareCreateModal,
+    closeNCShareCreateModal,
+    openNCShareMonitorModal,
+    closeNCShareMonitorModal,
+    copyNCShareMagnet,
+    stopNCShare,
+    stopAllNCShares,
+    initNCShareUI,
+    updateNCShareGlobalPill,
+    handleNCShareActivityEvent
+} from './ncshareDialog.js';
 
 // Safe wrapper for Wails App methods
 const callApp = (method, ...args) => {
@@ -229,6 +241,7 @@ export function setupNCommanderTab(switchTabCallback) {
     try { setupColumnResizers(); } catch (err) { console.error('[NCommander] setupColumnResizers error:', err); }
     try { setupHeaderContextMenu(); } catch (err) { console.error('[NCommander] setupHeaderContextMenu error:', err); }
     try { setupWailsEventListeners(); } catch (err) { console.error('[NCommander] setupWailsEventListeners error:', err); }
+    try { initNCShareUI(); } catch (err) { console.error('[NCommander] initNCShareUI error:', err); }
     try { setActivePanel('left'); } catch (err) { console.error('[NCommander] setActivePanel error:', err); }
     try { refreshQueueDrawer(); } catch (err) { console.error('[NCommander] refreshQueueDrawer error:', err); }
 
@@ -251,6 +264,7 @@ export function onNCommanderTabActivated() {
         loadDrives();
         loadRemoteProfiles();
         loadGDriveAccounts();
+        updateNCShareGlobalPill();
         setupHeaderClickSorting();
         setupColumnResizers();
         setupHeaderContextMenu();
@@ -1158,6 +1172,12 @@ export function clearRemoteForm() {
     const keyInp = document.getElementById('nc-remote-keypath');
     const rootInp = document.getElementById('nc-remote-root');
     const passiveChk = document.getElementById('nc-remote-passive');
+    const standardFields = document.getElementById('nc-remote-standard-fields');
+    const ncshareGroup = document.getElementById('nc-remote-ncshare-group');
+    const magnetInp = document.getElementById('nc-remote-magnet');
+    const guestAliasInp = document.getElementById('nc-remote-guest-alias');
+    const pinInp = document.getElementById('nc-remote-pin');
+    const previewCard = document.getElementById('nc-remote-magnet-preview-card');
 
     if (nameInp) nameInp.value = '';
     if (protoSel) protoSel.value = 'ftp';
@@ -1169,6 +1189,16 @@ export function clearRemoteForm() {
     if (keyInp) keyInp.value = '';
     if (rootInp) rootInp.value = '/';
     if (passiveChk) passiveChk.checked = true;
+
+    if (standardFields) standardFields.style.display = 'flex';
+    if (ncshareGroup) ncshareGroup.style.display = 'none';
+    if (magnetInp) magnetInp.value = '';
+    if (guestAliasInp) guestAliasInp.value = '';
+    if (pinInp) pinInp.value = '';
+    if (previewCard) {
+        previewCard.textContent = '';
+        previewCard.style.display = 'none';
+    }
 
     toggleDeleteProfileBtn();
 }
@@ -1187,18 +1217,39 @@ export function populateRemoteForm(profile) {
     const keyInp = document.getElementById('nc-remote-keypath');
     const rootInp = document.getElementById('nc-remote-root');
     const passiveChk = document.getElementById('nc-remote-passive');
+    const standardFields = document.getElementById('nc-remote-standard-fields');
+    const ncshareGroup = document.getElementById('nc-remote-ncshare-group');
+    const magnetInp = document.getElementById('nc-remote-magnet');
+    const guestAliasInp = document.getElementById('nc-remote-guest-alias');
+    const pinInp = document.getElementById('nc-remote-pin');
+    const previewCard = document.getElementById('nc-remote-magnet-preview-card');
 
     if (nameInp) nameInp.value = profile.name || '';
     const proto = (profile.protocol || 'ftp').toLowerCase();
     if (protoSel) protoSel.value = proto;
-    if (hostInp) hostInp.value = profile.host || '';
-    if (portInp) portInp.value = profile.port || (proto === 'sftp' ? 22 : 21);
-    if (userInp) userInp.value = profile.username || profile.user || '';
-    if (passInp) passInp.value = profile.password || '';
-    if (keyRow) keyRow.style.display = proto === 'sftp' ? 'block' : 'none';
-    if (keyInp) keyInp.value = profile.key_path || profile.private_key_path || '';
-    if (rootInp) rootInp.value = profile.root_path || '/';
-    if (passiveChk) passiveChk.checked = (profile.passive !== undefined ? profile.passive : profile.passive_mode !== false);
+
+    const isNCShare = proto === 'ncshare';
+    if (standardFields) standardFields.style.display = isNCShare ? 'none' : 'flex';
+    if (ncshareGroup) ncshareGroup.style.display = isNCShare ? 'flex' : 'none';
+
+    if (isNCShare) {
+        if (magnetInp) magnetInp.value = profile.magnet_uri || '';
+        if (guestAliasInp) guestAliasInp.value = profile.client_alias || '';
+        if (pinInp) pinInp.value = profile.pin || profile.password || '';
+        if (previewCard) {
+            previewCard.textContent = '';
+            previewCard.style.display = 'none';
+        }
+    } else {
+        if (hostInp) hostInp.value = profile.host || '';
+        if (portInp) portInp.value = profile.port || (proto === 'sftp' ? 22 : 21);
+        if (userInp) userInp.value = profile.username || profile.user || '';
+        if (passInp) passInp.value = profile.password || '';
+        if (keyRow) keyRow.style.display = proto === 'sftp' ? 'block' : 'none';
+        if (keyInp) keyInp.value = profile.key_path || profile.private_key_path || '';
+        if (rootInp) rootInp.value = profile.root_path || '/';
+        if (passiveChk) passiveChk.checked = (profile.passive !== undefined ? profile.passive : profile.passive_mode !== false);
+    }
 
     toggleDeleteProfileBtn();
 }
@@ -1212,6 +1263,31 @@ export function getRemoteFormData() {
     let id = selectedRemoteProfileId;
     if (!id || id === 'new') {
         id = `remote_${Date.now()}`;
+    }
+
+    if (proto === 'ncshare') {
+        const magnetVal = (document.getElementById('nc-remote-magnet')?.value || '').trim();
+        const aliasVal = (document.getElementById('nc-remote-guest-alias')?.value || '').trim();
+        const pinVal = (document.getElementById('nc-remote-pin')?.value || '').trim();
+        const nameVal = (document.getElementById('nc-remote-name')?.value || '').trim() || 'NCShare';
+
+        return {
+            id: id,
+            name: nameVal,
+            protocol: 'ncshare',
+            magnet_uri: magnetVal,
+            client_alias: aliasVal,
+            pin: pinVal,
+            password: pinVal,
+            host: '',
+            port: 0,
+            username: aliasVal,
+            user: aliasVal,
+            root_path: '/',
+            passive: false,
+            passive_mode: false,
+            tls: false
+        };
     }
 
     const userVal = (document.getElementById('nc-remote-user')?.value || '').trim();
@@ -1358,6 +1434,23 @@ async function retryPanelAfterHostKeyMismatch(panelId, source, targetPath, keepS
 
 export async function testRemoteConnection() {
     const profile = getRemoteFormData();
+    if (profile.protocol === 'ncshare') {
+        if (!profile.magnet_uri) {
+            showRemoteStatus(t('nc_remote_err_no_magnet', 'Lütfen geçerli bir NCShare magnet bağlantısı (ncshare://...) girin.'), false);
+            return;
+        }
+        showRemoteStatus(t('nc_remote_testing', 'Bağlantı test ediliyor...'), true);
+        try {
+            const preview = await callApp('NCParseMagnetURI', profile.magnet_uri);
+            if (preview) {
+                showRemoteStatus(t('nc_remote_test_ok', 'Bağlantı başarılı! Sunucu ve dizin doğrulandı.'), true);
+            }
+        } catch (err) {
+            showRemoteStatus(`${t('nc_remote_test_failed', 'Bağlantı başarısız')}: ${err?.message || err}`, false);
+        }
+        return;
+    }
+
     if (!profile.host) {
         showRemoteStatus(t('nc_remote_err_no_host', 'Lütfen geçerli bir sunucu adresi (Host) girin.'), false);
         return;
@@ -1396,7 +1489,12 @@ export async function testRemoteConnection() {
 
 export async function saveRemoteProfile() {
     const profile = getRemoteFormData();
-    if (!profile.host) {
+    if (profile.protocol === 'ncshare') {
+        if (!profile.magnet_uri) {
+            showRemoteStatus(t('nc_remote_err_no_magnet', 'Lütfen geçerli bir NCShare magnet bağlantısı (ncshare://...) girin.'), false);
+            return;
+        }
+    } else if (!profile.host) {
         showRemoteStatus(t('nc_remote_err_no_host', 'Lütfen geçerli bir sunucu adresi (Host) girin.'), false);
         return;
     }
@@ -1439,7 +1537,12 @@ export async function deleteRemoteProfile() {
 
 export async function connectRemoteProfile() {
     const profile = getRemoteFormData();
-    if (!profile.host) {
+    if (profile.protocol === 'ncshare') {
+        if (!profile.magnet_uri) {
+            showRemoteStatus(t('nc_remote_err_no_magnet', 'Lütfen geçerli bir NCShare magnet bağlantısı (ncshare://...) girin.'), false);
+            return;
+        }
+    } else if (!profile.host) {
         showRemoteStatus(t('nc_remote_err_no_host', 'Lütfen geçerli bir sunucu adresi (Host) girin.'), false);
         return;
     }
@@ -1735,14 +1838,34 @@ function renderTable(panelId) {
             typeLabel = entry.type_label || t('nc_op_file', 'Dosya').replace(':', '');
         }
 
+        let badgeHtml = '';
+        if (entry.is_dir && entry.is_shared) {
+            const isOnline = (entry.share_active_count || 0) > 0;
+            const badgeCls = isOnline ? 'nc-share-badge online' : 'nc-share-badge idle';
+            const badgeIcon = isOnline ? '🌐' : '📡';
+            const badgeText = isOnline
+                ? `${badgeIcon} ${entry.share_active_count} ${t('nc_share_active_users', 'Canlı')}`
+                : `${badgeIcon} ${t('nc_share_badge_shared', 'Paylaşımda')}`;
+            const badgeTitle = isOnline
+                ? t('nc_share_badge_online_hint', 'Aktif bağlı kullanıcı var')
+                : t('nc_share_badge_idle_hint', 'Paylaşımda (Bağlantı bekleniyor)');
+            badgeHtml = ` <span class="${badgeCls}" data-share-id="${escapeHtml(entry.share_id || '')}" data-full-path="${escapeHtml(entry.full_path || '')}" title="${escapeHtml(badgeTitle)}">${escapeHtml(badgeText)}</span>`;
+        }
+
         tr.innerHTML = `
-            <td class="col-name"><span class="nc-icon">${icon}</span> <span class="nc-name-text">${escapeHtml(displayName)}</span></td>
+            <td class="col-name"><span class="nc-icon">${icon}</span> <span class="nc-name-text">${escapeHtml(displayName)}</span>${badgeHtml}</td>
             <td class="col-ext">${escapeHtml(typeLabel)}</td>
             <td class="col-size">${entry.is_dir ? '&lt;DIR&gt;' : escapeHtml(entry.size_display || '0 B')}</td>
             <td class="col-date">${escapeHtml(entry.mod_time_str || '-')}</td>
         `;
 
         tr.onclick = (e) => {
+            const badge = e.target.closest('.nc-share-badge');
+            if (badge) {
+                e.stopPropagation();
+                openNCShareMonitorModal(badge.dataset.shareId || badge.dataset.fullPath);
+                return;
+            }
             setActivePanel(panelId);
             handleRowClick(panelId, idx, e);
         };
@@ -2128,10 +2251,44 @@ export function showContextMenu(clientX, clientY) {
         }
     });
 
-    // Share submenu: only for Google Drive panels (not inside archives) with a real selection
+    // Share submenu: Google Drive panels or Local directory (NCShare)
     const shareMenu = document.getElementById('nc-ctx-share-menu');
-    if (shareMenu) {
-        shareMenu.style.display = canShareSelection(ncState.activePanelId) ? '' : 'none';
+    const gdriveShareItem = document.getElementById('nc-ctx-share');
+    const gdriveCopyLinkItem = document.getElementById('nc-ctx-copy-link');
+    const ncshareCreateItem = document.getElementById('nc-ctx-ncshare-create');
+    const ncshareCopyItem = document.getElementById('nc-ctx-ncshare-copy');
+    const ncshareMonitorItem = document.getElementById('nc-ctx-ncshare-monitor');
+    const ncshareStopItem = document.getElementById('nc-ctx-ncshare-stop');
+
+    const panel = ncState.panels[ncState.activePanelId];
+    const isGDrive = panel && isShareableSource(panel);
+    const localDir = getSelectedLocalDirEntry(ncState.activePanelId);
+
+    if (isGDrive && canShareSelection(ncState.activePanelId)) {
+        if (shareMenu) shareMenu.style.display = '';
+        if (gdriveShareItem) gdriveShareItem.style.display = '';
+        if (gdriveCopyLinkItem) gdriveCopyLinkItem.style.display = '';
+        if (ncshareCreateItem) ncshareCreateItem.style.display = 'none';
+        if (ncshareCopyItem) ncshareCopyItem.style.display = 'none';
+        if (ncshareMonitorItem) ncshareMonitorItem.style.display = 'none';
+        if (ncshareStopItem) ncshareStopItem.style.display = 'none';
+    } else if (localDir) {
+        if (shareMenu) shareMenu.style.display = '';
+        if (gdriveShareItem) gdriveShareItem.style.display = 'none';
+        if (gdriveCopyLinkItem) gdriveCopyLinkItem.style.display = 'none';
+        if (localDir.is_shared) {
+            if (ncshareCreateItem) ncshareCreateItem.style.display = 'none';
+            if (ncshareCopyItem) ncshareCopyItem.style.display = '';
+            if (ncshareMonitorItem) ncshareMonitorItem.style.display = '';
+            if (ncshareStopItem) ncshareStopItem.style.display = '';
+        } else {
+            if (ncshareCreateItem) ncshareCreateItem.style.display = '';
+            if (ncshareCopyItem) ncshareCopyItem.style.display = 'none';
+            if (ncshareMonitorItem) ncshareMonitorItem.style.display = 'none';
+            if (ncshareStopItem) ncshareStopItem.style.display = 'none';
+        }
+    } else {
+        if (shareMenu) shareMenu.style.display = 'none';
     }
 
     lastNCContextMenuOpenTime = Date.now();
@@ -2208,6 +2365,20 @@ function canShareSelection(panelId) {
     const panel = ncState.panels[panelId];
     if (!panel || !isShareableSource(panel)) return false;
     return getShareItems(panelId).length > 0;
+}
+
+function getSelectedLocalDirEntry(panelId) {
+    const panel = ncState.panels[panelId];
+    if (!panel) return null;
+    const src = String(panel.source || '');
+    if (src !== 'local' && !src.startsWith('local')) return null;
+    if (String(panel.currentPath || '').includes('::')) return null;
+
+    const cur = panel.filteredEntries[panel.selectedIndex];
+    if (cur && cur.is_dir && cur.name !== '..') {
+        return cur;
+    }
+    return null;
 }
 
 /**
@@ -5122,13 +5293,81 @@ function setupDOMListeners() {
         const proto = (e.target.value || 'ftp').toLowerCase();
         const portInp = document.getElementById('nc-remote-port');
         const keyRow = document.getElementById('nc-remote-keypath-row');
-        if (proto === 'sftp') {
-            if (keyRow) keyRow.style.display = 'block';
-            if (portInp && (portInp.value === '21' || !portInp.value)) portInp.value = '22';
+        const standardFields = document.getElementById('nc-remote-standard-fields');
+        const ncshareGroup = document.getElementById('nc-remote-ncshare-group');
+
+        if (proto === 'ncshare') {
+            if (standardFields) standardFields.style.display = 'none';
+            if (ncshareGroup) ncshareGroup.style.display = 'flex';
         } else {
-            if (keyRow) keyRow.style.display = 'none';
-            if (portInp && (portInp.value === '22' || !portInp.value)) portInp.value = '21';
+            if (standardFields) standardFields.style.display = 'flex';
+            if (ncshareGroup) ncshareGroup.style.display = 'none';
+            if (proto === 'sftp') {
+                if (keyRow) keyRow.style.display = 'block';
+                if (portInp && (portInp.value === '21' || !portInp.value)) portInp.value = '22';
+            } else {
+                if (keyRow) keyRow.style.display = 'none';
+                if (portInp && (portInp.value === '22' || !portInp.value)) portInp.value = '21';
+            }
         }
+    });
+
+    async function handleMagnetInput(rawMagnet) {
+        const previewCard = document.getElementById('nc-remote-magnet-preview-card');
+        const nameInp = document.getElementById('nc-remote-name');
+        if (!previewCard) return;
+
+        const magnet = (rawMagnet || '').trim();
+        if (!magnet || !magnet.toLowerCase().startsWith('ncshare://')) {
+            previewCard.textContent = '';
+            previewCard.style.display = 'none';
+            return;
+        }
+
+        try {
+            const preview = await callApp('NCParseMagnetURI', magnet);
+            if (preview) {
+                previewCard.style.display = 'block';
+                previewCard.style.background = 'rgba(59, 130, 246, 0.08)';
+                previewCard.style.color = 'var(--text-color)';
+                previewCard.style.borderColor = '#93c5fd';
+                const parsedMsg = t('nc_remote_magnet_parsed', 'Bağlantı doğrulandı: {name} ({perm})')
+                    .replace('{name}', preview.name || 'Share')
+                    .replace('{perm}', String(preview.permission || 'ro').toUpperCase());
+                previewCard.textContent = `✅ ${parsedMsg}`;
+
+                if (nameInp && (!nameInp.value || nameInp.value === 'NCShare' || nameInp.value === 'Remote Server')) {
+                    nameInp.value = preview.name || 'NCShare';
+                }
+            }
+        } catch (err) {
+            previewCard.style.display = 'block';
+            previewCard.style.background = '#fee2e2';
+            previewCard.style.color = '#b91c1c';
+            previewCard.style.borderColor = '#fca5a5';
+            previewCard.textContent = `❌ ${err?.message || err || 'Geçersiz magnet bağlantısı'}`;
+        }
+    }
+
+    document.getElementById('btn-nc-remote-paste-magnet')?.addEventListener('click', async () => {
+        let text = '';
+        try {
+            if (navigator?.clipboard?.readText) {
+                text = await navigator.clipboard.readText();
+            }
+        } catch (_) { /* ignore */ }
+        const magnetInp = document.getElementById('nc-remote-magnet');
+        if (magnetInp && text) {
+            magnetInp.value = text.trim();
+            handleMagnetInput(text.trim());
+        }
+    });
+
+    document.getElementById('nc-remote-magnet')?.addEventListener('input', (e) => {
+        handleMagnetInput(e.target.value);
+    });
+    document.getElementById('nc-remote-magnet')?.addEventListener('blur', (e) => {
+        handleMagnetInput(e.target.value);
     });
 
     // Modal backdrop clicks
@@ -5302,6 +5541,28 @@ function setupDOMListeners() {
         if (!panel || !isShareableSource(panel)) return;
         const items = getShareItems(ncState.activePanelId);
         if (items.length) copyShareLinks(panel.source, items);
+    });
+
+    // NCShare (Local Folder Sharing via Magnet) Context Menu Handlers
+    document.getElementById('nc-ctx-ncshare-create')?.addEventListener('click', () => {
+        hideContextMenu();
+        const localDir = getSelectedLocalDirEntry(ncState.activePanelId);
+        if (localDir) openNCShareCreateModal(localDir.full_path, localDir.name);
+    });
+    document.getElementById('nc-ctx-ncshare-copy')?.addEventListener('click', () => {
+        hideContextMenu();
+        const localDir = getSelectedLocalDirEntry(ncState.activePanelId);
+        if (localDir) copyNCShareMagnet(localDir.share_id || localDir.full_path);
+    });
+    document.getElementById('nc-ctx-ncshare-monitor')?.addEventListener('click', () => {
+        hideContextMenu();
+        const localDir = getSelectedLocalDirEntry(ncState.activePanelId);
+        if (localDir) openNCShareMonitorModal(localDir.share_id || localDir.full_path);
+    });
+    document.getElementById('nc-ctx-ncshare-stop')?.addEventListener('click', () => {
+        hideContextMenu();
+        const localDir = getSelectedLocalDirEntry(ncState.activePanelId);
+        if (localDir) stopNCShare(localDir.share_id || localDir.full_path);
     });
 
     document.getElementById('nc-ctx-select-all')?.addEventListener('click', () => {
@@ -5700,6 +5961,10 @@ function handleGlobalKeydown(e) {
     // no NC shortcut (F-keys, Delete, Tab, Ctrl+A, quick search...) may fire behind it.
     const shareModalEl = document.getElementById('nc-share-modal');
     if (shareModalEl && shareModalEl.style.display && shareModalEl.style.display !== 'none') return;
+    const ncshareCreateEl = document.getElementById('nc-ncshare-create-modal');
+    if (ncshareCreateEl && ncshareCreateEl.style.display && ncshareCreateEl.style.display !== 'none' && e.key !== 'Escape') return;
+    const ncshareMonitorEl = document.getElementById('nc-ncshare-monitor-modal');
+    if (ncshareMonitorEl && ncshareMonitorEl.style.display && ncshareMonitorEl.style.display !== 'none' && e.key !== 'Escape') return;
 
     if (e.key === 'Escape') {
         hideContextMenu();
@@ -5707,7 +5972,9 @@ function handleGlobalKeydown(e) {
         if (isQueueDrawerOpen()) {
             closeQueueDrawer();
         }
-        const modals = ['nc-help-modal', 'nc-view-modal', 'nc-edit-modal', 'nc-rename-modal', 'nc-mkdir-modal', 'nc-theme-modal', 'nc-remote-modal', 'nc-properties-modal'];
+        closeNCShareCreateModal();
+        closeNCShareMonitorModal();
+        const modals = ['nc-help-modal', 'nc-view-modal', 'nc-edit-modal', 'nc-rename-modal', 'nc-mkdir-modal', 'nc-theme-modal', 'nc-remote-modal', 'nc-properties-modal', 'nc-ncshare-create-modal', 'nc-ncshare-monitor-modal'];
         modals.forEach(mId => {
             const m = document.getElementById(mId);
             if (m && m.style.display !== 'none') {
@@ -6137,6 +6404,16 @@ function setupWailsEventListeners() {
         handleCircuitBreakerEvent({ state: 'CLOSED' });
         onTransferFinished(d);
         refreshQueueDrawer();
+    });
+
+    EventsOn('nc:share-activity', (data) => {
+        handleNCShareActivityEvent(data);
+    });
+
+    EventsOn('nc:shares-changed', () => {
+        updateNCShareGlobalPill();
+        refreshPanel('left');
+        refreshPanel('right');
     });
 }
 

@@ -288,3 +288,66 @@ func TestDeviceKeyPersistence(t *testing.T) {
 		t.Errorf("Device key changed between calls, should be persisted")
 	}
 }
+
+func TestSaveAndLoadNCShareProfile(t *testing.T) {
+	tempDir := t.TempDir()
+	profilesFile := filepath.Join(tempDir, RemoteProfilesFileName)
+
+	ncProfile := RemoteServerProfile{
+		ID:          "ncshare_test_1",
+		Name:        "Test NCShare Remote",
+		Protocol:    "ncshare",
+		MagnetURI:   "ncshare://v1/eyJzaWQiOiJuYy10ZXN0LTEyMyJ9#TestShare",
+		ClientAlias: "Alice-Workstation",
+		Password:    "SecretPIN1234",
+	}
+
+	// 1. Save profile
+	if err := SaveRemoteProfilesToPath([]RemoteServerProfile{ncProfile}, profilesFile); err != nil {
+		t.Fatalf("SaveRemoteProfilesToPath failed: %v", err)
+	}
+
+	// 2. Verify disk representation: password must be encrypted, magnet_uri and client_alias preserved
+	rawBytes, err := os.ReadFile(profilesFile)
+	if err != nil {
+		t.Fatalf("Failed to read raw profiles file: %v", err)
+	}
+	rawStr := string(rawBytes)
+
+	if strings.Contains(rawStr, "SecretPIN1234") {
+		t.Errorf("Plaintext PIN found on disk: %s", rawStr)
+	}
+	if !strings.Contains(rawStr, EncryptedPrefix) {
+		t.Errorf("Encrypted prefix %s missing from disk: %s", EncryptedPrefix, rawStr)
+	}
+	if !strings.Contains(rawStr, "ncshare://v1/eyJzaWQiOiJuYy10ZXN0LTEyMyJ9#TestShare") {
+		t.Errorf("MagnetURI missing from disk JSON: %s", rawStr)
+	}
+	if !strings.Contains(rawStr, "Alice-Workstation") {
+		t.Errorf("ClientAlias missing from disk JSON: %s", rawStr)
+	}
+
+	// 3. Load profile and verify in-memory decryption
+	loaded, err := LoadRemoteProfilesFromPath(profilesFile)
+	if err != nil {
+		t.Fatalf("LoadRemoteProfilesFromPath failed: %v", err)
+	}
+	if len(loaded) != 1 {
+		t.Fatalf("Expected 1 profile, got %d", len(loaded))
+	}
+
+	p := loaded[0]
+	if p.ID != ncProfile.ID || p.Name != ncProfile.Name || p.Protocol != "ncshare" {
+		t.Errorf("Profile metadata mismatch: %+v", p)
+	}
+	if p.MagnetURI != ncProfile.MagnetURI {
+		t.Errorf("MagnetURI mismatch: got %q, want %q", p.MagnetURI, ncProfile.MagnetURI)
+	}
+	if p.ClientAlias != ncProfile.ClientAlias {
+		t.Errorf("ClientAlias mismatch: got %q, want %q", p.ClientAlias, ncProfile.ClientAlias)
+	}
+	if p.Password != "SecretPIN1234" {
+		t.Errorf("PIN was not decrypted back to plaintext: got %q, want SecretPIN1234", p.Password)
+	}
+}
+

@@ -4480,3 +4480,110 @@ textarea.nc-share-input {
 .nc-theme-retro #nc-share-modal .nc-share-role-text {
     color: #aaaaaa;
 }
+
+/* =========================================================================
+ * NCOMMANDER NCSHARE (MAGNET FOLDER SHARING)
+ * ========================================================================= */
+
+.nc-share-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1;
+    padding: 2px 6px;
+    border-radius: 4px;
+    margin-left: 6px;
+    cursor: pointer;
+    user-select: none;
+    vertical-align: middle;
+    transition: background-color 0.15s, border-color 0.15s;
+}
+
+.nc-share-badge.idle {
+    color: #0369a1;
+    background: #e0f2fe;
+    border: 1px solid #bae6fd;
+}
+
+.nc-share-badge.idle:hover {
+    background: #bae6fd;
+    border-color: #7dd3fc;
+}
+
+.nc-share-badge.online {
+    color: #15803d;
+    background: #dcfce7;
+    border: 1px solid #bbf7d0;
+}
+
+.nc-share-badge.online:hover {
+    background: #bbf7d0;
+    border-color: #86efac;
+}
+
+.nc-share-global-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #0f766e;
+    background: #ccfbf1;
+    border: 1px solid #99f6e4;
+    border-radius: 6px;
+    padding: 3px 8px;
+    cursor: pointer;
+    transition: background-color 0.15s;
+}
+
+.nc-share-global-pill:hover {
+    background: #99f6e4;
+}
+
+.nc-monitor-table th,
+.nc-monitor-table td {
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border-color, #e2e8f0);
+}
+
+.nc-monitor-table tbody tr:hover {
+    background: var(--bg-hover, rgba(0, 0, 0, 0.03));
+}
+
+/* Retro theme overrides */
+.nc-theme-retro .nc-share-badge.idle {
+    background: #0000a8;
+    color: #55ffff;
+    border: 1px solid #55ffff;
+}
+
+.nc-theme-retro .nc-share-badge.online {
+    background: #008000;
+    color: #ffff55;
+    border: 1px solid #55ff55;
+}
+
+.nc-theme-retro .nc-share-global-pill {
+    background: #000080;
+    color: #ffff55;
+    border-color: #00aaaa;
+}
+
+.nc-theme-retro #nc-ncshare-create-modal .modal-card,
+.nc-theme-retro #nc-ncshare-monitor-modal .modal-card {
+    background: #000080;
+    border: 2px solid #00aaaa;
+    color: #ffffff;
+}
+
+.nc-theme-retro #nc-ncshare-create-modal .modal-header,
+.nc-theme-retro #nc-ncshare-monitor-modal .modal-header,
+.nc-theme-retro #nc-ncshare-create-modal .modal-footer,
+.nc-theme-retro #nc-ncshare-monitor-modal .modal-footer {
+    background: #000080;
+    border-color: #00aaaa;
+    color: #ffff55;
+}
+

@@ -24,17 +24,19 @@ type DownloadTargetItem struct {
 }
 
 type RemoteServerProfile struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Protocol string `json:"protocol"` // "ftp", "ftps", "sftp"
-	Host     string `json:"host"`
-	Port     int    `json:"port"`
-	Username string `json:"username"`
-	Password string `json:"password"`
-	KeyPath  string `json:"key_path,omitempty"`
-	RootPath string `json:"root_path"`
-	Passive  bool   `json:"passive"`
-	TLS      bool   `json:"tls"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Protocol    string `json:"protocol"` // "ftp", "ftps", "sftp", "ncshare"
+	Host        string `json:"host"`
+	Port        int    `json:"port"`
+	Username    string `json:"username"`
+	Password    string `json:"password"`
+	KeyPath     string `json:"key_path,omitempty"`
+	RootPath    string `json:"root_path"`
+	Passive     bool   `json:"passive"`
+	TLS         bool   `json:"tls"`
+	MagnetURI   string `json:"magnet_uri,omitempty"`
+	ClientAlias string `json:"client_alias,omitempty"`
 }
 
 type NCThemeSlot struct {

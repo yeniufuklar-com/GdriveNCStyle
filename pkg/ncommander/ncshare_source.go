@@ -1,0 +1,1051 @@
+package ncommander
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"gdrive_mirror_wails/pkg/config"
+)
+
+// Compile-time interface assertions
+var (
+	_ FileSource         = (*NCShareFileSource)(nil)
+	_ DirCreationTracker = (*NCShareFileSource)(nil)
+)
+
+var ncshareIOBufPool = sync.Pool{
+	New: func() interface{} {
+		return make([]byte, 1024*1024)
+	},
+}
+
+// Client sentinel errors
+var (
+	ErrSessionRevoked = errors.New("oturum sunucu tarafından sonlandırıldı")
+	ErrConflictExists = errors.New("çakışma: hedef dosya zaten mevcut")
+)
+
+// NCShareFileSource implements the FileSource interface for NCShare magnet connections.
+type NCShareFileSource struct {
+	profile        config.RemoteServerProfile
+	payload        NCMagnetPayload
+	clientID       string
+	clientName     string
+	pin            string
+	activeEndpoint string
+	httpClient     *http.Client
+	mu             sync.RWMutex
+}
+
+// NewNCShareFileSource creates a new NCShareFileSource from a remote server profile.
+func NewNCShareFileSource(profile config.RemoteServerProfile) (*NCShareFileSource, error) {
+	var payload NCMagnetPayload
+	var alias string
+
+	magnet := strings.TrimSpace(profile.MagnetURI)
+	if magnet != "" {
+		p, a, err := ParseMagnetURI(magnet)
+		if err != nil && !errors.Is(err, ErrMagnetExpired) {
+			return nil, fmt.Errorf("geçersiz magnet URI: %w", err)
+		}
+		if p != nil {
+			payload = *p
+		}
+		alias = a
+	} else if profile.Host != "" {
+		scheme := "http"
+		if profile.TLS {
+			scheme = "https"
+		}
+		port := profile.Port
+		if port == 0 {
+			if profile.TLS {
+				port = 443
+			} else {
+				port = 80
+			}
+		}
+		ep := fmt.Sprintf("%s://%s:%d", scheme, profile.Host, port)
+		payload = NCMagnetPayload{
+			ShareID:    profile.ID,
+			Token:      profile.Password,
+			Endpoints:  []string{ep},
+			Name:       profile.Name,
+			Permission: NCSharePermRW,
+		}
+	} else {
+		return nil, errors.New("magnet URI veya geçerli sunucu profili gereklidir")
+	}
+
+	clientID := fmt.Sprintf("ncclient-%d-%s", time.Now().UnixNano(), randHex(4))
+	if profile.ID != "" {
+		clientID = fmt.Sprintf("ncclient-%s-%s", profile.ID, randHex(4))
+	}
+
+	clientName := profile.ClientAlias
+	if clientName == "" {
+		clientName = alias
+	}
+	if clientName == "" {
+		clientName = profile.Name
+	}
+	if clientName == "" {
+		if h, err := os.Hostname(); err == nil {
+			clientName = h
+		}
+	}
+
+	pin := profile.Password
+
+	// Custom transport with TLS fingerprint pinning
+	tr := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   10,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+
+	tr.TLSClientConfig = &tls.Config{
+		InsecureSkipVerify: true,
+		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			if len(rawCerts) == 0 {
+				return errors.New("sunucu TLS sertifikası bulunamadı")
+			}
+			fp := tlsCertFingerprintSHA256(rawCerts[0])
+			if payload.Fingerprint != "" && fp == payload.Fingerprint {
+				return nil
+			}
+			// Fallback: verify against standard CA pool (e.g. Cloudflare Quick Tunnels)
+			cert, err := x509.ParseCertificate(rawCerts[0])
+			if err != nil {
+				return fmt.Errorf("%s sertifika ayrıştırılamadı: %w", HostKeyMismatchMarker, err)
+			}
+			if _, err := cert.Verify(x509.VerifyOptions{}); err == nil {
+				return nil
+			}
+			if payload.Fingerprint != "" {
+				return fmt.Errorf("%s sunucu TLS parmak izi eşleşmedi: beklenen %s, sunulan %s", HostKeyMismatchMarker, payload.Fingerprint, fp)
+			}
+			return fmt.Errorf("TLS sertifika doğrulaması başarısız: %w", err)
+		},
+	}
+
+	httpClient := &http.Client{
+		Transport: tr,
+		Timeout:   0, // MANDATORY: streaming transfers must have no client-level timeout
+	}
+
+	src := &NCShareFileSource{
+		profile:    profile,
+		payload:    payload,
+		clientID:   clientID,
+		clientName: clientName,
+		pin:        pin,
+		httpClient: httpClient,
+	}
+
+	return src, nil
+}
+
+// NewNCShareFileSourceFromMagnet creates an NCShareFileSource directly from a magnet URI.
+func NewNCShareFileSourceFromMagnet(magnetURI, pin, clientAlias string) (*NCShareFileSource, error) {
+	payload, alias, err := ParseMagnetURI(magnetURI)
+	if err != nil && !errors.Is(err, ErrMagnetExpired) {
+		return nil, err
+	}
+	if clientAlias == "" {
+		clientAlias = alias
+	}
+	shareID := ""
+	shareName := ""
+	if payload != nil {
+		shareID = payload.ShareID
+		shareName = payload.Name
+	}
+	profile := config.RemoteServerProfile{
+		ID:          shareID,
+		Name:        shareName,
+		Protocol:    string(SourceNCShare),
+		MagnetURI:   magnetURI,
+		Password:    pin,
+		ClientAlias: clientAlias,
+	}
+	return NewNCShareFileSource(profile)
+}
+
+// -----------------------------------------------------------------------------
+// Endpoint Discovery & Prioritization
+// -----------------------------------------------------------------------------
+
+func prioritizeEndpoints(eps []string) []string {
+	var lan []string
+	var others []string
+	for _, ep := range eps {
+		ep = strings.TrimRight(strings.TrimSpace(ep), "/")
+		if ep == "" {
+			continue
+		}
+		u, err := url.Parse(ep)
+		if err != nil {
+			others = append(others, ep)
+			continue
+		}
+		host := u.Hostname()
+		if host == "localhost" || host == "127.0.0.1" || host == "::1" ||
+			strings.HasPrefix(host, "192.168.") || strings.HasPrefix(host, "10.") ||
+			strings.HasPrefix(host, "172.16.") || strings.HasPrefix(host, "172.17.") ||
+			strings.HasPrefix(host, "172.18.") || strings.HasPrefix(host, "172.19.") ||
+			strings.HasPrefix(host, "172.20.") || strings.HasPrefix(host, "172.21.") ||
+			strings.HasPrefix(host, "172.22.") || strings.HasPrefix(host, "172.23.") ||
+			strings.HasPrefix(host, "172.24.") || strings.HasPrefix(host, "172.25.") ||
+			strings.HasPrefix(host, "172.26.") || strings.HasPrefix(host, "172.27.") ||
+			strings.HasPrefix(host, "172.28.") || strings.HasPrefix(host, "172.29.") ||
+			strings.HasPrefix(host, "172.30.") || strings.HasPrefix(host, "172.31.") ||
+			strings.HasSuffix(host, ".local") {
+			lan = append(lan, ep)
+		} else {
+			others = append(others, ep)
+		}
+	}
+	return append(lan, others...)
+}
+
+func (s *NCShareFileSource) getActiveEndpoint(ctx context.Context) (string, error) {
+	s.mu.RLock()
+	if s.activeEndpoint != "" {
+		ep := s.activeEndpoint
+		s.mu.RUnlock()
+		return ep, nil
+	}
+	s.mu.RUnlock()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.activeEndpoint != "" {
+		return s.activeEndpoint, nil
+	}
+
+	endpoints := prioritizeEndpoints(s.payload.Endpoints)
+	if len(endpoints) == 0 {
+		return "", errors.New("ncshare sunucu uç noktası bulunamadı")
+	}
+
+	var lastErr error
+	for _, ep := range endpoints {
+		if ctx != nil && ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+
+		probeURL := fmt.Sprintf("%s/api/v1/share/%s/info", ep, s.payload.ShareID)
+		probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, probeURL, nil)
+		if err != nil {
+			cancel()
+			lastErr = err
+			continue
+		}
+
+		req.Header.Set(HeaderNCShareAuthorization, "Bearer "+s.payload.Token)
+		req.Header.Set(HeaderNCShareClientID, s.clientID)
+		if s.clientName != "" {
+			req.Header.Set(HeaderNCShareClientName, s.clientName)
+		}
+		if s.pin != "" {
+			req.Header.Set(HeaderNCSharePIN, s.pin)
+		}
+
+		resp, err := s.httpClient.Do(req)
+		cancel()
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		_ = resp.Body.Close()
+
+		// Any response indicates that host is reachable
+		s.activeEndpoint = ep
+		return s.activeEndpoint, nil
+	}
+
+	return "", fmt.Errorf("ncshare sunucusuna bağlanılamadı: %w", lastErr)
+}
+
+// -----------------------------------------------------------------------------
+// Request Helpers & Error Parsing
+// -----------------------------------------------------------------------------
+
+func (s *NCShareFileSource) newRequest(ctx context.Context, method, action string, q url.Values, body io.Reader) (*http.Request, error) {
+	endpoint, err := s.getActiveEndpoint(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	urlStr := fmt.Sprintf("%s/api/v1/share/%s/%s", endpoint, s.payload.ShareID, action)
+	if len(q) > 0 {
+		urlStr += "?" + q.Encode()
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, urlStr, body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Set(HeaderNCShareAuthorization, "Bearer "+s.payload.Token)
+	req.Header.Set(HeaderNCShareClientID, s.clientID)
+	if s.clientName != "" {
+		req.Header.Set(HeaderNCShareClientName, s.clientName)
+	}
+	if s.pin != "" {
+		req.Header.Set(HeaderNCSharePIN, s.pin)
+	}
+
+	return req, nil
+}
+
+func (s *NCShareFileSource) parseError(resp *http.Response) error {
+	if resp == nil {
+		return errors.New("bilinmeyen hata: boş sunucu yanıtı")
+	}
+
+	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	var errResp NCShareErrorResponse
+	var code, msg string
+	if err := json.Unmarshal(bodyBytes, &errResp); err == nil && errResp.Error.Code != "" {
+		code = errResp.Error.Code
+		msg = errResp.Error.Message
+	} else {
+		msg = strings.TrimSpace(string(bodyBytes))
+		if msg == "" {
+			msg = resp.Status
+		}
+	}
+
+	switch resp.StatusCode {
+	case http.StatusNotFound:
+		if msg != "" {
+			return fmt.Errorf("%w: %s", os.ErrNotExist, msg)
+		}
+		return os.ErrNotExist
+
+	case http.StatusForbidden:
+		if code == NCShareErrSessionRevoked {
+			return ErrSessionRevoked
+		}
+		if msg != "" {
+			return fmt.Errorf("%w: %s", ErrPermissionDenied, msg)
+		}
+		return ErrPermissionDenied
+
+	case http.StatusConflict:
+		if code == NCShareErrDirectoryNotEmpty || strings.Contains(strings.ToLower(msg), "not empty") {
+			if msg != "" {
+				return fmt.Errorf("%w: %s", ErrDirNotEmpty, msg)
+			}
+			return ErrDirNotEmpty
+		}
+		if code == NCShareErrConflictExists || strings.Contains(strings.ToLower(msg), "cannot overwrite") {
+			if msg != "" {
+				return fmt.Errorf("%w: %s", ErrConflictExists, msg)
+			}
+			return ErrConflictExists
+		}
+		return fmt.Errorf("çakışma hatası (%s): %s", code, msg)
+
+	case http.StatusGone:
+		if code == NCShareErrSessionRevoked {
+			return ErrSessionRevoked
+		}
+		if code == NCShareErrShareExpired {
+			return ErrMagnetExpired
+		}
+		return fmt.Errorf("kaynak artık mevcut değil (%s): %s", code, msg)
+
+	case http.StatusUnauthorized:
+		if code == NCShareErrInvalidPIN {
+			return ErrInvalidPIN
+		}
+		return fmt.Errorf("yetkisiz erişim: %s", msg)
+
+	case http.StatusTooManyRequests:
+		if code == NCShareErrPINLocked {
+			return ErrPINLocked
+		}
+		return fmt.Errorf("çok fazla istek: %s", msg)
+
+	case http.StatusRequestEntityTooLarge:
+		return errContentTooLarge
+
+	default:
+		return fmt.Errorf("HTTP %d (%s): %s", resp.StatusCode, code, msg)
+	}
+}
+
+func (s *NCShareFileSource) normalizePath(p string) string {
+	clean := path.Clean("/" + strings.TrimSpace(p))
+	clean = strings.TrimPrefix(clean, "/")
+	if clean == "." {
+		return ""
+	}
+	return clean
+}
+
+func (s *NCShareFileSource) normalizeDisplayPath(p string) string {
+	clean := path.Clean("/" + strings.TrimSpace(p))
+	if clean == "." || clean == "" {
+		return "/"
+	}
+	return clean
+}
+
+// -----------------------------------------------------------------------------
+// 13 FileSource Interface Methods
+// -----------------------------------------------------------------------------
+
+// Kind returns the file source kind identifier.
+func (s *NCShareFileSource) Kind() FileSourceKind {
+	return SourceNCShare
+}
+
+// List retrieves the entries in the specified directory.
+func (s *NCShareFileSource) List(ctx context.Context, targetPath string) ([]FileEntry, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
+	cleanRel := s.normalizePath(targetPath)
+	cleanDisplay := s.normalizeDisplayPath(targetPath)
+
+	q := url.Values{}
+	if cleanRel != "" {
+		q.Set("path", cleanRel)
+	}
+
+	req, err := s.newRequest(ctx, http.MethodGet, "files", q, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, s.parseError(resp)
+	}
+
+	bodyBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("yanıt okuma hatası: %w", err)
+	}
+
+	var rawEntries []FileEntry
+	var wrapper struct {
+		Entries []FileEntry `json:"entries"`
+	}
+
+	if err := json.Unmarshal(bodyBytes, &wrapper); err == nil && wrapper.Entries != nil {
+		rawEntries = wrapper.Entries
+	} else if err := json.Unmarshal(bodyBytes, &rawEntries); err != nil {
+		return nil, fmt.Errorf("JSON ayrıştırma hatası: %w", err)
+	}
+
+	var results []FileEntry
+	for _, entry := range rawEntries {
+		name := entry.Name
+		if name == "." || name == ".." || name == "" {
+			continue
+		}
+
+		full := path.Join(cleanDisplay, name)
+		if cleanDisplay == "/" {
+			full = "/" + name
+		}
+
+		modUtc := time.Now().UTC()
+		if entry.ModifiedUtc != nil {
+			modUtc = entry.ModifiedUtc.UTC()
+		}
+		modStr := modUtc.Format("02.01.2006 15:04")
+
+		results = append(results, FileEntry{
+			Name:        name,
+			FullPath:    full,
+			IsDir:       entry.IsDir,
+			Size:        entry.Size,
+			SizeDisplay: FormatSizeDisplay(entry.Size, entry.IsDir),
+			TypeLabel:   ComputeTypeLabel(name, entry.IsDir),
+			ModifiedUtc: &modUtc,
+			ModTimeStr:  modStr,
+			Extension:   strings.TrimPrefix(path.Ext(name), "."),
+		})
+	}
+
+	sort.Slice(results, func(i, j int) bool {
+		if results[i].IsDir != results[j].IsDir {
+			return results[i].IsDir
+		}
+		return strings.ToLower(results[i].Name) < strings.ToLower(results[j].Name)
+	})
+
+	return results, nil
+}
+
+// Download streams a file from the share to the provided writer.
+func (s *NCShareFileSource) Download(ctx context.Context, remotePath string, target io.Writer, progress func(transferred int64, total int64)) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	cleanRel := s.normalizePath(remotePath)
+	if cleanRel == "" {
+		return fmt.Errorf("klasör indirilemez: %s", remotePath)
+	}
+
+	q := url.Values{"path": []string{cleanRel}}
+	req, err := s.newRequest(ctx, http.MethodGet, "download", q, nil)
+	if err != nil {
+		return err
+	}
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		return s.parseError(resp)
+	}
+
+	total := resp.ContentLength
+	if progress != nil && total > 0 {
+		progress(0, total)
+	}
+
+	buf := ncshareIOBufPool.Get().([]byte)
+	defer ncshareIOBufPool.Put(buf)
+
+	var transferred int64
+	for {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		nr, rErr := resp.Body.Read(buf)
+		if nr > 0 {
+			nw, wErr := target.Write(buf[:nr])
+			if nw > 0 {
+				transferred += int64(nw)
+				if progress != nil {
+					progress(transferred, total)
+				}
+			}
+			if wErr != nil {
+				return wErr
+			}
+			if nw != nr {
+				return io.ErrShortWrite
+			}
+		}
+
+		if rErr != nil {
+			if errors.Is(rErr, io.EOF) {
+				break
+			}
+			return rErr
+		}
+	}
+
+	return nil
+}
+
+// Upload streams a file from the reader to the specified path on the share.
+func (s *NCShareFileSource) Upload(ctx context.Context, source io.Reader, remotePath string, totalBytes int64, modTime *time.Time, progress func(transferred int64, total int64)) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	cleanRel := s.normalizePath(remotePath)
+	if cleanRel == "" {
+		return fmt.Errorf("dosya adı belirtilmeden kök dizine yükleme yapılamaz")
+	}
+
+	q := url.Values{"path": []string{cleanRel}}
+	if modTime != nil && !modTime.IsZero() {
+		q.Set("modtime", strconv.FormatInt(modTime.Unix(), 10))
+	}
+
+	pr := &ncshareProgressReader{
+		r:        source,
+		ctx:      ctx,
+		total:    totalBytes,
+		progress: progress,
+	}
+
+	if progress != nil && totalBytes > 0 {
+		progress(0, totalBytes)
+	}
+
+	req, err := s.newRequest(ctx, http.MethodPut, "upload", q, pr)
+	if err != nil {
+		return err
+	}
+
+	req.ContentLength = totalBytes
+	req.Header.Set("Content-Type", "application/octet-stream")
+	if modTime != nil && !modTime.IsZero() {
+		req.Header.Set(HeaderNCShareModTime, strconv.FormatInt(modTime.Unix(), 10))
+	}
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		return s.parseError(resp)
+	}
+
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return nil
+}
+
+// Delete removes a file or directory tree recursively.
+func (s *NCShareFileSource) Delete(ctx context.Context, pathStr string) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	cleanRel := s.normalizePath(pathStr)
+	if cleanRel == "" {
+		return fmt.Errorf("%w: kök paylaşılan dizin silinemez", ErrPermissionDenied)
+	}
+
+	q := url.Values{"path": []string{cleanRel}}
+	req, err := s.newRequest(ctx, http.MethodDelete, "delete", q, nil)
+	if err != nil {
+		return err
+	}
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return s.parseError(resp)
+	}
+
+	return nil
+}
+
+// CreateDirectory creates the directory and its ancestors on the share.
+func (s *NCShareFileSource) CreateDirectory(ctx context.Context, pathStr string) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	cleanRel := s.normalizePath(pathStr)
+	if cleanRel == "" {
+		return nil
+	}
+
+	q := url.Values{"path": []string{cleanRel}}
+	req, err := s.newRequest(ctx, http.MethodPost, "mkdir", q, nil)
+	if err != nil {
+		return err
+	}
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		return s.parseError(resp)
+	}
+
+	return nil
+}
+
+// RemoveEmptyDirectory removes an empty directory on the share.
+func (s *NCShareFileSource) RemoveEmptyDirectory(ctx context.Context, pathStr string) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	cleanRel := s.normalizePath(pathStr)
+	if cleanRel == "" {
+		return fmt.Errorf("%w: kök paylaşılan dizin silinemez", ErrPermissionDenied)
+	}
+
+	q := url.Values{"path": []string{cleanRel}}
+	req, err := s.newRequest(ctx, http.MethodDelete, "rmdir", q, nil)
+	if err != nil {
+		return err
+	}
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return s.parseError(resp)
+	}
+
+	return nil
+}
+
+// Exists checks whether a file or directory exists.
+func (s *NCShareFileSource) Exists(ctx context.Context, pathStr string) (bool, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+
+	cleanRel := s.normalizePath(pathStr)
+	if cleanRel == "" {
+		return true, nil
+	}
+
+	_, err := s.Stat(ctx, pathStr)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, os.ErrNotExist) || os.IsNotExist(err) {
+		return false, nil
+	}
+	return false, err
+}
+
+// Stat retrieves metadata for the specified path.
+func (s *NCShareFileSource) Stat(ctx context.Context, pathStr string) (*FileEntry, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
+	cleanRel := s.normalizePath(pathStr)
+	if cleanRel == "" {
+		return &FileEntry{
+			Name:        "/",
+			FullPath:    "/",
+			IsDir:       true,
+			Size:        0,
+			SizeDisplay: "",
+			TypeLabel:   "Klasör",
+		}, nil
+	}
+
+	q := url.Values{"path": []string{cleanRel}}
+	req, err := s.newRequest(ctx, http.MethodGet, "stat", q, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, s.parseError(resp)
+	}
+
+	var fe FileEntry
+	if err := json.NewDecoder(resp.Body).Decode(&fe); err != nil {
+		return nil, fmt.Errorf("JSON ayrıştırma hatası: %w", err)
+	}
+
+	full := s.normalizeDisplayPath(fe.FullPath)
+	if fe.Name == "" {
+		fe.Name = path.Base(full)
+	}
+
+	modUtc := time.Now().UTC()
+	if fe.ModifiedUtc != nil {
+		modUtc = fe.ModifiedUtc.UTC()
+	}
+	modStr := modUtc.Format("02.01.2006 15:04")
+
+	return &FileEntry{
+		Name:        fe.Name,
+		FullPath:    full,
+		IsDir:       fe.IsDir,
+		Size:        fe.Size,
+		SizeDisplay: FormatSizeDisplay(fe.Size, fe.IsDir),
+		TypeLabel:   ComputeTypeLabel(fe.Name, fe.IsDir),
+		ModifiedUtc: &modUtc,
+		ModTimeStr:  modStr,
+		Extension:   strings.TrimPrefix(path.Ext(fe.Name), "."),
+	}, nil
+}
+
+// Rename renames a file or directory within its parent directory.
+func (s *NCShareFileSource) Rename(ctx context.Context, oldPath string, newName string) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	if err := validateRenameName(SourceNCShare, newName); err != nil {
+		return err
+	}
+
+	cleanRel := s.normalizePath(oldPath)
+	if cleanRel == "" {
+		return fmt.Errorf("%w: kök paylaşılan dizin yeniden adlandırılamaz", ErrPermissionDenied)
+	}
+
+	q := url.Values{
+		"path":    []string{cleanRel},
+		"newname": []string{newName},
+	}
+	req, err := s.newRequest(ctx, http.MethodPost, "rename", q, nil)
+	if err != nil {
+		return err
+	}
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return s.parseError(resp)
+	}
+
+	return nil
+}
+
+// GetContent retrieves text file content up to 10MB.
+func (s *NCShareFileSource) GetContent(ctx context.Context, pathStr string) (string, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+
+	cleanRel := s.normalizePath(pathStr)
+	if cleanRel == "" {
+		return "", fmt.Errorf("klasör içeriği metin olarak okunamadı: %s", pathStr)
+	}
+
+	q := url.Values{"path": []string{cleanRel}}
+	req, err := s.newRequest(ctx, http.MethodGet, "content", q, nil)
+	if err != nil {
+		return "", err
+	}
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", s.parseError(resp)
+	}
+
+	var res struct {
+		Content string `json:"content"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		return "", fmt.Errorf("JSON ayrıştırma hatası: %w", err)
+	}
+
+	return res.Content, nil
+}
+
+// SaveContent writes text file content atomically.
+func (s *NCShareFileSource) SaveContent(ctx context.Context, pathStr string, content string) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	cleanRel := s.normalizePath(pathStr)
+	if cleanRel == "" {
+		return fmt.Errorf("klasöre metin içeriği yazılamaz: %s", pathStr)
+	}
+
+	q := url.Values{"path": []string{cleanRel}}
+	req, err := s.newRequest(ctx, http.MethodPost, "content", q, strings.NewReader(content))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return s.parseError(resp)
+	}
+
+	return nil
+}
+
+// OpenDefault downloads the remote file to a private temp directory and opens it with the default OS application.
+func (s *NCShareFileSource) OpenDefault(ctx context.Context, pathStr string) error {
+	return downloadToPrivateTempAndOpen(ctx, pathStr, func(dlCtx context.Context, w io.Writer) error {
+		return s.Download(dlCtx, pathStr, w, nil)
+	})
+}
+
+// -----------------------------------------------------------------------------
+// Auxiliary Methods & Interfaces
+// -----------------------------------------------------------------------------
+
+// ShareID returns the share identifier.
+func (s *NCShareFileSource) ShareID() string {
+	return s.payload.ShareID
+}
+
+// MagnetURI returns the magnet URI of the connection profile.
+func (s *NCShareFileSource) MagnetURI() string {
+	return s.profile.MagnetURI
+}
+
+// GetProfile returns the connection profile.
+func (s *NCShareFileSource) GetProfile() config.RemoteServerProfile {
+	return s.profile
+}
+
+// Payload returns a copy of the parsed magnet payload.
+func (s *NCShareFileSource) Payload() NCMagnetPayload {
+	return s.payload
+}
+
+// RemoveEmptyDir implements an alias for RemoveEmptyDirectory.
+func (s *NCShareFileSource) RemoveEmptyDir(ctx context.Context, pathStr string) error {
+	return s.RemoveEmptyDirectory(ctx, pathStr)
+}
+
+// CreateDirectoryTracked implements DirCreationTracker (WP7).
+func (s *NCShareFileSource) CreateDirectoryTracked(ctx context.Context, dirPath string) ([]CreatedDir, error) {
+	cleanPath := s.normalizePath(dirPath)
+	if cleanPath == "" || cleanPath == "/" {
+		return nil, nil
+	}
+
+	return ensureDirTracked(cleanPath,
+		func(p string) string {
+			parent := path.Dir(p)
+			if parent == "/" || parent == "." {
+				return ""
+			}
+			return parent
+		},
+		func(p string) (bool, error) {
+			fe, err := s.Stat(ctx, p)
+			if err != nil {
+				return false, err
+			}
+			return fe.IsDir, nil
+		},
+		func(p string) error {
+			return s.CreateDirectory(ctx, p)
+		},
+		func(p string) error {
+			return s.CreateDirectory(ctx, p)
+		},
+	)
+}
+
+// ResetConnections clears the active endpoint cache, forcing re-discovery on the next request.
+func (s *NCShareFileSource) ResetConnections() {
+	s.mu.Lock()
+	s.activeEndpoint = ""
+	s.mu.Unlock()
+}
+
+// Close closes idle HTTP connections and resets state.
+func (s *NCShareFileSource) Close() error {
+	s.mu.Lock()
+	s.activeEndpoint = ""
+	if s.httpClient != nil {
+		if tr, ok := s.httpClient.Transport.(*http.Transport); ok {
+			tr.CloseIdleConnections()
+		}
+	}
+	s.mu.Unlock()
+	return nil
+}
+
+// Heartbeat sends a periodic heartbeat keeping the session active on the host.
+func (s *NCShareFileSource) Heartbeat(ctx context.Context, currentPath string) error {
+	body, _ := json.Marshal(map[string]string{"current_path": currentPath})
+	req, err := s.newRequest(ctx, http.MethodPost, "heartbeat", nil, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return s.parseError(resp)
+	}
+
+	return nil
+}
+
+// -----------------------------------------------------------------------------
+// Streaming Progress Helper
+// -----------------------------------------------------------------------------
+
+type ncshareProgressReader struct {
+	r           io.Reader
+	ctx         context.Context
+	transferred int64
+	total       int64
+	progress    func(transferred int64, total int64)
+}
+
+func (pr *ncshareProgressReader) Read(p []byte) (int, error) {
+	if pr.ctx != nil && pr.ctx.Err() != nil {
+		return 0, pr.ctx.Err()
+	}
+	n, err := pr.r.Read(p)
+	if n > 0 {
+		pr.transferred += int64(n)
+		if pr.progress != nil {
+			pr.progress(pr.transferred, pr.total)
+		}
+	}
+	return n, err
+}

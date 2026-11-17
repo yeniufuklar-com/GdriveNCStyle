@@ -14,10 +14,11 @@ import (
 type FileSourceKind string
 
 const (
-	SourceLocal  FileSourceKind = "local"
-	SourceGDrive FileSourceKind = "gdrive"
-	SourceFTP    FileSourceKind = "ftp"
-	SourceSFTP   FileSourceKind = "sftp"
+	SourceLocal   FileSourceKind = "local"
+	SourceGDrive  FileSourceKind = "gdrive"
+	SourceFTP     FileSourceKind = "ftp"
+	SourceSFTP    FileSourceKind = "sftp"
+	SourceNCShare FileSourceKind = "ncshare"
 )
 
 // ConflictAction represents conflict resolution choices
@@ -49,6 +50,11 @@ type FileEntry struct {
 	DriveID     string     `json:"drive_id,omitempty"`     // Only for Google Drive
 	MimeType    string     `json:"mime_type,omitempty"`    // Only for Google Drive
 	Md5Checksum string     `json:"md5_checksum,omitempty"` // MD5 digest for Google Drive / Hash-verified files
+
+	// NCShare folder badge and sharing status fields
+	IsShared         bool   `json:"is_shared,omitempty"`
+	ShareID          string `json:"share_id,omitempty"`
+	ShareActiveCount int    `json:"share_active_count,omitempty"`
 }
 
 var sizeUnits = []string{"B", "KB", "MB", "GB", "TB"}

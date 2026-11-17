@@ -904,8 +904,19 @@ func isSameFileSystem(srcFs, tgtFs FileSource) bool {
 			return srcSftp.GetProfile().ID == tgtSftp.GetProfile().ID
 		}
 		return true
+	case SourceNCShare:
+		srcNC, okSrc := srcFs.(interface{ ShareID() string })
+		tgtNC, okTgt := tgtFs.(interface{ ShareID() string })
+		if okSrc && okTgt {
+			return srcNC.ShareID() == tgtNC.ShareID()
+		}
+		return true
 	}
 	return true
+}
+
+func (e *TransferEngine) isSameBackendInstance(srcFs, tgtFs FileSource) bool {
+	return isSameFileSystem(srcFs, tgtFs)
 }
 
 func (e *TransferEngine) checkPauseAndStop(ctx context.Context) bool {

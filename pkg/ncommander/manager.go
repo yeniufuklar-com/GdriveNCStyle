@@ -23,6 +23,7 @@ type Manager struct {
 	gdriveSources  map[string]*GDriveFileSource
 	remoteSources  map[string]FileSource
 	transferEngine *TransferEngine
+	hostManager    *NCShareHostManager
 	logger         func(string, string)
 	mu             sync.RWMutex
 	// now is the clock for pause/resume decisions (nil = time.Now; tests).
@@ -41,6 +42,12 @@ func NewManager(driveSrv *drive.Service, logger func(string, string), eventEmitt
 		remoteSources:  make(map[string]FileSource),
 		transferEngine: NewTransferEngine(logger, eventEmitter),
 		logger:         logger,
+		hostManager:    NewNCShareHostManager(),
+	}
+	if eventEmitter != nil && m.hostManager != nil {
+		m.hostManager.SetOnActivity(func(ev NCShareActivityEvent) {
+			eventEmitter("nc:share-activity", ev)
+		})
 	}
 	m.transferEngine.SourceResolver = m.GetSource
 	// WP7 review: a trashed orphan folder may be cached by another Drive
@@ -89,15 +96,64 @@ func (m *Manager) SetCallbacks(logger func(string, string), eventEmitter func(st
 	m.logger = logger
 	m.transferEngine.Logger = logger
 	m.transferEngine.EventEmitter = eventEmitter
+	if m.hostManager != nil && eventEmitter != nil {
+		m.hostManager.SetOnActivity(func(ev NCShareActivityEvent) {
+			eventEmitter("nc:share-activity", ev)
+		})
+	}
+}
+
+// HostManager returns the active NCShareHostManager instance.
+func (m *Manager) HostManager() *NCShareHostManager {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.hostManager
+}
+
+// SetHostManager sets or replaces the NCShareHostManager instance.
+func (m *Manager) SetHostManager(hm *NCShareHostManager) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.hostManager = hm
 }
 
 func (m *Manager) RegisterRemoteProfile(profile config.RemoteServerProfile) FileSource {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	protocol := strings.ToLower(strings.TrimSpace(profile.Protocol))
+	magnet := strings.TrimSpace(profile.MagnetURI)
+	isNCShare := protocol == string(SourceNCShare) || strings.HasPrefix(magnet, NCShareMagnetPrefix)
+
+	if profile.ID == "" {
+		if isNCShare && strings.HasPrefix(magnet, NCShareMagnetPrefix) {
+			if payload, _, err := ParseMagnetURI(magnet); err == nil && payload != nil && payload.ShareID != "" {
+				profile.ID = payload.ShareID
+			}
+		}
+		if profile.ID == "" {
+			profile.ID = fmt.Sprintf("remote_%d", time.Now().UnixNano())
+		}
+	}
+
+	// Clean up existing instance if already registered
+	if oldSrc, exists := m.remoteSources[profile.ID]; exists && oldSrc != nil {
+		if closer, ok := oldSrc.(interface{ Close() error }); ok {
+			_ = closer.Close()
+		} else if closer, ok := oldSrc.(interface{ Close() }); ok {
+			closer.Close()
+		}
+	}
+
 	var src FileSource
-	if strings.EqualFold(profile.Protocol, "sftp") {
+	if strings.EqualFold(protocol, "sftp") {
 		src = NewSFTPFileSource(profile)
+	} else if isNCShare {
+		ncSrc, err := NewNCShareFileSource(profile)
+		if err != nil && m.logger != nil {
+			m.logger("WARN", fmt.Sprintf("NCShare FileSource oluşturulamadı: %v", err))
+		}
+		src = ncSrc
 	} else {
 		src = NewFTPFileSource(profile)
 	}
@@ -106,21 +162,48 @@ func (m *Manager) RegisterRemoteProfile(profile config.RemoteServerProfile) File
 	if profile.Protocol != "" {
 		m.remoteSources[strings.ToLower(profile.Protocol)] = src
 	}
+	if isNCShare {
+		m.remoteSources[string(SourceNCShare)] = src
+		if ncSrc, ok := src.(interface{ ShareID() string }); ok && ncSrc.ShareID() != "" {
+			m.remoteSources["ncshare:"+ncSrc.ShareID()] = src
+		}
+	}
 	return src
 }
 
 func (m *Manager) RemoveRemoteProfile(profileID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	if src, ok := m.remoteSources[profileID]; ok && src != nil {
+		if closer, ok := src.(interface{ Close() error }); ok {
+			_ = closer.Close()
+		} else if closer, ok := src.(interface{ Close() }); ok {
+			closer.Close()
+		}
+	}
 	delete(m.remoteSources, profileID)
+	delete(m.remoteSources, "profile:"+profileID)
+	delete(m.remoteSources, "ncshare:"+profileID)
 }
 
 func (m *Manager) TestConnection(ctx context.Context, profile config.RemoteServerProfile) (bool, error) {
+	protocol := strings.ToLower(strings.TrimSpace(profile.Protocol))
+	magnet := strings.TrimSpace(profile.MagnetURI)
+	isNCShare := protocol == string(SourceNCShare) || strings.HasPrefix(magnet, NCShareMagnetPrefix)
+
 	var src FileSource
-	if strings.EqualFold(profile.Protocol, "sftp") {
+	if strings.EqualFold(protocol, "sftp") {
 		sftpSrc := NewSFTPFileSource(profile)
 		defer sftpSrc.Close()
 		src = sftpSrc
+	} else if isNCShare {
+		ncSrc, err := NewNCShareFileSource(profile)
+		if err != nil {
+			return false, err
+		}
+		defer ncSrc.Close()
+		src = ncSrc
 	} else {
 		ftpSrc := NewFTPFileSource(profile)
 		defer ftpSrc.Close()
@@ -142,13 +225,14 @@ func (m *Manager) GetSource(kind string) (FileSource, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	k := strings.ToLower(kind)
+	k := strings.ToLower(strings.TrimSpace(kind))
 	switch k {
 	case string(SourceLocal):
 		return m.localSource, nil
 	case string(SourceGDrive):
 		return m.gdriveSource, nil
 	default:
+		// 1. Google Drive with account ID: "gdrive:<id>"
 		if strings.HasPrefix(k, "gdrive:") {
 			accID := strings.TrimPrefix(kind, "gdrive:")
 			if accID == "" || accID == "default" {
@@ -164,12 +248,105 @@ func (m *Manager) GetSource(kind string) (FileSource, error) {
 			}
 			return nil, fmt.Errorf("Google Drive hesabı bulunamadı: %s", accID)
 		}
+
+		// 2. Profile prefix: "profile:<id>"
+		if strings.HasPrefix(k, "profile:") {
+			profID := strings.TrimSpace(kind[len("profile:"):])
+			if profID == "" {
+				return nil, fmt.Errorf("geçersiz profil kimliği: %s", kind)
+			}
+			if src, ok := m.remoteSources[profID]; ok {
+				return src, nil
+			}
+			for id, src := range m.remoteSources {
+				if strings.EqualFold(id, profID) {
+					return src, nil
+				}
+			}
+			return nil, fmt.Errorf("uzak sunucu profili bulunamadı: %s", profID)
+		}
+
+		// 3. Raw Magnet URI: "ncshare://v1/..."
+		if strings.HasPrefix(k, NCShareMagnetPrefix) {
+			for _, src := range m.remoteSources {
+				if ncSrc, ok := src.(interface{ MagnetURI() string }); ok {
+					if ncSrc.MagnetURI() == kind {
+						return src, nil
+					}
+				}
+			}
+			if payload, _, err := ParseMagnetURI(kind); err == nil && payload != nil {
+				for _, src := range m.remoteSources {
+					if ncSrc, ok := src.(interface{ ShareID() string }); ok {
+						if strings.EqualFold(ncSrc.ShareID(), payload.ShareID) {
+							return src, nil
+						}
+					}
+				}
+			}
+			return nil, fmt.Errorf("ncshare magnet bağlantısı kayıtlı bir profil ile eşleşmedi: %s", kind)
+		}
+
+		// 4. NCShare prefix: "ncshare:<id>"
+		if strings.HasPrefix(k, "ncshare:") {
+			target := strings.TrimSpace(kind[len("ncshare:"):])
+			if target == "" {
+				if src, ok := m.remoteSources[string(SourceNCShare)]; ok {
+					return src, nil
+				}
+				return nil, fmt.Errorf("geçersiz ncshare kaynağı: %s", kind)
+			}
+			if src, ok := m.remoteSources[target]; ok {
+				return src, nil
+			}
+			for id, src := range m.remoteSources {
+				if strings.EqualFold(id, target) {
+					return src, nil
+				}
+			}
+			for _, src := range m.remoteSources {
+				if ncSrc, ok := src.(interface{ ShareID() string }); ok {
+					if strings.EqualFold(ncSrc.ShareID(), target) {
+						return src, nil
+					}
+				}
+			}
+			return nil, fmt.Errorf("ncshare kaynağı bulunamadı: %s", target)
+		}
+
+		// 5. Bare "ncshare"
+		if k == string(SourceNCShare) {
+			if src, ok := m.remoteSources[string(SourceNCShare)]; ok {
+				return src, nil
+			}
+			var singleMatch FileSource
+			matchCount := 0
+			for _, src := range m.remoteSources {
+				if src.Kind() == SourceNCShare {
+					singleMatch = src
+					matchCount++
+				}
+			}
+			if matchCount == 1 {
+				return singleMatch, nil
+			} else if matchCount > 1 {
+				return nil, fmt.Errorf("birden fazla aktif ncshare kaynağı mevcut, lütfen profil veya paylaşım ID belirtin (örn: ncshare:<id>)")
+			}
+		}
+
+		// 6. Direct lookup by key in m.remoteSources
 		if src, ok := m.remoteSources[kind]; ok {
 			return src, nil
 		}
 		if src, ok := m.remoteSources[k]; ok {
 			return src, nil
 		}
+		for id, src := range m.remoteSources {
+			if strings.EqualFold(id, kind) {
+				return src, nil
+			}
+		}
+
 		return nil, fmt.Errorf("tanımsız veya yapılandırılmamış dosya kaynağı: %s", kind)
 	}
 }
@@ -195,7 +372,14 @@ func (m *Manager) ListEntries(ctx context.Context, sourceKind string, targetPath
 	if err != nil {
 		return nil, err
 	}
-	return src.List(ctx, targetPath)
+	entries, err := src.List(ctx, targetPath)
+	if err != nil {
+		return nil, err
+	}
+	if (sourceKind == string(SourceLocal) || strings.HasPrefix(sourceKind, "local")) && m.hostManager != nil {
+		entries = m.hostManager.AnnotateEntries(entries)
+	}
+	return entries, nil
 }
 
 func (m *Manager) StartTransfer(
@@ -239,6 +423,12 @@ func (m *Manager) Resume() {
 
 func (m *Manager) Stop() {
 	m.transferEngine.Stop()
+	m.mu.Lock()
+	hm := m.hostManager
+	m.mu.Unlock()
+	if hm != nil {
+		_ = hm.Close()
+	}
 }
 
 func (m *Manager) Cancel() {

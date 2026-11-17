@@ -788,6 +788,11 @@ func (a *App) startup(ctx context.Context) {
 				a.ncManager.RegisterRemoteProfile(p)
 			}
 		}
+		if hostMgr := a.ncManager.HostManager(); hostMgr != nil {
+			if loaded, err := hostMgr.LoadPersistentShares(); err == nil && len(loaded) > 0 {
+				a.LogToUI("INFO", fmt.Sprintf("NCShare: %d kalıcı paylaşım başarıyla yüklendi", len(loaded)))
+			}
+		}
 		if m := a.currentAccountManager(); m != nil {
 			for _, acc := range m.GetAccounts() {
 				go func(profile gdrive.GDriveAccountProfile) {
@@ -1033,6 +1038,9 @@ func (a *App) shutdown(ctx context.Context) {
 	// after Close are dropped silently by QueueDB, never a panic).
 	a.waitOperationsStopped(shutdownDrainTimeout)
 	if a.ncManager != nil {
+		if hostMgr := a.ncManager.HostManager(); hostMgr != nil {
+			_ = hostMgr.Close()
+		}
 		if qdb := a.ncManager.GetQueueDB(); qdb != nil {
 			_ = qdb.Checkpoint()
 			_ = qdb.Close()
@@ -3367,3 +3375,152 @@ func (a *App) resetRemoteSourceConnections(profileID string) {
 		}
 	}
 }
+
+// ============================================================================
+// NCommander NCShare Wails Bindings
+// ============================================================================
+
+// NCCreateLocalShare creates and starts hosting a local folder with NCShare.
+func (a *App) NCCreateLocalShare(req ncommander.NCShareCreateRequest) (*ncommander.NCShareInfo, error) {
+	if a.ncManager == nil {
+		return nil, fmt.Errorf("NCommander başlatılamadı")
+	}
+	hostMgr := a.ncManager.HostManager()
+	if hostMgr == nil {
+		return nil, fmt.Errorf("NCShare host yöneticisi başlatılamadı")
+	}
+
+	info, err := hostMgr.CreateShare(req)
+	if err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("NCShare: Paylaşım oluşturulamadı (%s): %v", req.LocalPath, err))
+		return nil, err
+	}
+
+	a.LogToUI("INFO", fmt.Sprintf("NCShare: Yeni paylaşım oluşturuldu: '%s' [%s] (%s)", info.Name, info.Permission, info.ShareID))
+	a.emit("nc:shares-changed", info)
+	return info, nil
+}
+
+// NCUpdateLocalShare updates settings (permission, PIN, speed limit, tunnel) of an active share.
+func (a *App) NCUpdateLocalShare(shareID string, req ncommander.NCShareUpdateRequest) (*ncommander.NCShareInfo, error) {
+	if a.ncManager == nil {
+		return nil, fmt.Errorf("NCommander başlatılamadı")
+	}
+	hostMgr := a.ncManager.HostManager()
+	if hostMgr == nil {
+		return nil, fmt.Errorf("NCShare host yöneticisi başlatılamadı")
+	}
+
+	info, err := hostMgr.UpdateShare(shareID, req)
+	if err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("NCShare: Paylaşım güncellenemedi (%s): %v", shareID, err))
+		return nil, err
+	}
+
+	a.LogToUI("INFO", fmt.Sprintf("NCShare: Paylaşım güncellendi: '%s' (%s)", info.Name, shareID))
+	a.emit("nc:shares-changed", info)
+	return info, nil
+}
+
+// NCStopLocalShare stops and removes an active local share by its shareID.
+func (a *App) NCStopLocalShare(shareID string) error {
+	if a.ncManager == nil {
+		return fmt.Errorf("NCommander başlatılamadı")
+	}
+	hostMgr := a.ncManager.HostManager()
+	if hostMgr == nil {
+		return fmt.Errorf("NCShare host yöneticisi başlatılamadı")
+	}
+
+	if err := hostMgr.StopShare(shareID); err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("NCShare: Paylaşım durdurulamadı (%s): %v", shareID, err))
+		return err
+	}
+
+	a.LogToUI("INFO", fmt.Sprintf("NCShare: Paylaşım durduruldu (%s)", shareID))
+	a.emit("nc:shares-changed", map[string]string{"share_id": shareID, "action": "stopped"})
+	return nil
+}
+
+// NCStopAllLocalShares stops all currently active local shares.
+func (a *App) NCStopAllLocalShares() error {
+	if a.ncManager == nil {
+		return fmt.Errorf("NCommander başlatılamadı")
+	}
+	hostMgr := a.ncManager.HostManager()
+	if hostMgr == nil {
+		return fmt.Errorf("NCShare host yöneticisi başlatılamadı")
+	}
+
+	if err := hostMgr.StopAllShares(); err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("NCShare: Tüm paylaşımlar durdurulamadı: %v", err))
+		return err
+	}
+
+	a.LogToUI("INFO", "NCShare: Tüm aktif paylaşımlar durduruldu")
+	a.emit("nc:shares-changed", map[string]string{"action": "stopped_all"})
+	return nil
+}
+
+// NCGetLocalShares returns a list of all active local shares.
+func (a *App) NCGetLocalShares() ([]ncommander.NCShareInfo, error) {
+	if a.ncManager == nil {
+		return []ncommander.NCShareInfo{}, nil
+	}
+	hostMgr := a.ncManager.HostManager()
+	if hostMgr == nil {
+		return []ncommander.NCShareInfo{}, nil
+	}
+
+	shares := hostMgr.GetShares()
+	if shares == nil {
+		shares = []ncommander.NCShareInfo{}
+	}
+	return shares, nil
+}
+
+// NCGetLocalShareStatus returns detailed live status including connected guests and transfer logs.
+func (a *App) NCGetLocalShareStatus(pathOrShareID string) (*ncommander.NCShareDetailedStatus, error) {
+	if a.ncManager == nil {
+		return nil, fmt.Errorf("NCommander başlatılamadı")
+	}
+	hostMgr := a.ncManager.HostManager()
+	if hostMgr == nil {
+		return nil, fmt.Errorf("NCShare host yöneticisi başlatılamadı")
+	}
+
+	status, err := hostMgr.GetShareStatus(pathOrShareID)
+	if err != nil {
+		return nil, err
+	}
+	return status, nil
+}
+
+// NCKickShareSession immediately disconnects and revokes a guest session.
+func (a *App) NCKickShareSession(shareID string, sessionID string) error {
+	if a.ncManager == nil {
+		return fmt.Errorf("NCommander başlatılamadı")
+	}
+	hostMgr := a.ncManager.HostManager()
+	if hostMgr == nil {
+		return fmt.Errorf("NCShare host yöneticisi başlatılamadı")
+	}
+
+	if err := hostMgr.KickSession(shareID, sessionID); err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("NCShare: Misafir bağlantısı kesilemedi (%s / %s): %v", shareID, sessionID, err))
+		return err
+	}
+
+	a.LogToUI("INFO", fmt.Sprintf("NCShare: Misafir bağlantısı kesildi (Oturum: %s, Paylaşım: %s)", sessionID, shareID))
+	return nil
+}
+
+// NCParseMagnetURI parses and validates an incoming ncshare://v1/... magnet URI.
+func (a *App) NCParseMagnetURI(magnetURI string) (*ncommander.NCMagnetPreview, error) {
+	preview, err := ncommander.PreviewMagnetURI(magnetURI)
+	if err != nil {
+		return nil, err
+	}
+	return preview, nil
+}
+
