@@ -5,15 +5,24 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
+
+	"gdrive_mirror_wails/pkg/appdir"
 )
 
 func setupTestShareHost(t *testing.T, perm string, pin string) (*NCShareHostManager, *NCShareInfo, string) {
@@ -778,17 +787,24 @@ func TestNCShareServer_SessionKick_AbortsTransfer(t *testing.T) {
 	_, _ = pw.Write([]byte("start-of-data-chunk-1234567890"))
 
 	// Wait until server registers the active transfer
+	transferFound := false
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		st, _ := mgr.GetShareStatus(info.ShareID)
 		for _, s := range st.Sessions {
 			if s.SessionID == sessID && s.ActiveTransfer == "inflight.bin" {
-				goto transferFound
+				transferFound = true
+				break
 			}
+		}
+		if transferFound {
+			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-transferFound:
+	if !transferFound {
+		t.Fatalf("Server did not register ActiveTransfer for inflight.bin before kick")
+	}
 
 	// 3. Kick guest session while upload is in progress
 	if err := mgr.KickSession(info.ShareID, sessID); err != nil {
@@ -807,23 +823,38 @@ transferFound:
 		t.Error("Upload did not terminate promptly after session kick")
 	}
 
-	// 4. Verify uncommitted file is NOT present on disk
+	// 4. Wait for activity buffer to record blocked status for the kicked upload
+	// (client.Do may return unexpected EOF before handleUpload finishes cleanup).
+	var foundBlocked bool
+	actDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(actDeadline) {
+		events := mgr.activityBuffer.GetRecent(info.ShareID, 50)
+		for _, ev := range events {
+			if ev.Action == NCShareActionUpload && ev.Status == NCShareStatusBlocked {
+				foundBlocked = true
+				break
+			}
+		}
+		if foundBlocked {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !foundBlocked {
+		t.Errorf("Expected NCShareStatusBlocked event for kicked upload in activity buffer")
+	}
+
+	// 5. Verify uncommitted file is NOT present on disk and session is revoked
 	targetFile := filepath.Join(shareDir, "inflight.bin")
 	if _, err := os.Stat(targetFile); !os.IsNotExist(err) {
 		t.Errorf("In-flight upload file should not exist on disk after kick, stat err: %v", err)
 	}
-
-	// 5. Verify activity buffer contains blocked status for upload
-	events := mgr.activityBuffer.GetRecent(info.ShareID, 50)
-	var foundBlocked bool
-	for _, ev := range events {
-		if ev.Action == NCShareActionUpload && ev.Status == NCShareStatusBlocked {
-			foundBlocked = true
-			break
+	if st, err := mgr.GetShareStatus(info.ShareID); err == nil {
+		for _, s := range st.Sessions {
+			if s.SessionID == sessID && !s.Revoked {
+				t.Errorf("Expected kicked session %s to be marked Revoked", sessID)
+			}
 		}
-	}
-	if !foundBlocked {
-		t.Errorf("Expected NCShareStatusBlocked event for kicked upload in activity buffer")
 	}
 }
 
@@ -1066,7 +1097,1278 @@ func TestNCShareConcurrency_DynamicUpdateShareAndServeHTTP(t *testing.T) {
 	wg.Wait()
 }
 
+// ---------------------------------------------------------
+// F8 & F9: Persistent Cert, Fixed Port, Smart Endpoints, UPnP Lifecycle & Lock-Free Concurrency Tests
+// ---------------------------------------------------------
 
+func reserveFreeTCPPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to reserve free TCP port: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
+}
 
+func TestNCShareHostManager_PersistentTLSCert(t *testing.T) {
+	t.Parallel()
 
+	certDir := t.TempDir()
+	mgr1 := NewNCShareHostManager()
+	mgr1.SetCertDir(certDir)
+	defer mgr1.Close()
 
+	certPath := filepath.Join(certDir, ncShareCertFileName)
+	keyPath := filepath.Join(certDir, ncShareKeyFileName)
+
+	certInfo, err := os.Stat(certPath)
+	if err != nil {
+		t.Fatalf("expected %s to be created: %v", certPath, err)
+	}
+	if certInfo.Mode().Perm() != 0o644 {
+		t.Errorf("expected cert mode 0644, got %04o", certInfo.Mode().Perm())
+	}
+	keyInfo, err := os.Stat(keyPath)
+	if err != nil {
+		t.Fatalf("expected %s to be created: %v", keyPath, err)
+	}
+	if keyInfo.Mode().Perm() != 0o600 {
+		t.Errorf("expected key mode 0600, got %04o", keyInfo.Mode().Perm())
+	}
+
+	fp1 := mgr1.fingerprint
+	if !strings.HasPrefix(fp1, "SHA256:") {
+		t.Fatalf("unexpected fingerprint %q", fp1)
+	}
+
+	// Second manager pointing to same certDir must load identical fingerprint
+	mgr2 := NewNCShareHostManager()
+	mgr2.SetCertDir(certDir)
+	defer mgr2.Close()
+
+	if mgr2.fingerprint != fp1 {
+		t.Fatalf("expected persistent fingerprint %q across restarts, got %q", fp1, mgr2.fingerprint)
+	}
+
+	// Corrupt certificate on disk -> must regenerate with a new valid fingerprint
+	if err := os.WriteFile(certPath, []byte("corrupt-pem"), 0o644); err != nil {
+		t.Fatalf("write corrupt cert: %v", err)
+	}
+	mgr3 := NewNCShareHostManager()
+	mgr3.SetCertDir(certDir)
+	defer mgr3.Close()
+
+	if mgr3.fingerprint == "" || mgr3.fingerprint == fp1 {
+		t.Errorf("expected regenerated fingerprint after corrupt PEM, got %q (old %q)", mgr3.fingerprint, fp1)
+	}
+}
+
+func TestNCShareHostManager_FixedPortAndIdleRestart(t *testing.T) {
+	t.Parallel()
+
+	port1 := reserveFreeTCPPort(t)
+	port2 := reserveFreeTCPPort(t)
+	if port1 == port2 {
+		port2 = reserveFreeTCPPort(t)
+	}
+
+	shareDir := t.TempDir()
+	mgr := NewNCShareHostManager()
+	mgr.SetStoragePath(filepath.Join(t.TempDir(), "nc_shares.json"))
+	defer mgr.Close()
+
+	// Normalization test: invalid FixedPort clamped to 0, strings trimmed
+	mgr.SetNetworkConfig(NCShareNetworkConfig{
+		PublicHost:      "  my.ddns.example  ",
+		FixedPort:       70000,
+		CloudflareToken: "  tok-abc  ",
+	})
+	gotCfg := mgr.GetNetworkConfig()
+	if gotCfg.FixedPort != 0 || gotCfg.PublicHost != "my.ddns.example" || gotCfg.CloudflareToken != "tok-abc" {
+		t.Fatalf("unexpected normalized config: %+v", gotCfg)
+	}
+
+	// Set FixedPort = port1 and create share
+	mgr.SetNetworkConfig(NCShareNetworkConfig{FixedPort: port1})
+	info, err := mgr.CreateShare(NCShareCreateRequest{
+		LocalPath:    shareDir,
+		Name:         "FixedPortShare",
+		Permission:   NCSharePermRO,
+		EnableTunnel: false,
+	})
+	if err != nil {
+		t.Fatalf("CreateShare(port1) failed: %v", err)
+	}
+	if mgr.Port() != port1 {
+		t.Fatalf("expected server bound to FixedPort %d, got %d", port1, mgr.Port())
+	}
+
+	// Changing FixedPort while a share is active must NOT disrupt the active server
+	mgr.SetNetworkConfig(NCShareNetworkConfig{FixedPort: port2})
+	if mgr.Port() != port1 {
+		t.Fatalf("expected active server to remain on port %d while share active, got %d", port1, mgr.Port())
+	}
+
+	// Stop the active share; now creating a new share binds port2
+	if err := mgr.StopShare(info.ShareID); err != nil {
+		t.Fatalf("StopShare failed: %v", err)
+	}
+	info2, err := mgr.CreateShare(NCShareCreateRequest{
+		LocalPath:    shareDir,
+		Name:         "FixedPortShare2",
+		Permission:   NCSharePermRO,
+		EnableTunnel: false,
+	})
+	if err != nil {
+		t.Fatalf("CreateShare(port2) failed: %v", err)
+	}
+	if mgr.Port() != port2 {
+		t.Fatalf("expected idle server to rebind to new FixedPort %d, got %d", port2, mgr.Port())
+	}
+
+	// SetNetworkConfig while idle and server running shuts down idle server
+	_ = mgr.StopShare(info2.ShareID)
+	mgr.SetNetworkConfig(NCShareNetworkConfig{FixedPort: 0})
+	if mgr.Port() != 0 {
+		t.Errorf("expected idle server to shut down on FixedPort change, still on %d", mgr.Port())
+	}
+}
+
+func TestNCShareHostManager_SmartEndpointsAndNamedTunnel(t *testing.T) {
+	t.Parallel()
+
+	// 1. Direct unit check of 5-tier ordering & deduplication
+	eps, tunnelURL, directURL := buildOrderedEndpoints(
+		"https",
+		44444,
+		NCShareNetworkConfig{
+			PublicHost:      "share.example.com",
+			IncludePublicIP: true,
+		},
+		[]string{"https://share.example.com", "https://backup.trycloudflare.com"},
+		true,
+		"203.0.113.55",
+	)
+	if tunnelURL != "https://share.example.com" {
+		t.Errorf("expected Tier 1 tunnelURL https://share.example.com, got %q", tunnelURL)
+	}
+	if directURL != "https://share.example.com:44444" {
+		t.Errorf("expected Tier 2 directURL https://share.example.com:44444, got %q", directURL)
+	}
+	if len(eps) < 4 {
+		t.Fatalf("expected at least 4 ordered endpoints, got %v", eps)
+	}
+	if eps[0] != "https://share.example.com" || eps[1] != "https://backup.trycloudflare.com" {
+		t.Errorf("expected Tier 1 cloud tunnels first, got %v", eps)
+	}
+	if eps[2] != "https://share.example.com:44444" {
+		t.Errorf("expected Tier 2 DDNS at index 2, got %v", eps)
+	}
+	if eps[3] != "https://203.0.113.55:44444" {
+		t.Errorf("expected Tier 3 WAN IP at index 3, got %v", eps)
+	}
+	if eps[len(eps)-1] != "https://127.0.0.1:44444" {
+		t.Errorf("expected Tier 5 loopback last, got %v", eps)
+	}
+
+	// 2. HostManager integration with EnableTunnel=false, PublicHost + IncludePublicIP=true
+	shareDir := t.TempDir()
+	mgr := NewNCShareHostManager()
+	mgr.SetStoragePath(filepath.Join(t.TempDir(), "nc_shares.json"))
+	mgr.discoverPublicIPFunc = func(context.Context) (string, error) {
+		return "198.51.100.22", nil
+	}
+	defer mgr.Close()
+
+	mgr.SetNetworkConfig(NCShareNetworkConfig{
+		PublicHost:      "ddns.example.org",
+		IncludePublicIP: true,
+	})
+	info, err := mgr.CreateShare(NCShareCreateRequest{
+		LocalPath:    shareDir,
+		Name:         "DirectDDNSShare",
+		Permission:   NCSharePermRO,
+		EnableTunnel: false,
+	})
+	if err != nil {
+		t.Fatalf("CreateShare failed: %v", err)
+	}
+
+	payload, _, err := ParseMagnetURI(info.MagnetURI)
+	if err != nil {
+		t.Fatalf("ParseMagnetURI failed: %v", err)
+	}
+	wantDDNS := fmt.Sprintf("http://ddns.example.org:%d", mgr.Port())
+	wantWAN := fmt.Sprintf("http://198.51.100.22:%d", mgr.Port())
+	if payload.Endpoints[0] != wantDDNS {
+		t.Errorf("expected DDNS %q first when EnableTunnel=false, got %v", wantDDNS, payload.Endpoints)
+	}
+	if payload.Endpoints[1] != wantWAN {
+		t.Errorf("expected WAN IP %q second, got %v", wantWAN, payload.Endpoints)
+	}
+	if info.DirectURL != wantDDNS || info.TunnelActive {
+		t.Errorf("unexpected DirectURL=%q TunnelActive=%v", info.DirectURL, info.TunnelActive)
+	}
+
+	// 3. IncludePublicIP=false excludes WAN IP
+	shareDir2 := t.TempDir()
+	mgr.SetNetworkConfig(NCShareNetworkConfig{
+		PublicHost:      "",
+		IncludePublicIP: false,
+	})
+	info2, err := mgr.CreateShare(NCShareCreateRequest{
+		LocalPath:    shareDir2,
+		Name:         "LocalOnlyShare",
+		Permission:   NCSharePermRO,
+		EnableTunnel: false,
+	})
+	if err != nil {
+		t.Fatalf("CreateShare(2) failed: %v", err)
+	}
+	p2, _, _ := ParseMagnetURI(info2.MagnetURI)
+	for _, ep := range p2.Endpoints {
+		if strings.Contains(ep, "198.51.100.22") {
+			t.Errorf("WAN IP leaked when IncludePublicIP=false: %v", p2.Endpoints)
+		}
+	}
+}
+
+func TestNCShareHostManager_UPnPLifecycle(t *testing.T) {
+	t.Parallel()
+
+	var addCalls atomic.Int32
+	var delCalls atomic.Int32
+	var lastDeletedPort atomic.Int32
+
+	mgr := NewNCShareHostManager()
+	mgr.SetStoragePath(filepath.Join(t.TempDir(), "nc_shares.json"))
+	mgr.upnpAddFunc = func(_ context.Context, internalPort, externalPort int, protocol, description string, leaseDuration int) (string, error) {
+		addCalls.Add(1)
+		return "203.0.113.10", nil
+	}
+	mgr.upnpDeleteFunc = func(_ context.Context, externalPort int, protocol string) error {
+		delCalls.Add(1)
+		lastDeletedPort.Store(int32(externalPort))
+		return nil
+	}
+	mgr.SetNetworkConfig(NCShareNetworkConfig{
+		EnableUPnP:      true,
+		IncludePublicIP: false,
+	})
+	defer mgr.Close()
+
+	dir1 := t.TempDir()
+	dir2 := t.TempDir()
+
+	s1, err := mgr.CreateShare(NCShareCreateRequest{LocalPath: dir1, Name: "S1", Permission: NCSharePermRO})
+	if err != nil {
+		t.Fatalf("CreateShare S1: %v", err)
+	}
+	s2, err := mgr.CreateShare(NCShareCreateRequest{LocalPath: dir2, Name: "S2", Permission: NCSharePermRO})
+	if err != nil {
+		t.Fatalf("CreateShare S2: %v", err)
+	}
+	if addCalls.Load() != 1 {
+		t.Fatalf("expected UPnPAddPortMapping once for shared server port, got %d", addCalls.Load())
+	}
+
+	// Stopping share 1 while share 2 remains active must NOT delete UPnP mapping
+	if err := mgr.StopShare(s1.ShareID); err != nil {
+		t.Fatalf("StopShare S1: %v", err)
+	}
+	if delCalls.Load() != 0 {
+		t.Fatalf("expected 0 UPnP deletes while S2 still active, got %d", delCalls.Load())
+	}
+
+	// Stopping last share (S2) MUST delete UPnP mapping once
+	portBeforeStop := mgr.Port()
+	if err := mgr.StopShare(s2.ShareID); err != nil {
+		t.Fatalf("StopShare S2: %v", err)
+	}
+	if delCalls.Load() != 1 || int(lastDeletedPort.Load()) != portBeforeStop {
+		t.Fatalf("expected 1 UPnP delete for port %d, got calls=%d port=%d", portBeforeStop, delCalls.Load(), lastDeletedPort.Load())
+	}
+
+	// StopAllShares cleanup
+	if _, err := mgr.CreateShare(NCShareCreateRequest{LocalPath: dir1, Name: "S3", Permission: NCSharePermRO}); err != nil {
+		t.Fatalf("CreateShare S3: %v", err)
+	}
+	if err := mgr.StopAllShares(); err != nil {
+		t.Fatalf("StopAllShares: %v", err)
+	}
+	if delCalls.Load() != 2 {
+		t.Fatalf("expected UPnP delete on StopAllShares, got %d", delCalls.Load())
+	}
+
+	// Close() cleanup
+	if _, err := mgr.CreateShare(NCShareCreateRequest{LocalPath: dir2, Name: "S4", Permission: NCSharePermRO}); err != nil {
+		t.Fatalf("CreateShare S4: %v", err)
+	}
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if delCalls.Load() != 3 {
+		t.Fatalf("expected UPnP delete on Close(), got %d", delCalls.Load())
+	}
+}
+
+func TestNCShareHostManager_LockFreeConcurrencyRace(t *testing.T) {
+	t.Parallel()
+
+	storageFile := filepath.Join(t.TempDir(), "nc_shares.json")
+	shareDir1 := t.TempDir()
+	shareDir2 := t.TempDir()
+
+	mgr := NewNCShareHostManager()
+	mgr.SetStoragePath(storageFile)
+	defer mgr.Close()
+
+	inNetIO := make(chan struct{})
+	releaseNetIO := make(chan struct{})
+	var blockOnce sync.Once
+
+	mgr.discoverPublicIPFunc = func(ctx context.Context) (string, error) {
+		blockOnce.Do(func() {
+			close(inNetIO)
+			select {
+			case <-releaseNetIO:
+			case <-ctx.Done():
+			}
+		})
+		return "203.0.113.99", nil
+	}
+	mgr.SetNetworkConfig(NCShareNetworkConfig{
+		IncludePublicIP: true,
+	})
+
+	createErrCh := make(chan error, 1)
+	go func() {
+		_, err := mgr.CreateShare(NCShareCreateRequest{
+			LocalPath:  shareDir1,
+			Name:       "SlowNetShare",
+			Permission: NCSharePermRO,
+			Persistent: true,
+		})
+		createErrCh <- err
+	}()
+
+	<-inNetIO
+
+	// While CreateShare is blocked inside network I/O, GetShares/GetNetworkConfig/AnnotateEntries MUST NOT block!
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		_ = mgr.GetShares()
+		_ = mgr.GetNetworkConfig()
+		_ = mgr.Port()
+		_ = mgr.AnnotateEntries([]FileEntry{{Name: "d", FullPath: shareDir2, IsDir: true}})
+	}()
+
+	select {
+	case <-readDone:
+	case <-time.After(300 * time.Millisecond):
+		close(releaseNetIO)
+		t.Fatal("m.mu was held across network I/O; concurrent GetShares/AnnotateEntries blocked")
+	}
+
+	close(releaseNetIO)
+	if err := <-createErrCh; err != nil {
+		t.Fatalf("CreateShare failed: %v", err)
+	}
+	_ = mgr.Close()
+
+	// Verify LoadPersistentShares is also lock-free during network I/O
+	mgr2 := NewNCShareHostManager()
+	mgr2.SetStoragePath(storageFile)
+	defer mgr2.Close()
+
+	inLoadNet := make(chan struct{})
+	releaseLoadNet := make(chan struct{})
+	mgr2.discoverPublicIPFunc = func(ctx context.Context) (string, error) {
+		close(inLoadNet)
+		select {
+		case <-releaseLoadNet:
+		case <-ctx.Done():
+		}
+		return "203.0.113.99", nil
+	}
+	mgr2.SetNetworkConfig(NCShareNetworkConfig{IncludePublicIP: true})
+
+	loadErrCh := make(chan error, 1)
+	go func() {
+		_, err := mgr2.LoadPersistentShares()
+		loadErrCh <- err
+	}()
+
+	<-inLoadNet
+	loadReadDone := make(chan struct{})
+	go func() {
+		defer close(loadReadDone)
+		_ = mgr2.GetShares()
+		_ = mgr2.GetNetworkConfig()
+	}()
+
+	select {
+	case <-loadReadDone:
+	case <-time.After(300 * time.Millisecond):
+		close(releaseLoadNet)
+		t.Fatal("LoadPersistentShares held m.mu across network I/O")
+	}
+
+	close(releaseLoadNet)
+	if err := <-loadErrCh; err != nil {
+		t.Fatalf("LoadPersistentShares failed: %v", err)
+	}
+}
+
+func TestNCShareHostManager_CreateShareCloseRace(t *testing.T) {
+	t.Parallel()
+
+	mgr := NewNCShareHostManager()
+	mgr.SetStoragePath(filepath.Join(t.TempDir(), "nc_shares.json"))
+	shareDir := t.TempDir()
+
+	var addCalls atomic.Int32
+	var delCalls atomic.Int32
+	var addedPort atomic.Int32
+	var deletedPort atomic.Int32
+
+	upnpAdded := make(chan struct{})
+	var upnpAddedOnce sync.Once
+	inNetIO := make(chan struct{})
+	var inNetIOOnce sync.Once
+
+	mgr.upnpAddFunc = func(_ context.Context, internalPort, externalPort int, protocol, description string, leaseDuration int) (string, error) {
+		addCalls.Add(1)
+		addedPort.Store(int32(externalPort))
+		upnpAddedOnce.Do(func() { close(upnpAdded) })
+		return "203.0.113.50", nil
+	}
+	mgr.upnpDeleteFunc = func(_ context.Context, externalPort int, protocol string) error {
+		delCalls.Add(1)
+		deletedPort.Store(int32(externalPort))
+		return nil
+	}
+	mgr.discoverPublicIPFunc = func(ctx context.Context) (string, error) {
+		inNetIOOnce.Do(func() { close(inNetIO) })
+		select {
+		case <-ctx.Done():
+		case <-time.After(5 * time.Second):
+		}
+		return "", ctx.Err()
+	}
+
+	mgr.SetNetworkConfig(NCShareNetworkConfig{
+		EnableUPnP:      true,
+		IncludePublicIP: true,
+	})
+
+	createErrCh := make(chan error, 1)
+	go func() {
+		_, err := mgr.CreateShare(NCShareCreateRequest{
+			LocalPath:  shareDir,
+			Name:       "RaceShare",
+			Permission: NCSharePermRO,
+		})
+		createErrCh <- err
+	}()
+
+	select {
+	case <-inNetIO:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for CreateShare to enter discoverPublicIPFunc")
+	}
+	select {
+	case <-upnpAdded:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for UPnP add")
+	}
+
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("Close() failed: %v", err)
+	}
+
+	// Immediately upon Close() returning (even before reading createErrCh),
+	// zero shares, zero bound port, and UPnP mapping cleaned up must hold.
+	if shares := mgr.GetShares(); len(shares) != 0 {
+		t.Fatalf("expected 0 shares immediately after Close(), got %d", len(shares))
+	}
+	if port := mgr.Port(); port != 0 {
+		t.Fatalf("expected Port()==0 immediately after Close(), got %d", port)
+	}
+	if delCalls.Load() != 1 || deletedPort.Load() != addedPort.Load() {
+		t.Fatalf("expected 1 UPnP delete for port %d immediately after Close(), got calls=%d port=%d",
+			addedPort.Load(), delCalls.Load(), deletedPort.Load())
+	}
+
+	select {
+	case createErr := <-createErrCh:
+		if !errors.Is(createErr, context.Canceled) {
+			t.Fatalf("expected CreateShare error wrapping context.Canceled, got %v", createErr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("CreateShare did not return after Close()")
+	}
+
+	// Post-close CreateShare must fail immediately without resurrecting state
+	if _, postErr := mgr.CreateShare(NCShareCreateRequest{
+		LocalPath:  shareDir,
+		Name:       "PostClose",
+		Permission: NCSharePermRO,
+	}); !errors.Is(postErr, context.Canceled) {
+		t.Fatalf("expected post-close CreateShare to return context.Canceled, got %v", postErr)
+	}
+	if len(mgr.GetShares()) != 0 || mgr.Port() != 0 {
+		t.Fatalf("post-close CreateShare mutated manager state")
+	}
+}
+
+func resolveSleepBinaryForTest(t *testing.T) string {
+	t.Helper()
+	p, err := exec.LookPath("sleep")
+	if err != nil || strings.TrimSpace(p) == "" {
+		t.Fatalf("sleep binary not found on PATH: %v", err)
+	}
+	return p
+}
+
+func waitForPIDAlive(t *testing.T, pidFile string, timeout time.Duration) (int, *os.Process) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(pidFile); err == nil {
+			if p, perr := strconv.Atoi(strings.TrimSpace(string(b))); perr == nil && p > 0 {
+				proc, ferr := os.FindProcess(p)
+				if ferr != nil {
+					t.Fatalf("os.FindProcess(%d): %v", p, ferr)
+				}
+				if sigErr := proc.Signal(syscall.Signal(0)); sigErr != nil {
+					t.Fatalf("fake cloudflared PID %d not alive before Close(): %v", p, sigErr)
+				}
+				return p, proc
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for fake cloudflared PID file %s", pidFile)
+	return 0, nil
+}
+
+func assertPIDDeadImmediately(t *testing.T, proc *os.Process, pid int, ctxLabel string) {
+	t.Helper()
+	if proc == nil {
+		return
+	}
+	if sigErr := proc.Signal(syscall.Signal(0)); sigErr == nil {
+		_ = proc.Kill()
+		t.Fatalf("%s: cloudflared PID %d still alive immediately after Close() returned", ctxLabel, pid)
+	}
+}
+
+func TestNCShareHostManager_CreateShareCloseRace_CloudflaredProcess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell script fake cloudflared test")
+	}
+
+	sleepBin := resolveSleepBinaryForTest(t)
+	t.Setenv("PATH", "")
+
+	rootTmpDir := t.TempDir()
+	const rounds = 20
+
+	for round := 0; round < rounds; round++ {
+		roundAppDir := filepath.Join(rootTmpDir, fmt.Sprintf("round_%d", round))
+		binDir := filepath.Join(roundAppDir, "bin")
+		if err := os.MkdirAll(binDir, 0755); err != nil {
+			t.Fatalf("round %d MkdirAll binDir: %v", round, err)
+		}
+		pidFile := filepath.Join(roundAppDir, "cloudflared.pid")
+		fakeBin := filepath.Join(binDir, "cloudflared")
+		// Blocked-before-ready-banner: writes PID, does NOT emit ready URL/banner, sleeps via exec.
+		script := fmt.Sprintf("#!/bin/sh\necho \"$$\" > %q\nexec %q 30\n", pidFile, sleepBin)
+		if err := os.WriteFile(fakeBin, []byte(script), 0755); err != nil {
+			t.Fatalf("round %d WriteFile fake cloudflared: %v", round, err)
+		}
+
+		restoreAppdir := appdir.Override(roundAppDir)
+
+		mgr := NewNCShareHostManager()
+		mgr.SetStoragePath(filepath.Join(roundAppDir, "nc_shares.json"))
+		shareDir := filepath.Join(roundAppDir, "share")
+		if err := os.MkdirAll(shareDir, 0755); err != nil {
+			restoreAppdir()
+			t.Fatalf("round %d MkdirAll shareDir: %v", round, err)
+		}
+
+		var delCalls atomic.Int32
+		upnpAdded := make(chan struct{})
+		var upnpOnce sync.Once
+
+		mgr.upnpAddFunc = func(_ context.Context, internalPort, externalPort int, protocol, description string, leaseDuration int) (string, error) {
+			upnpOnce.Do(func() { close(upnpAdded) })
+			return "203.0.113.51", nil
+		}
+		mgr.upnpDeleteFunc = func(_ context.Context, externalPort int, protocol string) error {
+			delCalls.Add(1)
+			return nil
+		}
+		mgr.discoverPublicIPFunc = func(ctx context.Context) (string, error) {
+			select {
+			case <-ctx.Done():
+			case <-time.After(5 * time.Second):
+			}
+			return "", ctx.Err()
+		}
+
+		netCfg := NCShareNetworkConfig{
+			EnableUPnP:      true,
+			IncludePublicIP: true,
+		}
+		tunnelMode := "quick"
+		if round%2 == 0 {
+			tunnelMode = "named"
+			netCfg.CloudflareToken = "cf-tok"
+			netCfg.PublicHost = "host.example"
+		}
+		mgr.SetNetworkConfig(netCfg)
+
+		createErrCh := make(chan error, 1)
+		go func() {
+			_, err := mgr.CreateShare(NCShareCreateRequest{
+				LocalPath:    shareDir,
+				Name:         fmt.Sprintf("CFBlockedRace_%d", round),
+				Permission:   NCSharePermRO,
+				EnableTunnel: true,
+			})
+			createErrCh <- err
+		}()
+
+		pid, proc := waitForPIDAlive(t, pidFile, 5*time.Second)
+
+		select {
+		case <-upnpAdded:
+		case <-time.After(3 * time.Second):
+			_ = mgr.Close()
+			restoreAppdir()
+			t.Fatalf("round %d (%s): timed out waiting for UPnP add", round, tunnelMode)
+		}
+		if mgr.Port() <= 0 {
+			_ = mgr.Close()
+			restoreAppdir()
+			t.Fatalf("round %d (%s): expected Port() > 0 before Close()", round, tunnelMode)
+		}
+
+		// Verify child is still alive immediately before Close()
+		if sigErr := proc.Signal(syscall.Signal(0)); sigErr != nil {
+			_ = mgr.Close()
+			restoreAppdir()
+			t.Fatalf("round %d (%s): cloudflared PID %d died before Close(): %v", round, tunnelMode, pid, sigErr)
+		}
+
+		if err := mgr.Close(); err != nil {
+			restoreAppdir()
+			t.Fatalf("round %d (%s): Close() failed: %v", round, tunnelMode, err)
+		}
+		restoreAppdir()
+
+		assertPIDDeadImmediately(t, proc, pid, fmt.Sprintf("round %d (%s)", round, tunnelMode))
+		if len(mgr.GetShares()) != 0 {
+			t.Fatalf("round %d (%s): expected 0 shares after Close(), got %d", round, tunnelMode, len(mgr.GetShares()))
+		}
+		if mgr.Port() != 0 {
+			t.Fatalf("round %d (%s): expected Port()==0 after Close(), got %d", round, tunnelMode, mgr.Port())
+		}
+		if delCalls.Load() != 1 {
+			t.Fatalf("round %d (%s): expected 1 UPnP delete after Close(), got %d", round, tunnelMode, delCalls.Load())
+		}
+
+		select {
+		case createErr := <-createErrCh:
+			if !errors.Is(createErr, context.Canceled) {
+				t.Fatalf("round %d (%s): expected CreateShare error wrapping context.Canceled, got %v", round, tunnelMode, createErr)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("round %d (%s): CreateShare did not return after Close()", round, tunnelMode)
+		}
+	}
+}
+
+func TestNCShareHostManager_CreateShareReadyBannerCloseRace_CloudflaredProcess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell script fake cloudflared test")
+	}
+
+	sleepBin := resolveSleepBinaryForTest(t)
+	t.Setenv("PATH", "")
+
+	t.Run("DuringCreateShare_QuickAndNamed", func(t *testing.T) {
+		rootTmpDir := t.TempDir()
+		const rounds = 10
+
+		for round := 0; round < rounds; round++ {
+			roundAppDir := filepath.Join(rootTmpDir, fmt.Sprintf("ready_during_%d", round))
+			binDir := filepath.Join(roundAppDir, "bin")
+			if err := os.MkdirAll(binDir, 0755); err != nil {
+				t.Fatalf("round %d MkdirAll binDir: %v", round, err)
+			}
+			pidFile := filepath.Join(roundAppDir, "cloudflared.pid")
+			readyFile := filepath.Join(roundAppDir, "cloudflared.ready")
+			fakeBin := filepath.Join(binDir, "cloudflared")
+
+			banner := "2026-11-17 INF | https://ready-race.trycloudflare.com"
+			tunnelMode := "quick"
+			netCfg := NCShareNetworkConfig{
+				EnableUPnP:      true,
+				IncludePublicIP: true,
+			}
+			if round%2 == 0 {
+				tunnelMode = "named"
+				banner = "2026-11-17 INF Registered tunnel connection connIndex=0"
+				netCfg.CloudflareToken = "cf-tok"
+				netCfg.PublicHost = "host.example"
+			}
+
+			script := fmt.Sprintf(
+				"#!/bin/sh\necho \"$$\" > %q\necho %q >&2\necho \"ready\" > %q\nexec %q 30\n",
+				pidFile, banner, readyFile, sleepBin,
+			)
+			if err := os.WriteFile(fakeBin, []byte(script), 0755); err != nil {
+				t.Fatalf("round %d WriteFile fake cloudflared: %v", round, err)
+			}
+
+			restoreAppdir := appdir.Override(roundAppDir)
+			mgr := NewNCShareHostManager()
+			mgr.SetStoragePath(filepath.Join(roundAppDir, "nc_shares.json"))
+			shareDir := filepath.Join(roundAppDir, "share")
+			if err := os.MkdirAll(shareDir, 0755); err != nil {
+				restoreAppdir()
+				t.Fatalf("round %d MkdirAll shareDir: %v", round, err)
+			}
+
+			var delCalls atomic.Int32
+			upnpAdded := make(chan struct{})
+			var upnpOnce sync.Once
+			mgr.upnpAddFunc = func(_ context.Context, internalPort, externalPort int, protocol, description string, leaseDuration int) (string, error) {
+				upnpOnce.Do(func() { close(upnpAdded) })
+				return "203.0.113.51", nil
+			}
+			mgr.upnpDeleteFunc = func(_ context.Context, externalPort int, protocol string) error {
+				delCalls.Add(1)
+				return nil
+			}
+			mgr.discoverPublicIPFunc = func(ctx context.Context) (string, error) {
+				select {
+				case <-ctx.Done():
+				case <-time.After(5 * time.Second):
+				}
+				return "", ctx.Err()
+			}
+			mgr.SetNetworkConfig(netCfg)
+
+			createErrCh := make(chan error, 1)
+			go func() {
+				_, err := mgr.CreateShare(NCShareCreateRequest{
+					LocalPath:    shareDir,
+					Name:         fmt.Sprintf("CFReadyDuring_%d", round),
+					Permission:   NCSharePermRO,
+					EnableTunnel: true,
+				})
+				createErrCh <- err
+			}()
+
+			pid, proc := waitForPIDAlive(t, pidFile, 5*time.Second)
+
+			readyDeadline := time.Now().Add(3 * time.Second)
+			readySeen := false
+			for time.Now().Before(readyDeadline) {
+				if _, err := os.Stat(readyFile); err == nil {
+					readySeen = true
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			if !readySeen {
+				_ = mgr.Close()
+				restoreAppdir()
+				t.Fatalf("round %d (%s): timed out waiting for readyFile", round, tunnelMode)
+			}
+
+			select {
+			case <-upnpAdded:
+			case <-time.After(3 * time.Second):
+				_ = mgr.Close()
+				restoreAppdir()
+				t.Fatalf("round %d (%s): timed out waiting for UPnP add", round, tunnelMode)
+			}
+
+			if sigErr := proc.Signal(syscall.Signal(0)); sigErr != nil {
+				_ = mgr.Close()
+				restoreAppdir()
+				t.Fatalf("round %d (%s): cloudflared PID %d died before Close(): %v", round, tunnelMode, pid, sigErr)
+			}
+
+			if err := mgr.Close(); err != nil {
+				restoreAppdir()
+				t.Fatalf("round %d (%s): Close() failed: %v", round, tunnelMode, err)
+			}
+			restoreAppdir()
+
+			assertPIDDeadImmediately(t, proc, pid, fmt.Sprintf("ready-during round %d (%s)", round, tunnelMode))
+			if len(mgr.GetShares()) != 0 {
+				t.Fatalf("round %d (%s): expected 0 shares after Close(), got %d", round, tunnelMode, len(mgr.GetShares()))
+			}
+			if mgr.Port() != 0 {
+				t.Fatalf("round %d (%s): expected Port()==0 after Close(), got %d", round, tunnelMode, mgr.Port())
+			}
+			if delCalls.Load() != 1 {
+				t.Fatalf("round %d (%s): expected 1 UPnP delete after Close(), got %d", round, tunnelMode, delCalls.Load())
+			}
+
+			select {
+			case createErr := <-createErrCh:
+				if !errors.Is(createErr, context.Canceled) {
+					t.Fatalf("round %d (%s): expected context.Canceled, got %v", round, tunnelMode, createErr)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("round %d (%s): CreateShare did not return after Close()", round, tunnelMode)
+			}
+		}
+	})
+
+	t.Run("AfterCreateShareCompleted_NamedTunnel", func(t *testing.T) {
+		rootTmpDir := t.TempDir()
+		const rounds = 5
+
+		for round := 0; round < rounds; round++ {
+			roundAppDir := filepath.Join(rootTmpDir, fmt.Sprintf("ready_after_%d", round))
+			binDir := filepath.Join(roundAppDir, "bin")
+			if err := os.MkdirAll(binDir, 0755); err != nil {
+				t.Fatalf("round %d MkdirAll binDir: %v", round, err)
+			}
+			pidFile := filepath.Join(roundAppDir, "cloudflared.pid")
+			fakeBin := filepath.Join(binDir, "cloudflared")
+
+			script := fmt.Sprintf(
+				"#!/bin/sh\necho \"$$\" > %q\necho \"2026-11-17 INF Registered tunnel connection connIndex=0\" >&2\nexec %q 30\n",
+				pidFile, sleepBin,
+			)
+			if err := os.WriteFile(fakeBin, []byte(script), 0755); err != nil {
+				t.Fatalf("round %d WriteFile fake cloudflared: %v", round, err)
+			}
+
+			restoreAppdir := appdir.Override(roundAppDir)
+			mgr := NewNCShareHostManager()
+			mgr.SetStoragePath(filepath.Join(roundAppDir, "nc_shares.json"))
+			shareDir := filepath.Join(roundAppDir, "share")
+			if err := os.MkdirAll(shareDir, 0755); err != nil {
+				restoreAppdir()
+				t.Fatalf("round %d MkdirAll shareDir: %v", round, err)
+			}
+
+			var delCalls atomic.Int32
+			mgr.upnpAddFunc = func(_ context.Context, internalPort, externalPort int, protocol, description string, leaseDuration int) (string, error) {
+				return "203.0.113.51", nil
+			}
+			mgr.upnpDeleteFunc = func(_ context.Context, externalPort int, protocol string) error {
+				delCalls.Add(1)
+				return nil
+			}
+			mgr.discoverPublicIPFunc = func(ctx context.Context) (string, error) {
+				return "203.0.113.51", nil
+			}
+			mgr.SetNetworkConfig(NCShareNetworkConfig{
+				EnableUPnP:      true,
+				IncludePublicIP: true,
+				CloudflareToken: "cf-tok",
+				PublicHost:      "host.example",
+			})
+
+			info, err := mgr.CreateShare(NCShareCreateRequest{
+				LocalPath:    shareDir,
+				Name:         fmt.Sprintf("CFReadyAfter_%d", round),
+				Permission:   NCSharePermRO,
+				EnableTunnel: true,
+			})
+			if err != nil {
+				_ = mgr.Close()
+				restoreAppdir()
+				t.Fatalf("round %d CreateShare failed: %v", round, err)
+			}
+			if info.TunnelURL != "https://host.example" {
+				_ = mgr.Close()
+				restoreAppdir()
+				t.Fatalf("round %d unexpected TunnelURL %q", round, info.TunnelURL)
+			}
+
+			pid, proc := waitForPIDAlive(t, pidFile, 5*time.Second)
+
+			if err := mgr.Close(); err != nil {
+				restoreAppdir()
+				t.Fatalf("round %d Close() failed: %v", round, err)
+			}
+			restoreAppdir()
+
+			assertPIDDeadImmediately(t, proc, pid, fmt.Sprintf("ready-after round %d", round))
+			if len(mgr.GetShares()) != 0 {
+				t.Fatalf("round %d expected 0 shares after Close(), got %d", round, len(mgr.GetShares()))
+			}
+			if mgr.Port() != 0 {
+				t.Fatalf("round %d expected Port()==0 after Close(), got %d", round, mgr.Port())
+			}
+			if delCalls.Load() != 1 {
+				t.Fatalf("round %d expected 1 UPnP delete after Close(), got %d", round, delCalls.Load())
+			}
+		}
+	})
+}
+
+func TestNCShareHostManager_LoadPersistentSharesCloseRace(t *testing.T) {
+	t.Parallel()
+
+	tempDir := t.TempDir()
+	storageFile := filepath.Join(tempDir, "nc_shares.json")
+	shareDir := t.TempDir()
+
+	storagePayload := NCShareStorageFile{
+		Version: 1,
+		Shares: []NCShareState{
+			{
+				ID:         "nc-persist-race",
+				LocalPath:  shareDir,
+				Name:       "PersistRace",
+				Token:      strings.Repeat("a", 64),
+				Permission: NCSharePermRO,
+				Persistent: true,
+				CreatedAt:  time.Now(),
+			},
+		},
+	}
+	raw, err := json.Marshal(storagePayload)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	if err := os.WriteFile(storageFile, raw, 0600); err != nil {
+		t.Fatalf("os.WriteFile: %v", err)
+	}
+
+	mgr := NewNCShareHostManager()
+	mgr.SetStoragePath(storageFile)
+
+	var delCalls atomic.Int32
+	var addedPort atomic.Int32
+	var deletedPort atomic.Int32
+	upnpAdded := make(chan struct{})
+	var upnpOnce sync.Once
+	inLoadNet := make(chan struct{})
+	var netOnce sync.Once
+
+	mgr.upnpAddFunc = func(_ context.Context, internalPort, externalPort int, protocol, description string, leaseDuration int) (string, error) {
+		addedPort.Store(int32(externalPort))
+		upnpOnce.Do(func() { close(upnpAdded) })
+		return "203.0.113.52", nil
+	}
+	mgr.upnpDeleteFunc = func(_ context.Context, externalPort int, protocol string) error {
+		delCalls.Add(1)
+		deletedPort.Store(int32(externalPort))
+		return nil
+	}
+	mgr.discoverPublicIPFunc = func(ctx context.Context) (string, error) {
+		netOnce.Do(func() { close(inLoadNet) })
+		select {
+		case <-ctx.Done():
+		case <-time.After(5 * time.Second):
+		}
+		return "", ctx.Err()
+	}
+
+	mgr.SetNetworkConfig(NCShareNetworkConfig{
+		EnableUPnP:      true,
+		IncludePublicIP: true,
+	})
+
+	loadErrCh := make(chan error, 1)
+	go func() {
+		_, err := mgr.LoadPersistentShares()
+		loadErrCh <- err
+	}()
+
+	select {
+	case <-inLoadNet:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for LoadPersistentShares to enter network I/O")
+	}
+	select {
+	case <-upnpAdded:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for UPnP add in LoadPersistentShares")
+	}
+
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("Close() failed: %v", err)
+	}
+
+	if len(mgr.GetShares()) != 0 {
+		t.Fatalf("expected 0 shares immediately after Close(), got %d", len(mgr.GetShares()))
+	}
+	if mgr.Port() != 0 {
+		t.Fatalf("expected Port()==0 immediately after Close(), got %d", mgr.Port())
+	}
+	if delCalls.Load() != 1 || deletedPort.Load() != addedPort.Load() {
+		t.Fatalf("expected 1 UPnP delete for port %d immediately after Close(), got calls=%d port=%d",
+			addedPort.Load(), delCalls.Load(), deletedPort.Load())
+	}
+
+	select {
+	case loadErr := <-loadErrCh:
+		if !errors.Is(loadErr, context.Canceled) {
+			t.Fatalf("expected LoadPersistentShares error wrapping context.Canceled, got %v", loadErr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("LoadPersistentShares did not return after Close()")
+	}
+}
+
+func TestNCShareHostManager_LoadPersistentShares_PruningAndStorageRace(t *testing.T) {
+	t.Parallel()
+
+	tempDir := t.TempDir()
+	storageFile1 := filepath.Join(tempDir, "nc_shares_1.json")
+	storageFile2 := filepath.Join(tempDir, "nc_shares_2.json")
+	existingDir := t.TempDir()
+	missingDir := filepath.Join(tempDir, "does-not-exist")
+	expiredAt := time.Now().Add(-1 * time.Hour)
+
+	storagePayload := NCShareStorageFile{
+		Version: 1,
+		Shares: []NCShareState{
+			{
+				ID:         "nc-expired",
+				LocalPath:  existingDir,
+				Name:       "Expired",
+				Token:      strings.Repeat("b", 64),
+				Permission: NCSharePermRO,
+				Persistent: true,
+				CreatedAt:  time.Now().Add(-2 * time.Hour),
+				ExpiresAt:  &expiredAt,
+			},
+			{
+				ID:         "nc-missing",
+				LocalPath:  missingDir,
+				Name:       "Missing",
+				Token:      strings.Repeat("c", 64),
+				Permission: NCSharePermRO,
+				Persistent: true,
+				CreatedAt:  time.Now(),
+			},
+		},
+	}
+	raw, err := json.Marshal(storagePayload)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	if err := os.WriteFile(storageFile1, raw, 0600); err != nil {
+		t.Fatalf("WriteFile storageFile1: %v", err)
+	}
+	if err := os.WriteFile(storageFile2, raw, 0600); err != nil {
+		t.Fatalf("WriteFile storageFile2: %v", err)
+	}
+
+	mgr := NewNCShareHostManager()
+	defer mgr.Close()
+	mgr.SetStoragePath(storageFile1)
+
+	loaded, err := mgr.LoadPersistentShares()
+	if err != nil {
+		t.Fatalf("LoadPersistentShares failed: %v", err)
+	}
+	if len(loaded) != 0 {
+		t.Fatalf("expected 0 loaded shares after pruning, got %d", len(loaded))
+	}
+	if mgr.Port() != 0 {
+		t.Fatalf("expected server NOT to start when all shares pruned, got Port()=%d", mgr.Port())
+	}
+
+	// Concurrent SetStoragePath + LoadPersistentShares must be -race clean
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			if i%2 == 0 {
+				mgr.SetStoragePath(storageFile1)
+			} else {
+				mgr.SetStoragePath(storageFile2)
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			_, _ = mgr.LoadPersistentShares()
+		}
+	}()
+	wg.Wait()
+}
+
+func TestNCShareHostManager_StartServerCloseRace(t *testing.T) {
+	t.Parallel()
+
+	for i := 0; i < 20; i++ {
+		mgr := NewNCShareHostManager()
+		mgr.SetStoragePath(filepath.Join(t.TempDir(), "nc_shares.json"))
+
+		startCh := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-startCh
+			_ = mgr.StartServer("")
+		}()
+		go func() {
+			defer wg.Done()
+			<-startCh
+			_ = mgr.Close()
+		}()
+		close(startCh)
+		wg.Wait()
+
+		if mgr.Port() != 0 {
+			t.Fatalf("iteration %d: expected Port()==0 after StartServer/Close race, got %d", i, mgr.Port())
+		}
+		if err := mgr.StartServer(""); !errors.Is(err, context.Canceled) {
+			t.Fatalf("iteration %d: expected post-close StartServer to return context.Canceled, got %v", i, err)
+		}
+	}
+}
+
+type blockingStopTunnelProvider struct {
+	inStop      chan struct{}
+	inStopOnce  sync.Once
+	releaseStop chan struct{}
+}
+
+func (b *blockingStopTunnelProvider) Name() string      { return "blocking_stop" }
+func (b *blockingStopTunnelProvider) IsAvailable() bool { return true }
+func (b *blockingStopTunnelProvider) Start(context.Context, int) (string, error) {
+	return "", nil
+}
+func (b *blockingStopTunnelProvider) Stop() error {
+	b.inStopOnce.Do(func() { close(b.inStop) })
+	<-b.releaseStop
+	return nil
+}
+
+func TestNCShareHostManager_StopShare_SynchronizesTunnelStopAndUPnP(t *testing.T) {
+	t.Parallel()
+
+	mgr := NewNCShareHostManager()
+	mgr.SetStoragePath(filepath.Join(t.TempDir(), "nc_shares.json"))
+	defer mgr.Close()
+
+	var addCalls atomic.Int32
+	var delCalls atomic.Int32
+	var activeOnRouter atomic.Bool
+
+	mgr.upnpAddFunc = func(_ context.Context, internalPort, externalPort int, protocol, description string, leaseDuration int) (string, error) {
+		addCalls.Add(1)
+		activeOnRouter.Store(true)
+		return "203.0.113.60", nil
+	}
+	mgr.upnpDeleteFunc = func(_ context.Context, externalPort int, protocol string) error {
+		delCalls.Add(1)
+		activeOnRouter.Store(false)
+		return nil
+	}
+	mgr.SetNetworkConfig(NCShareNetworkConfig{
+		EnableUPnP:      true,
+		IncludePublicIP: false,
+	})
+
+	dir1 := t.TempDir()
+	dir2 := t.TempDir()
+
+	s1, err := mgr.CreateShare(NCShareCreateRequest{
+		LocalPath:  dir1,
+		Name:       "Share1",
+		Permission: NCSharePermRO,
+	})
+	if err != nil {
+		t.Fatalf("CreateShare S1: %v", err)
+	}
+	if addCalls.Load() != 1 || !activeOnRouter.Load() {
+		t.Fatalf("expected UPnP active after S1, addCalls=%d active=%v", addCalls.Load(), activeOnRouter.Load())
+	}
+
+	inst1, ok := mgr.GetShare(s1.ShareID)
+	if !ok || inst1.TunnelMgr == nil {
+		t.Fatalf("expected S1 instance with TunnelMgr")
+	}
+
+	inTunnelStop := make(chan struct{})
+	releaseTunnelStop := make(chan struct{})
+	inst1.TunnelMgr.AddProvider(&blockingStopTunnelProvider{
+		inStop:      inTunnelStop,
+		releaseStop: releaseTunnelStop,
+	})
+
+	stopErrCh := make(chan error, 1)
+	go func() {
+		stopErrCh <- mgr.StopShare(s1.ShareID)
+	}()
+
+	select {
+	case <-inTunnelStop:
+	case <-time.After(2 * time.Second):
+		close(releaseTunnelStop)
+		t.Fatal("StopShare did not call tunnelMgr.Stop()")
+	}
+
+	// StopShare MUST NOT return until tunnelMgr.Stop() finishes
+	select {
+	case err := <-stopErrCh:
+		close(releaseTunnelStop)
+		t.Fatalf("StopShare returned early before tunnelMgr.Stop() finished (err=%v)", err)
+	default:
+	}
+
+	// Concurrent CreateShare(S2) while StopShare(S1) is blocked in tunnelMgr.Stop()
+	s2, err := mgr.CreateShare(NCShareCreateRequest{
+		LocalPath:  dir2,
+		Name:       "Share2",
+		Permission: NCSharePermRO,
+	})
+	if err != nil {
+		close(releaseTunnelStop)
+		t.Fatalf("CreateShare S2: %v", err)
+	}
+	if !activeOnRouter.Load() || addCalls.Load() != 2 {
+		close(releaseTunnelStop)
+		t.Fatalf("expected S2 to re-add UPnP mapping, addCalls=%d active=%v", addCalls.Load(), activeOnRouter.Load())
+	}
+
+	// Release StopShare(S1); it must NOT delete S2's newer UPnP mapping!
+	close(releaseTunnelStop)
+	select {
+	case err := <-stopErrCh:
+		if err != nil {
+			t.Fatalf("StopShare S1 failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("StopShare S1 did not finish after releasing tunnel stop")
+	}
+
+	if !activeOnRouter.Load() || delCalls.Load() != 0 {
+		t.Fatalf("delayed StopShare(S1) clobbered S2 UPnP mapping: active=%v delCalls=%d", activeOnRouter.Load(), delCalls.Load())
+	}
+
+	// Stopping S2 deletes the mapping once
+	if err := mgr.StopShare(s2.ShareID); err != nil {
+		t.Fatalf("StopShare S2 failed: %v", err)
+	}
+	if delCalls.Load() != 1 || activeOnRouter.Load() {
+		t.Fatalf("expected 1 UPnP delete after StopShare(S2), delCalls=%d active=%v", delCalls.Load(), activeOnRouter.Load())
+	}
+}

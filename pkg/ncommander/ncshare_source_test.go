@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -898,5 +900,133 @@ func TestNCShareSource_Heartbeat(t *testing.T) {
 
 	if err := src.Heartbeat(ctx, "/documents"); err != nil {
 		t.Fatalf("Heartbeat failed: %v", err)
+	}
+}
+
+// -----------------------------------------------------------------------------
+// Test 21: Concurrent Probe (Slow Tunnel > 3s & Aggregated Errors)
+// -----------------------------------------------------------------------------
+func TestNCShareSource_ConcurrentProbe_SlowTunnelAndAggregatedErrors(t *testing.T) {
+	t.Run("SlowTunnelBeyondOld3sTimeoutSucceeds", func(t *testing.T) {
+		slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/info") {
+				time.Sleep(3200 * time.Millisecond)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"share_id":"nc-slow","permission":"rw"}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[]`))
+		}))
+		defer slowSrv.Close()
+
+		payload := NCMagnetPayload{
+			ShareID:    "nc-slow",
+			Token:      "tok-slow",
+			Endpoints:  []string{"http://127.0.0.1:59998", slowSrv.URL},
+			Name:       "SlowTunnelTest",
+			Permission: NCSharePermRW,
+			Version:    NCShareProtocolVersion,
+		}
+		magnet, err := FormatMagnetURI(payload, "SlowTunnelTest")
+		if err != nil {
+			t.Fatalf("FormatMagnetURI failed: %v", err)
+		}
+		src, err := NewNCShareFileSource(config.RemoteServerProfile{
+			ID:        "slow_prof",
+			Protocol:  string(SourceNCShare),
+			MagnetURI: magnet,
+		})
+		if err != nil {
+			t.Fatalf("NewNCShareFileSource failed: %v", err)
+		}
+		defer src.Close()
+
+		entries, err := src.List(context.Background(), "/")
+		if err != nil {
+			t.Fatalf("List via slow tunnel failed: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("expected 0 entries, got %d", len(entries))
+		}
+	})
+
+	t.Run("AllEndpointsFailAggregatesErrors", func(t *testing.T) {
+		ep1 := "http://127.0.0.1:59996"
+		ep2 := "http://127.0.0.1:59997"
+		payload := NCMagnetPayload{
+			ShareID:    "nc-fail",
+			Token:      "tok-fail",
+			Endpoints:  []string{ep1, ep2},
+			Name:       "FailAllTest",
+			Permission: NCSharePermRW,
+			Version:    NCShareProtocolVersion,
+		}
+		magnet, err := FormatMagnetURI(payload, "FailAllTest")
+		if err != nil {
+			t.Fatalf("FormatMagnetURI failed: %v", err)
+		}
+		src, err := NewNCShareFileSource(config.RemoteServerProfile{
+			ID:        "fail_prof",
+			Protocol:  string(SourceNCShare),
+			MagnetURI: magnet,
+		})
+		if err != nil {
+			t.Fatalf("NewNCShareFileSource failed: %v", err)
+		}
+		defer src.Close()
+
+		_, err = src.List(context.Background(), "/")
+		if err == nil {
+			t.Fatal("expected error when all endpoints fail, got nil")
+		}
+		if !strings.Contains(err.Error(), ep1) || !strings.Contains(err.Error(), ep2) {
+			t.Fatalf("expected error to report both endpoints (%s and %s), got: %v", ep1, ep2, err)
+		}
+	})
+}
+
+// -----------------------------------------------------------------------------
+// Test 22: Empty Directory Handling ({"entries": null} and [])
+// -----------------------------------------------------------------------------
+func TestNCShareSource_EmptyDirNullEntries(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/info") {
+			_, _ = w.Write([]byte(`{"share_id":"nc-empty","permission":"rw"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"entries": null}`))
+	}))
+	defer srv.Close()
+
+	payload := NCMagnetPayload{
+		ShareID:    "nc-empty",
+		Token:      "tok-empty",
+		Endpoints:  []string{srv.URL},
+		Name:       "EmptyDirTest",
+		Permission: NCSharePermRW,
+		Version:    NCShareProtocolVersion,
+	}
+	magnet, err := FormatMagnetURI(payload, "EmptyDirTest")
+	if err != nil {
+		t.Fatalf("FormatMagnetURI failed: %v", err)
+	}
+	src, err := NewNCShareFileSource(config.RemoteServerProfile{
+		ID:        "empty_prof",
+		Protocol:  string(SourceNCShare),
+		MagnetURI: magnet,
+	})
+	if err != nil {
+		t.Fatalf("NewNCShareFileSource failed: %v", err)
+	}
+	defer src.Close()
+
+	entries, err := src.List(context.Background(), "/empty")
+	if err != nil {
+		t.Fatalf("List on empty folder with null entries failed: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected 0 entries, got %d", len(entries))
 	}
 }

@@ -150,6 +150,10 @@ export function NCCreateFolder(arg1, arg2, arg3) {
   return window['go']['main']['App']['NCCreateFolder'](arg1, arg2, arg3);
 }
 
+export function NCCreateLocalShare(arg1) {
+  return window['go']['main']['App']['NCCreateLocalShare'](arg1);
+}
+
 export function NCDeduplicateFiles(arg1, arg2, arg3) {
   return window['go']['main']['App']['NCDeduplicateFiles'](arg1, arg2, arg3);
 }
@@ -194,6 +198,14 @@ export function NCGetKnownHost(arg1) {
   return window['go']['main']['App']['NCGetKnownHost'](arg1);
 }
 
+export function NCGetLocalShareStatus(arg1) {
+  return window['go']['main']['App']['NCGetLocalShareStatus'](arg1);
+}
+
+export function NCGetLocalShares() {
+  return window['go']['main']['App']['NCGetLocalShares']();
+}
+
 export function NCGetPendingJobs() {
   return window['go']['main']['App']['NCGetPendingJobs']();
 }
@@ -218,6 +230,18 @@ export function NCGetTransferStatus() {
   return window['go']['main']['App']['NCGetTransferStatus']();
 }
 
+export function NCGetTunnelCapabilities() {
+  return window['go']['main']['App']['NCGetTunnelCapabilities']();
+}
+
+export function NCInstallCloudflared() {
+  return window['go']['main']['App']['NCInstallCloudflared']();
+}
+
+export function NCKickShareSession(arg1, arg2) {
+  return window['go']['main']['App']['NCKickShareSession'](arg1, arg2);
+}
+
 export function NCListEntries(arg1, arg2) {
   return window['go']['main']['App']['NCListEntries'](arg1, arg2);
 }
@@ -232,6 +256,10 @@ export function NCMove(arg1, arg2, arg3, arg4, arg5) {
 
 export function NCOpenFile(arg1, arg2) {
   return window['go']['main']['App']['NCOpenFile'](arg1, arg2);
+}
+
+export function NCParseMagnetURI(arg1) {
+  return window['go']['main']['App']['NCParseMagnetURI'](arg1);
 }
 
 export function NCPauseTransfer() {
@@ -302,6 +330,14 @@ export function NCStartMove(arg1, arg2, arg3, arg4, arg5, arg6, arg7) {
   return window['go']['main']['App']['NCStartMove'](arg1, arg2, arg3, arg4, arg5, arg6, arg7);
 }
 
+export function NCStopAllLocalShares() {
+  return window['go']['main']['App']['NCStopAllLocalShares']();
+}
+
+export function NCStopLocalShare(arg1) {
+  return window['go']['main']['App']['NCStopLocalShare'](arg1);
+}
+
 export function NCStopTransfer() {
   return window['go']['main']['App']['NCStopTransfer']();
 }
@@ -312,6 +348,14 @@ export function NCTestRemoteConnection(arg1) {
 
 export function NCTrustKnownHost(arg1, arg2, arg3) {
   return window['go']['main']['App']['NCTrustKnownHost'](arg1, arg2, arg3);
+}
+
+export function NCUninstallCloudflared() {
+  return window['go']['main']['App']['NCUninstallCloudflared']();
+}
+
+export function NCUpdateLocalShare(arg1, arg2) {
+  return window['go']['main']['App']['NCUpdateLocalShare'](arg1, arg2);
 }
 
 export function OpenGoogleCloudConsole() {

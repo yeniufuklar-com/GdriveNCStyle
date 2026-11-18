@@ -80,6 +80,8 @@ export function NCCopyToClipboard(arg1:string):Promise<void>;
 
 export function NCCreateFolder(arg1:string,arg2:string,arg3:string):Promise<void>;
 
+export function NCCreateLocalShare(arg1:ncommander.NCShareCreateRequest):Promise<ncommander.NCShareInfo>;
+
 export function NCDeduplicateFiles(arg1:string,arg2:string,arg3:Array<string>):Promise<ncommander.DeduplicateFilesResult>;
 
 export function NCDelete(arg1:string,arg2:Array<string>):Promise<void>;
@@ -102,6 +104,10 @@ export function NCGetJobPreview(arg1:string):Promise<ncommander.QueuePreviewResu
 
 export function NCGetKnownHost(arg1:string):Promise<ncommander.KnownHostInfo>;
 
+export function NCGetLocalShareStatus(arg1:string):Promise<ncommander.NCShareDetailedStatus>;
+
+export function NCGetLocalShares():Promise<Array<ncommander.NCShareInfo>>;
+
 export function NCGetPendingJobs():Promise<Array<ncommander.TransferJobRecord>>;
 
 export function NCGetPreview(arg1:string,arg2:string):Promise<ncommander.FilePreview>;
@@ -114,6 +120,12 @@ export function NCGetShareLinks(arg1:string,arg2:Array<string>):Promise<Array<nc
 
 export function NCGetTransferStatus():Promise<ncommander.TransferStatusSummary>;
 
+export function NCGetTunnelCapabilities():Promise<main.NCTunnelCapabilities>;
+
+export function NCInstallCloudflared():Promise<string>;
+
+export function NCKickShareSession(arg1:string,arg2:string):Promise<void>;
+
 export function NCListEntries(arg1:string,arg2:string):Promise<Array<ncommander.FileEntry>>;
 
 export function NCMergeDuplicateFolders(arg1:string,arg2:string,arg3:Array<string>):Promise<ncommander.MergeFoldersResult>;
@@ -121,6 +133,8 @@ export function NCMergeDuplicateFolders(arg1:string,arg2:string,arg3:Array<strin
 export function NCMove(arg1:string,arg2:Array<string>,arg3:string,arg4:string,arg5:string):Promise<void>;
 
 export function NCOpenFile(arg1:string,arg2:string):Promise<void>;
+
+export function NCParseMagnetURI(arg1:string):Promise<ncommander.NCMagnetPreview>;
 
 export function NCPauseTransfer():Promise<void>;
 
@@ -156,11 +170,19 @@ export function NCStartCopy(arg1:string,arg2:Array<string>,arg3:string,arg4:stri
 
 export function NCStartMove(arg1:string,arg2:Array<string>,arg3:string,arg4:string,arg5:string,arg6:number,arg7:number):Promise<void>;
 
+export function NCStopAllLocalShares():Promise<void>;
+
+export function NCStopLocalShare(arg1:string):Promise<void>;
+
 export function NCStopTransfer():Promise<void>;
 
 export function NCTestRemoteConnection(arg1:config.RemoteServerProfile):Promise<boolean>;
 
 export function NCTrustKnownHost(arg1:string,arg2:string,arg3:string):Promise<void>;
+
+export function NCUninstallCloudflared():Promise<void>;
+
+export function NCUpdateLocalShare(arg1:string,arg2:ncommander.NCShareUpdateRequest):Promise<ncommander.NCShareInfo>;
 
 export function OpenGoogleCloudConsole():Promise<void>;
 

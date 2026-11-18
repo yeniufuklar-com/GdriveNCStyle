@@ -5,19 +5,19 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -44,6 +44,11 @@ func randHex(n int) string {
 // Self-Signed TLS Certificate & Fingerprinting
 // ---------------------------------------------------------
 
+const (
+	ncShareCertFileName = "ncshare_cert.pem"
+	ncShareKeyFileName  = "ncshare_key.pem"
+)
+
 // generateSelfSignedCert generates an in-memory ECDSA TLS certificate and its SHA-256 fingerprint.
 func generateSelfSignedCert() (tls.Certificate, string, error) {
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -68,6 +73,7 @@ func generateSelfSignedCert() (tls.Certificate, string, error) {
 		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
+		DNSNames:              []string{"localhost"},
 	}
 
 	// Add localhost and discovered LAN IPs
@@ -85,13 +91,59 @@ func generateSelfSignedCert() (tls.Certificate, string, error) {
 		return tls.Certificate{}, "", fmt.Errorf("failed to create certificate: %w", err)
 	}
 
-	// Compute SHA-256 fingerprint formatted as "SHA256:<base64 raw std>"
-	h := sha256.Sum256(derBytes)
-	fp := "SHA256:" + base64.RawStdEncoding.EncodeToString(h[:])
+	fp := tlsCertFingerprintSHA256(derBytes)
 
 	cert := tls.Certificate{
 		Certificate: [][]byte{derBytes},
 		PrivateKey:  priv,
+	}
+
+	return cert, fp, nil
+}
+
+// loadOrCreateCert loads a valid persistent ECDSA TLS certificate from certDir, or generates
+// and atomically persists a new one (ncshare_cert.pem 0644, ncshare_key.pem 0600) so magnet
+// fingerprints remain stable across restarts.
+func loadOrCreateCert(certDir string) (tls.Certificate, string, error) {
+	dir := strings.TrimSpace(certDir)
+	if dir == "" {
+		dir = appdir.Dir()
+	}
+
+	certPath := filepath.Join(dir, ncShareCertFileName)
+	keyPath := filepath.Join(dir, ncShareKeyFileName)
+
+	if cert, err := tls.LoadX509KeyPair(certPath, keyPath); err == nil && len(cert.Certificate) > 0 {
+		if leaf, perr := x509.ParseCertificate(cert.Certificate[0]); perr == nil {
+			now := time.Now()
+			if !now.Before(leaf.NotBefore) && now.Add(24*time.Hour).Before(leaf.NotAfter) {
+				fp := tlsCertFingerprintSHA256(cert.Certificate[0])
+				return cert, fp, nil
+			}
+		}
+	}
+
+	cert, fp, err := generateSelfSignedCert()
+	if err != nil {
+		return tls.Certificate{}, "", err
+	}
+
+	priv, ok := cert.PrivateKey.(*ecdsa.PrivateKey)
+	if !ok {
+		return cert, fp, nil
+	}
+	keyDER, err := x509.MarshalECPrivateKey(priv)
+	if err != nil {
+		return cert, fp, nil
+	}
+
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+
+	if mkErr := os.MkdirAll(dir, 0o700); mkErr == nil {
+		if wErr := fsutil.WriteFileAtomic(certPath, certPEM, 0o644); wErr == nil {
+			_ = fsutil.WriteFileAtomic(keyPath, keyPEM, 0o600)
+		}
 	}
 
 	return cert, fp, nil
@@ -278,39 +330,76 @@ func (inst *NCShareHostInstance) GetPINSettings() (required bool, pinHash string
 // NCShare Host Manager
 // ---------------------------------------------------------
 
+// NCShareNetworkConfig configures WAN reachability, fixed listening port, UPnP, and Cloudflare Named Tunnels.
+type NCShareNetworkConfig struct {
+	PublicHost      string `json:"public_host"`
+	FixedPort       int    `json:"fixed_port"`
+	IncludePublicIP bool   `json:"include_public_ip"`
+	EnableUPnP      bool   `json:"enable_upnp"`
+	CloudflareToken string `json:"cloudflare_token"`
+}
+
+func normalizeNetworkConfig(cfg NCShareNetworkConfig) NCShareNetworkConfig {
+	cfg.PublicHost = strings.TrimSpace(cfg.PublicHost)
+	cfg.CloudflareToken = strings.TrimSpace(cfg.CloudflareToken)
+	if cfg.FixedPort < 0 || cfg.FixedPort > 65535 {
+		cfg.FixedPort = 0
+	}
+	return cfg
+}
+
 // NCShareHostManager manages all active shares, dynamic HTTP/TLS server,
 // persistent storage, rate limiting, and activity broadcasting.
 type NCShareHostManager struct {
-	mu             sync.RWMutex
-	shares         map[string]*NCShareHostInstance // shareID -> instance
-	sharesByPath   map[string]string               // localPath -> shareID
-	sharesByToken  map[string]string               // token -> shareID
-	server         *http.Server
-	listener       net.Listener
-	port           int
-	baseURL        string
-	useTLS         bool
-	tlsCert        *tls.Certificate
-	fingerprint    string
-	activityBuffer *ActivityRingBuffer
-	limiter        *PINRateLimiter
-	storagePath    string
-	onActivity     func(event NCShareActivityEvent)
-	ctx            context.Context
-	cancel         context.CancelFunc
+	mu                   sync.RWMutex
+	closeMu              sync.Mutex // serializes Close() calls; lock order: closeMu -> m.mu
+	upnpMu               sync.Mutex // lock order: upnpMu -> m.mu (never acquire upnpMu while holding m.mu)
+	shares               map[string]*NCShareHostInstance // shareID -> instance
+	sharesByPath         map[string]string               // localPath -> shareID
+	sharesByToken        map[string]string               // token -> shareID
+	server               *http.Server
+	listener             net.Listener
+	port                 int
+	baseURL              string
+	useTLS               bool
+	tlsCert              *tls.Certificate
+	fingerprint          string
+	certDir              string
+	netConfig            NCShareNetworkConfig
+	fixedPortBound       bool
+	upnpMappedPort       int
+	upnpGen              uint64
+	upnpLastAddedPort    int
+	upnpLastAddedGen     uint64
+	discoverPublicIPFunc func(ctx context.Context) (string, error)
+	upnpAddFunc          func(ctx context.Context, internalPort, externalPort int, protocol, description string, leaseDuration int) (string, error)
+	upnpDeleteFunc       func(ctx context.Context, externalPort int, protocol string) error
+	activityBuffer       *ActivityRingBuffer
+	limiter              *PINRateLimiter
+	storagePath          string
+	onActivity           func(event NCShareActivityEvent)
+	ctx                  context.Context
+	cancel               context.CancelFunc
+	closed               bool
+	inFlight             sync.WaitGroup
 }
 
 // NewNCShareHostManager creates and initializes a new NCShare host manager.
 func NewNCShareHostManager() *NCShareHostManager {
 	ctx, cancel := context.WithCancel(context.Background())
+	certDir := appdir.Dir()
 	mgr := &NCShareHostManager{
-		shares:         make(map[string]*NCShareHostInstance),
-		sharesByPath:   make(map[string]string),
-		sharesByToken:  make(map[string]string),
-		limiter:        NewPINRateLimiter(),
-		storagePath:    appdir.Path("nc_shares.json"),
-		ctx:            ctx,
-		cancel:         cancel,
+		shares:               make(map[string]*NCShareHostInstance),
+		sharesByPath:         make(map[string]string),
+		sharesByToken:        make(map[string]string),
+		certDir:              certDir,
+		discoverPublicIPFunc: DiscoverPublicIP,
+		upnpAddFunc:          UPnPAddPortMapping,
+		upnpDeleteFunc:       UPnPDeletePortMapping,
+		limiter:              NewPINRateLimiter(),
+		storagePath:          appdir.Path("nc_shares.json"),
+		ctx:                  ctx,
+		cancel:               cancel,
 	}
 
 	// Initialize activity buffer
@@ -323,8 +412,11 @@ func NewNCShareHostManager() *NCShareHostManager {
 		}
 	})
 
-	// Pre-generate TLS certificate and SHA-256 fingerprint
-	cert, fp, err := generateSelfSignedCert()
+	// Load or persist TLS certificate and SHA-256 fingerprint
+	cert, fp, err := loadOrCreateCert(certDir)
+	if err != nil {
+		cert, fp, err = generateSelfSignedCert()
+	}
 	if err == nil {
 		mgr.tlsCert = &cert
 		mgr.fingerprint = fp
@@ -340,6 +432,65 @@ func (m *NCShareHostManager) SetStoragePath(p string) {
 	m.storagePath = p
 }
 
+// SetCertDir sets the directory used to persist ncshare_cert.pem and ncshare_key.pem,
+// loading or generating a persistent certificate for that directory.
+func (m *NCShareHostManager) SetCertDir(dir string) {
+	resolved := strings.TrimSpace(dir)
+	if resolved == "" {
+		resolved = appdir.Dir()
+	}
+	cert, fp, err := loadOrCreateCert(resolved)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.certDir = resolved
+	if err == nil {
+		m.tlsCert = &cert
+		m.fingerprint = fp
+	}
+}
+
+// SetUseTLS enables or disables TLS for subsequent server starts.
+func (m *NCShareHostManager) SetUseTLS(enabled bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.useTLS = enabled
+}
+
+// SetNetworkConfig updates NCShare network, DDNS, UPnP, fixed port, and Cloudflare tunnel settings.
+// If the server is idle (no active shares) and FixedPort changed, the idle server is shut down
+// outside m.mu so the next StartServer/CreateShare binds the new port.
+func (m *NCShareHostManager) SetNetworkConfig(cfg NCShareNetworkConfig) {
+	norm := normalizeNetworkConfig(cfg)
+
+	m.mu.Lock()
+	prev := m.netConfig
+	m.netConfig = norm
+	var oldSrv *http.Server
+	if m.server != nil && len(m.shares) == 0 && prev.FixedPort != norm.FixedPort {
+		oldSrv = m.server
+		m.server = nil
+		m.listener = nil
+		m.port = 0
+		m.baseURL = ""
+		m.fixedPortBound = false
+	}
+	m.mu.Unlock()
+
+	if oldSrv != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = oldSrv.Shutdown(ctx)
+		cancel()
+	}
+}
+
+// GetNetworkConfig returns a copy of the active NCShare network configuration.
+func (m *NCShareHostManager) GetNetworkConfig() NCShareNetworkConfig {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.netConfig
+}
+
 // SetOnActivity sets the live activity event broadcast hook.
 func (m *NCShareHostManager) SetOnActivity(cb func(event NCShareActivityEvent)) {
 	m.mu.Lock()
@@ -347,54 +498,204 @@ func (m *NCShareHostManager) SetOnActivity(cb func(event NCShareActivityEvent)) 
 	m.onActivity = cb
 }
 
-// StartServer binds and starts the embedded HTTP/REST server on a dynamic port.
+func (m *NCShareHostManager) closedErr() error {
+	if err := m.ctx.Err(); err != nil {
+		return err
+	}
+	return context.Canceled
+}
+
+func (m *NCShareHostManager) tryAddUPnPMapping(
+	ctx context.Context,
+	port int,
+	upnpAddFn func(ctx context.Context, internalPort, externalPort int, protocol, description string, leaseDuration int) (string, error),
+	upnpDelFn func(ctx context.Context, externalPort int, protocol string) error,
+) (string, bool) {
+	if upnpAddFn == nil || port <= 0 {
+		return "", false
+	}
+
+	m.upnpMu.Lock()
+	defer m.upnpMu.Unlock()
+
+	m.mu.RLock()
+	skip := m.closed || m.ctx.Err() != nil || m.upnpMappedPort == port
+	m.mu.RUnlock()
+	if skip {
+		return "", false
+	}
+
+	extIP, err := upnpAddFn(ctx, port, port, "TCP", "NCommander NCShare", 0)
+	if err != nil {
+		return "", false
+	}
+
+	m.mu.Lock()
+	if m.closed || m.ctx.Err() != nil {
+		m.mu.Unlock()
+		if upnpDelFn != nil {
+			uCtx, uCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = upnpDelFn(uCtx, port, "TCP")
+			uCancel()
+		}
+		return "", false
+	}
+	m.upnpGen++
+	m.upnpMappedPort = port
+	m.upnpLastAddedPort = port
+	m.upnpLastAddedGen = m.upnpGen
+	m.mu.Unlock()
+	return extIP, true
+}
+
+func (m *NCShareHostManager) releaseUPnPIfUnused(
+	port int,
+	upnpDelFn func(ctx context.Context, externalPort int, protocol string) error,
+) {
+	if port <= 0 || upnpDelFn == nil {
+		return
+	}
+	m.upnpMu.Lock()
+	defer m.upnpMu.Unlock()
+
+	m.mu.Lock()
+	shouldDelete := len(m.shares) == 0 && m.upnpMappedPort == port
+	if shouldDelete {
+		m.upnpMappedPort = 0
+		m.upnpGen++
+	}
+	m.mu.Unlock()
+
+	if shouldDelete {
+		uCtx, uCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = upnpDelFn(uCtx, port, "TCP")
+		uCancel()
+	}
+}
+
+func (m *NCShareHostManager) deleteUPnPIfNotSuperseded(
+	port int,
+	delGen uint64,
+	upnpDelFn func(ctx context.Context, externalPort int, protocol string) error,
+) {
+	if port <= 0 || upnpDelFn == nil {
+		return
+	}
+	m.upnpMu.Lock()
+	defer m.upnpMu.Unlock()
+
+	m.mu.RLock()
+	superseded := m.upnpLastAddedPort == port && m.upnpLastAddedGen > delGen
+	m.mu.RUnlock()
+	if superseded {
+		return
+	}
+
+	uCtx, uCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	_ = upnpDelFn(uCtx, port, "TCP")
+	uCancel()
+}
+
+// StartServer binds and starts the embedded HTTP/REST server without holding m.mu across network I/O.
 func (m *NCShareHostManager) StartServer(addr string) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
+	if m.closed || m.ctx.Err() != nil {
+		err := m.closedErr()
+		m.mu.Unlock()
+		return err
+	}
+	var oldSrv *http.Server
 	if m.server != nil && m.listener != nil {
-		return nil // already started
+		needRebind := addr == "" && len(m.shares) == 0 &&
+			((m.netConfig.FixedPort > 0 && m.port != m.netConfig.FixedPort) ||
+				(m.netConfig.FixedPort == 0 && m.fixedPortBound))
+		if !needRebind {
+			m.mu.Unlock()
+			return nil // already started
+		}
+		oldSrv = m.server
+		m.server = nil
+		m.listener = nil
+		m.port = 0
+		m.baseURL = ""
+		m.fixedPortBound = false
 	}
 
-	if addr == "" {
-		addr = "127.0.0.1:0"
+	bindAddr := addr
+	bindingFixed := false
+	if bindAddr == "" {
+		if m.netConfig.FixedPort >= 1 && m.netConfig.FixedPort <= 65535 {
+			bindAddr = fmt.Sprintf("0.0.0.0:%d", m.netConfig.FixedPort)
+			bindingFixed = true
+		} else {
+			bindAddr = "0.0.0.0:0"
+		}
+	}
+	useTLS := m.useTLS
+	tlsCert := m.tlsCert
+	m.inFlight.Add(1)
+	defer m.inFlight.Done()
+	m.mu.Unlock()
+
+	if oldSrv != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = oldSrv.Shutdown(ctx)
+		cancel()
 	}
 
-	listener, err := net.Listen("tcp", addr)
+	listener, err := net.Listen("tcp", bindAddr)
 	if err != nil {
-		return fmt.Errorf("failed to bind server listener on %s: %w", addr, err)
+		return fmt.Errorf("failed to bind server listener on %s: %w", bindAddr, err)
 	}
 
 	tcpAddr := listener.Addr().(*net.TCPAddr)
-	m.port = tcpAddr.Port
-	m.listener = listener
 	scheme := "http"
-	if m.useTLS && m.tlsCert != nil {
+	withTLS := useTLS && tlsCert != nil
+	if withTLS {
 		scheme = "https"
 	}
-	m.baseURL = fmt.Sprintf("%s://127.0.0.1:%d", scheme, m.port)
 
 	srv := &http.Server{
 		Handler:           m,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
-	m.server = srv
+	if withTLS {
+		srv.TLSConfig = &tls.Config{
+			Certificates: []tls.Certificate{*tlsCert},
+		}
+	}
 
-	go func() {
+	m.mu.Lock()
+	if m.closed || m.ctx.Err() != nil {
+		err := m.closedErr()
+		m.mu.Unlock()
+		_ = listener.Close()
+		return err
+	}
+	if m.server != nil && m.listener != nil {
+		m.mu.Unlock()
+		_ = listener.Close()
+		return nil
+	}
+	m.port = tcpAddr.Port
+	m.listener = listener
+	m.server = srv
+	m.fixedPortBound = bindingFixed
+	m.baseURL = fmt.Sprintf("%s://127.0.0.1:%d", scheme, m.port)
+	m.mu.Unlock()
+
+	go func(s *http.Server, l net.Listener, serveTLS bool) {
 		var serveErr error
-		if m.useTLS && m.tlsCert != nil {
-			srv.TLSConfig = &tls.Config{
-				Certificates: []tls.Certificate{*m.tlsCert},
-			}
-			serveErr = srv.ServeTLS(listener, "", "")
+		if serveTLS {
+			serveErr = s.ServeTLS(l, "", "")
 		} else {
-			serveErr = srv.Serve(listener)
+			serveErr = s.Serve(l)
 		}
 		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 			// server exited abnormally
 		}
-	}()
+	}(srv, listener, withTLS)
 
 	return nil
 }
@@ -413,27 +714,280 @@ func (m *NCShareHostManager) BaseURL() string {
 	return m.baseURL
 }
 
-// Close gracefully stops the HTTP server, tunnel managers, and cleans up resources.
+// Close gracefully stops the HTTP server, tunnel managers, and UPnP port mappings outside m.mu.
 func (m *NCShareHostManager) Close() error {
+	m.closeMu.Lock()
+	defer m.closeMu.Unlock()
+
 	m.cancel()
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.closed = true
+	srv := m.server
+	m.server = nil
+	m.listener = nil
+	m.port = 0
+	m.baseURL = ""
+	m.fixedPortBound = false
 
-	if m.server != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = m.server.Shutdown(ctx)
-		m.server = nil
-	}
-
+	tunnelMgrs := make([]*TunnelManager, 0, len(m.shares))
 	for _, share := range m.shares {
 		if share.TunnelMgr != nil {
-			_ = share.TunnelMgr.Stop()
+			tunnelMgrs = append(tunnelMgrs, share.TunnelMgr)
 		}
+	}
+	m.shares = make(map[string]*NCShareHostInstance)
+	m.sharesByPath = make(map[string]string)
+	m.sharesByToken = make(map[string]string)
+
+	upnpPort := m.upnpMappedPort
+	upnpDel := m.upnpDeleteFunc
+	var delGen uint64
+	if upnpPort > 0 {
+		m.upnpMappedPort = 0
+		m.upnpGen++
+		delGen = m.upnpGen
+	}
+	m.mu.Unlock()
+
+	if srv != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = srv.Shutdown(ctx)
+		cancel()
+	}
+
+	for _, tm := range tunnelMgrs {
+		_ = tm.Stop()
+	}
+
+	// Wait for all in-flight StartServer/CreateShare/LoadPersistentShares to finish aborting
+	// and stopping their own listeners/tunnels/UPnP additions (holding zero locks here).
+	m.inFlight.Wait()
+
+	if upnpPort > 0 && upnpDel != nil {
+		m.deleteUPnPIfNotSuperseded(upnpPort, delGen, upnpDel)
 	}
 
 	return nil
+}
+
+// ---------------------------------------------------------
+// Share Networking & Smart 5-Tier Endpoint Builder (F9)
+// ---------------------------------------------------------
+
+type shareNetworkResult struct {
+	tunnelMgr      *TunnelManager
+	endpoints      []string
+	tunnelURL      string
+	directURL      string
+	upnpMappedHere bool
+}
+
+func formatDDNSEndpoint(scheme, rawHost string, defaultPort int) string {
+	h := strings.TrimSpace(rawHost)
+	h = strings.TrimRight(h, "/")
+	if h == "" {
+		return ""
+	}
+	lower := strings.ToLower(h)
+	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") {
+		if u, err := url.Parse(h); err == nil && u.Host != "" {
+			if u.Port() != "" {
+				return fmt.Sprintf("%s://%s", scheme, u.Host)
+			}
+			return fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(u.Hostname(), strconv.Itoa(defaultPort)))
+		}
+	}
+	if _, _, err := net.SplitHostPort(h); err == nil {
+		return fmt.Sprintf("%s://%s", scheme, h)
+	}
+	if ip := net.ParseIP(strings.Trim(h, "[]")); ip != nil && ip.To4() == nil {
+		return fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(ip.String(), strconv.Itoa(defaultPort)))
+	}
+	return fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(h, strconv.Itoa(defaultPort)))
+}
+
+// buildOrderedEndpoints constructs the deduplicated 5-tier endpoint list:
+// 1. Cloud Tunnel URLs -> 2. Dynamic DNS -> 3. External WAN IP -> 4. Local/VPN IPs -> 5. 127.0.0.1.
+func buildOrderedEndpoints(
+	scheme string,
+	port int,
+	netCfg NCShareNetworkConfig,
+	tunnelURLs []string,
+	namedTunnelActive bool,
+	wanIP string,
+) (endpoints []string, tunnelURL string, directURL string) {
+	seen := make(map[string]bool)
+	addEP := func(ep string) bool {
+		ep = strings.TrimRight(strings.TrimSpace(ep), "/")
+		if ep == "" || seen[ep] {
+			return false
+		}
+		seen[ep] = true
+		endpoints = append(endpoints, ep)
+		return true
+	}
+
+	// Tier 1: Cloud Tunnel URL(s)
+	for _, u := range tunnelURLs {
+		if addEP(u) && tunnelURL == "" {
+			tunnelURL = strings.TrimRight(strings.TrimSpace(u), "/")
+		}
+	}
+	if namedTunnelActive && netCfg.PublicHost != "" {
+		namedURL := normalizePublicTunnelURL(netCfg.PublicHost)
+		if addEP(namedURL) && tunnelURL == "" {
+			tunnelURL = namedURL
+		}
+	}
+
+	var tier2To4 []string
+
+	// Tier 2: Dynamic DNS (PublicHost)
+	if netCfg.PublicHost != "" {
+		ddnsEP := formatDDNSEndpoint(scheme, netCfg.PublicHost, port)
+		if ddnsEP != "" {
+			addEP(ddnsEP)
+			tier2To4 = append(tier2To4, ddnsEP)
+		}
+	}
+
+	// Tier 3: External WAN IP
+	if netCfg.IncludePublicIP && strings.TrimSpace(wanIP) != "" {
+		wanEP := fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(strings.TrimSpace(wanIP), strconv.Itoa(port)))
+		addEP(wanEP)
+		tier2To4 = append(tier2To4, wanEP)
+	}
+
+	// Tier 4: Local / VPN IPs (non-loopback)
+	localEPs := getLocalEndpoints(port, scheme)
+	loopbackEP := fmt.Sprintf("%s://127.0.0.1:%d", scheme, port)
+	for _, ep := range localEPs {
+		if ep == loopbackEP {
+			continue
+		}
+		addEP(ep)
+		tier2To4 = append(tier2To4, ep)
+	}
+
+	// Tier 5: Loopback fallback
+	addEP(loopbackEP)
+
+	if len(tier2To4) > 0 {
+		directURL = tier2To4[0]
+	}
+
+	return endpoints, tunnelURL, directURL
+}
+
+// setupShareNetworking runs tunnel startup, WAN IP discovery, and UPnP mapping concurrently outside m.mu.
+func setupShareNetworking(
+	parentCtx context.Context,
+	port int,
+	scheme string,
+	useTunnel bool,
+	netCfg NCShareNetworkConfig,
+	discoverIPFn func(ctx context.Context) (string, error),
+	tryUPnPFn func(ctx context.Context) (string, bool),
+	tunnelTimeout time.Duration,
+) shareNetworkResult {
+	tunnelMgr := NewTunnelManager(port, scheme)
+	var namedProv *CloudflareNamedTunnelProvider
+
+	if useTunnel {
+		if netCfg.CloudflareToken != "" {
+			namedProv = NewCloudflareNamedTunnelProvider(netCfg.CloudflareToken, scheme).
+				WithPublicHost(netCfg.PublicHost)
+			tunnelMgr.AddProvider(namedProv)
+		} else {
+			tunnelMgr.AddProvider(NewCloudflareTunnelProviderWithScheme(scheme))
+			tunnelMgr.AddProvider(NewSSHTunnelProviderWithScheme(scheme))
+		}
+	}
+
+	var wg sync.WaitGroup
+	var resMu sync.Mutex
+	var tunnelURLs []string
+	var wanIP string
+	var upnpExtIP string
+	var upnpMappedHere bool
+	var namedTunnelActive bool
+
+	if useTunnel {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tCtx, tCancel := context.WithTimeout(parentCtx, tunnelTimeout)
+			defer tCancel()
+			_, _ = tunnelMgr.Start(tCtx)
+			urls := tunnelMgr.GetTunnelURLs()
+
+			namedRunning := false
+			if namedProv != nil {
+				namedProv.mu.Lock()
+				namedRunning = namedProv.running
+				namedProv.mu.Unlock()
+			}
+
+			resMu.Lock()
+			tunnelURLs = urls
+			namedTunnelActive = namedRunning
+			resMu.Unlock()
+		}()
+	}
+
+	if netCfg.IncludePublicIP && discoverIPFn != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ipCtx, ipCancel := context.WithTimeout(parentCtx, defaultPublicIPTimeout)
+			defer ipCancel()
+			if ip, err := discoverIPFn(ipCtx); err == nil && ip != "" {
+				resMu.Lock()
+				wanIP = ip
+				resMu.Unlock()
+			}
+		}()
+	}
+
+	if netCfg.EnableUPnP && tryUPnPFn != nil && port > 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			uCtx, uCancel := context.WithTimeout(parentCtx, 3500*time.Millisecond)
+			defer uCancel()
+			if extIP, mapped := tryUPnPFn(uCtx); mapped {
+				resMu.Lock()
+				upnpMappedHere = true
+				upnpExtIP = extIP
+				resMu.Unlock()
+			}
+		}()
+	}
+
+	wg.Wait()
+
+	effectiveWANIP := wanIP
+	if effectiveWANIP == "" && netCfg.IncludePublicIP && upnpExtIP != "" {
+		effectiveWANIP = upnpExtIP
+	}
+
+	endpoints, tunnelURL, directURL := buildOrderedEndpoints(
+		scheme,
+		port,
+		netCfg,
+		tunnelURLs,
+		namedTunnelActive,
+		effectiveWANIP,
+	)
+
+	return shareNetworkResult{
+		tunnelMgr:      tunnelMgr,
+		endpoints:      endpoints,
+		tunnelURL:      tunnelURL,
+		directURL:      directURL,
+		upnpMappedHere: upnpMappedHere,
+	}
 }
 
 // ---------------------------------------------------------
@@ -468,21 +1022,47 @@ func (m *NCShareHostManager) CreateShare(req NCShareCreateRequest) (*NCShareInfo
 		return nil, ErrInvalidPermission
 	}
 
-	// Ensure server is running
-	if err := m.StartServer("127.0.0.1:0"); err != nil {
+	m.mu.Lock()
+	if m.closed || m.ctx.Err() != nil {
+		err := m.closedErr()
+		m.mu.Unlock()
+		return nil, err
+	}
+	m.inFlight.Add(1)
+	defer m.inFlight.Done()
+	m.mu.Unlock()
+
+	// Ensure server is running (binding 0.0.0.0:<FixedPort> or 0.0.0.0:0)
+	if err := m.StartServer(""); err != nil {
 		return nil, err
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	// Check if already shared
+	m.mu.RLock()
+	if m.closed || m.ctx.Err() != nil {
+		err := m.closedErr()
+		m.mu.RUnlock()
+		return nil, err
+	}
+	port := m.port
+	useTLS := m.useTLS
+	fingerprint := m.fingerprint
+	netCfg := m.netConfig
+	discoverIPFn := m.discoverPublicIPFunc
+	upnpAddFn := m.upnpAddFunc
+	upnpDelFn := m.upnpDeleteFunc
+	parentCtx := m.ctx
 	if existingID, exists := m.sharesByPath[canonicalPath]; exists {
 		if existing, ok := m.shares[existingID]; ok {
+			m.mu.RUnlock()
 			info := existing.ToShareInfo()
 			return &info, nil
 		}
 	}
+	if port <= 0 {
+		m.mu.RUnlock()
+		return nil, errors.New("server listener not active")
+	}
+	m.mu.RUnlock()
 
 	shareID := "nc-" + randHex(6) // 16-char identifier
 	token := randHex(32)         // 256-bit entropy
@@ -508,39 +1088,23 @@ func (m *NCShareHostManager) CreateShare(req NCShareCreateRequest) (*NCShareInfo
 	}
 
 	scheme := "http"
-	if m.useTLS {
+	if useTLS {
 		scheme = "https"
 	}
 
-	tunnelMgr := NewTunnelManager(m.port, scheme)
-	var endpoints []string
-
-	if req.EnableTunnel {
-		// Register tunnel providers
-		tunnelMgr.AddProvider(NewCloudflareTunnelProvider())
-		tunnelMgr.AddProvider(NewSSHTunnelProvider())
-	}
-
-	// Start tunnel manager (discovers LAN IPs and launches tunnels)
-	ctx, cancel := context.WithTimeout(m.ctx, 15*time.Second)
-	defer cancel()
-	endpoints, _ = tunnelMgr.Start(ctx)
-
-	if len(endpoints) == 0 {
-		endpoints = getLocalEndpoints(m.port, scheme)
-	}
-
-	var tunnelURL string
-	var directURL string
-	for _, ep := range endpoints {
-		if strings.Contains(ep, "trycloudflare.com") || strings.Contains(ep, "localhost.run") || strings.Contains(ep, "lhr.life") {
-			if tunnelURL == "" {
-				tunnelURL = ep
-			}
-		} else if directURL == "" && !strings.Contains(ep, "127.0.0.1") {
-			directURL = ep
-		}
-	}
+	// Run all network I/O (tunnels, public IP, UPnP) concurrently WITHOUT holding m.mu.
+	netRes := setupShareNetworking(
+		parentCtx,
+		port,
+		scheme,
+		req.EnableTunnel,
+		netCfg,
+		discoverIPFn,
+		func(uCtx context.Context) (string, bool) {
+			return m.tryAddUPnPMapping(uCtx, port, upnpAddFn, upnpDelFn)
+		},
+		6*time.Second,
+	)
 
 	var expUnix int64
 	if expiresAt != nil {
@@ -550,8 +1114,8 @@ func (m *NCShareHostManager) CreateShare(req NCShareCreateRequest) (*NCShareInfo
 	payload := NCMagnetPayload{
 		ShareID:     shareID,
 		Token:       token,
-		Fingerprint: m.fingerprint,
-		Endpoints:   endpoints,
+		Fingerprint: fingerprint,
+		Endpoints:   netRes.endpoints,
 		Name:        name,
 		Permission:  perm,
 		PINRequired: hasPIN,
@@ -561,35 +1125,57 @@ func (m *NCShareHostManager) CreateShare(req NCShareCreateRequest) (*NCShareInfo
 
 	magnetURI, err := FormatMagnetURI(payload, name)
 	if err != nil {
-		_ = tunnelMgr.Stop()
+		_ = netRes.tunnelMgr.Stop()
+		if netRes.upnpMappedHere {
+			m.releaseUPnPIfUnused(port, upnpDelFn)
+		}
 		return nil, fmt.Errorf("failed to format magnet uri: %w", err)
 	}
 
 	inst := &NCShareHostInstance{
-		ShareID:      shareID,
-		LocalPath:    canonicalPath,
-		Name:         name,
-		Token:        token,
-		Permission:   perm,
-		PIN:          req.PIN,
-		PINHash:      pinHash,
-		PINSalt:      pinSalt,
-		PINRequired:  hasPIN,
-		Port:         m.port,
-		UseTunnel:    req.EnableTunnel,
-		Persistent:   req.Persistent,
-		CreatedAt:    time.Now(),
-		ExpiresAt:    expiresAt,
-		MaxUploadMB:  req.MaxUploadMB,
-		MagnetURI:    magnetURI,
-		DirectURL:    directURL,
-		TunnelURL:    tunnelURL,
-		TunnelMgr:    tunnelMgr,
-		Sessions:     make(map[string]*NCShareSession),
-		ClientSess:   make(map[string]string),
-		RevokedIDs:   make(map[string]bool),
+		ShareID:     shareID,
+		LocalPath:   canonicalPath,
+		Name:        name,
+		Token:       token,
+		Permission:  perm,
+		PIN:         req.PIN,
+		PINHash:     pinHash,
+		PINSalt:     pinSalt,
+		PINRequired: hasPIN,
+		Port:        port,
+		UseTunnel:   req.EnableTunnel,
+		Persistent:  req.Persistent,
+		CreatedAt:   time.Now(),
+		ExpiresAt:   expiresAt,
+		MaxUploadMB: req.MaxUploadMB,
+		MagnetURI:   magnetURI,
+		DirectURL:   netRes.directURL,
+		TunnelURL:   netRes.tunnelURL,
+		TunnelMgr:   netRes.tunnelMgr,
+		Sessions:    make(map[string]*NCShareSession),
+		ClientSess:  make(map[string]string),
+		RevokedIDs:  make(map[string]bool),
 	}
 
+	m.mu.Lock()
+	if m.closed || m.ctx.Err() != nil {
+		err := m.closedErr()
+		m.mu.Unlock()
+		_ = netRes.tunnelMgr.Stop()
+		if netRes.upnpMappedHere {
+			m.releaseUPnPIfUnused(port, upnpDelFn)
+		}
+		return nil, err
+	}
+	// Re-check if another concurrent CreateShare registered the same path while we were starting tunnels
+	if existingID, exists := m.sharesByPath[canonicalPath]; exists {
+		if existing, ok := m.shares[existingID]; ok {
+			m.mu.Unlock()
+			_ = netRes.tunnelMgr.Stop()
+			info := existing.ToShareInfo()
+			return &info, nil
+		}
+	}
 	m.shares[shareID] = inst
 	m.sharesByPath[canonicalPath] = shareID
 	m.sharesByToken[token] = shareID
@@ -597,6 +1183,7 @@ func (m *NCShareHostManager) CreateShare(req NCShareCreateRequest) (*NCShareInfo
 	if req.Persistent {
 		_ = m.savePersistentSharesLocked()
 	}
+	m.mu.Unlock()
 
 	m.activityBuffer.Add(NCShareActivityEvent{
 		ShareID:   shareID,
@@ -659,18 +1246,13 @@ func (m *NCShareHostManager) UpdateShare(shareID string, req NCShareUpdateReques
 	return &info, nil
 }
 
-// StopShare shuts down and removes a specific share.
+// StopShare shuts down and removes a specific share, cleaning up UPnP mapping when the last share stops.
 func (m *NCShareHostManager) StopShare(shareID string) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	inst, exists := m.shares[shareID]
 	if !exists {
+		m.mu.Unlock()
 		return nil
-	}
-
-	if inst.TunnelMgr != nil {
-		_ = inst.TunnelMgr.Stop()
 	}
 
 	delete(m.shares, shareID)
@@ -678,6 +1260,31 @@ func (m *NCShareHostManager) StopShare(shareID string) error {
 	delete(m.sharesByToken, inst.Token)
 
 	_ = m.savePersistentSharesLocked()
+	tunnelMgr := inst.TunnelMgr
+
+	var upnpPort int
+	var upnpDel func(ctx context.Context, externalPort int, protocol string) error
+	var delGen uint64
+	if len(m.shares) == 0 && m.upnpMappedPort > 0 {
+		upnpPort = m.upnpMappedPort
+		upnpDel = m.upnpDeleteFunc
+		m.upnpMappedPort = 0
+		m.upnpGen++
+		delGen = m.upnpGen
+	}
+	if tunnelMgr != nil || upnpPort > 0 {
+		m.inFlight.Add(1)
+		defer m.inFlight.Done()
+	}
+	m.mu.Unlock()
+
+	if tunnelMgr != nil {
+		_ = tunnelMgr.Stop()
+	}
+
+	if upnpPort > 0 && upnpDel != nil {
+		m.deleteUPnPIfNotSuperseded(upnpPort, delGen, upnpDel)
+	}
 
 	m.activityBuffer.Add(NCShareActivityEvent{
 		ShareID:   shareID,
@@ -690,14 +1297,13 @@ func (m *NCShareHostManager) StopShare(shareID string) error {
 	return nil
 }
 
-// StopAllShares stops all hosted shares simultaneously.
+// StopAllShares stops all hosted shares simultaneously and cleans up any active UPnP mapping.
 func (m *NCShareHostManager) StopAllShares() error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
+	var tunnelMgrs []*TunnelManager
 	for shareID, inst := range m.shares {
 		if inst.TunnelMgr != nil {
-			_ = inst.TunnelMgr.Stop()
+			tunnelMgrs = append(tunnelMgrs, inst.TunnelMgr)
 		}
 		delete(m.shares, shareID)
 	}
@@ -705,6 +1311,28 @@ func (m *NCShareHostManager) StopAllShares() error {
 	m.sharesByPath = make(map[string]string)
 	m.sharesByToken = make(map[string]string)
 	_ = m.savePersistentSharesLocked()
+
+	upnpPort := m.upnpMappedPort
+	upnpDel := m.upnpDeleteFunc
+	var delGen uint64
+	if upnpPort > 0 {
+		m.upnpMappedPort = 0
+		m.upnpGen++
+		delGen = m.upnpGen
+	}
+	if len(tunnelMgrs) > 0 || upnpPort > 0 {
+		m.inFlight.Add(1)
+		defer m.inFlight.Done()
+	}
+	m.mu.Unlock()
+
+	for _, tm := range tunnelMgrs {
+		_ = tm.Stop()
+	}
+
+	if upnpPort > 0 && upnpDel != nil {
+		m.deleteUPnPIfNotSuperseded(upnpPort, delGen, upnpDel)
+	}
 
 	return nil
 }
@@ -890,7 +1518,17 @@ func (m *NCShareHostManager) savePersistentSharesLocked() error {
 
 // LoadPersistentShares loads persistent shares from disk and re-establishes them.
 func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, error) {
+	m.mu.Lock()
+	if m.closed || m.ctx.Err() != nil {
+		err := m.closedErr()
+		m.mu.Unlock()
+		return nil, err
+	}
+	m.inFlight.Add(1)
+	defer m.inFlight.Done()
 	targetFile := m.storagePath
+	m.mu.Unlock()
+
 	if targetFile == "" {
 		targetFile = appdir.Path("nc_shares.json")
 	}
@@ -908,16 +1546,15 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 		return nil, err
 	}
 
-	if len(storageFile.Shares) > 0 {
-		if err := m.StartServer("127.0.0.1:0"); err != nil {
-			return nil, err
-		}
+	type validPersistentEntry struct {
+		state         NCShareState
+		canonicalPath string
 	}
-
-	var loaded []*NCShareHostInstance
+	validEntries := make([]validPersistentEntry, 0, len(storageFile.Shares))
+	now := time.Now()
 	for _, state := range storageFile.Shares {
 		// Prune expired
-		if state.ExpiresAt != nil && time.Now().After(*state.ExpiresAt) {
+		if state.ExpiresAt != nil && now.After(*state.ExpiresAt) {
 			continue
 		}
 		// Prune non-existent paths
@@ -933,20 +1570,56 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 		if err != nil || !fi.IsDir() {
 			continue
 		}
+		validEntries = append(validEntries, validPersistentEntry{
+			state:         state,
+			canonicalPath: canonicalPath,
+		})
+	}
 
-		m.mu.Lock()
+	if len(validEntries) == 0 {
+		return nil, nil
+	}
+
+	if err := m.StartServer(""); err != nil {
+		return nil, err
+	}
+
+	var loaded []*NCShareHostInstance
+	for _, entry := range validEntries {
+		state := entry.state
+		canonicalPath := entry.canonicalPath
+
+		m.mu.RLock()
+		if m.closed || m.ctx.Err() != nil {
+			err := m.closedErr()
+			m.mu.RUnlock()
+			return nil, err
+		}
 		if existing, ok := m.shares[state.ID]; ok {
-			m.mu.Unlock()
+			m.mu.RUnlock()
 			loaded = append(loaded, existing)
 			continue
 		}
 		if existingID, exists := m.sharesByPath[canonicalPath]; exists {
 			if existing, ok := m.shares[existingID]; ok {
-				m.mu.Unlock()
+				m.mu.RUnlock()
 				loaded = append(loaded, existing)
 				continue
 			}
 		}
+		port := m.port
+		useTLS := m.useTLS
+		fingerprint := m.fingerprint
+		netCfg := m.netConfig
+		discoverIPFn := m.discoverPublicIPFunc
+		upnpAddFn := m.upnpAddFunc
+		upnpDelFn := m.upnpDeleteFunc
+		parentCtx := m.ctx
+		if port <= 0 {
+			m.mu.RUnlock()
+			return nil, errors.New("server listener not active")
+		}
+		m.mu.RUnlock()
 
 		shareID := state.ID
 		if shareID == "" {
@@ -967,34 +1640,22 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 		hasPIN := state.PINRequired || state.PINHash != ""
 
 		scheme := "http"
-		if m.useTLS {
+		if useTLS {
 			scheme = "https"
 		}
 
-		tunnelMgr := NewTunnelManager(m.port, scheme)
-		if state.UseTunnel {
-			tunnelMgr.AddProvider(NewCloudflareTunnelProvider())
-			tunnelMgr.AddProvider(NewSSHTunnelProvider())
-		}
-		ctx, cancel := context.WithTimeout(m.ctx, 15*time.Second)
-		endpoints, _ := tunnelMgr.Start(ctx)
-		cancel()
-
-		if len(endpoints) == 0 {
-			endpoints = getLocalEndpoints(m.port, scheme)
-		}
-
-		var tunnelURL string
-		var directURL string
-		for _, ep := range endpoints {
-			if strings.Contains(ep, "trycloudflare.com") || strings.Contains(ep, "localhost.run") || strings.Contains(ep, "lhr.life") {
-				if tunnelURL == "" {
-					tunnelURL = ep
-				}
-			} else if directURL == "" && !strings.Contains(ep, "127.0.0.1") {
-				directURL = ep
-			}
-		}
+		netRes := setupShareNetworking(
+			parentCtx,
+			port,
+			scheme,
+			state.UseTunnel,
+			netCfg,
+			discoverIPFn,
+			func(uCtx context.Context) (string, bool) {
+				return m.tryAddUPnPMapping(uCtx, port, upnpAddFn, upnpDelFn)
+			},
+			15*time.Second,
+		)
 
 		var expUnix int64
 		if state.ExpiresAt != nil {
@@ -1004,8 +1665,8 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 		payload := NCMagnetPayload{
 			ShareID:     shareID,
 			Token:       token,
-			Fingerprint: m.fingerprint,
-			Endpoints:   endpoints,
+			Fingerprint: fingerprint,
+			Endpoints:   netRes.endpoints,
 			Name:        name,
 			Permission:  perm,
 			PINRequired: hasPIN,
@@ -1015,8 +1676,10 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 
 		magnetURI, err := FormatMagnetURI(payload, name)
 		if err != nil {
-			_ = tunnelMgr.Stop()
-			m.mu.Unlock()
+			_ = netRes.tunnelMgr.Stop()
+			if netRes.upnpMappedHere {
+				m.releaseUPnPIfUnused(port, upnpDelFn)
+			}
 			continue
 		}
 
@@ -1026,27 +1689,52 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 		}
 
 		inst := &NCShareHostInstance{
-			ShareID:      shareID,
-			LocalPath:    canonicalPath,
-			Name:         name,
-			Token:        token,
-			Permission:   perm,
-			PINHash:      state.PINHash,
-			PINSalt:      state.PINSalt,
-			PINRequired:  hasPIN,
-			Port:         m.port,
-			UseTunnel:    state.UseTunnel,
-			Persistent:   true,
-			CreatedAt:    createdAt,
-			ExpiresAt:    state.ExpiresAt,
-			MaxUploadMB:  state.MaxUploadMB,
-			MagnetURI:    magnetURI,
-			DirectURL:    directURL,
-			TunnelURL:    tunnelURL,
-			TunnelMgr:    tunnelMgr,
-			Sessions:     make(map[string]*NCShareSession),
-			ClientSess:   make(map[string]string),
-			RevokedIDs:   make(map[string]bool),
+			ShareID:     shareID,
+			LocalPath:   canonicalPath,
+			Name:        name,
+			Token:       token,
+			Permission:  perm,
+			PINHash:     state.PINHash,
+			PINSalt:     state.PINSalt,
+			PINRequired: hasPIN,
+			Port:        port,
+			UseTunnel:   state.UseTunnel,
+			Persistent:  true,
+			CreatedAt:   createdAt,
+			ExpiresAt:   state.ExpiresAt,
+			MaxUploadMB: state.MaxUploadMB,
+			MagnetURI:   magnetURI,
+			DirectURL:   netRes.directURL,
+			TunnelURL:   netRes.tunnelURL,
+			TunnelMgr:   netRes.tunnelMgr,
+			Sessions:    make(map[string]*NCShareSession),
+			ClientSess:  make(map[string]string),
+			RevokedIDs:  make(map[string]bool),
+		}
+
+		m.mu.Lock()
+		if m.closed || m.ctx.Err() != nil {
+			err := m.closedErr()
+			m.mu.Unlock()
+			_ = netRes.tunnelMgr.Stop()
+			if netRes.upnpMappedHere {
+				m.releaseUPnPIfUnused(port, upnpDelFn)
+			}
+			return nil, err
+		}
+		if existing, ok := m.shares[shareID]; ok {
+			m.mu.Unlock()
+			_ = netRes.tunnelMgr.Stop()
+			loaded = append(loaded, existing)
+			continue
+		}
+		if existingID, exists := m.sharesByPath[canonicalPath]; exists {
+			if existing, ok := m.shares[existingID]; ok {
+				m.mu.Unlock()
+				_ = netRes.tunnelMgr.Stop()
+				loaded = append(loaded, existing)
+				continue
+			}
 		}
 
 		m.shares[shareID] = inst
@@ -1324,11 +2012,12 @@ func (m *NCShareHostManager) handleFiles(w http.ResponseWriter, r *http.Request,
 		Timestamp: time.Now(),
 	})
 
+	if fileEntries == nil {
+		fileEntries = []FileEntry{}
+	}
+
 	// If called as /list or with ?raw=true, return raw slice; else return {"entries": [...]}
 	if endpoint == "list" || r.URL.Query().Get("raw") == "true" {
-		if fileEntries == nil {
-			fileEntries = []FileEntry{}
-		}
 		writeNCShareJSON(w, http.StatusOK, fileEntries)
 	} else {
 		writeNCShareJSON(w, http.StatusOK, map[string]interface{}{

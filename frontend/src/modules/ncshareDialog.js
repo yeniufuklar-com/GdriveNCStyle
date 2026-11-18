@@ -152,7 +152,11 @@ async function submitNCShareCreate() {
         req.expires_at = expireTime;
     }
 
-    if (submitBtn) submitBtn.disabled = true;
+    const origBtnText = submitBtn ? submitBtn.textContent : '';
+    if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = '⏳ Oluşturuluyor...';
+    }
     if (errBox) errBox.style.display = 'none';
 
     try {
@@ -160,8 +164,10 @@ async function submitNCShareCreate() {
         closeNCShareCreateModal();
 
         if (info?.magnet_uri) {
-            await copyTextToClipboard(info.magnet_uri);
-            showNCShareToast(`${t('nc_ctx_ncshare_copy', '📋 Magnet Bağlantısını Kopyala')}: ${info.name}`);
+            await copyTextToClipboard(info.magnet_uri).catch(() => {});
+            showNCShareToast(`${t('nc_ctx_ncshare_copy', '📋 Magnet Bağlantısı Panoya Kopyalandı')}: ${info.name}`);
+            // Open the monitor modal so the user can also see/copy the generated magnet link directly
+            await openNCShareMonitorModal(info.share_id || localPath);
         } else {
             showNCShareToast(`${t('nc_share_badge_shared', 'Paylaşımda')}: ${info.name}`);
         }
@@ -176,7 +182,10 @@ async function submitNCShareCreate() {
             errBox.style.display = 'block';
         }
     } finally {
-        if (submitBtn) submitBtn.disabled = false;
+        if (submitBtn) {
+            submitBtn.disabled = false;
+            if (origBtnText) submitBtn.textContent = origBtnText;
+        }
     }
 }
 
@@ -231,11 +240,45 @@ function switchMonitorTab(tabName) {
     }
 }
 
+async function renderMonitorShareSwitcher(currentShareID) {
+    const switcher = document.getElementById('nc-ncshare-monitor-switcher');
+    if (!switcher) return;
+
+    const shares = await callApp('NCGetLocalShares').catch(() => []);
+    if (!Array.isArray(shares) || shares.length <= 1) {
+        switcher.style.display = 'none';
+        switcher.innerHTML = '';
+        return;
+    }
+
+    switcher.innerHTML = '';
+    shares.forEach((s) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        const isActive = s.share_id === currentShareID;
+        btn.className = isActive ? 'btn btn-sm btn-primary' : 'btn btn-sm btn-outline';
+        btn.style.cssText = 'font-size: 11.5px; padding: 4px 10px; display: inline-flex; align-items: center; gap: 5px;';
+        const online = s.active_guests || 0;
+        btn.textContent = `📁 ${s.name || s.local_path} (${online > 0 ? `🟢 ${online}` : '🧲'})`;
+        btn.title = s.local_path || '';
+        btn.addEventListener('click', () => {
+            activeMonitorShareID = s.share_id;
+            activeMonitorPath = s.local_path || '';
+            refreshNCShareMonitor();
+        });
+        switcher.appendChild(btn);
+    });
+    switcher.style.display = 'flex';
+}
+
 async function refreshNCShareMonitor() {
     if (!activeMonitorShareID) return;
 
     try {
-        const status = await callApp('NCGetLocalShareStatus', activeMonitorShareID);
+        const [status] = await Promise.all([
+            callApp('NCGetLocalShareStatus', activeMonitorShareID),
+            renderMonitorShareSwitcher(activeMonitorShareID)
+        ]);
         if (!status || !status.share_info) return;
 
         const info = status.share_info;

@@ -233,6 +233,35 @@ func prioritizeEndpoints(eps []string) []string {
 	return append(lan, others...)
 }
 
+const ncshareEndpointProbeTimeout = 10 * time.Second
+
+func (s *NCShareFileSource) probeEndpoint(ctx context.Context, ep string) error {
+	probeURL := fmt.Sprintf("%s/api/v1/share/%s/info", ep, s.payload.ShareID)
+	probeCtx, cancel := context.WithTimeout(ctx, ncshareEndpointProbeTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, probeURL, nil)
+	if err != nil {
+		return err
+	}
+
+	req.Header.Set(HeaderNCShareAuthorization, "Bearer "+s.payload.Token)
+	req.Header.Set(HeaderNCShareClientID, s.clientID)
+	if s.clientName != "" {
+		req.Header.Set(HeaderNCShareClientName, s.clientName)
+	}
+	if s.pin != "" {
+		req.Header.Set(HeaderNCSharePIN, s.pin)
+	}
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	return nil
+}
+
 func (s *NCShareFileSource) getActiveEndpoint(ctx context.Context) (string, error) {
 	s.mu.RLock()
 	if s.activeEndpoint != "" {
@@ -248,49 +277,59 @@ func (s *NCShareFileSource) getActiveEndpoint(ctx context.Context) (string, erro
 		return s.activeEndpoint, nil
 	}
 
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
 	endpoints := prioritizeEndpoints(s.payload.Endpoints)
 	if len(endpoints) == 0 {
 		return "", errors.New("ncshare sunucu uç noktası bulunamadı")
 	}
 
-	var lastErr error
-	for _, ep := range endpoints {
-		if ctx != nil && ctx.Err() != nil {
-			return "", ctx.Err()
-		}
+	// Probe all endpoints concurrently so unreachable LAN/VPN addresses do not
+	// delay or starve slower remote tunnels (e.g. Cloudflare Quick Tunnels).
+	probeGroupCtx, cancelAll := context.WithCancel(ctx)
+	defer cancelAll()
 
-		probeURL := fmt.Sprintf("%s/api/v1/share/%s/info", ep, s.payload.ShareID)
-		probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, probeURL, nil)
-		if err != nil {
-			cancel()
-			lastErr = err
-			continue
-		}
-
-		req.Header.Set(HeaderNCShareAuthorization, "Bearer "+s.payload.Token)
-		req.Header.Set(HeaderNCShareClientID, s.clientID)
-		if s.clientName != "" {
-			req.Header.Set(HeaderNCShareClientName, s.clientName)
-		}
-		if s.pin != "" {
-			req.Header.Set(HeaderNCSharePIN, s.pin)
-		}
-
-		resp, err := s.httpClient.Do(req)
-		cancel()
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		_ = resp.Body.Close()
-
-		// Any response indicates that host is reachable
-		s.activeEndpoint = ep
-		return s.activeEndpoint, nil
+	type probeResult struct {
+		idx int
+		ep  string
+		err error
 	}
 
-	return "", fmt.Errorf("ncshare sunucusuna bağlanılamadı: %w", lastErr)
+	results := make(chan probeResult, len(endpoints))
+	for i, ep := range endpoints {
+		go func(idx int, endpoint string) {
+			err := s.probeEndpoint(probeGroupCtx, endpoint)
+			results <- probeResult{idx: idx, ep: endpoint, err: err}
+		}(i, ep)
+	}
+
+	errs := make([]error, len(endpoints))
+	for range endpoints {
+		res := <-results
+		if res.err == nil {
+			cancelAll()
+			s.activeEndpoint = res.ep
+			return s.activeEndpoint, nil
+		}
+		errs[res.idx] = res.err
+	}
+
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	errParts := make([]string, 0, len(endpoints))
+	for i, ep := range endpoints {
+		if errs[i] != nil {
+			errParts = append(errParts, fmt.Sprintf("%s (%v)", ep, errs[i]))
+		}
+	}
+	return "", fmt.Errorf("ncshare sunucusuna bağlanılamadı: %s", strings.Join(errParts, "; "))
 }
 
 // -----------------------------------------------------------------------------
@@ -464,13 +503,20 @@ func (s *NCShareFileSource) List(ctx context.Context, targetPath string) ([]File
 	}
 
 	var rawEntries []FileEntry
-	var wrapper struct {
-		Entries []FileEntry `json:"entries"`
-	}
-
-	if err := json.Unmarshal(bodyBytes, &wrapper); err == nil && wrapper.Entries != nil {
-		rawEntries = wrapper.Entries
-	} else if err := json.Unmarshal(bodyBytes, &rawEntries); err != nil {
+	trimmed := bytes.TrimSpace(bodyBytes)
+	if bytes.HasPrefix(trimmed, []byte("{")) {
+		var wrapper struct {
+			Entries []FileEntry `json:"entries"`
+		}
+		if err := json.Unmarshal(trimmed, &wrapper); err != nil {
+			return nil, fmt.Errorf("JSON ayrıştırma hatası: %w", err)
+		}
+		if wrapper.Entries != nil {
+			rawEntries = wrapper.Entries
+		} else {
+			rawEntries = []FileEntry{}
+		}
+	} else if err := json.Unmarshal(trimmed, &rawEntries); err != nil {
 		return nil, fmt.Errorf("JSON ayrıştırma hatası: %w", err)
 	}
 

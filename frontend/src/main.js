@@ -596,6 +596,19 @@ async function loadInitialData() {
             if (typeof cfg.enable_notifications !== 'undefined' && enableNotificationsCheckbox) {
                 enableNotificationsCheckbox.checked = cfg.enable_notifications;
             }
+            const ncPublicHostInp = document.getElementById('ncshare-public-host');
+            if (ncPublicHostInp) ncPublicHostInp.value = cfg.ncshare_public_host || '';
+            const ncFixedPortInp = document.getElementById('ncshare-fixed-port');
+            if (ncFixedPortInp) {
+                const fp = (typeof cfg.ncshare_fixed_port === 'number') ? cfg.ncshare_fixed_port : 49821;
+                ncFixedPortInp.value = String(fp);
+            }
+            const ncIncludePublicIpChk = document.getElementById('ncshare-include-public-ip');
+            if (ncIncludePublicIpChk) ncIncludePublicIpChk.checked = (cfg.ncshare_include_public_ip !== false);
+            const ncEnableUpnpChk = document.getElementById('ncshare-enable-upnp');
+            if (ncEnableUpnpChk) ncEnableUpnpChk.checked = (cfg.ncshare_enable_upnp !== false);
+            const ncCfTokenInp = document.getElementById('ncshare-cloudflare-token');
+            if (ncCfTokenInp) ncCfTokenInp.value = cfg.ncshare_cloudflare_token || '';
             const concurrencyModeSelect = document.getElementById('concurrency-mode-select');
             if (concurrencyModeSelect) {
                 // WP3: absent in an old config.json -> "fixed"
@@ -692,6 +705,10 @@ async function loadInitialData() {
         }
 
         await loadLanguage(state.currentLang);
+        const workersSliderAfterLang = document.getElementById('concurrent-workers-slider');
+        if (workersSliderAfterLang) updateConcurrentWorkersDisplay(workersSliderAfterLang.value);
+        const speedSliderAfterLang = document.getElementById('max-speed-slider');
+        if (speedSliderAfterLang) updateMaxSpeedDisplay(getEffectiveMaxSpeedMBps());
         // Not awaited: the notice must not hold up the initial data load.
         showDataDirMigrationNotice();
 

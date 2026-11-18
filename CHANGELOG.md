@@ -5,6 +5,18 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [2.11.03] - 2026-11-17
+
+### Added
+- **NCShare Ağ, Dinamik DNS (DDNS), UPnP & Bulut Tüneli Güçlendirmesi**:
+  - **Ayarlar Ekranı & 9 Dilli i18n**: Dinamik DNS / Genel Adres (`ncshare_public_host`), Sabit Dinleme Portu (`ncshare_fixed_port`), Harici WAN IP Algılama (`ncshare_include_public_ip`), Modemde Otomatik Port Açma (`ncshare_enable_upnp` - saf Go SSDP/SOAP UPnP IGD), opsiyonel Cloudflare Tunnel Token (`ncshare_cloudflare_token`) ve tek tıkla `cloudflared` kurulum butonu eklendi.
+  - **Bulut Tüneli & Güvenlik**: Kalıcı TLS sertifikası (`ncshare_cert.pem`/`ncshare_key.pem`), bellek içi geçici Ed25519 SSH anahtarlı ters tünel (`localhost.run`/`lhr.life`), `cloudflared` Named & Quick Tunnel sağlayıcıları, akıllı `Endpoints` sıralaması ve kilitsiz ağ işlemleri eklendi.
+
+## [2.10.0] - 2026-11-17
+
+### Added
+- **NCommander NCShare (Magnet Kısayol ile Doğrudan & Bulut Tüneli Klasör Paylaşımı)**: Yerel klasörler `ncshare://v1/...` magnet bağlantısı ile paylaşılabilir. Gömülü TLS HTTP REST + ikili stream sunucusu (`pkg/ncommander/ncshare_server.go`), chroot dizin hapsi ve `ro`/`drop`/`rw` izin matrisi (`pkg/ncommander/ncshare_security.go`), sıfır ayarlı bulut ters tüneli (`localhost.run`/`lhr.life` SSH reverse tunnel & `cloudflared` Quick Tunnel - `pkg/ncommander/ncshare_tunnel.go`), `FileSource` arayüzünün 13 metodunu uygulayan istemci (`pkg/ncommander/ncshare_source.go`), canlı misafir oturumu/aktivite izleme ve anlık oturum sonlandırma (Kick), yerel klasör rozetleri (`🧲`/`🟢 N`), Uzak Sunucu Bağlantısı magnet otomatik algılama ve 9 dilde tam i18n desteği eklendi.
+
 ## [2.9.1] - 2026-11-16
 
 ### Added

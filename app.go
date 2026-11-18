@@ -33,7 +33,7 @@ import (
 //go:embed lang/*.json
 var langFS embed.FS
 
-const AppVersion = "2.9.1"
+const AppVersion = "2.11.05"
 
 func (a *App) GetAppVersion() string {
 	return AppVersion
@@ -789,6 +789,9 @@ func (a *App) startup(ctx context.Context) {
 			}
 		}
 		if hostMgr := a.ncManager.HostManager(); hostMgr != nil {
+			if cfg, err := config.LoadConfig(); err == nil && cfg != nil {
+				a.applyNCShareNetworkConfig(cfg)
+			}
 			if loaded, err := hostMgr.LoadPersistentShares(); err == nil && len(loaded) > 0 {
 				a.LogToUI("INFO", fmt.Sprintf("NCShare: %d kalıcı paylaşım başarıyla yüklendi", len(loaded)))
 			}
@@ -1406,6 +1409,7 @@ func (a *App) SaveConfig(cfg config.AppConfig) error {
 	if a.ncManager != nil {
 		a.ncManager.SetCleanupEmptyCreatedDirs(cfg.CleanupEmptyCreatedDirsEnabled())
 		a.ncManager.SetConcurrencyMode(cfg.ConcurrencyMode)
+		a.applyNCShareNetworkConfig(&cfg)
 	}
 
 	if cfg.LogLevel == "" {
@@ -3522,5 +3526,61 @@ func (a *App) NCParseMagnetURI(magnetURI string) (*ncommander.NCMagnetPreview, e
 		return nil, err
 	}
 	return preview, nil
+}
+
+// NCTunnelCapabilities describes available zero-config tunnel backends on this host.
+type NCTunnelCapabilities struct {
+	CloudflaredInstalled bool   `json:"cloudflared_installed"`
+	CloudflaredManaged   bool   `json:"cloudflared_managed"`
+	CloudflaredPath      string `json:"cloudflared_path,omitempty"`
+	SSHTunnelAvailable   bool   `json:"ssh_tunnel_available"`
+}
+
+func (a *App) applyNCShareNetworkConfig(cfg *config.AppConfig) {
+	if a.ncManager == nil || cfg == nil {
+		return
+	}
+	if hostMgr := a.ncManager.HostManager(); hostMgr != nil {
+		hostMgr.SetNetworkConfig(ncommander.NCShareNetworkConfig{
+			PublicHost:      cfg.NCSharePublicHost,
+			FixedPort:       cfg.NCShareFixedPortValue(),
+			IncludePublicIP: cfg.NCShareIncludePublicIPEnabled(),
+			EnableUPnP:      cfg.NCShareEnableUPnPEnabled(),
+			CloudflareToken: cfg.NCShareCloudflareToken,
+		})
+	}
+}
+
+// NCGetTunnelCapabilities reports whether cloudflared and built-in SSH reverse tunneling are available.
+func (a *App) NCGetTunnelCapabilities() NCTunnelCapabilities {
+	binPath := ncommander.ResolveCloudflaredBinary()
+	return NCTunnelCapabilities{
+		CloudflaredInstalled: binPath != "",
+		CloudflaredManaged:   ncommander.IsManagedCloudflared(),
+		CloudflaredPath:      binPath,
+		SSHTunnelAvailable:   true,
+	}
+}
+
+// NCInstallCloudflared downloads and installs the official cloudflared binary into appdir/bin.
+func (a *App) NCInstallCloudflared() (string, error) {
+	a.LogToUI("INFO", "NCShare: cloudflared indiriliyor ve kuruluyor...")
+	path, err := ncommander.InstallCloudflared(a.opCtx())
+	if err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("NCShare: cloudflared kurulamadı: %v", err))
+		return "", err
+	}
+	a.LogToUI("INFO", fmt.Sprintf("NCShare: cloudflared kuruldu: %s", path))
+	return path, nil
+}
+
+// NCUninstallCloudflared removes the managed cloudflared binary from appdir/bin.
+func (a *App) NCUninstallCloudflared() error {
+	if err := ncommander.RemoveCloudflared(); err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("NCShare: cloudflared kaldırılamadı: %v", err))
+		return err
+	}
+	a.LogToUI("INFO", "NCShare: cloudflared başarıyla kaldırıldı")
+	return nil
 }
 

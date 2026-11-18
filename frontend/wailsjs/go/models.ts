@@ -26,6 +26,8 @@ export namespace config {
 	    root_path: string;
 	    passive: boolean;
 	    tls: boolean;
+	    magnet_uri?: string;
+	    client_alias?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new RemoteServerProfile(source);
@@ -44,6 +46,8 @@ export namespace config {
 	        this.root_path = source["root_path"];
 	        this.passive = source["passive"];
 	        this.tls = source["tls"];
+	        this.magnet_uri = source["magnet_uri"];
+	        this.client_alias = source["client_alias"];
 	    }
 	}
 	export class PathSelectionSummary {
@@ -123,6 +127,11 @@ export namespace config {
 	    strict_idempotent_create?: boolean;
 	    api_max_retries?: number;
 	    api_max_backoff_seconds?: number;
+	    ncshare_public_host?: string;
+	    ncshare_fixed_port?: number;
+	    ncshare_include_public_ip?: boolean;
+	    ncshare_enable_upnp?: boolean;
+	    ncshare_cloudflare_token?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new AppConfig(source);
@@ -172,6 +181,11 @@ export namespace config {
 	        this.strict_idempotent_create = source["strict_idempotent_create"];
 	        this.api_max_retries = source["api_max_retries"];
 	        this.api_max_backoff_seconds = source["api_max_backoff_seconds"];
+	        this.ncshare_public_host = source["ncshare_public_host"];
+	        this.ncshare_fixed_port = source["ncshare_fixed_port"];
+	        this.ncshare_include_public_ip = source["ncshare_include_public_ip"];
+	        this.ncshare_enable_upnp = source["ncshare_enable_upnp"];
+	        this.ncshare_cloudflare_token = source["ncshare_cloudflare_token"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -630,6 +644,24 @@ export namespace main {
 	        this.mod_time = source["mod_time"];
 	    }
 	}
+	export class NCTunnelCapabilities {
+	    cloudflared_installed: boolean;
+	    cloudflared_managed: boolean;
+	    cloudflared_path?: string;
+	    ssh_tunnel_available: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new NCTunnelCapabilities(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.cloudflared_installed = source["cloudflared_installed"];
+	        this.cloudflared_managed = source["cloudflared_managed"];
+	        this.cloudflared_path = source["cloudflared_path"];
+	        this.ssh_tunnel_available = source["ssh_tunnel_available"];
+	    }
+	}
 	export class SetupStatus {
 	    has_credentials: boolean;
 	    has_accounts: boolean;
@@ -782,6 +814,9 @@ export namespace ncommander {
 	    drive_id?: string;
 	    mime_type?: string;
 	    md5_checksum?: string;
+	    is_shared?: boolean;
+	    share_id?: string;
+	    share_active_count?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new FileEntry(source);
@@ -802,6 +837,9 @@ export namespace ncommander {
 	        this.drive_id = source["drive_id"];
 	        this.mime_type = source["mime_type"];
 	        this.md5_checksum = source["md5_checksum"];
+	        this.is_shared = source["is_shared"];
+	        this.share_id = source["share_id"];
+	        this.share_active_count = source["share_active_count"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -1077,6 +1115,289 @@ export namespace ncommander {
 		    }
 		    return a;
 		}
+	}
+	export class NCMagnetPreview {
+	    share_id: string;
+	    name: string;
+	    host_name: string;
+	    permission: string;
+	    endpoints: string[];
+	    requires_pin: boolean;
+	    is_expired: boolean;
+	    expires_at?: number;
+	    alias?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new NCMagnetPreview(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.share_id = source["share_id"];
+	        this.name = source["name"];
+	        this.host_name = source["host_name"];
+	        this.permission = source["permission"];
+	        this.endpoints = source["endpoints"];
+	        this.requires_pin = source["requires_pin"];
+	        this.is_expired = source["is_expired"];
+	        this.expires_at = source["expires_at"];
+	        this.alias = source["alias"];
+	    }
+	}
+	export class NCShareActivityLog {
+	    event_id: string;
+	    share_id: string;
+	    client_id: string;
+	    client_name: string;
+	    remote_ip: string;
+	    action: string;
+	    path: string;
+	    size?: number;
+	    bytes_xfer?: number;
+	    speed_mbs?: number;
+	    status: string;
+	    error_msg?: string;
+	    // Go type: time
+	    timestamp: any;
+	
+	    static createFrom(source: any = {}) {
+	        return new NCShareActivityLog(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.event_id = source["event_id"];
+	        this.share_id = source["share_id"];
+	        this.client_id = source["client_id"];
+	        this.client_name = source["client_name"];
+	        this.remote_ip = source["remote_ip"];
+	        this.action = source["action"];
+	        this.path = source["path"];
+	        this.size = source["size"];
+	        this.bytes_xfer = source["bytes_xfer"];
+	        this.speed_mbs = source["speed_mbs"];
+	        this.status = source["status"];
+	        this.error_msg = source["error_msg"];
+	        this.timestamp = this.convertValues(source["timestamp"], null);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class NCShareCreateRequest {
+	    local_path: string;
+	    name?: string;
+	    permission: string;
+	    enable_tunnel: boolean;
+	    pin?: string;
+	    persistent: boolean;
+	    expires_in_min?: number;
+	    max_upload_mb?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new NCShareCreateRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.local_path = source["local_path"];
+	        this.name = source["name"];
+	        this.permission = source["permission"];
+	        this.enable_tunnel = source["enable_tunnel"];
+	        this.pin = source["pin"];
+	        this.persistent = source["persistent"];
+	        this.expires_in_min = source["expires_in_min"];
+	        this.max_upload_mb = source["max_upload_mb"];
+	    }
+	}
+	export class NCShareSession {
+	    session_id: string;
+	    client_id: string;
+	    client_name: string;
+	    remote_ip: string;
+	    // Go type: time
+	    connected_at: any;
+	    // Go type: time
+	    last_seen: any;
+	    current_path: string;
+	    active_transfer?: string;
+	    transfer_bytes?: number;
+	    transfer_total?: number;
+	    transfer_percent?: number;
+	    transfer_speed?: number;
+	    revoked: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new NCShareSession(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.session_id = source["session_id"];
+	        this.client_id = source["client_id"];
+	        this.client_name = source["client_name"];
+	        this.remote_ip = source["remote_ip"];
+	        this.connected_at = this.convertValues(source["connected_at"], null);
+	        this.last_seen = this.convertValues(source["last_seen"], null);
+	        this.current_path = source["current_path"];
+	        this.active_transfer = source["active_transfer"];
+	        this.transfer_bytes = source["transfer_bytes"];
+	        this.transfer_total = source["transfer_total"];
+	        this.transfer_percent = source["transfer_percent"];
+	        this.transfer_speed = source["transfer_speed"];
+	        this.revoked = source["revoked"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class NCShareInfo {
+	    share_id: string;
+	    local_path: string;
+	    name: string;
+	    magnet_uri: string;
+	    permission: string;
+	    active_guests: number;
+	    tunnel_active: boolean;
+	    tunnel_url?: string;
+	    direct_url?: string;
+	    persistent: boolean;
+	    has_pin: boolean;
+	    // Go type: time
+	    created_at: any;
+	    // Go type: time
+	    expires_at?: any;
+	    max_upload_mb?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new NCShareInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.share_id = source["share_id"];
+	        this.local_path = source["local_path"];
+	        this.name = source["name"];
+	        this.magnet_uri = source["magnet_uri"];
+	        this.permission = source["permission"];
+	        this.active_guests = source["active_guests"];
+	        this.tunnel_active = source["tunnel_active"];
+	        this.tunnel_url = source["tunnel_url"];
+	        this.direct_url = source["direct_url"];
+	        this.persistent = source["persistent"];
+	        this.has_pin = source["has_pin"];
+	        this.created_at = this.convertValues(source["created_at"], null);
+	        this.expires_at = this.convertValues(source["expires_at"], null);
+	        this.max_upload_mb = source["max_upload_mb"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class NCShareDetailedStatus {
+	    share_info: NCShareInfo;
+	    sessions: NCShareSession[];
+	    recent_events: NCShareActivityLog[];
+	
+	    static createFrom(source: any = {}) {
+	        return new NCShareDetailedStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.share_info = this.convertValues(source["share_info"], NCShareInfo);
+	        this.sessions = this.convertValues(source["sessions"], NCShareSession);
+	        this.recent_events = this.convertValues(source["recent_events"], NCShareActivityLog);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	
+	export class NCShareUpdateRequest {
+	    permission?: string;
+	    pin?: string;
+	    has_pin?: boolean;
+	    enable_tunnel?: boolean;
+	    persistent?: boolean;
+	    max_upload_mb?: number;
+	    expires_in_min?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new NCShareUpdateRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.permission = source["permission"];
+	        this.pin = source["pin"];
+	        this.has_pin = source["has_pin"];
+	        this.enable_tunnel = source["enable_tunnel"];
+	        this.persistent = source["persistent"];
+	        this.max_upload_mb = source["max_upload_mb"];
+	        this.expires_in_min = source["expires_in_min"];
+	    }
 	}
 	export class QueueItemRecord {
 	    id: number;

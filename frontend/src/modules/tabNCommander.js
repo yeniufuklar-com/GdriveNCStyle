@@ -2660,7 +2660,7 @@ export async function performDelete() {
                     .replace('{path}', items.length === 1 ? items[0] : (errStr.split(':').slice(1).join(':').trim() || items.join(', ')));
                 showAppAlert(protMsg, 'Hata');
             } else {
-                showAppAlert(`Silme sırasında hata: ${errStr}`, 'Hata');
+                showAppAlert(formatNCError(err, 'delete'), 'Hata');
             }
         }
     } finally {
@@ -2810,13 +2810,29 @@ async function submitRename() {
     }
 }
 
-function formatNCError(err) {
+function formatNCError(err, op = '') {
     const raw = (err && err.message) ? err.message : String(err || '');
+    const lower = raw.toLowerCase();
     if (raw.includes('userRateLimitExceeded') || raw.includes('rateLimitExceeded') || (raw.includes('403') && (raw.includes('Rate limit') || raw.includes('rate limit')))) {
         return 'Google Drive istek hız sınırı aşıldı (Geçici sunucu yoğunluğu). Lütfen birkaç saniye bekleyip tekrar deneyin.';
     }
     if (raw.includes('quotaExceeded') || raw.includes('dailyLimitExceeded')) {
         return 'Google Drive depolama veya API kotası aşıldı.';
+    }
+    if (lower.includes('cannot delete root shared directory') || lower.includes('cannot remove root shared directory') || lower.includes('cannot rename root shared directory')) {
+        return t('nc_err_root_protected', 'Paylaşılan ana klasörün kendisi silinemez veya yeniden adlandırılamaz; yalnızca içindeki öğelerde işlem yapabilirsiniz.');
+    }
+    if (lower.includes('uploads not allowed under read-only') || lower.includes('read-only permission')) {
+        return t('nc_err_readonly_write', 'Bu paylaşılan klasör yalnızca okunabilir (Salt Okunur) olarak paylaşılmış. Buraya dosya yükleyemez veya değişiklik yapamazsınız.');
+    }
+    if (lower.includes('drop-only permission')) {
+        return t('nc_err_drop_only_modify', 'Bu paylaşımda silme veya mevcut dosyaları değiştirme yetkiniz bulunmuyor. Yalnızca yeni dosya ve klasör ekleyebilirsiniz.');
+    }
+    if (lower.includes('permission denied')) {
+        if (op === 'delete') {
+            return t('nc_err_drop_only_modify', 'Bu paylaşımda silme veya mevcut dosyaları değiştirme yetkiniz bulunmuyor. Yalnızca yeni dosya ve klasör ekleyebilirsiniz.');
+        }
+        return t('nc_err_permission_denied', 'Bu işlem için gerekli paylaşım yetkiniz bulunmuyor. Lütfen paylaşım sahibinden izinleri kontrol etmesini isteyin.');
     }
     return raw;
 }
@@ -2958,7 +2974,7 @@ async function saveEditedFile() {
             loadPanel(ncState.activePanelId, panel.currentPath, true);
         }, 600);
     } catch (err) {
-        if (status) status.textContent = `⚠️ Kaydetme hatası: ${err.message || String(err)}`;
+        if (status) status.textContent = `⚠️ ${formatNCError(err)}`;
     }
 }
 
@@ -6412,8 +6428,12 @@ function setupWailsEventListeners() {
 
     EventsOn('nc:shares-changed', () => {
         updateNCShareGlobalPill();
-        refreshPanel('left');
-        refreshPanel('right');
+        ['left', 'right'].forEach((pid) => {
+            const p = ncState.panels[pid];
+            if (p && p.source === 'local') {
+                loadPanel(pid, p.currentPath, true);
+            }
+        });
     });
 }
 

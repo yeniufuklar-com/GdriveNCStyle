@@ -1,6 +1,6 @@
 // Global Shared Application State & Utility Functions
 
-export const APP_VERSION = '2.9.1';
+export const APP_VERSION = '2.11.03';
 
 export const state = {
     configuredRootID: 'root',

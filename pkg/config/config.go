@@ -125,7 +125,16 @@ type AppConfig struct {
 	// APIMaxBackoffSecondsValue. config.json only; kept by
 	// KeepBackendOnlySettings.
 	APIMaxBackoffSeconds *int `json:"api_max_backoff_seconds,omitempty"`
+	// NCShare network, DDNS, UPnP & Cloudflare Tunnel settings.
+	NCSharePublicHost      string `json:"ncshare_public_host,omitempty"`
+	NCShareFixedPort       *int   `json:"ncshare_fixed_port,omitempty"`
+	NCShareIncludePublicIP *bool  `json:"ncshare_include_public_ip,omitempty"`
+	NCShareEnableUPnP      *bool  `json:"ncshare_enable_upnp,omitempty"`
+	NCShareCloudflareToken string `json:"ncshare_cloudflare_token,omitempty"`
 }
+
+// DefaultNCShareFixedPort is the default listening port for NCShare (0 = dynamic OS port).
+const DefaultNCShareFixedPort = 49821
 
 // WP9 retry limits (same values as gdrive.DefaultAPIMaxRetries etc.; this
 // package does not import gdrive).
@@ -211,15 +220,67 @@ func (c *AppConfig) CleanupEmptyCreatedDirsEnabled() bool {
 	return c == nil || c.CleanupEmptyCreatedDirs == nil || *c.CleanupEmptyCreatedDirs
 }
 
+// NCShareFixedPortValue returns the configured fixed port, defaulting to
+// DefaultNCShareFixedPort when unset.
+func (c *AppConfig) NCShareFixedPortValue() int {
+	if c == nil || c.NCShareFixedPort == nil {
+		return DefaultNCShareFixedPort
+	}
+	if *c.NCShareFixedPort < 0 || *c.NCShareFixedPort > 65535 {
+		return 0
+	}
+	return *c.NCShareFixedPort
+}
+
+// NCShareIncludePublicIPEnabled reports whether NCShare should auto-detect
+// and include the external (WAN) IP in generated magnet endpoints.
+// Absent (nil) or JSON null means the default, ON.
+func (c *AppConfig) NCShareIncludePublicIPEnabled() bool {
+	return c == nil || c.NCShareIncludePublicIP == nil || *c.NCShareIncludePublicIP
+}
+
+// NCShareEnableUPnPEnabled reports whether automatic UPnP port forwarding
+// is enabled. Absent (nil) or JSON null means the default, ON.
+func (c *AppConfig) NCShareEnableUPnPEnabled() bool {
+	return c == nil || c.NCShareEnableUPnP == nil || *c.NCShareEnableUPnP
+}
+
+// NormalizeConfig normalizes user-editable and defaulted config fields in
+// place. Must be called AFTER KeepBackendOnlySettings merges onDisk values so
+// an omitted (nil) NCShareIncludePublicIP is not defaulted before onDisk is
+// read.
+func NormalizeConfig(cfg *AppConfig) {
+	if cfg == nil {
+		return
+	}
+	cfg.ConcurrencyMode = NormalizeConcurrencyMode(cfg.ConcurrencyMode)
+	cfg.NCSharePublicHost = strings.TrimSpace(cfg.NCSharePublicHost)
+	cfg.NCShareCloudflareToken = strings.TrimSpace(cfg.NCShareCloudflareToken)
+	if cfg.NCShareFixedPort == nil {
+		defPort := DefaultNCShareFixedPort
+		cfg.NCShareFixedPort = &defPort
+	} else if *cfg.NCShareFixedPort < 0 || *cfg.NCShareFixedPort > 65535 {
+		zero := 0
+		cfg.NCShareFixedPort = &zero
+	}
+	if cfg.NCShareIncludePublicIP == nil {
+		cfg.NCShareIncludePublicIP = boolPtr(true)
+	}
+	if cfg.NCShareEnableUPnP == nil {
+		cfg.NCShareEnableUPnP = boolPtr(true)
+	}
+}
+
 // KeepBackendOnlySettings copies settings that the frontend does not manage
 // (it builds its config object from scratch, so such fields arrive absent)
 // from onDisk into cfg when cfg does not carry them: cleanup_empty_created_dirs
 // (WP7), daily_upload_soft_limit_gb and storage_space_guard (WP4),
 // strict_idempotent_create (WP6), api_max_retries and api_max_backoff_seconds
-// (WP9). It also keeps a stored concurrency_mode (WP3) when the payload has
-// none (the current UI always sends it; an older frontend does not), and
-// normalizes the result. Without this every auto-save from the UI would drop
-// a value the user set in config.json.
+// (WP9), and ncshare_include_public_ip. It also keeps a stored
+// concurrency_mode (WP3) when the payload has none (the current UI always
+// sends it; an older frontend does not), and normalizes the result. Without
+// this every auto-save from the UI would drop a value the user set in
+// config.json.
 func KeepBackendOnlySettings(cfg *AppConfig, onDisk *AppConfig) {
 	if cfg == nil {
 		return
@@ -231,7 +292,6 @@ func KeepBackendOnlySettings(cfg *AppConfig, onDisk *AppConfig) {
 	if strings.TrimSpace(cfg.ConcurrencyMode) == "" && onDisk != nil {
 		cfg.ConcurrencyMode = onDisk.ConcurrencyMode
 	}
-	cfg.ConcurrencyMode = NormalizeConcurrencyMode(cfg.ConcurrencyMode)
 	if cfg.StorageSpaceGuard == nil && onDisk != nil && onDisk.StorageSpaceGuard != nil {
 		v := *onDisk.StorageSpaceGuard
 		cfg.StorageSpaceGuard = &v
@@ -252,6 +312,19 @@ func KeepBackendOnlySettings(cfg *AppConfig, onDisk *AppConfig) {
 		v := *onDisk.APIMaxBackoffSeconds
 		cfg.APIMaxBackoffSeconds = &v
 	}
+	if cfg.NCShareFixedPort == nil && onDisk != nil && onDisk.NCShareFixedPort != nil {
+		v := *onDisk.NCShareFixedPort
+		cfg.NCShareFixedPort = &v
+	}
+	if cfg.NCShareIncludePublicIP == nil {
+		v := onDisk.NCShareIncludePublicIPEnabled()
+		cfg.NCShareIncludePublicIP = &v
+	}
+	if cfg.NCShareEnableUPnP == nil && onDisk != nil && onDisk.NCShareEnableUPnP != nil {
+		v := *onDisk.NCShareEnableUPnP
+		cfg.NCShareEnableUPnP = &v
+	}
+	NormalizeConfig(cfg)
 }
 
 const ConfigFileName = "config.json"
@@ -292,6 +365,7 @@ func LoadConfigFromPath(configPath string) (*AppConfig, error) {
 		GmailProcessLabelName:      "Drive'a Kaydedildi",
 		CleanupEmptyCreatedDirs:    boolPtr(true),
 		ConcurrencyMode:            ConcurrencyModeFixed,
+		NCShareIncludePublicIP:     boolPtr(true),
 	}
 
 	if _, err := os.Stat(configPath); os.IsNotExist(err) {
@@ -347,7 +421,7 @@ func LoadConfigFromPath(configPath string) (*AppConfig, error) {
 	if cfg.CleanupEmptyCreatedDirs == nil { // explicit null
 		cfg.CleanupEmptyCreatedDirs = boolPtr(true)
 	}
-	cfg.ConcurrencyMode = NormalizeConcurrencyMode(cfg.ConcurrencyMode)
+	NormalizeConfig(cfg)
 
 	return cfg, nil
 }
@@ -359,6 +433,11 @@ func SaveConfig(cfg *AppConfig) error {
 }
 
 func SaveConfigToPath(cfg *AppConfig, configPath string) error {
+	if cfg != nil {
+		normalized := *cfg
+		NormalizeConfig(&normalized)
+		cfg = &normalized
+	}
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err

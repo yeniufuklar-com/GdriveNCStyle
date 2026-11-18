@@ -202,14 +202,14 @@ func checkPermission(perm string, action string) error {
 	// Write / Mutation actions
 	switch perm {
 	case NCSharePermRO:
-		return ErrPermissionDenied
+		return fmt.Errorf("%w: write operations not allowed under read-only permission", ErrPermissionDenied)
 
 	case NCSharePermDrop:
 		switch act {
 		case "upload", "upload_new", "mkdir":
 			return nil
 		case "upload_overwrite", "delete", "rmdir", "rename", "save_content", "content_write":
-			return ErrPermissionDenied
+			return fmt.Errorf("%w: delete or modify operations not allowed under drop-only permission", ErrPermissionDenied)
 		default:
 			return ErrPermissionDenied
 		}

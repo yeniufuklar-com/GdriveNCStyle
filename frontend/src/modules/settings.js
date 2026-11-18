@@ -135,7 +135,18 @@ async function executeSaveConfig() {
         nc_column_config: state.config?.nc_column_config || null,
         nc_conflict_mode: state.config?.nc_conflict_mode || 'smart_skip',
         drive_tree_sort_order: state.driveTreeSortOrder || 'name_desc',
-        log_height: state.logHeight || (typeof localStorage !== 'undefined' ? parseInt(localStorage.getItem('gdrive_log_height'), 10) || 180 : 180)
+        log_height: state.logHeight || (typeof localStorage !== 'undefined' ? parseInt(localStorage.getItem('gdrive_log_height'), 10) || 180 : 180),
+        ncshare_public_host: (document.getElementById('ncshare-public-host')?.value || '').trim(),
+        ncshare_fixed_port: (() => {
+            const raw = document.getElementById('ncshare-fixed-port')?.value;
+            if (raw === undefined || raw === null || String(raw).trim() === '') return 49821;
+            const parsed = parseInt(raw, 10);
+            if (isNaN(parsed) || parsed < 0 || parsed > 65535) return 0;
+            return parsed;
+        })(),
+        ncshare_include_public_ip: document.getElementById('ncshare-include-public-ip')?.checked ?? true,
+        ncshare_enable_upnp: document.getElementById('ncshare-enable-upnp')?.checked ?? true,
+        ncshare_cloudflare_token: (document.getElementById('ncshare-cloudflare-token')?.value || '').trim()
     };
 
     if (state.config) {
@@ -174,9 +185,9 @@ export function updateConcurrentWorkersDisplay(val) {
     const concurrentWorkersVal = document.getElementById('concurrent-workers-val');
     if (!concurrentWorkersVal) return;
     const count = parseInt(val) || 6;
-    const unit = t('unit_workers') || 'İş Parçacığı';
+    const unit = t('unit_workers', 'İş Parçacığı');
     // Auto mode: the slider is the upper bound ("up to 12 workers").
-    const prefix = getConcurrencyMode() === 'auto' ? `${t('concurrency_upto') || 'en fazla'} ` : '';
+    const prefix = getConcurrencyMode() === 'auto' ? `${t('concurrency_upto', 'en fazla')} ` : '';
     concurrentWorkersVal.textContent = `${prefix}${count} ${unit}`;
 }
 
@@ -232,8 +243,58 @@ export function setupSettingsUI() {
         btnOpenSettings.addEventListener('click', () => {
             settingsModal.style.display = 'flex';
             loadAndRenderGDriveAccounts();
+            refreshNCShareTunnelCapabilities();
         });
     }
+
+    const btnInstallCf = document.getElementById('btn-install-cloudflared');
+    if (btnInstallCf) {
+        btnInstallCf.addEventListener('click', async () => {
+            const origText = btnInstallCf.textContent;
+            btnInstallCf.disabled = true;
+            btnInstallCf.textContent = t('settings_ncshare_installing_cf') || '⏳ Kuruluyor...';
+            try {
+                if (window.go?.main?.App?.NCInstallCloudflared) {
+                    const installedPath = await window.go.main.App.NCInstallCloudflared();
+                    await refreshNCShareTunnelCapabilities();
+                    showAppAlert(`${t('settings_ncshare_cf_installed_msg') || 'cloudflared başarıyla kuruldu:'} ${installedPath}`, t('title_success') || 'Başarılı');
+                }
+            } catch (err) {
+                showAppAlert(`cloudflared kurulumu başarısız: ${err?.message || String(err)}`, t('title_error') || 'Hata');
+            } finally {
+                btnInstallCf.disabled = false;
+                if (origText) btnInstallCf.textContent = origText;
+            }
+        });
+    }
+
+    const btnUninstallCf = document.getElementById('btn-uninstall-cloudflared');
+    if (btnUninstallCf) {
+        btnUninstallCf.addEventListener('click', async () => {
+            if (!confirm(t('settings_ncshare_uninstall_cf_confirm') || 'cloudflared dosyasını kaldırmak istediğinize emin misiniz?')) {
+                return;
+            }
+            btnUninstallCf.disabled = true;
+            try {
+                if (window.go?.main?.App?.NCUninstallCloudflared) {
+                    await window.go.main.App.NCUninstallCloudflared();
+                    await refreshNCShareTunnelCapabilities();
+                    showAppAlert(t('settings_ncshare_cf_uninstalled_msg') || 'cloudflared başarıyla kaldırıldı.', t('title_success') || 'Başarılı');
+                }
+            } catch (err) {
+                showAppAlert(err?.message || String(err), t('title_error') || 'Hata');
+            } finally {
+                btnUninstallCf.disabled = false;
+            }
+        });
+    }
+
+    ['ncshare-public-host', 'ncshare-fixed-port', 'ncshare-include-public-ip', 'ncshare-enable-upnp', 'ncshare-cloudflare-token'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) {
+            el.addEventListener('change', () => autoSaveConfig());
+        }
+    });
 
     const btnAddAcc = document.getElementById('btn-add-gdrive-account');
     if (btnAddAcc) {
@@ -659,5 +720,37 @@ export async function loadAndRenderGDriveAccounts() {
 
     } catch (err) {
         listEl.innerHTML = `<div style="font-size: 12px; color: #ef4444; padding: 10px;">Hesaplar yüklenirken hata: ${escapeHtml(err.message || String(err))}</div>`;
+    }
+}
+
+export async function refreshNCShareTunnelCapabilities() {
+    const statusEl = document.getElementById('ncshare-cloudflared-status');
+    const installBtn = document.getElementById('btn-install-cloudflared');
+    const uninstallBtn = document.getElementById('btn-uninstall-cloudflared');
+    if (!statusEl) return;
+
+    try {
+        if (!window.go?.main?.App?.NCGetTunnelCapabilities) {
+            statusEl.textContent = t('settings_ncshare_cf_missing') || '⚠️ Kurulu değil (SSH tüneli aktif)';
+            if (installBtn) installBtn.style.display = 'inline-flex';
+            if (uninstallBtn) uninstallBtn.style.display = 'none';
+            return;
+        }
+        const caps = await window.go.main.App.NCGetTunnelCapabilities();
+        if (caps && caps.cloudflared_installed) {
+            statusEl.textContent = `${t('settings_ncshare_cf_ready') || '✅ Kurulu'} (${caps.cloudflared_path || 'PATH'})`;
+            statusEl.style.color = '#16a34a';
+            if (installBtn) installBtn.style.display = 'none';
+            if (uninstallBtn) uninstallBtn.style.display = caps.cloudflared_managed ? 'inline-flex' : 'none';
+        } else {
+            statusEl.textContent = t('settings_ncshare_cf_missing') || '⚠️ Kurulu değil (SSH tüneli aktif)';
+            statusEl.style.color = '#d97706';
+            if (installBtn) installBtn.style.display = 'inline-flex';
+            if (uninstallBtn) uninstallBtn.style.display = 'none';
+        }
+    } catch (_) {
+        statusEl.textContent = t('settings_ncshare_cf_missing') || '⚠️ Kurulu değil';
+        if (installBtn) installBtn.style.display = 'inline-flex';
+        if (uninstallBtn) uninstallBtn.style.display = 'none';
     }
 }

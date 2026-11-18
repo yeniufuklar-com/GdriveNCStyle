@@ -388,6 +388,14 @@ func TestManager_CrashRecovery(t *testing.T) {
 func TestTransferEngine_CancelQueueJob_And_Reorder(t *testing.T) {
 	tempDir := t.TempDir()
 	dbPath := filepath.Join(tempDir, "reorder_test.db")
+	srcDir := filepath.Join(tempDir, "src")
+	dstDir := filepath.Join(tempDir, "dst")
+	if err := os.MkdirAll(srcDir, 0755); err != nil {
+		t.Fatalf("MkdirAll srcDir failed: %v", err)
+	}
+	if err := os.MkdirAll(dstDir, 0755); err != nil {
+		t.Fatalf("MkdirAll dstDir failed: %v", err)
+	}
 
 	qdb, err := NewQueueDB(dbPath)
 	if err != nil {
@@ -399,21 +407,50 @@ func TestTransferEngine_CancelQueueJob_And_Reorder(t *testing.T) {
 	engine.SetQueueDB(qdb)
 
 	localFs := NewLocalFileSource()
+	enteredGate := make(chan struct{})
+	releaseGate := make(chan struct{})
+	gatedTgtFs := &gatedUploadTargetSource{
+		LocalFileSource: localFs,
+		gateSubstr:      "f1.txt",
+		enteredGate:     enteredGate,
+		releaseGate:     releaseGate,
+	}
+
+	defer func() {
+		select {
+		case <-releaseGate:
+		default:
+			close(releaseGate)
+		}
+		engine.CancelAllJobs()
+		for i := 0; i < 100; i++ {
+			if !engine.IsRunning() {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+
 	ctx := context.Background()
 
-	file1 := filepath.Join(tempDir, "f1.txt")
-	file2 := filepath.Join(tempDir, "f2.txt")
-	file3 := filepath.Join(tempDir, "f3.txt")
+	file1 := filepath.Join(srcDir, "f1.txt")
+	file2 := filepath.Join(srcDir, "f2.txt")
+	file3 := filepath.Join(srcDir, "f3.txt")
 	_ = os.WriteFile(file1, []byte("1"), 0644)
 	_ = os.WriteFile(file2, []byte("2"), 0644)
 	_ = os.WriteFile(file3, []byte("3"), 0644)
 
-	// Artificially pause so jobs remain queued in engine.jobQueue
-	engine.Pause()
+	// Start Job 1 and wait until it is deterministically held inside Upload
+	engine.StartTransfer(ctx, OpCopy, localFs, []string{file1}, gatedTgtFs, dstDir, ConflictOverwrite, 1, 0)
+	select {
+	case <-enteredGate:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Timeout waiting for Job 1 to enter upload gate")
+	}
 
-	engine.StartTransfer(ctx, OpCopy, localFs, []string{file1}, localFs, tempDir, ConflictOverwrite, 1, 0)
-	engine.StartTransfer(ctx, OpCopy, localFs, []string{file2}, localFs, tempDir, ConflictOverwrite, 1, 0)
-	engine.StartTransfer(ctx, OpCopy, localFs, []string{file3}, localFs, tempDir, ConflictOverwrite, 1, 0)
+	// Queue Job 2 and Job 3 while Job 1 is actively held in Upload
+	engine.StartTransfer(ctx, OpCopy, localFs, []string{file2}, localFs, dstDir, ConflictOverwrite, 1, 0)
+	engine.StartTransfer(ctx, OpCopy, localFs, []string{file3}, localFs, dstDir, ConflictOverwrite, 1, 0)
 
 	// Verify we have 2 jobs waiting in engine.jobQueue
 	if engine.GetQueuedJobCount() != 2 {
@@ -446,8 +483,9 @@ func TestTransferEngine_CancelQueueJob_And_Reorder(t *testing.T) {
 	}
 
 	// Clean up
+	close(releaseGate)
 	engine.CancelAllJobs()
-	for i := 0; i < 50; i++ {
+	for i := 0; i < 100; i++ {
 		if !engine.IsRunning() {
 			break
 		}
