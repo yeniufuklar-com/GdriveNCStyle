@@ -1,78 +1,186 @@
-# Google Drive & Gmail Senkronizasyon Aracı (GDriveMirror)
+# GDrive Araçları & NCommander (`v3.4.3`)
 
-Wails v2 ve Go tabanlı, Google Drive ve Gmail ile yerel disk arasında yüksek performanslı, iki yönlü senkronizasyon ve yedekleme sağlayan masaüstü uygulaması.
+![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-v3.4.3-2563eb)
+![Go](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)
+![Wails](https://img.shields.io/badge/Wails-v2.15.0-df0000)
+![Frontend](https://img.shields.io/badge/Frontend-Vite%205%20%7C%20Vanilla%20JS-646CFF)
+![Kuyruk](https://img.shields.io/badge/Kuyruk-SQLite%20WAL-003B57?logo=sqlite&logoColor=white)
+![Tünel](https://img.shields.io/badge/T%C3%BCnel-Tailscale%20tsnet%20%2B%20Cloudflare-4B32C3)
+![Diller](https://img.shields.io/badge/%C3%87oklu%20Dil-9%20Dil%20(727%20Anahtar)-10b981)
+![Platform](https://img.shields.io/badge/Platform-Linux%20%26%20Windows-0f172a)
 
----
+**GDrive Araçları & NCommander**, Go (`1.27`) ve Wails `v2.15` tabanlı; yerel disk, çoklu Google Drive hesabı, harici Drive paylaşım bağlantıları, FTP/FTPS/SFTP sunucuları, Gmail ekleri ve gömülü P2P/tarayıcı paylaşım sunucusu arasında yüksek hızlı, dayanıklı ve güvenli dosya yönetimi sunan hibrit masaüstü uygulamasıdır.
 
-## Özellikler
+> **Hızlı Bağlantılar:**
+> [📖 Temel Kullanım Kılavuzu](KULLANIM_KILAVUZU.md) · [🛡️ Uzman Kullanıcı ve Sistem Yöneticisi Kılavuzu](docs/UZMAN_KULLANIM_KILAVUZU.md) · [📝 Değişiklik Günlüğü (CHANGELOG)](CHANGELOG.md)
 
-- **GDrive'dan Lokale İndirme:** Drive klasör yapısını dinamik olarak gezinme, hiyerarşik seçim sepeti, özyinelemeli indirme ve çakışma yönetimi (`smart_skip`, `newer_only`, `always_overwrite`, `keep_both`, `md5_verify`).
-- **Lokalden GDrive'a Yükleme:** Dosya/klasör seçimi, sürükle-bırak (Drag & Drop), otomatik MIME tipi belirleme, Google Workspace doküman dönüşümleri.
-- **Karşılaştırma & Fark Analizi:** Yerel dizin ile Drive klasörü arasında boyut, MD5 ve tarih bazlı fark analizi.
-- **Gmail Ek Kaydedici:** E-posta eklerini tarih, gönderen ve konu bazlı klasörleyerek yerel diske arşivleme, e-posta gövdesi görselleştirme.
-- **Sistem Tepsisi (Tray):** Arka planda sessiz çalışma, küçültme ve masaüstü bildirimleri.
-
----
-
-## Platform Desteği (Hibrit: Linux Mint & Windows)
-
-Uygulama **Linux Mint (Cinnamon/XFCE/MATE, Ubuntu tabanlı)** ve **Windows (10/11)** platformlarında tam uyumlu ve yerel entegrasyonla çalışacak şekilde tasarlanmıştır:
-- **Linux Mint:** `xdg-open` dosya ve bağlantı açıcıları, `notify-send` masaüstü bildirimleri, Linux kök ve `/media/$USER` harici disk bağlama noktaları, `.desktop` masaüstü başlatıcı entegrasyonu.
-- **Windows:** Win32 API Sistem Tepsisi (Tray), Windows mantıksal sürücüleri (`C:\`, `D:\`), yerel Windows dosya protokolleri ve bildirimleri.
+![NCommander Çift Panelli Dosya Yöneticisi](docs/img/ncommander_overview.png)
 
 ---
 
-## Geliştirme ve Kurulum
+## Öne Çıkan Özellikler (`v3.4.3`)
 
-### Linux Mint / Ubuntu Tek Komutla Otomatik Kurulum
-Tüm sistem kütüphanelerini (`libgtk-3-dev`, `libwebkit2gtk`, `build-essential`), Go ve Wails ortamını tek komutla kurmak için:
-```bash
-make setup-linux
-# veya
-bash ./scripts/setup_linux.sh
+### 1. NCommander Çift Panelli Dosya Yöneticisi
+- **Çoklu Kaynak Desteği:** Her iki panelde bağımsız olarak **Yerel Disk**, **Çoklu Google Drive Hesabı**, **`Benimle Paylaşılanlar` (Shared with Me)**, harici **Google Drive Paylaşım Linki (`gdrive_link`)**, **FTP / FTPS / SFTP** ve **NCShare P2P (`ncmagnet`)** kaynakları bağlanabilir.
+- **ZIP Arşivi İçi Gezinme:** `.zip` arşivlerine çift tıklayarak klasör gibi açma, içindeki dosya/alt klasörleri seçip çıkarma veya karşıya kopyalama.
+- **Klasik Norton Commander Klavye Akışı:** `F1–F10`, `Shift+F6` (yeniden adlandır), `Shift+F8` / `Shift+Del` (yerel kalıcı silme), `Ctrl+F3..F6` (sıralama), `Ctrl+J` / `Alt+Q` (kuyruk çekmecesi), `Alt+Enter` (özellikler), `Ctrl+D` (Frecency favori hızlı seçici), `*` / `+` / `-` ve `Shift+↑/↓` seçim kısayolları.
+- **Türkçe-Duyarlı Wildcard Filtreleme:** `İ/ı/I/i`, `Ş/ş`, `Ğ/ğ`, `Ü/ü`, `Ö/ö`, `Ç/ç` karakterlerini normalize eden arama ve `*`, `?` desen eşleşmesi (`filterUtils.js`).
+- **Güvenli Silme Modeli:** Yerel panellerde varsayılan silme (`Del` / `F8`) dosyaları işletim sistemi Çöp Kutusu'na gönderir (`SHFileOperationW` Windows'ta; `gio trash` + `.trashinfo` Linux'ta) ve Çöp Kutusu başarısız olursa kalıcı silmeye düşmez. Yerel panelde kalıcı silme (`Shift+Del` / `Shift+F8`) ise 6 iş parçacıklı paralel motor ve iptal düğmesi ile çalışır; Google Drive ve paylaşılan Drive linklerinde kalıcı silme tamamen kapalıdır.
+- **F9 Derin Karşılaştırma & Senkron Hizalama:** İki panel arasında eksik/farklı/güncel dosyaları yan yana hizalayarak yalnızca farkları aktarma.
+
+### 2. NCShare P2P (`ncmagnet`) & Tarayıcı İndirme Linkleri (`Web Link`)
+- **NCShare P2P (`ncshare://v1/`):** Yerel bir klasörü salt-okunur (`ro`), bırakma kutusu (`drop`) veya okuma/yazma (`rw`) izinleriyle, opsiyonel PIN ve TLS parmak izi doğrulamasıyla başka bir NCommander istemcisine açma, canlı misafir oturumlarını izleme ve tek tıkla bağlantıyı sonlandırma (Kick).
+- **Tarayıcı İndirme Linkleri (`/d/<shareID>?t=<token>`):** Karşı tarafta hiçbir uygulama olmadan yalnızca tarayıcı üzerinden tek dosya veya klasör indirme:
+  - Varsayılan **24 saat** geçerlilik ve **4 indirme** hakkı (1s–7g / Süresiz ve 1–10 / Süresiz seçenekleri, opsiyonel HMAC çerezli PIN koruması).
+  - Klasör paylaşımlarında anlık **streaming ZIP (`/zip`)** veya alt klasör gezintisiyle tekil dosya (`/raw`) indirme.
+  - **2 Saatlik Klasör Oturum Pasaportu (`ncw_sid_<shareID>`):** Klasörde birden fazla dosyayı tek tek indiren aynı tarayıcı oturumu yalnızca **1 hak** harcar; `4/4` dolduğunda yeni kişiler anında `410 Gone` alırken aktif oturum sahibi 2 saatlik penceresi bitene kadar kalan dosyaları indirebilir.
+  - **Canlı Takip & 200 Kayıtlı Arşiv Yöneticisi:** Üst çubuktaki bağımsız düğmeden canlı linklerin indirme geçmişini (gerçek istemci IP'si, `+1 Hak` / `Oturum` etiketi, dosya, boyut, tarayıcı/OS) izleme, süre/hak uzatma, sonlandırma ve arşivden tek tıkla aynı link/token ile yeniden canlıya alma.
+- **5 Kademeli Akıllı Ağ ve Tünel Mimarisi:**
+  1. Gömülü `tsnet` ile **Tailscale Funnel** (birden fazla eşzamanlı paylaşım için ortak referans sayaçlı `:443` HTTPS reverse proxy)
+  2. Otomatik **Cloudflare Tunnel** (`trycloudflare.com` Quick Tunnel veya Named Tunnel token)
+  3. **SSH Tüneli**
+  4. **DDNS (`ncshare_public_host`) + UPnP IGD** otomatik port yönlendirme
+  5. **Yalnızca Yerel Ağ (LAN) Modu:** Harici WAN IP sorgusu, UPnP ve `100.x.x.x` Tailnet IP'si olmadan doğrudan RFC1918 yerel ağ IP'si
+
+### 3. Yüksek Hızlı Transfer Motoru & SQLite Kalıcı Kuyruk
+- **SQLite (`queue.db` WAL Modu) Kalıcılık & Kurtarma:** Yarıda kalan veya çöken transfer işleri uygulama açılışında kurtarma kartıyla devam ettirilebilir; saf Go (`modernc.org/sqlite`) sürücüsü sayesinde CGO bağımlılığı yoktur.
+- **Uyarlanabilir Eşzamanlılık (`fixed` / `auto` AIMD):** 1–32 eşzamanlı worker ve 3 kademeli parçalı hız sınırı (**1 MB/s – 10 GB/s** veya sınırsız); Google API `429`/`5xx` yanıtlarına göre çalışan AIMD hız denetleyicisi.
+- **Hesap Bazlı Devre Kesici & Kota Koruması:** Kalıcı veya tekrarlayan API hatalarında sorunlu hesabı izole eden Circuit Breaker, günlük yumuşak yükleme limiti ön kontrolü (`PAUSED_QUOTA`, varsayılan 700 GB/24s), boş kalan hedef klasör temizliği ve `strict_idempotent_create` ile mükerrer dosya oluşturmayı engelleme.
+
+### 4. Google Drive Senkronizasyon, Dedup & Gmail Ek Arşivleyici
+- **GDrive ↔ Lokal Sekmeleri:** Hiyerarşik seçim sepeti, sürükle-bırak yükleme, otomatik MIME ve Workspace dönüştürmeleri, çakışma politikaları (`smart_skip`, `newer_only`, `always_overwrite`, `keep_both`, `md5_verify`).
+- **Mükerrer Temizliği & ACL Paylaşım Yönetimi:** Drive içi aynı ad/MD5'li çift dosya ve klasörleri birleştirme; dosya/klasör erişim yetkilerini (`reader` / `commenter` / `writer` ve genel erişim) düzenleme.
+- **Gmail Ek Kaydedici:** Tarih aralığı, son N gün, gönderen/konu filtresi, dosya uzantısı beyaz listesi ve e-posta gövdesini görsel olarak kaydetme desteğiyle ekleri doğrudan Drive'a arşivleme.
+
+### 5. Güvenlik & 9 Dilli Arayüz
+- **Güvenlik:** Katı CSP (`default-src 'self'`, sıfır satır içi JS), cihaza özgü 32 bayt rastgele `.master_key` ile AES-GCM (`enc:v1:`) gizli anahtar şifreleme, SFTP ve FTPS için TOFU `known_hosts.json` doğrulaması, NCShare TLS parmak izi sabitleme, PIN oran sınırlaması ve path traversal/symlink koruması.
+- **9 Tam Simetrik Dil (727 Anahtar):** Türkçe (`tr`), İngilizce (`en`), Almanca (`de`), Yunanca (`el`), İspanyolca (`es`), Farsça (`fa`), Fransızca (`fr`), Rusça (`ru`), Arapça (`ar`).
+
+---
+
+## Teknoloji Yığını
+
+| Katman | Teknoloji / Kütüphane | Rol |
+| :--- | :--- | :--- |
+| **Çekirdek & IPC** | Go `1.27.4` · Wails `v2.15.0` | Çoklu platform masaüstü çatısı ve Go–JS köprüsü |
+| **Ön Yüz (UI)** | Vite `5.4.21` · Vanilla ES6 JS · HTML5 · CSS3 | CSP uyumlu, sıfır framework bağımlılıklı modüler arayüz |
+| **Kalıcı Kuyruk** | `modernc.org/sqlite v1.62.0` | CGO'suz SQLite WAL kuyruk ve durum veritabanı |
+| **Google APIs** | `google.golang.org/api v0.287.1` · `oauth2 v0.37.0` | Drive v3 ve Gmail v1 çoklu hesap OAuth2 istemcileri |
+| **Tünel & Ağ** | `tailscale.com v1.104.7` (`tsnet`) · `goupnp v1.3.0` | Gömülü Tailscale Funnel (`:443`), Cloudflare, SSH, UPnP |
+| **Uzak Protokoller** | `pkg/sftp v1.13.11` · `jlaffaye/ftp v0.2.4` · `x/crypto` | SFTP (SSH anahtar + TOFU) ve FTP/FTPS/FXP istemcileri |
+| **Sistem Tepsisi & OS** | `go-toast/v2` · `godbus/dbus/v5` · Win32 / XDG | Windows Tray/Toast ve Linux `notify-send` / `gio` entegrasyonu |
+
+---
+
+## Sistem Mimarisi
+
+```mermaid
+flowchart TB
+    UI["Ön Yüz (Vite ES6 + CSP Sıkı Mod)"] <-->|"Wails v2 IPC (app.go)"| Core["Uygulama Çekirdeği (GDriveTools)"]
+
+    Core --> NC["NCommander Motoru (pkg/ncommander)"]
+    Core --> GD["Google Drive Motoru (pkg/gdrive)"]
+    Core --> GM["Gmail Ek Arşivleyici (pkg/gmail)"]
+    Core --> CFG["Yapılandırma & Şifreleme (pkg/config + pkg/appdir)"]
+
+    NC --> FS["Yerel Disk & OS Çöp Kutusu"]
+    NC --> DB["SQLite Kuyruk (queue.db WAL)"]
+    NC --> REM["FTP / FTPS / SFTP (known_hosts.json)"]
+    NC --> NCS["NCShare & Web Link Sunucusu (HTTP/TLS)"]
+
+    NCS --> NET["5 Kademeli Erişim (Tailscale tsnet / Cloudflare / SSH / UPnP / LAN)"]
+    GD --> GAPI["Google Drive API v3 (AIMD + Devre Kesici)"]
+    GM --> MAPI["Gmail API v1"]
 ```
 
-### Gereksinimler
-- **Go:** 1.22+
-- **Node.js:** 18+ (Node.js & NPM)
-- **Wails CLI:** v2.14.0+ (`go install github.com/wailsapp/wails/v2/cmd/wails@latest`)
-- **Linux Bağımlılıkları:** `libgtk-3-dev`, `libwebkit2gtk-4.1-dev` (veya `4.0`), `libnotify-bin`
+### Paket Yapısı (`pkg/`)
+| Paket | Açıklama |
+| :--- | :--- |
+| [pkg/ncommander](pkg/ncommander) | Çift panelli dosya soyutlama katmanı (`Source`), SQLite kuyruk yöneticisi, NCShare P2P & Web Link HTTP/TLS sunucusu, Tailscale Funnel/Cloudflare/UPnP/SSH tünelleri |
+| [pkg/gdrive](pkg/gdrive) | Çoklu hesap OAuth2 yönetimi, Drive v3 indirme/yükleme/karşılaştırma, AIMD uyarlanabilir eşzamanlılık, devre kesici ve kota koruması |
+| [pkg/gmail](pkg/gmail) | Gmail v1 arama, ek filtreleme ve Drive'a arşivleme akışı |
+| [pkg/config](pkg/config) | `config.json`, `favorites.json`, `remote_profiles.json` ve `.master_key` AES-GCM şifreleme yardımcıları |
+| [pkg/appdir](pkg/appdir) | Windows kurulu/portable ve Linux/AppImage veri dizini çözümleyicisi |
+| [pkg/fsutil](pkg/fsutil) | Atomik dosya yazma ve güvenli dosya sistemi yardımcıları |
+| [pkg/datamigrate](pkg/datamigrate) | Windows `Program Files` kurulumlarında eski veri taşıma modülü |
+| [pkg/tray](pkg/tray) & [pkg/logger](pkg/logger) | Sistem tepsisi entegrasyonu ve yapılandırılabilir günlükleme |
 
-### Testleri Çalıştırma
+---
+
+## Dağıtım Paketleri ve Kurulum
+
+Tam dağıtım derlemesi [`scripts/build_full_distribution.sh`](scripts/build_full_distribution.sh) çalıştırıldığında `build/bin/` altında **6 resmi hedef çıktı** üretilir:
+
+| Platform | Çıktı Dosyası | Açıklama |
+| :--- | :--- | :--- |
+| **Windows (Kurulum)** | `build/bin/GDriveTools-x64-setup.exe` (+ `Uninstall.exe`) | NSIS kurulum sihirbazı (kullanıcı verilerini `%LOCALAPPDATA%\GDriveTools` içinde tutar) |
+| **Windows (Taşınabilir)** | `build/bin/GDriveTools-v3.4.3-portable-windows-amd64.zip` | Kurulum gerektirmeyen taşınabilir klasör ve ZIP arşivi |
+| **Windows (Doğrudan)** | `build/bin/GDriveTools.exe` | Tek başına çalıştırılabilir `windows/amd64` ikili dosyası |
+| **Linux (Debian/Ubuntu/Mint)** | `build/bin/GDriveTools_3.4.3_amd64.deb` | Sistem menüsü ve simge entegrasyonlu `.deb` paketi |
+| **Linux (Taşınabilir)** | `build/bin/GDriveTools_3.4.3_x86_64.AppImage` | Evrensel taşınabilir AppImage paketi |
+| **Linux (Doğrudan)** | `build/bin/GDriveTools` | Yerel ELF çalıştırılabilir dosyası |
+
+---
+
+## Geliştirme, Test ve Derleme
+
+### Ön Koşullar
+- **Go:** `1.27+`
+- **Node.js:** `20+` (`npm`)
+- **Wails CLI:** `v2.15.0` (`go install github.com/wailsapp/wails/v2/cmd/wails@latest`)
+- **Linux Mint / Ubuntu Geliştirme Paketleri:** `make setup-linux` (veya `bash ./scripts/setup_linux.sh`) — `libgtk-3-dev`, `libwebkit2gtk-4.1-dev` (veya `4.0`), `build-essential`, `libnotify-bin`
+- **Çapraz Derleme (Linux → Windows Kurulum):** `mingw-w64` (`x86_64-w64-mingw32-gcc`) ve `makensis` (NSIS)
+
+### Test Komutları
 ```bash
-# Tüm backend birim testleri (Go)
-go test -v -count=1 ./...
+# Tüm Go backend testleri (race detector önerilir)
+go test -race -count=1 ./pkg/... .
 
-# Frontend regresyon testleri
-cd frontend && npm run test:regression
+# Yalnızca NCShare / Web Link testleri
+go test -race -run TestWebLink ./pkg/ncommander/... -count=1
 
-# Sandbox simülasyon ve kaos testleri
+# Frontend build ve tüm Node.js regresyon + CSP/i18n testleri
+cd frontend && npm run build && \
+  node test_phase3_regression.mjs && \
+  node test_shared_with_me_regression.mjs && \
+  node test_delete_nonempty.mjs && \
+  node test_share_menu.mjs
+
+# Sandbox kaos ve simülasyon testleri / Makefile kısayolu
 make test-simulation
-
-# Makefile ile tüm testler
 make test
 ```
 
-### Derleme (Build)
+### Derleme Komutları
 ```bash
-# Linux Mint / Ubuntu üzerinde derleme
+# Yerel Linux ikili dosyası
 make build-linux
-# veya
-wails build
 
-# Windows üzerinde derleme
+# Yalnızca Windows (.exe) çapraz derleme
 wails build -platform windows/amd64
-```
 
+# Windows tam scripti (.exe + NSIS Setup + Uninstall)
+make build-windows
+
+# Tüm Linux + Windows 6 dağıtım paketi (tam dağıtım)
+bash scripts/build_full_distribution.sh
+```
 
 ---
 
-## CI / CD
-GitHub Actions iş akışı (`.github/workflows/ci.yml`) her push ve PR işleminde:
-1. `ubuntu-latest` üzerinde Go birim testlerini, frontend regresyon testlerini ve Vite derlemesini koşturur.
-2. `windows-latest` üzerinde `wails build` derleme doğrulaması gerçekleştirir.
+## CI / CD (GitHub Actions)
+
+- **[`.github/workflows/ci.yml`](.github/workflows/ci.yml):** `master` / `main` dalına yapılan her `push` ve `pull_request` işleminde `windows-latest` üzerinde `npm ci`, frontend regresyon testleri, `npm run build`, `go test -v -count=1 ./...` ve `wails build` doğrulamasını çalıştırır.
+- **[`.github/workflows/release.yml`](.github/workflows/release.yml):** `v*` etiketlerinde (`git tag v3.4.3`) otomatik üretim derlemesi alıp `GDriveTools.exe` ve `GDriveTools-v*-windows-amd64.zip` paketlerini GitHub Releases sayfasında yayınlar.
+
+---
+
+## Dokümantasyon Haritası
+- **[Kullanım Kılavuzu (Başlangıç)](KULLANIM_KILAVUZU.md):** İlk kurulum, OAuth hesabı bağlama ve temel ekranlar.
+- **[Uzman Kullanıcı ve Sistem Yöneticisi Kılavuzu](docs/UZMAN_KULLANIM_KILAVUZU.md):** Veri dizinleri, tüm klavye kısayolları, NCShare/Web Link tünel & oturum pasaportu mimarisi, SQLite kuyruk/AIMD, gizli `config.json` parametreleri, güvenlik duvarı ve sorun giderme.
+- **[Değişiklik Günlüğü](CHANGELOG.md):** Sürüm bazlı tüm yenilikler ve düzeltmeler.
 
 ---
 
 ## Lisans ve Telif Hakkı
-Tüm hakları saklıdır. Copyright 2026.
+Tüm hakları saklıdır. Copyright © 2026 **Yeni Ufuklar Bilgisayar Bilişim Teknolojileri**.
