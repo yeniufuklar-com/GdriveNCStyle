@@ -108,8 +108,14 @@ func TestChallengerM4_2_OfflineMockIsolation_StrictZeroNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatalf("offline List failed: %v", err)
 	}
-	if len(entries) != 2 {
-		t.Fatalf("expected 2 entries from offline mock, got %d", len(entries))
+	var nonVirtual int
+	for _, e := range entries {
+		if !e.IsVirtual {
+			nonVirtual++
+		}
+	}
+	if nonVirtual != 2 {
+		t.Fatalf("expected 2 non-virtual entries from offline mock, got %d (total %d)", nonVirtual, len(entries))
 	}
 
 	// Test Exists

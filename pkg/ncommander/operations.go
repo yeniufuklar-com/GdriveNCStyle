@@ -1944,11 +1944,17 @@ func (e *TransferEngine) streamScanAndEnqueue(
 	sourceFolders *[]string,
 	sourceFoldersMu *sync.Mutex,
 ) error {
+	if tgtFs.Kind() == SourceGDrive && isSharedWithMeRoot(targetDir) {
+		return fmt.Errorf("sanal 'Benimle Paylaşılanlar' köküne doğrudan aktarım yapılamaz")
+	}
 	parentCache := make(map[string][]FileEntry)
 
 	for _, itemPath := range items {
 		if e.checkPauseAndStop(ctx) {
 			return ctx.Err()
+		}
+		if srcFs.Kind() == SourceGDrive && isSharedWithMeRoot(itemPath) {
+			return fmt.Errorf("sanal 'Benimle Paylaşılanlar' klasörü doğrudan kopyalanamaz veya taşınamaz")
 		}
 
 		baseName := filepath.Base(itemPath)
@@ -1981,6 +1987,9 @@ func (e *TransferEngine) streamScanAndEnqueue(
 
 		var matched *FileEntry
 		for i := range list {
+			if list[i].IsVirtual {
+				continue
+			}
 			if list[i].Name == baseName {
 				matched = &list[i]
 				break
@@ -1988,6 +1997,9 @@ func (e *TransferEngine) streamScanAndEnqueue(
 		}
 		if matched == nil {
 			for i := range list {
+				if list[i].IsVirtual {
+					continue
+				}
 				if strings.EqualFold(list[i].Name, baseName) {
 					matched = &list[i]
 					break
@@ -2005,6 +2017,9 @@ func (e *TransferEngine) streamScanAndEnqueue(
 		if matched == nil {
 			e.log("WARNING", fmt.Sprintf("NCommander: Öğe bulunamadı, atlandı: '%s'", itemPath))
 			continue
+		}
+		if matched.IsVirtual || (srcFs.Kind() == SourceGDrive && isSharedWithMeRoot(matched.FullPath)) {
+			return fmt.Errorf("sanal 'Benimle Paylaşılanlar' klasörü doğrudan kopyalanamaz veya taşınamaz")
 		}
 
 		// Filter out special files and symlinks on SourceLocal
@@ -2233,6 +2248,9 @@ func (e *TransferEngine) ScanAndPrepareTasks(
 	tgtFs FileSource,
 	targetDir string,
 ) ([]TransferTask, []string, int64, error) {
+	if tgtFs.Kind() == SourceGDrive && isSharedWithMeRoot(targetDir) {
+		return nil, nil, 0, fmt.Errorf("sanal 'Benimle Paylaşılanlar' köküne doğrudan aktarım yapılamaz")
+	}
 	var tasks []TransferTask
 	var sourceFolders []string
 	var totalBytes int64
@@ -2242,6 +2260,9 @@ func (e *TransferEngine) ScanAndPrepareTasks(
 	for _, itemPath := range items {
 		if e.checkPauseAndStop(ctx) {
 			return nil, nil, 0, ctx.Err()
+		}
+		if srcFs.Kind() == SourceGDrive && isSharedWithMeRoot(itemPath) {
+			return nil, nil, 0, fmt.Errorf("sanal 'Benimle Paylaşılanlar' klasörü doğrudan kopyalanamaz veya taşınamaz")
 		}
 
 		baseName := filepath.Base(itemPath)
@@ -2274,6 +2295,9 @@ func (e *TransferEngine) ScanAndPrepareTasks(
 
 		var matched *FileEntry
 		for i := range list {
+			if list[i].IsVirtual {
+				continue
+			}
 			if list[i].Name == baseName {
 				matched = &list[i]
 				break
@@ -2281,6 +2305,9 @@ func (e *TransferEngine) ScanAndPrepareTasks(
 		}
 		if matched == nil {
 			for i := range list {
+				if list[i].IsVirtual {
+					continue
+				}
 				if strings.EqualFold(list[i].Name, baseName) {
 					matched = &list[i]
 					break
@@ -2298,6 +2325,9 @@ func (e *TransferEngine) ScanAndPrepareTasks(
 		if matched == nil {
 			e.log("WARNING", fmt.Sprintf("NCommander: Öğe bulunamadı, atlandı: '%s'", itemPath))
 			continue
+		}
+		if matched.IsVirtual || (srcFs.Kind() == SourceGDrive && isSharedWithMeRoot(matched.FullPath)) {
+			return nil, nil, 0, fmt.Errorf("sanal 'Benimle Paylaşılanlar' klasörü doğrudan kopyalanamaz veya taşınamaz")
 		}
 
 		var localFi os.FileInfo
@@ -2714,10 +2744,10 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 			if isSameAccount {
 				if task.Op == OpMove {
 					e.log("INFO", fmt.Sprintf("[Worker #%d] ⚡ [Drive Cloud Server-Side] Taşıma yapılıyor (0 KB İnternet): '%s' ➔ '%s'", workerID, task.SourceName, finalTargetDir))
-					_, cloudErr = srcGDrive.ServerSideMove(ctx, task.SourcePath, finalTargetDir, finalTargetName)
+					_, cloudErr = srcGDrive.ServerSideMoveTo(ctx, tgtGDrive, task.SourcePath, finalTargetDir, finalTargetName)
 				} else {
 					e.log("INFO", fmt.Sprintf("[Worker #%d] ⚡ [Drive Cloud Server-Side] Kopyalama yapılıyor (0 KB İnternet): '%s' ➔ '%s'", workerID, task.SourceName, finalTargetDir))
-					_, cloudErr = srcGDrive.ServerSideCopy(ctx, task.SourcePath, finalTargetDir, finalTargetName)
+					_, cloudErr = srcGDrive.ServerSideCopyTo(ctx, tgtGDrive, task.SourcePath, finalTargetDir, finalTargetName)
 				}
 			} else {
 				// 🚀 Cross-Account Transfer: Yöntem A (Bulut İçi Paylaşım Köprüsü - 0 KB İnternet)

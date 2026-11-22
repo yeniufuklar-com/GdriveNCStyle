@@ -97,7 +97,7 @@ console.log('✅ Suite 2 passed: All required i18n keys and placeholders verifie
 // =========================================================================
 // SETUP TEST HARNESS FOR performDelete
 // =========================================================================
-const performDeleteMatch = tabNCJs.match(/export async function performDelete\(\)\s*\{([\s\S]*?\n)\}\n\n\/\*\*/);
+const performDeleteMatch = tabNCJs.match(/export async function performDelete\(options = \{\}\)\s*\{([\s\S]*?\n)\}\n\n\/\*\*/);
 assert.ok(performDeleteMatch, 'performDelete function must be exported and extractable from tabNCommander.js');
 const performDeleteBody = performDeleteMatch[1];
 
@@ -107,7 +107,7 @@ const formatBytes = new Function('bytes', fmtBytesMatch[1]);
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const createPerformDelete = () => {
-    return new AsyncFunction(
+    const fn = new AsyncFunction(
         'ncState',
         'getEffectiveSelection',
         'showAppAlert',
@@ -117,8 +117,59 @@ const createPerformDelete = () => {
         'formatBytes',
         't',
         'loadPanel',
+        'isGDrivePanelSource',
+        'isSharedWithMeVirtualEntry',
+        'getEntryKey',
+        'deleteOpUiState',
+        'showNCDeleteToast',
+        'scheduleDeletePill',
+        'hideDeletePill',
+        'formatNCErrorDetails',
+        'options',
         performDeleteBody
     );
+    return (
+        ncState,
+        getEffectiveSelection,
+        showAppAlert,
+        showAppConfirm,
+        logAction,
+        callApp,
+        formatBytesFn,
+        tFn,
+        loadPanel,
+        options = {},
+        extra = {}
+    ) => {
+        const isGDriveFn = extra.isGDrivePanelSource || ((src) => String(src || '').startsWith('gdrive'));
+        const isVirtualFn = extra.isSharedWithMeVirtualEntry || (() => false);
+        const getKeyFn = extra.getEntryKey || ((e) => e?.full_path || '');
+        const uiState = extra.deleteOpUiState || { timer: null, toastTimer: null, visible: false, cancelled: false, label: '', phase: '', count: 0 };
+        const toastFn = extra.showNCDeleteToast || (() => {});
+        const schedFn = extra.scheduleDeletePill || (() => {});
+        const hideFn = extra.hideDeletePill || (() => {});
+        const fmtErrFn = extra.formatNCErrorDetails || ((err) => ({ message: err?.message || String(err), details: '' }));
+        return fn(
+            ncState,
+            getEffectiveSelection,
+            showAppAlert,
+            showAppConfirm,
+            logAction,
+            callApp,
+            formatBytesFn,
+            tFn,
+            loadPanel,
+            isGDriveFn,
+            isVirtualFn,
+            getKeyFn,
+            uiState,
+            toastFn,
+            schedFn,
+            hideFn,
+            fmtErrFn,
+            options
+        );
+    };
 };
 
 const fakeT = (key, fallback) => {
@@ -132,6 +183,7 @@ console.log('\n--- Suite 3: Concurrency Guard ---');
 {
     const performDeleteFn = createPerformDelete();
     let callAppCalled = 0;
+    let busyToast = '';
     const ncState = {
         activePanelId: 'left',
         isDeleting: true, // Already deleting!
@@ -159,11 +211,17 @@ console.log('\n--- Suite 3: Concurrency Guard ---');
         callApp,
         formatBytes,
         fakeT,
-        loadPanel
+        loadPanel,
+        {},
+        {
+            deleteOpUiState: { label: 'big_dir', visible: true, cancelled: false },
+            showNCDeleteToast: (msg) => { busyToast = msg; },
+        }
     );
 
     assert.equal(callAppCalled, 0, 'performDelete must return immediately when ncState.isDeleting is true');
     assert.equal(ncState.isDeleting, true, 'ncState.isDeleting should remain unchanged if aborted early');
+    assert.ok(busyToast.includes('Devam eden bir silme işlemi var'), `Busy toast must warn user: ${busyToast}`);
 }
 console.log('✅ Suite 3 passed: Concurrency guard verified.');
 
@@ -174,11 +232,12 @@ console.log('\n--- Suite 4: Scenario 1 - Empty Folder or Files Only (hasNonEmpty
 {
     const performDeleteFn = createPerformDelete();
 
-    // 4A: Local source
+    // 4A: Local source default (Trash) & permanent ({ permanent: true })
     {
         let confirmedMessage = '';
         let confirmedOptions = null;
         let deleteCalled = false;
+        let permDeleteCalled = false;
         const ncState = {
             activePanelId: 'left',
             isDeleting: false,
@@ -216,6 +275,10 @@ console.log('\n--- Suite 4: Scenario 1 - Empty Folder or Files Only (hasNonEmpty
                 deleteCalled = true;
                 return;
             }
+            if (cmd === 'NCDeletePermanent') {
+                permDeleteCalled = true;
+                return;
+            }
         };
         let panelReloaded = false;
         const loadPanel = () => { panelReloaded = true; };
@@ -232,11 +295,33 @@ console.log('\n--- Suite 4: Scenario 1 - Empty Folder or Files Only (hasNonEmpty
             loadPanel
         );
 
-        assert.ok(confirmedMessage.includes('Seçilen 2 öğeyi silmek'), `Expected regular delete message, got: ${confirmedMessage}`);
-        assert.ok(!confirmedOptions || !confirmedOptions.dangerous, 'Regular delete must NOT be marked as dangerous');
-        assert.equal(deleteCalled, true, 'NCDelete must be called');
+        assert.ok(confirmedMessage.includes('çöp kutusuna taşımak'), `Expected trash confirm message for local default, got: ${confirmedMessage}`);
+        assert.ok(!confirmedOptions || !confirmedOptions.dangerous, 'Regular local trash delete must NOT be marked as dangerous');
+        assert.equal(deleteCalled, true, 'NCDelete must be called for local default');
+        assert.equal(permDeleteCalled, false, 'NCDeletePermanent must NOT be called for local default');
         assert.equal(panelReloaded, true, 'Panel must be reloaded');
         assert.equal(ncState.isDeleting, false, 'isDeleting must be reset to false in finally');
+
+        // Local permanent delete
+        confirmedMessage = '';
+        confirmedOptions = null;
+        deleteCalled = false;
+        await performDeleteFn(
+            ncState,
+            getEffectiveSelection,
+            showAppAlert,
+            showAppConfirm,
+            logAction,
+            callApp,
+            formatBytes,
+            fakeT,
+            loadPanel,
+            { permanent: true }
+        );
+        assert.ok(confirmedMessage.includes('KALICI olarak'), `Expected permanent confirm message, got: ${confirmedMessage}`);
+        assert.ok(confirmedOptions && confirmedOptions.dangerous === true, 'Permanent local delete MUST be marked dangerous: true');
+        assert.equal(permDeleteCalled, true, 'NCDeletePermanent must be called when permanent: true');
+        assert.equal(deleteCalled, false, 'NCDelete must NOT be called when permanent: true');
     }
 
     // 4B: Drive source (trash confirmation)
@@ -345,7 +430,8 @@ console.log('\n--- Suite 5: Scenario 2 - Single Non-Empty Folder ---');
             callApp,
             formatBytes,
             fakeT,
-            loadPanel
+            loadPanel,
+            { permanent: true }
         );
 
         assert.ok(confirmedOptions && confirmedOptions.dangerous === true, 'Non-empty folder deletion MUST have dangerous: true');
@@ -353,7 +439,22 @@ console.log('\n--- Suite 5: Scenario 2 - Single Non-Empty Folder ---');
         assert.ok(confirmedMessage.includes('42 dosya'), `Message must include file count: ${confirmedMessage}`);
         assert.ok(confirmedMessage.includes('5 alt klasör'), `Message must include dir count: ${confirmedMessage}`);
         assert.ok(confirmedMessage.includes('15 MB'), `Message must include formatted size: ${confirmedMessage}`);
-        assert.ok(confirmedMessage.includes('KALICI olarak silinecek'), `Local delete must state KALICI olarak silinecek: ${confirmedMessage}`);
+        assert.ok(confirmedMessage.includes('KALICI olarak silinecek'), `Local permanent delete must state KALICI olarak silinecek: ${confirmedMessage}`);
+
+        // Local default non-empty folder goes to Trash with warning
+        confirmedMessage = '';
+        await performDeleteFn(
+            ncState,
+            getEffectiveSelection,
+            showAppAlert,
+            showAppConfirm,
+            logAction,
+            callApp,
+            formatBytes,
+            fakeT,
+            loadPanel
+        );
+        assert.ok(confirmedMessage.includes('çöp kutusuna taşınacak'), `Local default delete must state çöp kutusuna taşınacak: ${confirmedMessage}`);
     }
 
     // 5B: GDrive source (trash warning, dangerous: true)
@@ -472,7 +573,8 @@ console.log('\n--- Suite 6: Scenario 3 - Multi Selection + Truncated ---');
         callApp,
         formatBytes,
         fakeT,
-        loadPanel
+        loadPanel,
+        { permanent: true }
     );
 
     assert.ok(confirmedOptions && confirmedOptions.dangerous === true, 'Multi non-empty selection MUST have dangerous: true');

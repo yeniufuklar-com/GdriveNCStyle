@@ -462,3 +462,63 @@ func TestNCShareConfig_KeepBackendOnlySettings_PreservationAndUIClearing(t *test
 		KeepBackendOnlySettings(nil, nil)
 	})
 }
+
+func TestNCShareConfig_TunnelProviderAndTailscaleAuthKey(t *testing.T) {
+	// Default value is "auto"
+	var nilCfg *AppConfig
+	if got := nilCfg.NCShareTunnelProviderValue(); got != NCShareTunnelProviderAuto {
+		t.Fatalf("nilCfg.NCShareTunnelProviderValue() = %q, want %q", got, NCShareTunnelProviderAuto)
+	}
+
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", NCShareTunnelProviderAuto},
+		{"  auto  ", NCShareTunnelProviderAuto},
+		{"invalid", NCShareTunnelProviderAuto},
+		{"TAILSCALE", NCShareTunnelProviderTailscale},
+		{" cloudflare ", NCShareTunnelProviderCloudflare},
+		{"BoTh", NCShareTunnelProviderBoth},
+	}
+	for _, tc := range cases {
+		if got := NormalizeNCShareTunnelProvider(tc.in); got != tc.want {
+			t.Errorf("NormalizeNCShareTunnelProvider(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	cfg := AppConfig{
+		NCShareTunnelProvider:   "  Tailscale ",
+		NCShareTailscaleAuthKey: "  tskey-auth-12345 \n",
+	}
+	NormalizeConfig(&cfg)
+	if cfg.NCShareTunnelProvider != NCShareTunnelProviderTailscale {
+		t.Errorf("NCShareTunnelProvider = %q, want %q", cfg.NCShareTunnelProvider, NCShareTunnelProviderTailscale)
+	}
+	if cfg.NCShareTailscaleAuthKey != "tskey-auth-12345" {
+		t.Errorf("NCShareTailscaleAuthKey = %q, want %q", cfg.NCShareTailscaleAuthKey, "tskey-auth-12345")
+	}
+
+	// KeepBackendOnlySettings preserves provider when omitted by an older UI payload
+	onDisk := &AppConfig{NCShareTunnelProvider: NCShareTunnelProviderBoth}
+	omitted := AppConfig{}
+	KeepBackendOnlySettings(&omitted, onDisk)
+	if omitted.NCShareTunnelProviderValue() != NCShareTunnelProviderBoth {
+		t.Errorf("KeepBackendOnlySettings omitted provider = %q, want %q", omitted.NCShareTunnelProviderValue(), NCShareTunnelProviderBoth)
+	}
+
+	// Explicit change overrides onDisk
+	explicit := AppConfig{NCShareTunnelProvider: NCShareTunnelProviderCloudflare}
+	KeepBackendOnlySettings(&explicit, onDisk)
+	if explicit.NCShareTunnelProviderValue() != NCShareTunnelProviderCloudflare {
+		t.Errorf("KeepBackendOnlySettings explicit provider = %q, want %q", explicit.NCShareTunnelProviderValue(), NCShareTunnelProviderCloudflare)
+	}
+
+	// KeepBackendOnlySettings preserves custom NCShareDomainName when omitted by UI payload
+	onDiskDomain := &AppConfig{NCShareDomainName: "Ofis-Sunucu"}
+	uiPayload := AppConfig{}
+	KeepBackendOnlySettings(&uiPayload, onDiskDomain)
+	if uiPayload.NCShareDomainName != "Ofis-Sunucu" {
+		t.Errorf("KeepBackendOnlySettings domain = %q, want %q", uiPayload.NCShareDomainName, "Ofis-Sunucu")
+	}
+}

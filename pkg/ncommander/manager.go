@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gdrive_mirror_wails/pkg/config"
@@ -25,6 +26,7 @@ type Manager struct {
 	transferEngine *TransferEngine
 	hostManager    *NCShareHostManager
 	logger         func(string, string)
+	eventEmitter   func(string, interface{})
 	mu             sync.RWMutex
 	// now is the clock for pause/resume decisions (nil = time.Now; tests).
 	now func() time.Time
@@ -42,6 +44,7 @@ func NewManager(driveSrv *drive.Service, logger func(string, string), eventEmitt
 		remoteSources:  make(map[string]FileSource),
 		transferEngine: NewTransferEngine(logger, eventEmitter),
 		logger:         logger,
+		eventEmitter:   eventEmitter,
 		hostManager:    NewNCShareHostManager(),
 	}
 	if eventEmitter != nil && m.hostManager != nil {
@@ -79,14 +82,23 @@ func (m *Manager) UnregisterGDriveAccount(accountID string) {
 // InvalidateAllGDriveCaches clears folder ID and index caches for all registered Google Drive sources
 func (m *Manager) InvalidateAllGDriveCaches() {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
+	var sources []*GDriveFileSource
 	if m.gdriveSource != nil {
-		m.gdriveSource.InvalidateCache()
+		sources = append(sources, m.gdriveSource)
 	}
 	for _, src := range m.gdriveSources {
 		if src != nil {
-			src.InvalidateCache()
+			sources = append(sources, src)
 		}
+	}
+	for _, src := range m.remoteSources {
+		if gSrc, ok := src.(*GDriveFileSource); ok && gSrc != nil {
+			sources = append(sources, gSrc)
+		}
+	}
+	m.mu.RUnlock()
+	for _, src := range sources {
+		src.InvalidateCache()
 	}
 }
 
@@ -94,12 +106,22 @@ func (m *Manager) SetCallbacks(logger func(string, string), eventEmitter func(st
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.logger = logger
+	m.eventEmitter = eventEmitter
 	m.transferEngine.Logger = logger
 	m.transferEngine.EventEmitter = eventEmitter
 	if m.hostManager != nil && eventEmitter != nil {
 		m.hostManager.SetOnActivity(func(ev NCShareActivityEvent) {
 			eventEmitter("nc:share-activity", ev)
 		})
+	}
+}
+
+func (m *Manager) emitEvent(name string, payload interface{}) {
+	m.mu.RLock()
+	emitter := m.eventEmitter
+	m.mu.RUnlock()
+	if emitter != nil {
+		emitter(name, payload)
 	}
 }
 
@@ -117,6 +139,114 @@ func (m *Manager) SetHostManager(hm *NCShareHostManager) {
 	m.hostManager = hm
 }
 
+func (m *Manager) resolveGDriveAccountService(accountID string) (*drive.Service, string, string) {
+	accID := strings.TrimSpace(accountID)
+
+	m.mu.RLock()
+	var candidate *GDriveFileSource
+	if accID == "" || strings.EqualFold(accID, "default") {
+		candidate = m.gdriveSource
+	} else {
+		if src, ok := m.gdriveSources[accID]; ok && src != nil {
+			candidate = src
+		} else {
+			for id, src := range m.gdriveSources {
+				if src != nil && strings.EqualFold(id, accID) {
+					candidate = src
+					break
+				}
+			}
+		}
+		if candidate == nil && m.gdriveSource != nil && strings.EqualFold(m.gdriveSource.AccountID(), accID) {
+			candidate = m.gdriveSource
+		}
+	}
+
+	var allNamed []*GDriveFileSource
+	if candidate == m.gdriveSource && len(m.gdriveSources) > 0 {
+		for _, src := range m.gdriveSources {
+			if src != nil {
+				allNamed = append(allNamed, src)
+			}
+		}
+	}
+	m.mu.RUnlock()
+
+	if candidate != nil {
+		srv := candidate.Service()
+		id := candidate.AccountID()
+		email := candidate.Email()
+		// If default m.gdriveSource shares the same *drive.Service as a named account,
+		// prefer the named account's ID and email so same-account optimizations match.
+		if srv != nil && id == "" {
+			for _, named := range allNamed {
+				if named.Service() == srv {
+					if nid := named.AccountID(); nid != "" {
+						id = nid
+					}
+					if nemail := named.Email(); nemail != "" {
+						email = nemail
+					}
+					break
+				}
+			}
+		}
+		if srv != nil {
+			return srv, id, email
+		}
+	}
+
+	// Fallback if requesting default and only named accounts are populated
+	if (accID == "" || strings.EqualFold(accID, "default")) && len(allNamed) > 0 {
+		for _, named := range allNamed {
+			if srv := named.Service(); srv != nil {
+				return srv, named.AccountID(), named.Email()
+			}
+		}
+	}
+	return nil, accID, ""
+}
+
+func (m *Manager) newGDriveLinkSource(profile config.RemoteServerProfile) (*GDriveFileSource, error) {
+	itemID := strings.TrimSpace(profile.DriveItemID)
+	resKey := strings.TrimSpace(profile.DriveResourceKey)
+	if itemID == "" && strings.TrimSpace(profile.ShareURL) != "" {
+		parsedID, parsedKey, err := ParseGDriveShareURL(profile.ShareURL)
+		if err != nil {
+			return nil, err
+		}
+		itemID = parsedID
+		if resKey == "" {
+			resKey = parsedKey
+		}
+	}
+	if itemID == "" {
+		return nil, fmt.Errorf("geçersiz Google Drive paylaşım bağlantısı")
+	}
+
+	accountID := strings.TrimSpace(profile.DriveAccountID)
+	opts := ScopedGDriveOptions{
+		ResourceKey: resKey,
+		AccountID:   accountID,
+		ServiceResolver: func() (*drive.Service, string, string) {
+			return m.resolveGDriveAccountService(accountID)
+		},
+	}
+	if profile.DriveItemIsFile {
+		opts.SingleFileID = itemID
+	} else {
+		opts.RootFolderID = itemID
+	}
+	return NewScopedGDriveFileSource(nil, opts), nil
+}
+
+// InspectGDriveLink parses and validates a Google Drive share URL using the specified
+// (or default) connected Google Drive account.
+func (m *Manager) InspectGDriveLink(ctx context.Context, rawURL string, accountID string) (*GDriveLinkPreview, error) {
+	srv, accID, accEmail := m.resolveGDriveAccountService(accountID)
+	return InspectGDriveLink(ctx, srv, accID, accEmail, rawURL)
+}
+
 func (m *Manager) RegisterRemoteProfile(profile config.RemoteServerProfile) FileSource {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -124,6 +254,7 @@ func (m *Manager) RegisterRemoteProfile(profile config.RemoteServerProfile) File
 	protocol := strings.ToLower(strings.TrimSpace(profile.Protocol))
 	magnet := strings.TrimSpace(profile.MagnetURI)
 	isNCShare := protocol == string(SourceNCShare) || strings.HasPrefix(magnet, NCShareMagnetPrefix)
+	isGDriveLink := protocol == string(SourceGDriveLink)
 
 	if profile.ID == "" {
 		if isNCShare && strings.HasPrefix(magnet, NCShareMagnetPrefix) {
@@ -154,12 +285,18 @@ func (m *Manager) RegisterRemoteProfile(profile config.RemoteServerProfile) File
 			m.logger("WARN", fmt.Sprintf("NCShare FileSource oluşturulamadı: %v", err))
 		}
 		src = ncSrc
+	} else if isGDriveLink {
+		gdSrc, err := m.newGDriveLinkSource(profile)
+		if err != nil && m.logger != nil {
+			m.logger("WARN", fmt.Sprintf("Google Drive paylaşım bağlantısı kaynağı oluşturulamadı: %v", err))
+		}
+		src = gdSrc
 	} else {
 		src = NewFTPFileSource(profile)
 	}
 
 	m.remoteSources[profile.ID] = src
-	if profile.Protocol != "" {
+	if profile.Protocol != "" && !isGDriveLink {
 		m.remoteSources[strings.ToLower(profile.Protocol)] = src
 	}
 	if isNCShare {
@@ -168,6 +305,9 @@ func (m *Manager) RegisterRemoteProfile(profile config.RemoteServerProfile) File
 			m.remoteSources["ncshare:"+ncSrc.ShareID()] = src
 		}
 	}
+	if isGDriveLink {
+		m.remoteSources["gdrive_link:"+profile.ID] = src
+	}
 	return src
 }
 
@@ -175,22 +315,61 @@ func (m *Manager) RemoveRemoteProfile(profileID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if src, ok := m.remoteSources[profileID]; ok && src != nil {
-		if closer, ok := src.(interface{ Close() error }); ok {
+	targetSrc := m.remoteSources[profileID]
+	if targetSrc == nil {
+		for _, alias := range []string{"profile:" + profileID, "ncshare:" + profileID, "gdrive_link:" + profileID} {
+			if s := m.remoteSources[alias]; s != nil {
+				targetSrc = s
+				break
+			}
+		}
+	}
+	if targetSrc != nil {
+		if closer, ok := targetSrc.(interface{ Close() error }); ok {
 			_ = closer.Close()
-		} else if closer, ok := src.(interface{ Close() }); ok {
+		} else if closer, ok := targetSrc.(interface{ Close() }); ok {
 			closer.Close()
+		}
+		for k, v := range m.remoteSources {
+			if v == targetSrc {
+				delete(m.remoteSources, k)
+			}
 		}
 	}
 	delete(m.remoteSources, profileID)
 	delete(m.remoteSources, "profile:"+profileID)
 	delete(m.remoteSources, "ncshare:"+profileID)
+	delete(m.remoteSources, "gdrive_link:"+profileID)
 }
 
 func (m *Manager) TestConnection(ctx context.Context, profile config.RemoteServerProfile) (bool, error) {
 	protocol := strings.ToLower(strings.TrimSpace(profile.Protocol))
 	magnet := strings.TrimSpace(profile.MagnetURI)
 	isNCShare := protocol == string(SourceNCShare) || strings.HasPrefix(magnet, NCShareMagnetPrefix)
+	isGDriveLink := protocol == string(SourceGDriveLink)
+
+	if isGDriveLink {
+		srv, accID, accEmail := m.resolveGDriveAccountService(profile.DriveAccountID)
+		target := strings.TrimSpace(profile.ShareURL)
+		if target == "" {
+			target = strings.TrimSpace(profile.DriveItemID)
+		}
+		preview, err := InspectGDriveLink(ctx, srv, accID, accEmail, target)
+		if err != nil {
+			return false, err
+		}
+		profile.DriveItemID = preview.ItemID
+		profile.DriveResourceKey = preview.ResourceKey
+		profile.DriveItemIsFile = !preview.IsFolder
+		gdSrc, err := m.newGDriveLinkSource(profile)
+		if err != nil {
+			return false, err
+		}
+		if _, err := gdSrc.List(ctx, "/"); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
 
 	var src FileSource
 	if strings.EqualFold(protocol, "sftp") {
@@ -617,33 +796,218 @@ func (m *Manager) SetRateLimiter(limiter *gdrive.RateLimiter) {
 }
 
 func (m *Manager) Delete(ctx context.Context, sourceKind string, itemPaths []string) error {
+	return m.DeleteWithOptions(ctx, sourceKind, itemPaths, false)
+}
+
+// DeleteWithOptions deletes or trashes items on the specified source.
+// When permanent is true, it is strictly restricted to LocalFileSource; Google Drive
+// and shared Drive links are always rejected.
+func (m *Manager) DeleteWithOptions(ctx context.Context, sourceKind string, itemPaths []string, permanent bool) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sourceLower := strings.ToLower(strings.TrimSpace(sourceKind))
+	if permanent && sourceLower != string(SourceLocal) {
+		return fmt.Errorf("kalıcı silme yalnızca yerel disk için desteklenir (%s)", sourceKind)
+	}
 	src, err := m.GetSource(sourceKind)
 	if err != nil {
 		return err
 	}
 
+	localSrc, isLocal := src.(*LocalFileSource)
+	if permanent && (!isLocal || localSrc == nil || strings.HasPrefix(sourceLower, "gdrive")) {
+		return fmt.Errorf("kalıcı silme yalnızca yerel disk için desteklenir (%s)", sourceKind)
+	}
+
+	m.mu.RLock()
+	logger := m.logger
+	m.mu.RUnlock()
+
+	var deletedTotal atomic.Int64
+	totalTop := len(itemPaths)
+
 	for _, p := range itemPaths {
 		select {
 		case <-ctx.Done():
+			m.emitEvent("nc:delete-progress", DeleteProgressEvent{
+				Phase:        "cancelled",
+				ItemName:     filepath.Base(p),
+				DeletedCount: deletedTotal.Load(),
+				TotalItems:   totalTop,
+				Permanent:    permanent,
+				SourceKind:   sourceKind,
+			})
 			return ctx.Err()
 		default:
 		}
 
-		if m.logger != nil {
-			m.logger("INFO", fmt.Sprintf("NCommander: 🗑️ Silme başladı -> '%s' (%s)", p, sourceKind))
+		itemName := filepath.Base(p)
+		if itemName == "" || itemName == "." {
+			itemName = p
 		}
 
-		if err := src.Delete(ctx, p); err != nil {
-			if m.logger != nil {
-				m.logger("ERROR", fmt.Sprintf("NCommander: ❌ Silinemedi ('%s'): %v", p, err))
+		if isLocal && localSrc != nil {
+			if !permanent {
+				if logger != nil {
+					logger("INFO", fmt.Sprintf("NCommander: 🗑️ Çöp kutusuna taşınıyor -> '%s' (%s)", p, sourceKind))
+				}
+				m.emitEvent("nc:delete-progress", DeleteProgressEvent{
+					Phase:        "trashing",
+					ItemName:     itemName,
+					DeletedCount: deletedTotal.Load(),
+					TotalItems:   totalTop,
+					Permanent:    false,
+					SourceKind:   sourceKind,
+				})
+				if err := localSrc.Trash(ctx, p); err != nil {
+					if logger != nil {
+						logger("ERROR", fmt.Sprintf("NCommander: ❌ Çöp kutusuna taşınamadı ('%s'): %v", p, err))
+					}
+					phase := "error"
+					if ctx.Err() != nil {
+						phase = "cancelled"
+					}
+					m.emitEvent("nc:delete-progress", DeleteProgressEvent{
+						Phase:        phase,
+						ItemName:     itemName,
+						DeletedCount: deletedTotal.Load(),
+						TotalItems:   totalTop,
+						Permanent:    false,
+						SourceKind:   sourceKind,
+					})
+					return err
+				}
+				n := deletedTotal.Add(1)
+				m.emitEvent("nc:delete-progress", DeleteProgressEvent{
+					Phase:        "trashing",
+					ItemName:     itemName,
+					DeletedCount: n,
+					TotalItems:   totalTop,
+					Permanent:    false,
+					SourceKind:   sourceKind,
+				})
+				if logger != nil {
+					logger("INFO", fmt.Sprintf("NCommander: ✅ Çöp kutusuna taşındı -> '%s'", p))
+				}
+			} else {
+				if logger != nil {
+					logger("INFO", fmt.Sprintf("NCommander: 🔥 Kalıcı silme başladı -> '%s' (%s)", p, sourceKind))
+				}
+				m.emitEvent("nc:delete-progress", DeleteProgressEvent{
+					Phase:        "deleting",
+					ItemName:     itemName,
+					DeletedCount: deletedTotal.Load(),
+					TotalItems:   totalTop,
+					Permanent:    true,
+					SourceKind:   sourceKind,
+				})
+
+				baseTotal := deletedTotal.Load()
+				var subMax atomic.Int64
+				var lastEmitMs atomic.Int64
+				lastEmitMs.Store(time.Now().UnixMilli())
+
+				err := localSrc.DeleteWithProgress(ctx, p, func(curName string, subCount int64) {
+					for {
+						prev := subMax.Load()
+						if subCount <= prev || subMax.CompareAndSwap(prev, subCount) {
+							break
+						}
+					}
+					curTotal := baseTotal + subMax.Load()
+					for {
+						prevTotal := deletedTotal.Load()
+						if curTotal <= prevTotal || deletedTotal.CompareAndSwap(prevTotal, curTotal) {
+							break
+						}
+					}
+					nowMs := time.Now().UnixMilli()
+					prevEmit := lastEmitMs.Load()
+					if nowMs-prevEmit >= 200 && lastEmitMs.CompareAndSwap(prevEmit, nowMs) {
+						m.emitEvent("nc:delete-progress", DeleteProgressEvent{
+							Phase:        "deleting",
+							ItemName:     itemName,
+							CurrentItem:  curName,
+							DeletedCount: curTotal,
+							TotalItems:   totalTop,
+							Permanent:    true,
+							SourceKind:   sourceKind,
+						})
+					}
+				})
+				if err != nil {
+					if logger != nil {
+						logger("ERROR", fmt.Sprintf("NCommander: ❌ Kalıcı silinemedi ('%s'): %v", p, err))
+					}
+					phase := "error"
+					if ctx.Err() != nil {
+						phase = "cancelled"
+					}
+					m.emitEvent("nc:delete-progress", DeleteProgressEvent{
+						Phase:        phase,
+						ItemName:     itemName,
+						DeletedCount: deletedTotal.Load(),
+						TotalItems:   totalTop,
+						Permanent:    true,
+						SourceKind:   sourceKind,
+					})
+					return err
+				}
+				if subMax.Load() == 0 {
+					deletedTotal.Add(1)
+				}
+				if logger != nil {
+					logger("INFO", fmt.Sprintf("NCommander: ✅ Kalıcı silme tamamlandı -> '%s'", p))
+				}
 			}
+			continue
+		}
+
+		if logger != nil {
+			logger("INFO", fmt.Sprintf("NCommander: 🗑️ Silme başladı -> '%s' (%s)", p, sourceKind))
+		}
+		m.emitEvent("nc:delete-progress", DeleteProgressEvent{
+			Phase:        "deleting",
+			ItemName:     itemName,
+			DeletedCount: deletedTotal.Load(),
+			TotalItems:   totalTop,
+			Permanent:    false,
+			SourceKind:   sourceKind,
+		})
+
+		if err := src.Delete(ctx, p); err != nil {
+			if logger != nil {
+				logger("ERROR", fmt.Sprintf("NCommander: ❌ Silinemedi ('%s'): %v", p, err))
+			}
+			phase := "error"
+			if ctx.Err() != nil {
+				phase = "cancelled"
+			}
+			m.emitEvent("nc:delete-progress", DeleteProgressEvent{
+				Phase:        phase,
+				ItemName:     itemName,
+				DeletedCount: deletedTotal.Load(),
+				TotalItems:   totalTop,
+				Permanent:    false,
+				SourceKind:   sourceKind,
+			})
 			return err
 		}
 
-		if m.logger != nil {
-			m.logger("INFO", fmt.Sprintf("NCommander: ✅ Silme tamamlandı -> '%s'", p))
+		deletedTotal.Add(1)
+		if logger != nil {
+			logger("INFO", fmt.Sprintf("NCommander: ✅ Silme tamamlandı -> '%s'", p))
 		}
 	}
+
+	m.emitEvent("nc:delete-progress", DeleteProgressEvent{
+		Phase:        "done",
+		DeletedCount: deletedTotal.Load(),
+		TotalItems:   totalTop,
+		Permanent:    permanent,
+		SourceKind:   sourceKind,
+	})
 	return nil
 }
 

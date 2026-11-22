@@ -1,5 +1,6 @@
 import { CreateDriveFolder, RenameDriveFolder } from '../../wailsjs/go/main/App.js';
 import { state, formatDisplayName } from './state.js';
+import { t } from './i18n.js';
 import { showAppAlert, showAppPrompt } from './dialogs.js';
 import { logAction } from './logger.js';
 import { openPropertiesModal } from './tabNCommander.js';
@@ -24,6 +25,7 @@ export function openDriveContextMenu(e, folderID, folderName, nodeElement, refre
     state.lastActiveDriveFolderName = folderName;
 
     const driveFolderContextMenu = document.getElementById('drive-folder-context-menu');
+    const ctxDriveNewFolder = document.getElementById('ctx-drive-new-folder');
     const ctxDriveRenameFolder = document.getElementById('ctx-drive-rename-folder');
     if (!driveFolderContextMenu) return;
 
@@ -45,13 +47,19 @@ export function openDriveContextMenu(e, folderID, folderName, nodeElement, refre
     driveFolderContextMenu.style.top = `${y}px`;
 
     const isRootFolder = folderID === 'root' || (folderID === state.configuredRootID && folderName && folderName.includes('Kök'));
-    const rootDisplay = isRootFolder ? 'none' : 'block';
+    const isSharedWithMeRoot = folderID === '__shared_with_me__';
+    if (ctxDriveNewFolder) ctxDriveNewFolder.style.display = isSharedWithMeRoot ? 'none' : 'block';
+
+    const hideMutateAndShare = isRootFolder || isSharedWithMeRoot;
+    const rootDisplay = hideMutateAndShare ? 'none' : 'block';
     if (ctxDriveRenameFolder) ctxDriveRenameFolder.style.display = rootDisplay;
-    // The root folder cannot be shared (same condition as rename)
+    // The root folder and virtual Shared With Me root cannot be shared or renamed
     const ctxDriveShare = document.getElementById('ctx-drive-share');
     const ctxDriveCopyLink = document.getElementById('ctx-drive-copy-link');
     if (ctxDriveShare) ctxDriveShare.style.display = rootDisplay;
     if (ctxDriveCopyLink) ctxDriveCopyLink.style.display = rootDisplay;
+    const ctxDriveProperties = document.getElementById('ctx-drive-properties');
+    if (ctxDriveProperties) ctxDriveProperties.style.display = 'block';
 }
 
 export function hideDriveContextMenu() {
@@ -74,6 +82,11 @@ export function setupDriveContextMenuListeners(getTargetTreeNodeFullPath) {
             hideDriveContextMenu();
             const targetID = currentContextDriveFolderID || 'root';
             const targetNode = currentContextDriveNode;
+
+            if (targetID === '__shared_with_me__') {
+                showAppAlert(t('shared_with_me_read_only_root', "'Benimle Paylaşılanlar' sanal kökü üzerinde bu işlem yapılamaz."), 'Uyarı');
+                return;
+            }
 
             const newName = await showAppPrompt(
                 `"${currentContextDriveFolderName || 'Drive'}" altında yeni bir klasör adı girin:`,
@@ -114,8 +127,13 @@ export function setupDriveContextMenuListeners(getTargetTreeNodeFullPath) {
             const currentName = currentContextDriveFolderName;
             const targetNode = currentContextDriveNode;
 
-            if (!folderID || folderID === 'root') {
-                showAppAlert('Kök klasör yeniden adlandırılamaz.', 'Uyarı');
+            if (!folderID || folderID === 'root' || folderID === '__shared_with_me__') {
+                showAppAlert(
+                    folderID === '__shared_with_me__'
+                        ? t('shared_with_me_read_only_root', "'Benimle Paylaşılanlar' sanal kökü üzerinde bu işlem yapılamaz.")
+                        : 'Kök klasör yeniden adlandırılamaz.',
+                    'Uyarı'
+                );
                 return;
             }
 
@@ -164,13 +182,13 @@ export function setupDriveContextMenuListeners(getTargetTreeNodeFullPath) {
     document.getElementById('ctx-drive-share')?.addEventListener('click', (e) => {
         e.stopPropagation();
         hideDriveContextMenu();
-        if (!currentContextDriveFolderID || currentContextDriveFolderID === 'root') return;
+        if (!currentContextDriveFolderID || currentContextDriveFolderID === 'root' || currentContextDriveFolderID === '__shared_with_me__') return;
         openShareDialog('gdrive', shareItemForContextFolder());
     });
     document.getElementById('ctx-drive-copy-link')?.addEventListener('click', (e) => {
         e.stopPropagation();
         hideDriveContextMenu();
-        if (!currentContextDriveFolderID || currentContextDriveFolderID === 'root') return;
+        if (!currentContextDriveFolderID || currentContextDriveFolderID === 'root' || currentContextDriveFolderID === '__shared_with_me__') return;
         copyShareLinks('gdrive', shareItemForContextFolder());
     });
 

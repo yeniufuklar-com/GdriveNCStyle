@@ -1330,6 +1330,137 @@ func (m *TunnelManager) GetEndpoints() []string {
 	return combined
 }
 
+// SetPreserveOnClose forwards shutdown preservation to any supporting provider (e.g. TailscaleFunnelProvider).
+func (m *TunnelManager) SetPreserveOnClose(preserve bool) {
+	m.mu.RLock()
+	providers := make([]TunnelProvider, len(m.providers))
+	copy(providers, m.providers)
+	m.mu.RUnlock()
+
+	for _, p := range providers {
+		if ps, ok := p.(interface{ SetPreserveOnClose(bool) }); ok {
+			ps.SetPreserveOnClose(preserve)
+		}
+	}
+}
+
+// PriorityFallbackProvider attempts a preferred primary provider first, and only launches fallback
+// providers (in parallel) if the primary provider is unavailable or returns an error.
+type PriorityFallbackProvider struct {
+	mu        sync.Mutex
+	primary   TunnelProvider
+	fallbacks []TunnelProvider
+	active    TunnelProvider
+	childMgr  *TunnelManager
+	scheme    string
+}
+
+// NewPriorityFallbackProvider constructs a prioritized fallback tunnel wrapper.
+func NewPriorityFallbackProvider(scheme string, primary TunnelProvider, fallbacks ...TunnelProvider) *PriorityFallbackProvider {
+	return &PriorityFallbackProvider{
+		scheme:    normalizeTunnelScheme(scheme),
+		primary:   primary,
+		fallbacks: fallbacks,
+	}
+}
+
+func (p *PriorityFallbackProvider) Name() string {
+	return "priority_fallback_tunnel"
+}
+
+func (p *PriorityFallbackProvider) IsAvailable() bool {
+	if p.primary != nil && p.primary.IsAvailable() {
+		return true
+	}
+	for _, fb := range p.fallbacks {
+		if fb != nil && fb.IsAvailable() {
+			return true
+		}
+	}
+	return false
+}
+
+// SetPreserveOnClose forwards shutdown preservation to primary/fallback providers.
+func (p *PriorityFallbackProvider) SetPreserveOnClose(preserve bool) {
+	p.mu.Lock()
+	primary := p.primary
+	fallbacks := make([]TunnelProvider, len(p.fallbacks))
+	copy(fallbacks, p.fallbacks)
+	p.mu.Unlock()
+
+	if ps, ok := primary.(interface{ SetPreserveOnClose(bool) }); ok {
+		ps.SetPreserveOnClose(preserve)
+	}
+	for _, fb := range fallbacks {
+		if ps, ok := fb.(interface{ SetPreserveOnClose(bool) }); ok {
+			ps.SetPreserveOnClose(preserve)
+		}
+	}
+}
+
+func (p *PriorityFallbackProvider) Start(ctx context.Context, localPort int) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	if p.primary != nil && p.primary.IsAvailable() {
+		u, err := p.primary.Start(ctx, localPort)
+		if err == nil && strings.TrimSpace(u) != "" {
+			p.mu.Lock()
+			p.active = p.primary
+			p.mu.Unlock()
+			return u, nil
+		}
+		_ = p.primary.Stop()
+	}
+
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+
+	child := NewTunnelManager(localPort, p.scheme)
+	for _, fb := range p.fallbacks {
+		if fb != nil {
+			child.AddProvider(fb)
+		}
+	}
+	p.mu.Lock()
+	p.childMgr = child
+	p.mu.Unlock()
+
+	_, err := child.Start(ctx)
+	if err != nil {
+		return "", err
+	}
+	urls := child.GetTunnelURLs()
+	if len(urls) == 0 {
+		return "", errors.New("yedek tünel sağlayıcılarından adres alınamadı")
+	}
+	return urls[0], nil
+}
+
+func (p *PriorityFallbackProvider) Stop() error {
+	p.mu.Lock()
+	active := p.active
+	child := p.childMgr
+	p.active = nil
+	p.childMgr = nil
+	p.mu.Unlock()
+
+	var firstErr error
+	if active != nil {
+		if err := active.Stop(); err != nil {
+			firstErr = err
+		}
+	}
+	if child != nil {
+		if err := child.Stop(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
 // Stop shuts down all active tunnel providers outside m.mu and waits for abandoned Start goroutines.
 func (m *TunnelManager) Stop() error {
 	m.stopMu.Lock()

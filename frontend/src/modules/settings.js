@@ -9,6 +9,32 @@ import { showAppAlert } from './dialogs.js';
 import { logAction } from './logger.js';
 
 let autoSaveTimer = null;
+let tailscaleLoginPollTimer = null;
+
+function stopTailscaleLoginPolling() {
+    if (tailscaleLoginPollTimer) {
+        clearInterval(tailscaleLoginPollTimer);
+        tailscaleLoginPollTimer = null;
+    }
+}
+
+function startTailscaleLoginPolling(waitForFunnel = false) {
+    stopTailscaleLoginPolling();
+    let attempts = 0;
+    const maxAttempts = 45; // 90 seconds at 2s interval
+    tailscaleLoginPollTimer = setInterval(async () => {
+        attempts += 1;
+        const settingsModal = document.getElementById('settings-modal');
+        if (attempts > maxAttempts || (settingsModal && settingsModal.style.display === 'none')) {
+            stopTailscaleLoginPolling();
+            return;
+        }
+        const caps = await refreshNCShareTunnelCapabilities();
+        if (caps && (waitForFunnel ? caps.tailscale_funnel_ready : caps.tailscale_logged_in)) {
+            stopTailscaleLoginPolling();
+        }
+    }, 2000);
+}
 
 export function autoSaveConfig(immediate = false) {
     if (autoSaveTimer) {
@@ -146,6 +172,8 @@ async function executeSaveConfig() {
         })(),
         ncshare_include_public_ip: document.getElementById('ncshare-include-public-ip')?.checked ?? true,
         ncshare_enable_upnp: document.getElementById('ncshare-enable-upnp')?.checked ?? true,
+        ncshare_tunnel_provider: document.getElementById('ncshare-tunnel-provider')?.value || 'auto',
+        ncshare_tailscale_auth_key: (document.getElementById('ncshare-tailscale-auth-key')?.value || '').trim(),
         ncshare_cloudflare_token: (document.getElementById('ncshare-cloudflare-token')?.value || '').trim()
     };
 
@@ -289,7 +317,87 @@ export function setupSettingsUI() {
         });
     }
 
-    ['ncshare-public-host', 'ncshare-fixed-port', 'ncshare-include-public-ip', 'ncshare-enable-upnp', 'ncshare-cloudflare-token'].forEach(id => {
+    const btnLoginTs = document.getElementById('btn-login-tailscale');
+    if (btnLoginTs) {
+        btnLoginTs.addEventListener('click', async () => {
+            const origText = btnLoginTs.textContent;
+            btnLoginTs.disabled = true;
+            btnLoginTs.textContent = t('settings_ncshare_installing_ts') || '⏳ Bağlanılıyor...';
+            try {
+                const authKey = (document.getElementById('ncshare-tailscale-auth-key')?.value || '').trim();
+                if (window.go?.main?.App?.NCLoginTailscale) {
+                    const res = await window.go.main.App.NCLoginTailscale(authKey);
+                    const caps = await refreshNCShareTunnelCapabilities();
+                    if (res && res.startsWith('http') && (!caps || !caps.tailscale_logged_in)) {
+                        startTailscaleLoginPolling();
+                        showAppAlert(`Tarayıcıda Tailscale giriş sayfası açıldı:\n${res}\n\nTarayıcıdan girişi onayladığınızda buradaki durum otomatik olarak güncellenecektir.`, 'Tailscale Girişi');
+                    } else {
+                        stopTailscaleLoginPolling();
+                        showAppAlert(`Gömülü Tailscale bağlantısı aktif: ${res}`, t('title_success') || 'Başarılı');
+                    }
+                }
+            } catch (err) {
+                showAppAlert(`Tailscale girişi başarısız: ${err?.message || String(err)}`, t('title_error') || 'Hata');
+            } finally {
+                btnLoginTs.disabled = false;
+                if (origText) btnLoginTs.textContent = origText;
+            }
+        });
+    }
+
+    const btnEnableFunnel = document.getElementById('btn-enable-tailscale-funnel');
+    if (btnEnableFunnel) {
+        btnEnableFunnel.addEventListener('click', async () => {
+            btnEnableFunnel.disabled = true;
+            try {
+                if (window.go?.main?.App?.NCEnableTailscaleFunnel) {
+                    const res = await window.go.main.App.NCEnableTailscaleFunnel();
+                    const caps = await refreshNCShareTunnelCapabilities();
+                    if (res === 'enabled' || (caps && caps.tailscale_funnel_ready)) {
+                        stopTailscaleLoginPolling();
+                        showAppAlert('Tailscale Funnel ve HTTPS etkinleştirildi!', t('title_success') || 'Başarılı');
+                    } else if (res && res.startsWith('http')) {
+                        startTailscaleLoginPolling(true);
+                        showAppAlert(`Tarayıcıda Tailscale Funnel / HTTPS ayar sayfası açıldı:\n${res}\n\nSayfada "Enable HTTPS" ve Funnel iznini onayladıktan sonra buradaki durum otomatik güncellenecektir.`, 'Tailscale Funnel Etkinleştir');
+                    }
+                }
+            } catch (err) {
+                showAppAlert(`Tailscale Funnel etkinleştirilemedi: ${err?.message || String(err)}`, t('title_error') || 'Hata');
+            } finally {
+                btnEnableFunnel.disabled = false;
+            }
+        });
+    }
+
+    const btnLogoutTs = document.getElementById('btn-uninstall-tailscale');
+    if (btnLogoutTs) {
+        btnLogoutTs.addEventListener('click', async () => {
+            if (!confirm(t('settings_ncshare_uninstall_ts_confirm') || 'Tailscale oturumunu kapatmak ve Funnel özelliğini devre dışı bırakmak istediğinize emin misiniz?')) {
+                return;
+            }
+            btnLogoutTs.disabled = true;
+            stopTailscaleLoginPolling();
+            try {
+                const logoutFn = window.go?.main?.App?.NCLogoutTailscale || window.go?.main?.App?.NCUninstallTailscale;
+                if (logoutFn) {
+                    await logoutFn();
+                    const authInp = document.getElementById('ncshare-tailscale-auth-key');
+                    if (authInp && authInp.value) {
+                        authInp.value = '';
+                        await executeSaveConfig();
+                    }
+                    await refreshNCShareTunnelCapabilities();
+                    showAppAlert(t('settings_ncshare_ts_uninstalled_msg') || 'Tailscale oturumu kapatıldı ve Funnel devre dışı bırakıldı.', t('title_success') || 'Başarılı');
+                }
+            } catch (err) {
+                showAppAlert(err?.message || String(err), t('title_error') || 'Hata');
+            } finally {
+                btnLogoutTs.disabled = false;
+            }
+        });
+    }
+
+    ['ncshare-public-host', 'ncshare-fixed-port', 'ncshare-include-public-ip', 'ncshare-enable-upnp', 'ncshare-tunnel-provider', 'ncshare-tailscale-auth-key', 'ncshare-cloudflare-token'].forEach(id => {
         const el = document.getElementById(id);
         if (el) {
             el.addEventListener('change', () => autoSaveConfig());
@@ -317,6 +425,7 @@ export function setupSettingsUI() {
 
     if (btnCloseSettingsModal && settingsModal) {
         btnCloseSettingsModal.addEventListener('click', () => {
+            stopTailscaleLoginPolling();
             settingsModal.style.display = 'none';
         });
     }
@@ -325,6 +434,7 @@ export function setupSettingsUI() {
         btnSaveAndCloseSettings.addEventListener('click', async () => {
             try {
                 await autoSaveConfig();
+                stopTailscaleLoginPolling();
                 settingsModal.style.display = 'none';
                 logAction('INFO', t('msg_config_saved') || 'Ayarlar kaydedildi.');
                 await showAppAlert(t('msg_config_saved') || 'Ayarlar başarıyla kaydedildi!');
@@ -337,6 +447,7 @@ export function setupSettingsUI() {
     if (settingsModal) {
         settingsModal.addEventListener('click', (e) => {
             if (e.target === settingsModal) {
+                stopTailscaleLoginPolling();
                 settingsModal.style.display = 'none';
             }
         });
@@ -727,30 +838,69 @@ export async function refreshNCShareTunnelCapabilities() {
     const statusEl = document.getElementById('ncshare-cloudflared-status');
     const installBtn = document.getElementById('btn-install-cloudflared');
     const uninstallBtn = document.getElementById('btn-uninstall-cloudflared');
-    if (!statusEl) return;
+
+    const tsStatusEl = document.getElementById('ncshare-tailscale-status');
+    const tsLoginBtn = document.getElementById('btn-login-tailscale');
+    const tsEnableFunnelBtn = document.getElementById('btn-enable-tailscale-funnel');
+    const tsLogoutBtn = document.getElementById('btn-uninstall-tailscale');
+
+    const updateTailscaleUI = (caps) => {
+        if (!tsStatusEl) return;
+        if (caps && caps.tailscale_logged_in) {
+            if (caps.tailscale_funnel_ready) {
+                const details = [caps.tailscale_ip, caps.tailscale_funnel_url].filter(Boolean).join(' · ');
+                tsStatusEl.textContent = `${t('settings_ncshare_ts_funnel_ready') || t('settings_ncshare_ts_ready') || '✅ Funnel Aktif'}${details ? ` (${details})` : ''}`;
+                tsStatusEl.style.color = '#16a34a';
+                tsStatusEl.title = '';
+                if (tsEnableFunnelBtn) tsEnableFunnelBtn.style.display = 'none';
+            } else {
+                const details = [caps.tailscale_ip].filter(Boolean).join(' · ');
+                tsStatusEl.textContent = `${t('settings_ncshare_ts_funnel_disabled') || '⚠️ Tailscale Bağlı (Funnel/HTTPS Kapalı)'}${details ? ` (${details})` : ''}`;
+                tsStatusEl.style.color = '#d97706';
+                tsStatusEl.title = caps.tailscale_funnel_reason || '';
+                if (tsEnableFunnelBtn) tsEnableFunnelBtn.style.display = 'inline-flex';
+            }
+            if (tsLoginBtn) tsLoginBtn.style.display = 'none';
+            if (tsLogoutBtn) tsLogoutBtn.style.display = 'inline-flex';
+        } else {
+            tsStatusEl.textContent = t('settings_ncshare_ts_needs_login') || '⚪ Devre Dışı (Oturum Açılmadı)';
+            tsStatusEl.style.color = '#d97706';
+            tsStatusEl.title = '';
+            if (tsLoginBtn) tsLoginBtn.style.display = 'inline-flex';
+            if (tsEnableFunnelBtn) tsEnableFunnelBtn.style.display = 'none';
+            if (tsLogoutBtn) tsLogoutBtn.style.display = 'none';
+        }
+    };
 
     try {
         if (!window.go?.main?.App?.NCGetTunnelCapabilities) {
-            statusEl.textContent = t('settings_ncshare_cf_missing') || '⚠️ Kurulu değil (SSH tüneli aktif)';
+            if (statusEl) statusEl.textContent = t('settings_ncshare_cf_missing') || '⚠️ Kurulu değil (SSH tüneli aktif)';
             if (installBtn) installBtn.style.display = 'inline-flex';
             if (uninstallBtn) uninstallBtn.style.display = 'none';
-            return;
+            updateTailscaleUI(null);
+            return null;
         }
         const caps = await window.go.main.App.NCGetTunnelCapabilities();
-        if (caps && caps.cloudflared_installed) {
-            statusEl.textContent = `${t('settings_ncshare_cf_ready') || '✅ Kurulu'} (${caps.cloudflared_path || 'PATH'})`;
-            statusEl.style.color = '#16a34a';
-            if (installBtn) installBtn.style.display = 'none';
-            if (uninstallBtn) uninstallBtn.style.display = caps.cloudflared_managed ? 'inline-flex' : 'none';
-        } else {
-            statusEl.textContent = t('settings_ncshare_cf_missing') || '⚠️ Kurulu değil (SSH tüneli aktif)';
-            statusEl.style.color = '#d97706';
-            if (installBtn) installBtn.style.display = 'inline-flex';
-            if (uninstallBtn) uninstallBtn.style.display = 'none';
+        if (statusEl) {
+            if (caps && caps.cloudflared_installed) {
+                statusEl.textContent = `${t('settings_ncshare_cf_ready') || '✅ Kurulu'} (${caps.cloudflared_path || 'PATH'})`;
+                statusEl.style.color = '#16a34a';
+                if (installBtn) installBtn.style.display = 'none';
+                if (uninstallBtn) uninstallBtn.style.display = caps.cloudflared_managed ? 'inline-flex' : 'none';
+            } else {
+                statusEl.textContent = t('settings_ncshare_cf_missing') || '⚠️ Kurulu değil (SSH tüneli aktif)';
+                statusEl.style.color = '#d97706';
+                if (installBtn) installBtn.style.display = 'inline-flex';
+                if (uninstallBtn) uninstallBtn.style.display = 'none';
+            }
         }
+        updateTailscaleUI(caps);
+        return caps;
     } catch (_) {
-        statusEl.textContent = t('settings_ncshare_cf_missing') || '⚠️ Kurulu değil';
+        if (statusEl) statusEl.textContent = t('settings_ncshare_cf_missing') || '⚠️ Kurulu değil';
         if (installBtn) installBtn.style.display = 'inline-flex';
         if (uninstallBtn) uninstallBtn.style.display = 'none';
+        updateTailscaleUI(null);
+        return null;
     }
 }

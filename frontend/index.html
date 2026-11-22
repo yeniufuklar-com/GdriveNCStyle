@@ -34,7 +34,7 @@
       and look for "Refused to ..." console messages; relax only this tag.
     -->
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; media-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"/>
-    <title>GDrive Araçları v2.11.03</title>
+    <title>GDrive Araçları v3.3.0</title>
     <link rel="stylesheet" href="./src/style.css">
 </head>
 <body>
@@ -42,7 +42,7 @@
         <!-- Top Header -->
         <header class="app-header">
             <div class="header-title">
-                <h1 data-i18n="app_title">GDrive Araçları v2.11.03</h1>
+                <h1 data-i18n="app_title">GDrive Araçları v3.3.0</h1>
                 <div class="header-right-tools">
                     <button id="btn-open-setup-guide" type="button" class="btn btn-sm btn-outline" style="font-size: 12px; padding: 4px 9px; display: flex; align-items: center; gap: 4px; border-color: rgba(255,255,255,0.35); color: #fff; background: rgba(255,255,255,0.1);" data-i18n="btn_setup_guide" title="İlk Kurulum & Başlangıç Rehberi">❓ Kurulum Rehberi</button>
                     <select id="lang-selector" class="lang-selector">
@@ -464,6 +464,10 @@
                         <button type="button" id="nc-share-global-pill" class="nc-share-global-pill" style="display: none;" title="Aktif Paylaşımlar ve Canlı Bağlantılar">
                             <span id="nc-share-global-pill-text">📡 0 Paylaşım</span>
                         </button>
+                        <div id="nc-delete-status-pill" class="nc-delete-status-pill" style="display: none;">
+                            <span id="nc-delete-status-text">🗑️ Siliniyor...</span>
+                            <button type="button" id="btn-nc-cancel-delete" class="nc-delete-cancel-btn" title="Durdur">✕</button>
+                        </div>
                         <button type="button" id="nc-queue-badge" class="nc-queue-badge-btn" title="Aktarım Kuyruğunu Aç/Kapat (Ctrl+J / Alt+Q)" style="cursor: pointer;">
                             📋 Kuyruk: <span id="nc-queue-badge-val">0</span>
                         </button>
@@ -525,14 +529,16 @@
                         <div class="nc-table-container">
                             <table class="nc-file-table" id="nc-left-table">
                                 <colgroup>
-                                    <col class="nc-col-name" style="width: 50%;">
-                                    <col class="nc-col-ext" style="width: 18%;">
-                                    <col class="nc-col-size" style="width: 14%;">
-                                    <col class="nc-col-date" style="width: 18%;">
+                                    <col class="nc-col-name" style="width: 38%;">
+                                    <col class="nc-col-owner" style="width: 20%;">
+                                    <col class="nc-col-ext" style="width: 14%;">
+                                    <col class="nc-col-size" style="width: 12%;">
+                                    <col class="nc-col-date" style="width: 16%;">
                                 </colgroup>
                                 <thead>
                                     <tr>
                                         <th class="col-name" data-sort="name"><div class="th-content"><span data-i18n="nc_col_name">Ad</span><span class="nc-sort-arrow" id="nc-left-sort-name"></span></div><span class="nc-col-resizer" data-col="name" title="Genişliği Ayarla / Sıfırla"></span></th>
+                                        <th class="col-owner" data-sort="owner"><div class="th-content"><span data-i18n="nc_col_owner">Paylaşan</span><span class="nc-sort-arrow" id="nc-left-sort-owner"></span></div><span class="nc-col-resizer" data-col="owner" title="Genişliği Ayarla / Sıfırla"></span></th>
                                         <th class="col-ext" data-sort="ext"><div class="th-content"><span data-i18n="nc_col_ext">Tür</span><span class="nc-sort-arrow" id="nc-left-sort-ext"></span></div><span class="nc-col-resizer" data-col="ext" title="Genişliği Ayarla / Sıfırla"></span></th>
                                         <th class="col-size" data-sort="size"><div class="th-content"><span data-i18n="nc_col_size">Boyut</span><span class="nc-sort-arrow" id="nc-left-sort-size"></span></div><span class="nc-col-resizer" data-col="size" title="Genişliği Ayarla / Sıfırla"></span></th>
                                         <th class="col-date" data-sort="date"><div class="th-content"><span data-i18n="nc_col_date">Tarih</span><span class="nc-sort-arrow" id="nc-left-sort-date"></span></div><span class="nc-col-resizer" data-col="date" title="Genişliği Ayarla / Sıfırla"></span></th>
@@ -580,14 +586,16 @@
                         <div class="nc-table-container">
                             <table class="nc-file-table" id="nc-right-table">
                                 <colgroup>
-                                    <col class="nc-col-name" style="width: 50%;">
-                                    <col class="nc-col-ext" style="width: 18%;">
-                                    <col class="nc-col-size" style="width: 14%;">
-                                    <col class="nc-col-date" style="width: 18%;">
+                                    <col class="nc-col-name" style="width: 38%;">
+                                    <col class="nc-col-owner" style="width: 20%;">
+                                    <col class="nc-col-ext" style="width: 14%;">
+                                    <col class="nc-col-size" style="width: 12%;">
+                                    <col class="nc-col-date" style="width: 16%;">
                                 </colgroup>
                                 <thead>
                                     <tr>
                                         <th class="col-name" data-sort="name"><div class="th-content"><span data-i18n="nc_col_name">Ad</span><span class="nc-sort-arrow" id="nc-right-sort-name"></span></div><span class="nc-col-resizer" data-col="name" title="Genişliği Ayarla / Sıfırla"></span></th>
+                                        <th class="col-owner" data-sort="owner"><div class="th-content"><span data-i18n="nc_col_owner">Paylaşan</span><span class="nc-sort-arrow" id="nc-right-sort-owner"></span></div><span class="nc-col-resizer" data-col="owner" title="Genişliği Ayarla / Sıfırla"></span></th>
                                         <th class="col-ext" data-sort="ext"><div class="th-content"><span data-i18n="nc_col_ext">Tür</span><span class="nc-sort-arrow" id="nc-right-sort-ext"></span></div><span class="nc-col-resizer" data-col="ext" title="Genişliği Ayarla / Sıfırla"></span></th>
                                         <th class="col-size" data-sort="size"><div class="th-content"><span data-i18n="nc_col_size">Boyut</span><span class="nc-sort-arrow" id="nc-right-sort-size"></span></div><span class="nc-col-resizer" data-col="size" title="Genişliği Ayarla / Sıfırla"></span></th>
                                         <th class="col-date" data-sort="date"><div class="th-content"><span data-i18n="nc_col_date">Tarih</span><span class="nc-sort-arrow" id="nc-right-sort-date"></span></div><span class="nc-col-resizer" data-col="date" title="Genişliği Ayarla / Sıfırla"></span></th>
@@ -999,6 +1007,30 @@
                         <span data-i18n="settings_ncshare_enable_upnp" style="font-size: 12.5px; font-weight: 500; color: var(--text-color);">Modemde otomatik port aç (UPnP IGD)</span>
                     </label>
                     <div>
+                        <label for="ncshare-tunnel-provider" style="font-size: 12px; font-weight: 600; margin-bottom: 4px; display: block;" data-i18n="settings_ncshare_tunnel_provider">Tercih Edilen Bulut Tüneli Sağlayıcısı:</label>
+                        <select id="ncshare-tunnel-provider" class="form-control" style="width: 100%; padding: 6px 8px; font-size: 12.5px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-card); color: var(--text-color);">
+                            <option value="auto" data-i18n="settings_ncshare_provider_auto">🔄 Otomatik (Öncelik: Tailscale Funnel → Cloudflare → SSH)</option>
+                            <option value="tailscale" data-i18n="settings_ncshare_provider_ts">🟣 Yalnızca Tailscale Funnel (*.ts.net - Ücretsiz Sabit Adres)</option>
+                            <option value="cloudflare" data-i18n="settings_ncshare_provider_cf">🟠 Yalnızca Cloudflare Tunnel</option>
+                            <option value="both" data-i18n="settings_ncshare_provider_both">🛡️ Yedekli (Tailscale Funnel + Cloudflare Birlikte)</option>
+                        </select>
+                    </div>
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border-color); background: rgba(0,0,0,0.02);">
+                        <div style="font-size: 12px; color: var(--text-color); min-width: 0; overflow: hidden; text-overflow: ellipsis;">
+                            <span style="font-weight: 600;">Tailscale &amp; Funnel:</span>
+                            <span id="ncshare-tailscale-status" style="margin-left: 4px; color: var(--text-muted);">Kontrol ediliyor...</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
+                            <button id="btn-login-tailscale" type="button" class="btn btn-primary btn-sm" style="display: none; white-space: nowrap;" data-i18n="settings_ncshare_login_ts">🌐 Hesaba Bağlan / Oturum Aç</button>
+                            <button id="btn-enable-tailscale-funnel" type="button" class="btn btn-primary btn-sm" style="display: none; white-space: nowrap; background: #7c3aed; border-color: #7c3aed;" data-i18n="settings_ncshare_enable_funnel">🟣 Funnel'ı Etkinleştir</button>
+                            <button id="btn-uninstall-tailscale" type="button" class="btn btn-danger btn-sm" style="display: none; white-space: nowrap;" data-i18n="settings_ncshare_uninstall_ts">🔌 Oturumu Kapat / Devre Dışı Bırak</button>
+                        </div>
+                    </div>
+                    <div>
+                        <label for="ncshare-tailscale-auth-key" style="font-size: 12px; font-weight: 600; margin-bottom: 4px; display: block;" data-i18n="settings_ncshare_ts_authkey">Tailscale Auth Key (Opsiyonel - Tarayıcısız Otomatik Giriş İçin):</label>
+                        <input type="password" id="ncshare-tailscale-auth-key" class="form-control" placeholder="tskey-auth-..." style="width: 100%; padding: 6px 8px; font-size: 12.5px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-card); color: var(--text-color);" />
+                    </div>
+                    <div>
                         <label for="ncshare-cloudflare-token" style="font-size: 12px; font-weight: 600; margin-bottom: 4px; display: block;" data-i18n="settings_ncshare_cf_token">Cloudflare Tunnel Token (Opsiyonel - Sabit Alan Adı İçin):</label>
                         <input type="password" id="ncshare-cloudflare-token" class="form-control" placeholder="eyJhIjoi..." style="width: 100%; padding: 6px 8px; font-size: 12.5px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-card); color: var(--text-color);" />
                     </div>
@@ -1205,6 +1237,9 @@
         <div class="context-menu-item" id="nc-ctx-delete">
             <span data-i18n="nc_ctx_delete">🗑️ Sil</span> <kbd>F8</kbd>
         </div>
+        <div class="context-menu-item nc-ctx-danger" id="nc-ctx-delete-permanent" style="display: none;">
+            <span data-i18n="nc_ctx_delete_permanent">🔥 Kalıcı Olarak Sil</span> <kbd>Shift+Del</kbd>
+        </div>
         <div class="context-menu-item nc-has-submenu" id="nc-ctx-share-menu" style="display: none;">
             <span data-i18n="nc_ctx_share">🔗 Paylaş</span> <span class="nc-submenu-arrow" style="margin-left: auto;">▶</span>
             <div class="context-submenu" id="nc-ctx-share-submenu" style="display: none;">
@@ -1284,6 +1319,12 @@
                 <span data-i18n="nc_col_name">Ad</span>
             </label>
         </div>
+        <div class="context-menu-item nc-col-toggle-item" data-col="owner">
+            <label class="nc-col-checkbox-label">
+                <input type="checkbox" id="nc-col-chk-owner" checked />
+                <span data-i18n="nc_col_owner">Paylaşan</span>
+            </label>
+        </div>
         <div class="context-menu-item nc-col-toggle-item" data-col="ext">
             <label class="nc-col-checkbox-label">
                 <input type="checkbox" id="nc-col-chk-ext" checked />
@@ -1307,6 +1348,9 @@
         <div class="context-menu-item" id="nc-sort-by-name">
             <span data-i18n="nc_sort_name">İsme Göre (Ctrl+F3)</span> <span class="nc-menu-check" id="nc-chk-sort-name">✓</span>
         </div>
+        <div class="context-menu-item" id="nc-sort-by-owner">
+            <span data-i18n="nc_sort_owner">Paylaşana Göre</span> <span class="nc-menu-check" id="nc-chk-sort-owner"></span>
+        </div>
         <div class="context-menu-item" id="nc-sort-by-ext">
             <span data-i18n="nc_sort_ext">Türe/Uzantıya Göre (Ctrl+F4)</span> <span class="nc-menu-check" id="nc-chk-sort-ext"></span>
         </div>
@@ -1327,21 +1371,28 @@
     </div>
 
     <!-- Custom Application Dialog (Alert, Confirm & Prompt) -->
-    <div id="app-dialog-modal" class="modal-overlay" style="display: none; z-index: 30000;">
-        <div class="dialog-modal-card">
-            <div class="modal-header" id="app-dialog-header" style="background: transparent; border-bottom: none; padding: 8px 14px 0 14px; display: none;">
-                <span id="app-dialog-title" style="font-size: 14px; font-weight: 700; color: #0f172a;"></span>
-                <button id="btn-close-app-dialog" class="btn btn-sm btn-outline" style="border: none; background: transparent; font-size: 15px; cursor: pointer; color: #64748b; padding: 2px 6px;">✕</button>
+    <div id="app-dialog-modal" class="modal-overlay app-dialog-overlay" style="display: none; z-index: 30000;">
+        <div class="dialog-modal-card" id="app-dialog-card" role="dialog" aria-modal="true" aria-labelledby="app-dialog-title">
+            <div class="app-dialog-header" id="app-dialog-header">
+                <div class="app-dialog-title-wrap">
+                    <span class="app-dialog-icon" id="app-dialog-icon" aria-hidden="true"></span>
+                    <span id="app-dialog-title" class="app-dialog-title"></span>
+                </div>
+                <button id="btn-close-app-dialog" class="app-dialog-close" type="button" aria-label="Close">✕</button>
             </div>
-            <div class="modal-body" style="padding: 14px 16px 10px 16px; overflow-y: auto;">
-                <div id="app-dialog-message" style="font-weight: 700; font-size: 13.5px; line-height: 1.5; color: #1e293b; white-space: pre-wrap; word-break: break-word;"></div>
-                <div id="app-dialog-input-container" style="display: none; margin-top: 10px;">
-                    <input type="text" id="app-dialog-input" class="form-control" style="width: 100%; padding: 6px 10px; font-size: 13px; border: 1px solid var(--border-color); border-radius: 6px;" />
+            <div class="app-dialog-body">
+                <div id="app-dialog-message" class="app-dialog-message"></div>
+                <details id="app-dialog-details" class="app-dialog-details" style="display: none;">
+                    <summary id="app-dialog-details-summary" data-i18n="dialog_tech_details">Teknik Detaylar</summary>
+                    <pre id="app-dialog-details-text" class="app-dialog-details-text"></pre>
+                </details>
+                <div id="app-dialog-input-container" class="app-dialog-input-container" style="display: none;">
+                    <input type="text" id="app-dialog-input" class="form-control app-dialog-input" />
                 </div>
             </div>
-            <div class="modal-footer" id="app-dialog-footer" style="padding: 8px 14px 10px 14px; background: #f8fafc; border-top: 1px solid var(--border-color); display: flex; justify-content: flex-end; gap: 8px; border-bottom-left-radius: 10px; border-bottom-right-radius: 10px;">
-                <button id="btn-dialog-cancel" class="btn btn-secondary" style="min-width: 75px; padding: 4px 12px; font-size: 13px; font-weight: 600;">İptal</button>
-                <button id="btn-dialog-confirm" class="btn btn-primary" style="min-width: 75px; padding: 4px 12px; font-size: 13px; font-weight: 700;">Tamam</button>
+            <div class="app-dialog-footer" id="app-dialog-footer">
+                <button id="btn-dialog-cancel" type="button" class="btn btn-secondary app-dialog-btn" data-i18n="dialog_cancel">İptal</button>
+                <button id="btn-dialog-confirm" type="button" class="btn btn-primary app-dialog-btn" data-i18n="dialog_ok">Tamam</button>
             </div>
         </div>
     </div>
@@ -1534,6 +1585,7 @@
                             <option value="ftps">FTPS (SSL/TLS)</option>
                             <option value="sftp">SFTP (SSH)</option>
                             <option value="ncshare" data-i18n="nc_remote_proto_ncshare">🧲 NCommander Magnet Paylaşımı (NCShare)</option>
+                            <option value="gdrive_link" data-i18n="nc_remote_proto_gdrive_link">🔗 Google Drive Paylaşım Bağlantısı</option>
                         </select>
                     </div>
                 </div>
@@ -1601,6 +1653,22 @@
                             <input type="password" id="nc-remote-pin" class="form-control" placeholder="Varsa PIN" style="width: 100%; padding: 6px 8px; font-size: 12.5px;" />
                         </div>
                     </div>
+                </div>
+
+                <!-- Google Drive Share Link Dedicated Fields -->
+                <div id="nc-remote-gdrivelink-group" style="display: none; flex-direction: column; gap: 10px;">
+                    <div>
+                        <label for="nc-remote-gdrive-url" style="font-size: 12px; font-weight: 600; margin-bottom: 4px; display: block;" data-i18n="nc_remote_gdrive_url_label">Google Drive Paylaşım Bağlantısı:</label>
+                        <div style="display: flex; gap: 6px;">
+                            <input type="text" id="nc-remote-gdrive-url" class="form-control" data-i18n-placeholder="nc_remote_gdrive_url_placeholder" placeholder="https://drive.google.com/drive/folders/..." style="flex: 1; padding: 6px 8px; font-size: 12.5px;" />
+                            <button type="button" id="btn-nc-remote-paste-gdrive-url" class="btn btn-sm btn-outline" data-i18n="nc_remote_paste_link">📋 Panodan Yapıştır</button>
+                        </div>
+                    </div>
+                    <div>
+                        <label for="nc-remote-gdrive-account" style="font-size: 12px; font-weight: 600; margin-bottom: 4px; display: block;" data-i18n="nc_remote_gdrive_account_label">Erişimde Kullanılacak Google Hesabı:</label>
+                        <select id="nc-remote-gdrive-account" class="form-control" style="width: 100%; padding: 6px 8px; font-size: 12.5px;"></select>
+                    </div>
+                    <div id="nc-remote-gdrivelink-preview-card" style="display: none; padding: 10px 12px; background: rgba(59, 130, 246, 0.08); border: 1px solid #93c5fd; border-radius: 6px; font-size: 12px; line-height: 1.5;"></div>
                 </div>
 
                 <!-- Status & Feedback Area -->
@@ -1949,6 +2017,10 @@
                 <button type="button" id="btn-close-ncshare-create" class="btn btn-sm btn-outline">✕</button>
             </div>
             <div class="modal-body" style="padding: 16px; overflow-y: auto; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; font-size: 13px;">
+                <div>
+                    <label for="nc-ncshare-create-domain" style="font-size: 12px; font-weight: 600; margin-bottom: 4px; display: block;" data-i18n="nc_share_create_domain_name">Paylaşım Domain İsmi:</label>
+                    <input type="text" id="nc-ncshare-create-domain" class="form-control" style="width: 100%; padding: 6px 8px; font-size: 12.5px;" />
+                </div>
                 <div>
                     <label style="font-size: 12px; font-weight: 600; margin-bottom: 4px; display: block;" data-i18n="nc_share_create_folder_path">Paylaşılacak Yerel Klasör:</label>
                     <input type="text" id="nc-ncshare-create-path" class="form-control" readonly style="width: 100%; padding: 6px 8px; font-size: 12.5px; background: var(--bg-body, #f8fafc);" />

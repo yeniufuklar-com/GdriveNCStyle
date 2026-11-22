@@ -735,7 +735,18 @@ func TestNCShareSource_ManagerIntegration(t *testing.T) {
 		t.Fatalf("isSameBackendInstance should return false for different shares")
 	}
 
-	// 5. RemoveRemoteProfile
+	// 5. RemoveRemoteProfile must remove profile ID and any alias keys pointing to the same source
+	mgr.RemoveRemoteProfile("other_prof")
+	if _, err := mgr.GetSource("profile:other_prof"); err == nil {
+		t.Fatalf("Expected error for profile:other_prof after RemoveRemoteProfile, got nil")
+	}
+	if _, err := mgr.GetSource(string(SourceNCShare)); err == nil {
+		t.Fatalf("Expected error for alias key %q after RemoveRemoteProfile, got nil", SourceNCShare)
+	}
+	if _, err := mgr.GetSource("ncshare:" + otherInfo.ShareID); err == nil {
+		t.Fatalf("Expected error for share alias key ncshare:%s after RemoveRemoteProfile, got nil", otherInfo.ShareID)
+	}
+
 	mgr.RemoveRemoteProfile("nc_prof_test_1")
 	if _, err := mgr.GetSource("profile:nc_prof_test_1"); err == nil {
 		t.Fatalf("Expected error after RemoveRemoteProfile, got nil")
@@ -1028,5 +1039,126 @@ func TestNCShareSource_EmptyDirNullEntries(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("expected 0 entries, got %d", len(entries))
+	}
+}
+
+// -----------------------------------------------------------------------------
+// Test 23: Same-Port Loopback Collision Rejection & Endpoint Prioritization
+// -----------------------------------------------------------------------------
+func TestNCShareSource_SamePortLoopbackCollisionRejected(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Verify prioritizeEndpoints places LAN/Tailscale first, WAN/tunnel next, and loopback last.
+	rawEndpoints := []string{
+		"http://127.0.0.1:48921",
+		"http://localhost:48921",
+		"http://[::1]:48921",
+		"http://203.0.113.218:48921",
+		"http://100.128.0.1:48921", // Outside 100.64.0.0/10 (not Tailscale CGNAT)
+		"https://tunnel.example.trycloudflare.com",
+		"http://192.168.1.113:48921",
+		"http://100.101.102.105:48921", // Inside 100.64.0.0/10 (Tailscale CGNAT)
+		"http://host.local:48921",
+	}
+	gotOrder := prioritizeEndpoints(rawEndpoints)
+	wantOrder := []string{
+		"http://192.168.1.113:48921",
+		"http://100.101.102.105:48921",
+		"http://host.local:48921",
+		"http://203.0.113.218:48921",
+		"http://100.128.0.1:48921",
+		"https://tunnel.example.trycloudflare.com",
+		"http://127.0.0.1:48921",
+		"http://localhost:48921",
+		"http://[::1]:48921",
+	}
+	if len(gotOrder) != len(wantOrder) {
+		t.Fatalf("prioritizeEndpoints length = %d, want %d: %v", len(gotOrder), len(wantOrder), gotOrder)
+	}
+	for i := range wantOrder {
+		if gotOrder[i] != wantOrder[i] {
+			t.Fatalf("prioritizeEndpoints[%d] = %q, want %q (full=%v)", i, gotOrder[i], wantOrder[i], gotOrder)
+		}
+	}
+
+	// 2. Two independent NCShareHostManagers simulating Machine A & Machine B on the same fixed port.
+	dirA := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dirA, "welcome.txt"), []byte("from host A"), 0644); err != nil {
+		t.Fatalf("Failed to create ShareA file: %v", err)
+	}
+	dirB := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dirB, "local_only.txt"), []byte("from host B"), 0644); err != nil {
+		t.Fatalf("Failed to create ShareB file: %v", err)
+	}
+
+	hostA := NewNCShareHostManager()
+	t.Cleanup(func() { _ = hostA.Close() })
+	if err := hostA.StartServer("127.0.0.1:0"); err != nil {
+		t.Fatalf("hostA.StartServer failed: %v", err)
+	}
+	infoA, err := hostA.CreateShare(NCShareCreateRequest{
+		LocalPath:    dirA,
+		Name:         "ShareA",
+		Permission:   NCSharePermRW,
+		EnableTunnel: false,
+	})
+	if err != nil {
+		t.Fatalf("hostA.CreateShare failed: %v", err)
+	}
+
+	hostB := NewNCShareHostManager()
+	t.Cleanup(func() { _ = hostB.Close() })
+	if err := hostB.StartServer("127.0.0.1:0"); err != nil {
+		t.Fatalf("hostB.StartServer failed: %v", err)
+	}
+	if _, err := hostB.CreateShare(NCShareCreateRequest{
+		LocalPath:    dirB,
+		Name:         "ShareB",
+		Permission:   NCSharePermRW,
+		EnableTunnel: false,
+	}); err != nil {
+		t.Fatalf("hostB.CreateShare failed: %v", err)
+	}
+
+	// Simulate remote Tailscale latency (~30ms) on hostA so local hostB answers first with 401.
+	delayedHostA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(30 * time.Millisecond)
+		hostA.ServeHTTP(w, r)
+	}))
+	defer delayedHostA.Close()
+
+	payload, _, err := ParseMagnetURI(infoA.MagnetURI)
+	if err != nil {
+		t.Fatalf("ParseMagnetURI failed: %v", err)
+	}
+	payload.Endpoints = []string{hostB.BaseURL(), delayedHostA.URL}
+	magnet, err := FormatMagnetURI(*payload, "ShareA")
+	if err != nil {
+		t.Fatalf("FormatMagnetURI failed: %v", err)
+	}
+
+	src, err := NewNCShareFileSource(config.RemoteServerProfile{
+		ID:        "collision_prof",
+		Protocol:  string(SourceNCShare),
+		MagnetURI: magnet,
+	})
+	if err != nil {
+		t.Fatalf("NewNCShareFileSource failed: %v", err)
+	}
+	defer src.Close()
+
+	entries, err := src.List(ctx, "/")
+	if err != nil {
+		t.Fatalf("List failed when hostB returned 401 before hostA: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name != "welcome.txt" {
+		t.Fatalf("Expected welcome.txt from ShareA, got: %+v", entries)
+	}
+
+	src.mu.RLock()
+	activeEP := src.activeEndpoint
+	src.mu.RUnlock()
+	if activeEP != delayedHostA.URL {
+		t.Fatalf("activeEndpoint = %q, want %q (hostB should have been rejected)", activeEP, delayedHostA.URL)
 	}
 }

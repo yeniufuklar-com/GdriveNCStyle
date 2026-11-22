@@ -2372,3 +2372,55 @@ func TestNCShareHostManager_StopShare_SynchronizesTunnelStopAndUPnP(t *testing.T
 		t.Fatalf("expected 1 UPnP delete after StopShare(S2), delCalls=%d active=%v", delCalls.Load(), activeOnRouter.Load())
 	}
 }
+
+func TestNCShareHostManager_StopShare_ByLocalPath(t *testing.T) {
+	dir := t.TempDir()
+	storageFile := filepath.Join(t.TempDir(), "nc_shares.json")
+
+	mgr := NewNCShareHostManager()
+	mgr.SetStoragePath(storageFile)
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	if err := mgr.StartServer("127.0.0.1:0"); err != nil {
+		t.Fatalf("StartServer failed: %v", err)
+	}
+
+	info, err := mgr.CreateShare(NCShareCreateRequest{
+		LocalPath:    dir,
+		Name:         "PathStopShare",
+		Permission:   NCSharePermRO,
+		Persistent:   true,
+		EnableTunnel: false,
+	})
+	if err != nil {
+		t.Fatalf("CreateShare failed: %v", err)
+	}
+
+	if shares := mgr.GetShares(); len(shares) != 1 {
+		t.Fatalf("expected 1 active share, got %d", len(shares))
+	}
+
+	// Stopping via local path instead of share_id must remove the share and update persistence.
+	if err := mgr.StopShare(dir); err != nil {
+		t.Fatalf("StopShare(dir) failed: %v", err)
+	}
+
+	if shares := mgr.GetShares(); len(shares) != 0 {
+		t.Fatalf("expected 0 shares after StopShare(dir), got %d: %+v", len(shares), shares)
+	}
+	if _, ok := mgr.GetShare(info.ShareID); ok {
+		t.Fatalf("share %q still present in manager map after StopShare(dir)", info.ShareID)
+	}
+
+	raw, err := os.ReadFile(storageFile)
+	if err != nil {
+		t.Fatalf("ReadFile(%s) failed: %v", storageFile, err)
+	}
+	var sf NCShareStorageFile
+	if err := json.Unmarshal(raw, &sf); err != nil {
+		t.Fatalf("Unmarshal storage file failed: %v", err)
+	}
+	if len(sf.Shares) != 0 {
+		t.Fatalf("expected 0 persistent shares on disk after StopShare(dir), got %d", len(sf.Shares))
+	}
+}

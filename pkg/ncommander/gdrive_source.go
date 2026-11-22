@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path"
@@ -22,6 +23,41 @@ import (
 )
 
 const FolderMimeType = "application/vnd.google-apps.folder"
+
+const (
+	SharedWithMeVirtualID   = gdrive.SharedWithMeFolderID
+	SharedWithMeVirtualPath = "/__shared_with_me__"
+	SharedWithMeDisplayName = "Benimle Paylaşılanlar"
+)
+
+func isSharedWithMeRoot(p string) bool {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return false
+	}
+	if strings.HasPrefix(trimmed, "id:") {
+		rawID := strings.TrimSpace(strings.TrimPrefix(trimmed, "id:"))
+		rawID = strings.Trim(rawID, "/\\")
+		return rawID == SharedWithMeVirtualID
+	}
+	if trimmed == SharedWithMeVirtualID {
+		return true
+	}
+	return normalizeVirtualPath(trimmed) == SharedWithMeVirtualPath
+}
+
+func sharedWithMeVirtualEntry() FileEntry {
+	return FileEntry{
+		Name:        SharedWithMeDisplayName,
+		FullPath:    SharedWithMeVirtualPath,
+		IsDir:       true,
+		IsVirtual:   true,
+		SizeDisplay: FormatSizeDisplay(0, true),
+		TypeLabel:   "Google Drive Klasörü",
+		DriveID:     SharedWithMeVirtualID,
+		MimeType:    FolderMimeType,
+	}
+}
 
 var ErrSourceCleanupFailed = errors.New("kaynak dosya kopyalandı ancak silinemedi")
 var ErrAmbiguous = errors.New("büyük/küçük harf duyarsız aramada birden fazla dosya bulundu")
@@ -102,6 +138,7 @@ type cachedFileItem struct {
 	modTime     *time.Time
 	md5Checksum string
 	mimeType    string
+	sharedBy    string
 	state       FileReservationState
 }
 
@@ -134,13 +171,17 @@ type folderCacheEntry struct {
 const driveIndexTTL = 10 * time.Minute
 
 type GDriveFileSource struct {
-	srv           *drive.Service
-	accountID     string
-	email         string
-	folderIDCache map[string]folderCacheEntry
-	folderIndices map[string]*folderIndexEntry
-	sf            callGroup
-	cacheMu       sync.RWMutex
+	srv             *drive.Service
+	accountID       string
+	email           string
+	rootFolderID    string
+	singleFileID    string
+	resourceKey     string
+	serviceResolver func() (*drive.Service, string, string)
+	folderIDCache   map[string]folderCacheEntry
+	folderIndices   map[string]*folderIndexEntry
+	sf              callGroup
+	cacheMu         sync.RWMutex
 	// now is the clock used for cache expiry (nil = time.Now); tests inject a
 	// fake clock.
 	now func() time.Time
@@ -151,6 +192,18 @@ type GDriveFileSource struct {
 	jobGen  uint64
 	// uploadConcurrencyHint: eşzamanlı yükleme işçi sayısı ipucu (0 = varsayılan 8).
 	uploadConcurrencyHint atomic.Int32
+}
+
+// ScopedGDriveOptions configures a GDriveFileSource rooted at a specific shared
+// folder or wrapping a single shared file, optionally bound dynamically to a
+// live Google Drive account service.
+type ScopedGDriveOptions struct {
+	RootFolderID    string
+	SingleFileID    string
+	ResourceKey     string
+	AccountID       string
+	Email           string
+	ServiceResolver func() (*drive.Service, string, string)
 }
 
 func NewGDriveFileSource(srv *drive.Service) *GDriveFileSource {
@@ -168,6 +221,22 @@ func NewGDriveFileSourceWithAccount(srv *drive.Service, accountID, email string)
 		email:         email,
 		folderIDCache: make(map[string]folderCacheEntry),
 		folderIndices: make(map[string]*folderIndexEntry),
+	}
+}
+
+// NewScopedGDriveFileSource constructs a GDriveFileSource scoped to a shared
+// folder (RootFolderID) or a single shared file (SingleFileID).
+func NewScopedGDriveFileSource(srv *drive.Service, opts ScopedGDriveOptions) *GDriveFileSource {
+	return &GDriveFileSource{
+		srv:             srv,
+		accountID:       strings.TrimSpace(opts.AccountID),
+		email:           strings.TrimSpace(opts.Email),
+		rootFolderID:    strings.TrimSpace(opts.RootFolderID),
+		singleFileID:    strings.TrimSpace(opts.SingleFileID),
+		resourceKey:     strings.TrimSpace(opts.ResourceKey),
+		serviceResolver: opts.ServiceResolver,
+		folderIDCache:   make(map[string]folderCacheEntry),
+		folderIndices:   make(map[string]*folderIndexEntry),
 	}
 }
 
@@ -254,13 +323,68 @@ func (s *GDriveFileSource) BeginJobScope() (end func()) {
 
 var _ JobScopedCache = (*GDriveFileSource)(nil)
 
+func (s *GDriveFileSource) effectiveRootID() string {
+	if s.rootFolderID != "" {
+		return s.rootFolderID
+	}
+	return "root"
+}
+
+func (s *GDriveFileSource) isScopedLink() bool {
+	return s.rootFolderID != "" || s.singleFileID != ""
+}
+
+func (s *GDriveFileSource) isSingleFileLink() bool {
+	return s.singleFileID != ""
+}
+
+func (s *GDriveFileSource) isRootFolderID(id string) bool {
+	if id == "" || id == "root" {
+		return true
+	}
+	return s.rootFolderID != "" && id == s.rootFolderID
+}
+
+func (s *GDriveFileSource) resourceKeyHeaderValue() string {
+	if s.resourceKey == "" {
+		return ""
+	}
+	targetID := s.singleFileID
+	if targetID == "" {
+		targetID = s.rootFolderID
+	}
+	if targetID == "" {
+		return ""
+	}
+	return targetID + "/" + s.resourceKey
+}
+
+func (s *GDriveFileSource) applyResourceKeys(h http.Header) {
+	if h == nil {
+		return
+	}
+	if hdr := s.resourceKeyHeaderValue(); hdr != "" {
+		h.Set("X-Goog-Drive-Resource-Keys", hdr)
+	}
+}
+
 func (s *GDriveFileSource) AccountID() string {
+	if s.serviceResolver != nil {
+		if _, accID, _ := s.serviceResolver(); accID != "" {
+			return accID
+		}
+	}
 	s.cacheMu.RLock()
 	defer s.cacheMu.RUnlock()
 	return s.accountID
 }
 
 func (s *GDriveFileSource) Email() string {
+	if s.serviceResolver != nil {
+		if _, _, email := s.serviceResolver(); email != "" {
+			return email
+		}
+	}
 	s.cacheMu.RLock()
 	defer s.cacheMu.RUnlock()
 	return s.email
@@ -274,6 +398,11 @@ func (s *GDriveFileSource) SetAccountInfo(accountID, email string) {
 }
 
 func (s *GDriveFileSource) Service() *drive.Service {
+	if s.serviceResolver != nil {
+		if srv, _, _ := s.serviceResolver(); srv != nil {
+			return srv
+		}
+	}
 	s.cacheMu.RLock()
 	defer s.cacheMu.RUnlock()
 	return s.srv
@@ -423,6 +552,25 @@ func (s *GDriveFileSource) reserveFileInIndex(parentVirtualPath, baseName string
 	return true, cleanup
 }
 
+func sharerEmailForFileWithSelf(f *drive.File, selfEmail string) string {
+	email := gdrive.ExtractSharerEmail(f)
+	if email == "" {
+		return ""
+	}
+	if self := strings.TrimSpace(selfEmail); self != "" && strings.EqualFold(email, self) {
+		return ""
+	}
+	return email
+}
+
+func (s *GDriveFileSource) sharerEmailForFile(f *drive.File) string {
+	return sharerEmailForFileWithSelf(f, s.Email())
+}
+
+func (s *GDriveFileSource) sharerEmailForFileLocked(f *drive.File) string {
+	return sharerEmailForFileWithSelf(f, s.email)
+}
+
 func (s *GDriveFileSource) commitFileInIndexLocked(parentVirtualPath string, idx *folderIndexEntry, f *drive.File) {
 	if f == nil || idx == nil {
 		return
@@ -451,6 +599,7 @@ func (s *GDriveFileSource) commitFileInIndexLocked(parentVirtualPath string, idx
 		modTime:     modTime,
 		md5Checksum: f.Md5Checksum,
 		mimeType:    f.MimeType,
+		sharedBy:    s.sharerEmailForFileLocked(f),
 		state:       ReservationCommitted,
 	}
 
@@ -471,9 +620,13 @@ func (s *GDriveFileSource) commitFileInIndex(parentVirtualPath string, f *drive.
 	if f == nil {
 		return
 	}
+	resolvedEmail := s.Email()
 	norm := normalizeVirtualPath(parentVirtualPath)
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
+	if resolvedEmail != "" && s.email != resolvedEmail {
+		s.email = resolvedEmail
+	}
 
 	idx, ok := s.folderIndices[norm]
 	if !ok || idx == nil {
@@ -579,7 +732,7 @@ func (s *GDriveFileSource) InvalidateFolderCache(virtualPath string) {
 // index entry for it is dropped under the same condition.
 func (s *GDriveFileSource) invalidateFolderIfID(virtualPath, folderID string) {
 	norm := normalizeVirtualPath(virtualPath)
-	if norm == "/" || folderID == "" || folderID == "root" {
+	if norm == "/" || folderID == "" || s.isRootFolderID(folderID) {
 		return
 	}
 	s.noteItemChanged(folderID)
@@ -645,20 +798,29 @@ func normalizeVirtualPath(p string) string {
 }
 
 func (s *GDriveFileSource) ResolveFolderID(ctx context.Context, virtualPath string) (string, error) {
+	if s.isSingleFileLink() {
+		return "", fmt.Errorf("tek dosya paylaşım bağlantısı bir klasör değildir: %s: %w", virtualPath, os.ErrNotExist)
+	}
+	if s.isScopedLink() && isSharedWithMeRoot(virtualPath) {
+		return "", fmt.Errorf("paylaşılan bağlantı içinde sanal klasör desteklenmez: %s: %w", virtualPath, os.ErrNotExist)
+	}
 	if virtualPath == "root" || virtualPath == "/" || virtualPath == "" || virtualPath == "." || virtualPath == ".." {
-		return "root", nil
+		return s.effectiveRootID(), nil
+	}
+	if isSharedWithMeRoot(virtualPath) {
+		return SharedWithMeVirtualID, nil
 	}
 	if strings.HasPrefix(virtualPath, "id:") {
 		id := strings.TrimPrefix(virtualPath, "id:")
 		if id == "" || id == "." || id == "root" {
-			return "root", nil
+			return s.effectiveRootID(), nil
 		}
 		return id, nil
 	}
 
 	norm := normalizeVirtualPath(virtualPath)
 	if norm == "/" || norm == "." || norm == "" {
-		return "root", nil
+		return s.effectiveRootID(), nil
 	}
 
 	// 1. Direct cache check
@@ -686,11 +848,16 @@ func (s *GDriveFileSource) ResolveFolderID(ctx context.Context, virtualPath stri
 		s.cacheMu.RUnlock()
 
 		segments := strings.Split(strings.TrimPrefix(norm, "/"), "/")
-		parentID := "root"
+		parentID := s.effectiveRootID()
 		currentPath := ""
 
 		for _, seg := range segments {
 			if seg == "" || seg == "." || seg == ".." {
+				continue
+			}
+			if currentPath == "" && seg == SharedWithMeVirtualID && !s.isScopedLink() {
+				currentPath = SharedWithMeVirtualPath
+				parentID = SharedWithMeVirtualID
 				continue
 			}
 			prevPath := currentPath
@@ -732,7 +899,7 @@ func (s *GDriveFileSource) ResolveFolderID(ctx context.Context, virtualPath stri
 			s.cacheMu.RUnlock()
 
 			if parentID == "" || parentID == "." {
-				parentID = "root"
+				parentID = s.effectiveRootID()
 			}
 
 			srv := s.Service()
@@ -741,10 +908,18 @@ func (s *GDriveFileSource) ResolveFolderID(ctx context.Context, virtualPath stri
 			}
 
 			safeSeg := gdrive.EscapeDriveQueryLiteral(seg)
-			q := fmt.Sprintf("'%s' in parents and name = '%s' and mimeType = '%s' and trashed = false",
-				parentID, safeSeg, FolderMimeType)
+			var q string
+			if parentID == SharedWithMeVirtualID {
+				q = fmt.Sprintf("sharedWithMe = true and name = '%s' and mimeType = '%s' and trashed = false",
+					safeSeg, FolderMimeType)
+			} else {
+				q = fmt.Sprintf("'%s' in parents and name = '%s' and mimeType = '%s' and trashed = false",
+					parentID, safeSeg, FolderMimeType)
+			}
 
-			res, err := srv.Files.List().Context(ctx).Q(q).Fields("files(id, name, mimeType)").SupportsAllDrives(true).IncludeItemsFromAllDrives(true).PageSize(1).Do()
+			listCall := srv.Files.List().Context(ctx).Q(q).Fields("files(id, name, mimeType, ownedByMe, owners(emailAddress, displayName), sharingUser(emailAddress, displayName))").SupportsAllDrives(true).IncludeItemsFromAllDrives(true).PageSize(1)
+			s.applyResourceKeys(listCall.Header())
+			res, err := listCall.Do()
 			if err != nil {
 				return "", fmt.Errorf("Drive klasörü aranırken hata (%s): %w", seg, err)
 			}
@@ -802,46 +977,82 @@ func (s *GDriveFileSource) List(ctx context.Context, virtualPath string) ([]File
 		return nil, fmt.Errorf("Google Drive servisi bağlı değil")
 	}
 
-	folderID, err := s.ResolveFolderID(ctx, virtualPath)
-	if err != nil {
-		return nil, err
-	}
-	if folderID == "" || folderID == "." {
-		folderID = "root"
-	}
-
 	var entries []FileEntry
 	normPath := normalizeVirtualPath(virtualPath)
-
+	var folderID string
 	var collectedFiles []*drive.File
 	listStart := time.Now() // WP6: completeness time = before page 1
-	pageToken := ""
-	for {
-		call := srv.Files.List().Context(ctx).
-			Q(fmt.Sprintf("'%s' in parents and trashed = false", folderID)).
-			Fields("nextPageToken, files(id, name, mimeType, size, modifiedTime, md5Checksum)").
+
+	if s.isSingleFileLink() {
+		if normPath != "/" {
+			return nil, fmt.Errorf("Drive klasörü bulunamadı: %s: %w", normPath, os.ErrNotExist)
+		}
+		folderID = s.singleFileID
+		getCall := srv.Files.Get(s.singleFileID).
+			Context(ctx).
 			SupportsAllDrives(true).
-			IncludeItemsFromAllDrives(true).
-			PageSize(1000)
-		if pageToken != "" {
-			call = call.PageToken(pageToken)
-		}
-
-		res, err := call.Do()
+			Fields("id, name, mimeType, size, modifiedTime, md5Checksum, trashed, ownedByMe, owners(emailAddress, displayName), sharingUser(emailAddress, displayName)")
+		s.applyResourceKeys(getCall.Header())
+		f, err := getCall.Do()
 		if err != nil {
-			return nil, fmt.Errorf("Drive listeleme hatası: %w", err)
+			return nil, fmt.Errorf("Drive dosya bilgisi alınamadı: %w", err)
+		}
+		if f != nil && !f.Trashed {
+			collectedFiles = []*drive.File{f}
+		}
+	} else {
+		var err error
+		folderID, err = s.ResolveFolderID(ctx, virtualPath)
+		if err != nil {
+			return nil, err
+		}
+		if folderID == "" || folderID == "." {
+			folderID = s.effectiveRootID()
+		}
+		if isSharedWithMeRoot(virtualPath) || folderID == SharedWithMeVirtualID {
+			if s.isScopedLink() {
+				return nil, fmt.Errorf("paylaşılan bağlantı içinde sanal klasör desteklenmez: %s: %w", virtualPath, os.ErrNotExist)
+			}
+			normPath = SharedWithMeVirtualPath
 		}
 
-		collectedFiles = append(collectedFiles, res.Files...)
+		pageToken := ""
+		for {
+			q := fmt.Sprintf("'%s' in parents and trashed = false", folderID)
+			if folderID == SharedWithMeVirtualID {
+				q = "sharedWithMe = true and trashed = false"
+			}
+			call := srv.Files.List().Context(ctx).
+				Q(q).
+				Fields("nextPageToken, files(id, name, mimeType, size, modifiedTime, md5Checksum, ownedByMe, owners(emailAddress, displayName), sharingUser(emailAddress, displayName))").
+				SupportsAllDrives(true).
+				IncludeItemsFromAllDrives(true).
+				PageSize(1000)
+			if pageToken != "" {
+				call = call.PageToken(pageToken)
+			}
+			s.applyResourceKeys(call.Header())
 
-		if res.NextPageToken == "" {
-			break
+			res, err := call.Do()
+			if err != nil {
+				return nil, fmt.Errorf("Drive listeleme hatası: %w", err)
+			}
+
+			collectedFiles = append(collectedFiles, res.Files...)
+
+			if res.NextPageToken == "" {
+				break
+			}
+			pageToken = res.NextPageToken
 		}
-		pageToken = res.NextPageToken
 	}
 
+	resolvedEmail := s.Email()
 	// Commit authoritative folder index atomically ONLY after all pages succeeded without error
 	s.cacheMu.Lock()
+	if resolvedEmail != "" && s.email != resolvedEmail {
+		s.email = resolvedEmail
+	}
 	curIdx, exists := s.folderIndices[normPath]
 	if !exists || curIdx == nil {
 		curIdx = &folderIndexEntry{
@@ -910,14 +1121,23 @@ func (s *GDriveFileSource) List(ctx context.Context, virtualPath string) ([]File
 			DriveID:     f.Id,
 			MimeType:    f.MimeType,
 			Md5Checksum: f.Md5Checksum,
+			SharedBy:    s.sharerEmailForFileLocked(f),
 		})
 	}
 	s.cacheMu.Unlock()
+
+	if normPath == "/" && !s.isScopedLink() {
+		entries = append([]FileEntry{sharedWithMeVirtualEntry()}, entries...)
+	}
 
 	return entries, nil
 }
 
 func (s *GDriveFileSource) resolveFileID(ctx context.Context, remotePath string) (string, *drive.File, error) {
+	if isSharedWithMeRoot(remotePath) {
+		return "", nil, fmt.Errorf("sanal 'Benimle Paylaşılanlar' klasörü dosya olarak çözümlenemez: %w", os.ErrNotExist)
+	}
+
 	srv := s.Service()
 
 	if strings.HasPrefix(remotePath, "id:") {
@@ -925,7 +1145,12 @@ func (s *GDriveFileSource) resolveFileID(ctx context.Context, remotePath string)
 			return "", nil, fmt.Errorf("Google Drive servisi bağlı değil")
 		}
 		rawID := strings.TrimPrefix(remotePath, "id:")
-		f, err := srv.Files.Get(rawID).Context(ctx).Fields("id, name, mimeType, size, modifiedTime, md5Checksum").SupportsAllDrives(true).Do()
+		if s.isSingleFileLink() && rawID != s.singleFileID {
+			return "", nil, fmt.Errorf("Drive dosyası bulunamadı (id:%s): %w", rawID, os.ErrNotExist)
+		}
+		getCall := srv.Files.Get(rawID).Context(ctx).Fields("id, name, mimeType, size, modifiedTime, md5Checksum, ownedByMe, owners(emailAddress, displayName), sharingUser(emailAddress, displayName)").SupportsAllDrives(true)
+		s.applyResourceKeys(getCall.Header())
+		f, err := getCall.Do()
 		if err != nil {
 			if gErr, ok := err.(*googleapi.Error); ok && gErr.Code == 404 {
 				return "", nil, fmt.Errorf("Drive dosyası bulunamadı (id:%s): %w", rawID, os.ErrNotExist)
@@ -939,6 +1164,12 @@ func (s *GDriveFileSource) resolveFileID(ctx context.Context, remotePath string)
 	parentPath := path.Dir(norm)
 	baseName := path.Base(norm)
 
+	if s.isSingleFileLink() {
+		if norm == "/" || parentPath != "/" {
+			return "", nil, fmt.Errorf("Drive üzerinde dosya bulunamadı (%s): %w", baseName, os.ErrNotExist)
+		}
+	}
+
 	// 1. In-memory Authoritative Folder Index Check (0 ms Fast-Path)
 	s.cacheMu.RLock()
 	idx, hasIdx := s.folderIndices[parentPath]
@@ -951,6 +1182,9 @@ func (s *GDriveFileSource) resolveFileID(ctx context.Context, remotePath string)
 				Size:        item.size,
 				Md5Checksum: item.md5Checksum,
 				MimeType:    item.mimeType,
+			}
+			if item.sharedBy != "" {
+				fMeta.SharingUser = &drive.User{EmailAddress: item.sharedBy}
 			}
 			if item.modTime != nil {
 				fMeta.ModifiedTime = item.modTime.Format(time.RFC3339)
@@ -970,6 +1204,45 @@ func (s *GDriveFileSource) resolveFileID(ctx context.Context, remotePath string)
 		return "", nil, fmt.Errorf("Google Drive servisi bağlı değil")
 	}
 
+	if s.isSingleFileLink() {
+		getCall := srv.Files.Get(s.singleFileID).
+			Context(ctx).
+			SupportsAllDrives(true).
+			Fields("id, name, mimeType, size, modifiedTime, md5Checksum, trashed, ownedByMe, owners(emailAddress, displayName), sharingUser(emailAddress, displayName)")
+		s.applyResourceKeys(getCall.Header())
+		f, gErr := getCall.Do()
+		if gErr != nil {
+			if apiErr, ok := gErr.(*googleapi.Error); ok && apiErr.Code == 404 {
+				return "", nil, fmt.Errorf("Drive dosyası bulunamadı (%s): %w", baseName, os.ErrNotExist)
+			}
+			return "", nil, gErr
+		}
+		if f == nil || f.Trashed {
+			return "", nil, fmt.Errorf("Drive üzerinde dosya bulunamadı (%s): %w", baseName, os.ErrNotExist)
+		}
+		resolvedEmail := s.Email()
+		s.cacheMu.Lock()
+		if resolvedEmail != "" && s.email != resolvedEmail {
+			s.email = resolvedEmail
+		}
+		idx := &folderIndexEntry{
+			folderID:      s.singleFileID,
+			authoritative: true,
+			files:         make(map[string]*cachedFileItem),
+			dirs:          make(map[string]*cachedFileItem),
+		}
+		s.touchIndexLocked(idx, time.Now())
+		s.commitFileInIndexLocked("/", idx, f)
+		s.folderIndices["/"] = idx
+		s.cacheMu.Unlock()
+
+		disp := getVirtualDisplayName(f.Name, f.MimeType)
+		if strings.EqualFold(f.Name, baseName) || strings.EqualFold(disp, baseName) {
+			return f.Id, f, nil
+		}
+		return "", nil, fmt.Errorf("Drive üzerinde dosya bulunamadı (%s): %w", baseName, os.ErrNotExist)
+	}
+
 	// 2. Populate folder's authoritative index via singleflight coalesced paginated list
 	_, err := s.sf.Do(ctx, "idx:"+parentPath, func() (any, error) {
 		s.cacheMu.RLock()
@@ -984,22 +1257,27 @@ func (s *GDriveFileSource) resolveFileID(ctx context.Context, remotePath string)
 			return nil, rErr
 		}
 		if parentID == "" || parentID == "." {
-			parentID = "root"
+			parentID = s.effectiveRootID()
 		}
 
 		var collectedFiles []*drive.File
 		listStart := time.Now() // WP6: completeness time = before page 1
 		pageToken := ""
 		for {
+			q := fmt.Sprintf("'%s' in parents and trashed = false", parentID)
+			if parentID == SharedWithMeVirtualID {
+				q = "sharedWithMe = true and trashed = false"
+			}
 			call := srv.Files.List().Context(ctx).
-				Q(fmt.Sprintf("'%s' in parents and trashed = false", parentID)).
-				Fields("nextPageToken, files(id, name, mimeType, size, modifiedTime, md5Checksum)").
+				Q(q).
+				Fields("nextPageToken, files(id, name, mimeType, size, modifiedTime, md5Checksum, ownedByMe, owners(emailAddress, displayName), sharingUser(emailAddress, displayName))").
 				SupportsAllDrives(true).
 				IncludeItemsFromAllDrives(true).
 				PageSize(1000)
 			if pageToken != "" {
 				call = call.PageToken(pageToken)
 			}
+			s.applyResourceKeys(call.Header())
 
 			res, pErr := call.Do()
 			if pErr != nil {
@@ -1014,8 +1292,12 @@ func (s *GDriveFileSource) resolveFileID(ctx context.Context, remotePath string)
 			pageToken = res.NextPageToken
 		}
 
+		resolvedEmail := s.Email()
 		// Mark authoritative and commit all files atomically ONLY when all pages succeeded without error
 		s.cacheMu.Lock()
+		if resolvedEmail != "" && s.email != resolvedEmail {
+			s.email = resolvedEmail
+		}
 		curIdx, exists := s.folderIndices[parentPath]
 		if !exists || curIdx == nil {
 			curIdx = &folderIndexEntry{
@@ -1081,6 +1363,9 @@ func (s *GDriveFileSource) resolveFileID(ctx context.Context, remotePath string)
 				Md5Checksum: item.md5Checksum,
 				MimeType:    item.mimeType,
 			}
+			if item.sharedBy != "" {
+				fMeta.SharingUser = &drive.User{EmailAddress: item.sharedBy}
+			}
 			if item.modTime != nil {
 				fMeta.ModifiedTime = item.modTime.Format(time.RFC3339)
 			}
@@ -1102,6 +1387,9 @@ var gdriveIOBufPool = sync.Pool{
 }
 
 func (s *GDriveFileSource) Download(ctx context.Context, remotePath string, target io.Writer, progress func(transferred int64, total int64)) error {
+	if isSharedWithMeRoot(remotePath) {
+		return fmt.Errorf("sanal 'Benimle Paylaşılanlar' klasörü indirilemez: %s", remotePath)
+	}
 	srv := s.Service()
 	if srv == nil {
 		return fmt.Errorf("Google Drive servisi bağlı değil")
@@ -1131,13 +1419,17 @@ func (s *GDriveFileSource) Download(ctx context.Context, remotePath string, targ
 			exportMime = "image/png"
 		}
 
-		res, err := srv.Files.Export(fileID, exportMime).Context(ctx).Download()
+		exportCall := srv.Files.Export(fileID, exportMime).Context(ctx)
+		s.applyResourceKeys(exportCall.Header())
+		res, err := exportCall.Download()
 		if err != nil {
 			return fmt.Errorf("Google Doküman dışa aktarma hatası: %w", err)
 		}
 		respBody = res.Body
 	} else {
-		res, err := srv.Files.Get(fileID).Context(ctx).Download()
+		dlCall := srv.Files.Get(fileID).Context(ctx).SupportsAllDrives(true)
+		s.applyResourceKeys(dlCall.Header())
+		res, err := dlCall.Download()
 		if err != nil {
 			return fmt.Errorf("Drive indirme hatası: %w", err)
 		}
@@ -1184,6 +1476,9 @@ func (s *GDriveFileSource) Download(ctx context.Context, remotePath string, targ
 }
 
 func (s *GDriveFileSource) Upload(ctx context.Context, source io.Reader, remotePath string, totalBytes int64, modTime *time.Time, progress func(transferred int64, total int64)) error {
+	if s.isSingleFileLink() {
+		return fmt.Errorf("tek dosya paylaşım bağlantısına dosya yüklenemez (single-file shared link is read-only)")
+	}
 	srv := s.Service()
 	if srv == nil {
 		return fmt.Errorf("Google Drive servisi bağlı değil")
@@ -1192,6 +1487,10 @@ func (s *GDriveFileSource) Upload(ctx context.Context, source io.Reader, remoteP
 	norm := normalizeVirtualPath(remotePath)
 	parentPath := path.Dir(norm)
 	baseName := path.Base(norm)
+
+	if isSharedWithMeRoot(remotePath) || isSharedWithMeRoot(norm) || parentPath == SharedWithMeVirtualPath {
+		return fmt.Errorf("sanal 'Benimle Paylaşılanlar' köküne doğrudan dosya yüklenemez: %s", remotePath)
+	}
 
 	parentID, err := s.ResolveFolderID(ctx, parentPath)
 	if err != nil {
@@ -1284,12 +1583,13 @@ func (s *GDriveFileSource) Upload(ctx context.Context, source io.Reader, remoteP
 		if modTimeStr != "" {
 			driveFile.ModifiedTime = modTimeStr
 		}
-		resFile, err = srv.Files.Update(existingID, driveFile).
+		updCall := srv.Files.Update(existingID, driveFile).
 			Context(ctx).
 			SupportsAllDrives(true).
 			Fields("id, name, size, md5Checksum, mimeType, modifiedTime").
-			Media(cr, mediaOptions...).
-			Do()
+			Media(cr, mediaOptions...)
+		s.applyResourceKeys(updCall.Header())
+		resFile, err = updCall.Do()
 	} else {
 		driveFile := &drive.File{
 			Name:    baseName,
@@ -1317,12 +1617,13 @@ func (s *GDriveFileSource) Upload(ctx context.Context, source io.Reader, remoteP
 		}, func(callCtx context.Context, id string) (*drive.File, error) {
 			meta := *driveFile
 			meta.Id = id
-			return srv.Files.Create(&meta).
+			createCall := srv.Files.Create(&meta).
 				Context(callCtx).
 				SupportsAllDrives(true).
 				Fields("id, name, size, md5Checksum, mimeType, modifiedTime").
-				Media(cr, mediaOptions...).
-				Do()
+				Media(cr, mediaOptions...)
+			s.applyResourceKeys(createCall.Header())
+			return createCall.Do()
 		})
 		resFile = res.File
 		ownsResult = res.Created
@@ -1393,25 +1694,43 @@ func isGoogleWorkspaceNative(mimeType string) bool {
 }
 
 func (s *GDriveFileSource) Delete(ctx context.Context, virtualPath string) error {
+	if isSharedWithMeRoot(virtualPath) {
+		return fmt.Errorf("sanal 'Benimle Paylaşılanlar' klasörü silinemez")
+	}
 	srv := s.Service()
 	if srv == nil {
 		return fmt.Errorf("Google Drive servisi bağlı değil")
 	}
 
 	norm := normalizeVirtualPath(virtualPath)
+	if norm == "/" || virtualPath == "root" || virtualPath == "id:root" || (s.rootFolderID != "" && virtualPath == "id:"+s.rootFolderID) {
+		if s.isScopedLink() {
+			return fmt.Errorf("cannot delete root shared directory")
+		}
+		return fmt.Errorf("kök veya sanal klasör silinemez: %s", virtualPath)
+	}
+
 	fileID, meta, err := s.resolveFileID(ctx, virtualPath)
 	if err != nil {
 		folderID, fErr := s.ResolveFolderID(ctx, virtualPath)
-		if fErr == nil && folderID != "" && folderID != "root" {
+		if fErr == nil && folderID != "" && !s.isRootFolderID(folderID) && folderID != SharedWithMeVirtualID {
 			fileID = folderID
 		} else {
 			return err
 		}
 	}
+	if fileID == "" || s.isRootFolderID(fileID) || fileID == SharedWithMeVirtualID {
+		if s.isScopedLink() {
+			return fmt.Errorf("cannot delete root shared directory")
+		}
+		return fmt.Errorf("kök veya sanal klasör silinemez: %s", virtualPath)
+	}
 
 	s.noteItemChanged(fileID)
 	defer s.noteItemChanged(fileID) // and again after the mutation (M1)
-	_, err = srv.Files.Update(fileID, &drive.File{Trashed: true}).Context(ctx).SupportsAllDrives(true).Do()
+	delCall := srv.Files.Update(fileID, &drive.File{Trashed: true}).Context(ctx).SupportsAllDrives(true)
+	s.applyResourceKeys(delCall.Header())
+	_, err = delCall.Do()
 
 	if err == nil {
 		s.InvalidateFolderCache(virtualPath)
@@ -1432,6 +1751,9 @@ func (s *GDriveFileSource) EnsureDirectory(ctx context.Context, virtualPath stri
 // folder found in the cache/index/remote, or created by a concurrent caller
 // whose single-flight result this call shared, is not reported.
 func (s *GDriveFileSource) ensureDirectory(ctx context.Context, virtualPath string, onCreated func(CreatedDir)) (string, error) {
+	if s.isSingleFileLink() {
+		return "", fmt.Errorf("tek dosya paylaşım bağlantısına klasör oluşturulamaz (single-file shared link is read-only)")
+	}
 	srv := s.Service()
 	if srv == nil {
 		return "", fmt.Errorf("Google Drive servisi bağlı değil")
@@ -1439,7 +1761,13 @@ func (s *GDriveFileSource) ensureDirectory(ctx context.Context, virtualPath stri
 
 	norm := normalizeVirtualPath(virtualPath)
 	if norm == "/" {
-		return "root", nil
+		return s.effectiveRootID(), nil
+	}
+	if isSharedWithMeRoot(virtualPath) || norm == SharedWithMeVirtualPath {
+		if s.isScopedLink() {
+			return "", fmt.Errorf("paylaşılan bağlantı içinde sanal klasör desteklenmez")
+		}
+		return "", fmt.Errorf("sanal 'Benimle Paylaşılanlar' klasörü oluşturulamaz veya değiştirilemez")
 	}
 
 	// 1. In-memory cache check
@@ -1466,6 +1794,17 @@ func (s *GDriveFileSource) ensureDirectory(ctx context.Context, virtualPath stri
 		}
 	}
 	s.cacheMu.RUnlock()
+
+	if parentPath == SharedWithMeVirtualPath {
+		id, rErr := s.ResolveFolderID(ctx, norm)
+		if rErr == nil && id != "" {
+			return id, nil
+		}
+		if errors.Is(rErr, os.ErrNotExist) {
+			return "", fmt.Errorf("sanal 'Benimle Paylaşılanlar' köküne doğrudan yeni klasör oluşturulamaz: %s", norm)
+		}
+		return "", rErr
+	}
 
 	// 2. Ensure parent exists first
 	parentID, pErr := s.ensureDirectory(ctx, parentPath, onCreated)
@@ -1518,7 +1857,9 @@ func (s *GDriveFileSource) ensureDirectory(ctx context.Context, virtualPath stri
 			// Parent is not authoritative: check remote if folder already exists
 			safeDirName := gdrive.EscapeDriveQueryLiteral(dirName)
 			q := fmt.Sprintf("'%s' in parents and name = '%s' and mimeType = '%s' and trashed = false", parentID, safeDirName, FolderMimeType)
-			chkRes, chkErr := srv.Files.List().Context(ctx).Q(q).Fields("files(id, name, mimeType)").SupportsAllDrives(true).IncludeItemsFromAllDrives(true).PageSize(1).Do()
+			chkCall := srv.Files.List().Context(ctx).Q(q).Fields("files(id, name, mimeType)").SupportsAllDrives(true).IncludeItemsFromAllDrives(true).PageSize(1)
+			s.applyResourceKeys(chkCall.Header())
+			chkRes, chkErr := chkCall.Do()
 			if chkErr != nil {
 				return "", fmt.Errorf("Drive klasörü kontrol edilirken hata (%s): %w", dirName, chkErr)
 			}
@@ -1541,7 +1882,9 @@ func (s *GDriveFileSource) ensureDirectory(ctx context.Context, virtualPath stri
 			Parents:  []string{parentID},
 		}
 
-		created, cErr := srv.Files.Create(folderFile).Context(ctx).Fields("id").SupportsAllDrives(true).Do()
+		createCall := srv.Files.Create(folderFile).Context(ctx).Fields("id").SupportsAllDrives(true)
+		s.applyResourceKeys(createCall.Header())
+		created, cErr := createCall.Do()
 		if cErr != nil {
 			return "", fmt.Errorf("Drive klasörü oluşturulamadı (%s): %w", dirName, cErr)
 		}
@@ -1611,7 +1954,7 @@ func (s *GDriveFileSource) resolverOwner() string { return fmt.Sprintf("nc:%p", 
 // noteItemChanged (WP6) drops the shared folder resolver's entries for an
 // item that was renamed, moved, trashed or deleted.
 func (s *GDriveFileSource) noteItemChanged(id string) {
-	if id == "" || id == "root" {
+	if s.isRootFolderID(id) || id == SharedWithMeVirtualID {
 		return
 	}
 	gdrive.NoteDriveItemChanged(s.Service(), id)
@@ -1639,10 +1982,12 @@ func (s *GDriveFileSource) RemoveCreatedEmptyDirectory(ctx context.Context, dir 
 		return fmt.Errorf("Google Drive servisi bağlı değil")
 	}
 	id := strings.TrimSpace(dir.ID)
-	if id == "" || id == "root" {
+	if s.isRootFolderID(id) || id == SharedWithMeVirtualID || isSharedWithMeRoot(dir.Path) {
 		return fmt.Errorf("klasör kimliği yok veya kök: %q", dir.Path)
 	}
-	meta, err := srv.Files.Get(id).Context(ctx).Fields("id, mimeType, trashed").SupportsAllDrives(true).Do()
+	getMetaCall := srv.Files.Get(id).Context(ctx).Fields("id, mimeType, trashed").SupportsAllDrives(true)
+	s.applyResourceKeys(getMetaCall.Header())
+	meta, err := getMetaCall.Do()
 	if err != nil {
 		var gErr *googleapi.Error
 		if errors.As(err, &gErr) && gErr.Code == 404 {
@@ -1657,7 +2002,9 @@ func (s *GDriveFileSource) RemoveCreatedEmptyDirectory(ctx context.Context, dir 
 		return fmt.Errorf("öğe bir klasör değil: %s", dir.Path)
 	}
 	q := fmt.Sprintf("'%s' in parents and trashed = false", id)
-	res, err := srv.Files.List().Context(ctx).Q(q).Fields("files(id)").SupportsAllDrives(true).IncludeItemsFromAllDrives(true).PageSize(1).Do()
+	listCall := srv.Files.List().Context(ctx).Q(q).Fields("files(id)").SupportsAllDrives(true).IncludeItemsFromAllDrives(true).PageSize(1)
+	s.applyResourceKeys(listCall.Header())
+	res, err := listCall.Do()
 	if err != nil {
 		return fmt.Errorf("Drive klasörü kontrol edilirken hata: %w", err)
 	}
@@ -1672,7 +2019,9 @@ func (s *GDriveFileSource) RemoveCreatedEmptyDirectory(ctx context.Context, dir 
 	}
 	s.noteItemChanged(id)
 	defer s.noteItemChanged(id) // and again after the mutation (M1)
-	if _, err := srv.Files.Update(id, &drive.File{Trashed: true}).Context(ctx).Fields("id").SupportsAllDrives(true).Do(); err != nil {
+	updCall := srv.Files.Update(id, &drive.File{Trashed: true}).Context(ctx).Fields("id").SupportsAllDrives(true)
+	s.applyResourceKeys(updCall.Header())
+	if _, err := updCall.Do(); err != nil {
 		return fmt.Errorf("Drive klasörü çöp kutusuna taşınamadı: %w", err)
 	}
 	if dir.Path != "" && !strings.HasPrefix(dir.Path, "id:") {
@@ -1686,6 +2035,12 @@ func (s *GDriveFileSource) RemoveCreatedEmptyDirectory(ctx context.Context, dir 
 }
 
 func (s *GDriveFileSource) RemoveEmptyDirectory(ctx context.Context, virtualPath string) error {
+	if s.isSingleFileLink() {
+		return fmt.Errorf("tek dosya paylaşım bağlantısı bir klasör değildir")
+	}
+	if isSharedWithMeRoot(virtualPath) {
+		return fmt.Errorf("sanal 'Benimle Paylaşılanlar' klasörü silinemez")
+	}
 	srv := s.Service()
 	if srv == nil {
 		return fmt.Errorf("Google Drive servisi bağlı değil")
@@ -1697,13 +2052,13 @@ func (s *GDriveFileSource) RemoveEmptyDirectory(ctx context.Context, virtualPath
 
 	if isID {
 		folderID = strings.TrimSpace(strings.TrimPrefix(virtualPath, "id:"))
-		if folderID == "" || folderID == "root" || folderID == "." || folderID == "/" || folderID == ".." {
-			return fmt.Errorf("kök dizin silinemez")
+		if folderID == "" || s.isRootFolderID(folderID) || folderID == "." || folderID == "/" || folderID == ".." || folderID == SharedWithMeVirtualID {
+			return fmt.Errorf("kök veya sanal dizin silinemez")
 		}
 	} else {
 		norm = normalizeVirtualPath(virtualPath)
-		if norm == "/" {
-			return fmt.Errorf("kök dizin silinemez")
+		if norm == "/" || norm == SharedWithMeVirtualPath {
+			return fmt.Errorf("kök veya sanal dizin silinemez")
 		}
 
 		var err error
@@ -1711,14 +2066,16 @@ func (s *GDriveFileSource) RemoveEmptyDirectory(ctx context.Context, virtualPath
 		if err != nil {
 			return err
 		}
-		if folderID == "root" || folderID == "" {
-			return fmt.Errorf("kök dizin silinemez")
+		if s.isRootFolderID(folderID) || folderID == SharedWithMeVirtualID {
+			return fmt.Errorf("kök veya sanal dizin silinemez")
 		}
 	}
 
 	// Verify folder has 0 non-trashed children
 	q := fmt.Sprintf("'%s' in parents and trashed = false", folderID)
-	res, err := srv.Files.List().Context(ctx).Q(q).Fields("files(id)").SupportsAllDrives(true).IncludeItemsFromAllDrives(true).PageSize(1).Do()
+	listCall := srv.Files.List().Context(ctx).Q(q).Fields("files(id)").SupportsAllDrives(true).IncludeItemsFromAllDrives(true).PageSize(1)
+	s.applyResourceKeys(listCall.Header())
+	res, err := listCall.Do()
 	if err != nil {
 		return fmt.Errorf("Drive klasörü kontrol edilirken hata: %w", err)
 	}
@@ -1728,7 +2085,9 @@ func (s *GDriveFileSource) RemoveEmptyDirectory(ctx context.Context, virtualPath
 
 	s.noteItemChanged(folderID)
 	defer s.noteItemChanged(folderID) // and again after the mutation (M1)
-	_, err = srv.Files.Update(folderID, &drive.File{Trashed: true}).Context(ctx).SupportsAllDrives(true).Do()
+	updCall := srv.Files.Update(folderID, &drive.File{Trashed: true}).Context(ctx).SupportsAllDrives(true)
+	s.applyResourceKeys(updCall.Header())
+	_, err = updCall.Do()
 	if err == nil {
 		if isID {
 			s.ClearFolderCache()
@@ -1763,14 +2122,25 @@ func (s *GDriveFileSource) Stat(ctx context.Context, virtualPath string) (*FileE
 		return nil, fmt.Errorf("Google Drive servisi bağlı değil")
 	}
 	if virtualPath == "root" || virtualPath == "/" || virtualPath == "" || virtualPath == "." || virtualPath == ".." {
+		driveID := s.effectiveRootID()
+		if s.isSingleFileLink() {
+			driveID = s.singleFileID
+		}
 		return &FileEntry{
-			DriveID:     "root",
+			DriveID:     driveID,
 			Name:        "Google Drive",
 			FullPath:    "/",
 			IsDir:       true,
 			TypeLabel:   "Google Drive Klasörü",
 			SizeDisplay: "-",
 		}, nil
+	}
+	if isSharedWithMeRoot(virtualPath) {
+		if s.isScopedLink() {
+			return nil, os.ErrNotExist
+		}
+		entry := sharedWithMeVirtualEntry()
+		return &entry, nil
 	}
 
 	fileID, f, err := s.resolveFileID(ctx, virtualPath)
@@ -1791,6 +2161,8 @@ func (s *GDriveFileSource) Stat(ctx context.Context, virtualPath string) (*FileE
 							Name:        item.name,
 							FullPath:    norm,
 							IsDir:       true,
+							MimeType:    item.mimeType,
+							SharedBy:    item.sharedBy,
 							TypeLabel:   "Google Drive Klasörü",
 							SizeDisplay: "-",
 						}, nil
@@ -1803,6 +2175,8 @@ func (s *GDriveFileSource) Stat(ctx context.Context, virtualPath string) (*FileE
 						Name:        item.name,
 						FullPath:    norm,
 						IsDir:       true,
+						MimeType:    item.mimeType,
+						SharedBy:    item.sharedBy,
 						TypeLabel:   "Google Drive Klasörü",
 						SizeDisplay: "-",
 					}, nil
@@ -1813,7 +2187,7 @@ func (s *GDriveFileSource) Stat(ctx context.Context, virtualPath string) (*FileE
 			s.cacheMu.RUnlock()
 
 			folderID, fErr := s.ResolveFolderID(ctx, virtualPath)
-			if fErr == nil && folderID != "" && folderID != "root" {
+			if fErr == nil && folderID != "" && !s.isRootFolderID(folderID) && folderID != SharedWithMeVirtualID {
 				return &FileEntry{
 					DriveID:     folderID,
 					Name:        path.Base(virtualPath),
@@ -1846,11 +2220,20 @@ func (s *GDriveFileSource) Stat(ctx context.Context, virtualPath string) (*FileE
 		IsDir:       f.MimeType == FolderMimeType,
 		ModifiedUtc: modTime,
 		Extension:   strings.TrimPrefix(path.Ext(disp), "."),
+		MimeType:    f.MimeType,
 		Md5Checksum: f.Md5Checksum,
+		SharedBy:    s.sharerEmailForFile(f),
 	}, nil
 }
 
 func (s *GDriveFileSource) Rename(ctx context.Context, virtualPath string, newName string) error {
+	norm := normalizeVirtualPath(virtualPath)
+	if isSharedWithMeRoot(virtualPath) || norm == "/" || virtualPath == "root" || virtualPath == "id:root" || (s.rootFolderID != "" && virtualPath == "id:"+s.rootFolderID) {
+		if s.isScopedLink() {
+			return fmt.Errorf("cannot rename root shared directory")
+		}
+		return fmt.Errorf("sanal 'Benimle Paylaşılanlar' klasörü veya kök dizin yeniden adlandırılamaz")
+	}
 	srv := s.Service()
 	if srv == nil {
 		return fmt.Errorf("Google Drive servisi bağlı değil")
@@ -1859,12 +2242,17 @@ func (s *GDriveFileSource) Rename(ctx context.Context, virtualPath string, newNa
 	if err != nil {
 		return err
 	}
+	if s.isRootFolderID(fileID) {
+		return fmt.Errorf("cannot rename root shared directory")
+	}
 	updateFile := &drive.File{
 		Name: newName,
 	}
 	s.noteItemChanged(fileID)
 	defer s.noteItemChanged(fileID) // and again after the mutation (M1)
-	res, err := srv.Files.Update(fileID, updateFile).Context(ctx).Fields("id, name, mimeType, size, modifiedTime, md5Checksum").SupportsAllDrives(true).Do()
+	updCall := srv.Files.Update(fileID, updateFile).Context(ctx).Fields("id, name, mimeType, size, modifiedTime, md5Checksum").SupportsAllDrives(true)
+	s.applyResourceKeys(updCall.Header())
+	res, err := updCall.Do()
 	if err == nil {
 		norm := normalizeVirtualPath(virtualPath)
 		parentPath := path.Dir(norm)
@@ -1882,6 +2270,9 @@ func (s *GDriveFileSource) Rename(ctx context.Context, virtualPath string, newNa
 }
 
 func (s *GDriveFileSource) GetContent(ctx context.Context, virtualPath string) (string, error) {
+	if isSharedWithMeRoot(virtualPath) {
+		return "", fmt.Errorf("sanal 'Benimle Paylaşılanlar' klasörünün içeriği okunamaz: %s", virtualPath)
+	}
 	return fetchRemoteContentLimited(ctx,
 		func(ctx context.Context) (*FileEntry, error) {
 			_, meta, err := s.resolveFileID(ctx, virtualPath)
@@ -1903,6 +2294,9 @@ func (s *GDriveFileSource) SaveContent(ctx context.Context, virtualPath string, 
 }
 
 func (s *GDriveFileSource) OpenDefault(ctx context.Context, virtualPath string) error {
+	if isSharedWithMeRoot(virtualPath) {
+		return fmt.Errorf("sanal 'Benimle Paylaşılanlar' klasörü doğrudan açılamaz: %s", virtualPath)
+	}
 	fileID, _, err := s.resolveFileID(ctx, virtualPath)
 	if err != nil {
 		return err
@@ -1920,7 +2314,22 @@ func (s *GDriveFileSource) OpenDefault(ctx context.Context, virtualPath string) 
 
 // ServerSideCopy duplicates a file entirely on Google Drive cloud servers without downloading or uploading bytes.
 func (s *GDriveFileSource) ServerSideCopy(ctx context.Context, sourceVirtualPath string, targetVirtualDir string, targetName string) (*drive.File, error) {
-	srv := s.Service()
+	return s.ServerSideCopyTo(ctx, s, sourceVirtualPath, targetVirtualDir, targetName)
+}
+
+// ServerSideCopyTo duplicates a file from s into target on Google Drive cloud servers without downloading or uploading bytes.
+// Supports copying between a scoped shared-link GDriveFileSource and the account's main GDriveFileSource.
+func (s *GDriveFileSource) ServerSideCopyTo(ctx context.Context, target *GDriveFileSource, sourceVirtualPath string, targetVirtualDir string, targetName string) (*drive.File, error) {
+	if target == nil {
+		target = s
+	}
+	if isSharedWithMeRoot(sourceVirtualPath) || isSharedWithMeRoot(targetVirtualDir) {
+		return nil, fmt.Errorf("sanal 'Benimle Paylaşılanlar' klasörü kopyalanamaz veya hedef olarak kullanılamaz")
+	}
+	srv := target.Service()
+	if srv == nil {
+		srv = s.Service()
+	}
 	if srv == nil {
 		return nil, fmt.Errorf("Google Drive servisi bağlı değil")
 	}
@@ -1930,7 +2339,7 @@ func (s *GDriveFileSource) ServerSideCopy(ctx context.Context, sourceVirtualPath
 		return nil, err
 	}
 
-	targetParentID, err := s.ResolveFolderID(ctx, targetVirtualDir)
+	targetParentID, err := target.ResolveFolderID(ctx, targetVirtualDir)
 	if err != nil {
 		return nil, err
 	}
@@ -1941,24 +2350,50 @@ func (s *GDriveFileSource) ServerSideCopy(ctx context.Context, sourceVirtualPath
 
 	targetPath := path.Join(targetVirtualDir, targetName)
 	if !isTargetReservedInContext(ctx, SourceGDrive, targetPath) {
-		reserved, cleanup := s.reserveFileInIndex(targetVirtualDir, targetName)
+		reserved, cleanup := target.reserveFileInIndex(targetVirtualDir, targetName)
 		if !reserved {
 			return nil, fmt.Errorf("hedef dosya adı rezerve edilemedi veya zaten mevcut: %s", targetName)
 		}
 		defer cleanup()
 	}
 
-	copiedRes, err := idempotentCopy(ctx, srv, fileID, meta, targetParentID, targetName, false)
+	resKeys := combineResourceKeyHeaders(s.resourceKeyHeaderValue(), target.resourceKeyHeaderValue())
+	copiedRes, err := idempotentCopyWithHeaders(ctx, srv, fileID, meta, targetParentID, targetName, true, resKeys)
 	if err == nil && copiedRes != nil {
-		s.commitFileInIndex(targetVirtualDir, copiedRes)
+		target.commitFileInIndex(targetVirtualDir, copiedRes)
 	}
 	return copiedRes, err
+}
+
+func combineResourceKeyHeaders(parts ...string) string {
+	var out []string
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		dup := false
+		for _, existing := range out {
+			if existing == p {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			out = append(out, p)
+		}
+	}
+	return strings.Join(out, ",")
 }
 
 // idempotentCopy (WP6) runs files.copy with a pre-generated ID of the
 // account of srv (the account that makes the copy), so a retry after an
 // uncertain failure never leaves a second copy.
 func idempotentCopy(ctx context.Context, srv *drive.Service, fileID string, meta *drive.File, targetParentID, targetName string, allDrives bool) (*drive.File, error) {
+	return idempotentCopyWithHeaders(ctx, srv, fileID, meta, targetParentID, targetName, allDrives, "")
+}
+
+func idempotentCopyWithHeaders(ctx context.Context, srv *drive.Service, fileID string, meta *drive.File, targetParentID, targetName string, allDrives bool, resourceKeyHeader string) (*drive.File, error) {
 	spec := gdrive.CreateSpec{Kind: gdrive.CreateCopy, ParentID: targetParentID, Name: targetName, Size: -1}
 	if meta != nil {
 		spec.MimeType = meta.MimeType
@@ -1978,6 +2413,9 @@ func idempotentCopy(ctx context.Context, srv *drive.Service, fileID string, meta
 		if allDrives {
 			call = call.SupportsAllDrives(true)
 		}
+		if resourceKeyHeader != "" {
+			call.Header().Set("X-Goog-Drive-Resource-Keys", resourceKeyHeader)
+		}
 		return call.Fields("id, name, size, mimeType, modifiedTime, md5Checksum").Do()
 	})
 	if err != nil {
@@ -1988,6 +2426,20 @@ func idempotentCopy(ctx context.Context, srv *drive.Service, fileID string, meta
 
 // ServerSideMove moves a file on Google Drive cloud servers by updating its parent folders without byte transfer.
 func (s *GDriveFileSource) ServerSideMove(ctx context.Context, sourceVirtualPath string, targetVirtualDir string, targetName string) (*drive.File, error) {
+	return s.ServerSideMoveTo(ctx, s, sourceVirtualPath, targetVirtualDir, targetName)
+}
+
+// ServerSideMoveTo moves a file from s into target on Google Drive cloud servers (same account).
+func (s *GDriveFileSource) ServerSideMoveTo(ctx context.Context, target *GDriveFileSource, sourceVirtualPath string, targetVirtualDir string, targetName string) (*drive.File, error) {
+	if target == nil {
+		target = s
+	}
+	if s.isSingleFileLink() {
+		return nil, fmt.Errorf("tek dosya paylaşım bağlantısından sunucu tarafında taşıma yapılamaz; kopyalama kullanın")
+	}
+	if isSharedWithMeRoot(sourceVirtualPath) || isSharedWithMeRoot(targetVirtualDir) {
+		return nil, fmt.Errorf("sanal 'Benimle Paylaşılanlar' klasörü taşınamaz veya hedef olarak kullanılamaz")
+	}
 	srv := s.Service()
 	if srv == nil {
 		return nil, fmt.Errorf("Google Drive servisi bağlı değil")
@@ -1995,9 +2447,15 @@ func (s *GDriveFileSource) ServerSideMove(ctx context.Context, sourceVirtualPath
 
 	normSource := normalizeVirtualPath(sourceVirtualPath)
 	sourceParentPath := path.Dir(normSource)
+	if sourceParentPath == SharedWithMeVirtualPath && !s.isScopedLink() {
+		return nil, fmt.Errorf("sanal 'Benimle Paylaşılanlar' kökündeki öğeler sunucu tarafında taşınamaz; kopyalama kullanın")
+	}
 	sourceParentID, err := s.ResolveFolderID(ctx, sourceParentPath)
 	if err != nil {
 		return nil, err
+	}
+	if sourceParentID == SharedWithMeVirtualID {
+		return nil, fmt.Errorf("sanal 'Benimle Paylaşılanlar' kökündeki öğeler sunucu tarafında taşınamaz; kopyalama kullanın")
 	}
 
 	fileID, meta, err := s.resolveFileID(ctx, sourceVirtualPath)
@@ -2005,7 +2463,7 @@ func (s *GDriveFileSource) ServerSideMove(ctx context.Context, sourceVirtualPath
 		return nil, err
 	}
 
-	targetParentID, err := s.ResolveFolderID(ctx, targetVirtualDir)
+	targetParentID, err := target.ResolveFolderID(ctx, targetVirtualDir)
 	if err != nil {
 		return nil, err
 	}
@@ -2017,7 +2475,7 @@ func (s *GDriveFileSource) ServerSideMove(ctx context.Context, sourceVirtualPath
 
 	targetPath := path.Join(targetVirtualDir, finalName)
 	if !isTargetReservedInContext(ctx, SourceGDrive, targetPath) {
-		reserved, cleanup := s.reserveFileInIndex(targetVirtualDir, finalName)
+		reserved, cleanup := target.reserveFileInIndex(targetVirtualDir, finalName)
 		if !reserved {
 			return nil, fmt.Errorf("hedef dosya adı rezerve edilemedi veya zaten mevcut: %s", finalName)
 		}
@@ -2033,14 +2491,17 @@ func (s *GDriveFileSource) ServerSideMove(ctx context.Context, sourceVirtualPath
 
 	s.noteItemChanged(fileID)
 	defer s.noteItemChanged(fileID) // and again after the mutation (M1)
-	res, err := updateCall.AddParents(targetParentID).RemoveParents(sourceParentID).Fields("id, name, size, mimeType, modifiedTime").Do()
+	if resKeys := combineResourceKeyHeaders(s.resourceKeyHeaderValue(), target.resourceKeyHeaderValue()); resKeys != "" {
+		updateCall.Header().Set("X-Goog-Drive-Resource-Keys", resKeys)
+	}
+	res, err := updateCall.AddParents(targetParentID).RemoveParents(sourceParentID).SupportsAllDrives(true).Fields("id, name, size, mimeType, modifiedTime").Do()
 	if err == nil {
 		if res != nil {
-			s.commitFileInIndex(targetVirtualDir, res)
+			target.commitFileInIndex(targetVirtualDir, res)
 		}
 		s.removeFileFromIndex(sourceParentPath, meta.Name)
 		s.InvalidateFolderCache(sourceVirtualPath)
-		s.InvalidateFolderCache(targetVirtualDir)
+		target.InvalidateFolderCache(targetVirtualDir)
 	}
 	return res, err
 }
@@ -2053,6 +2514,9 @@ func (s *GDriveFileSource) CrossAccountServerSideCopy(
 	targetVirtualDir string,
 	targetName string,
 ) (*drive.File, error) {
+	if isSharedWithMeRoot(sourceVirtualPath) || isSharedWithMeRoot(targetVirtualDir) {
+		return nil, fmt.Errorf("sanal 'Benimle Paylaşılanlar' klasörü kopyalanamaz veya hedef olarak kullanılamaz")
+	}
 	if targetGDrive == nil {
 		return nil, fmt.Errorf("Google Drive servisleri bağlı değil")
 	}
@@ -2134,6 +2598,9 @@ func (s *GDriveFileSource) CrossAccountServerSideMove(
 	targetName string,
 	useTrash bool,
 ) (*drive.File, error) {
+	if isSharedWithMeRoot(sourceVirtualPath) || isSharedWithMeRoot(targetVirtualDir) {
+		return nil, fmt.Errorf("sanal 'Benimle Paylaşılanlar' klasörü taşınamaz veya hedef olarak kullanılamaz")
+	}
 	copied, err := s.CrossAccountServerSideCopy(ctx, targetGDrive, sourceVirtualPath, targetVirtualDir, targetName)
 	if err != nil {
 		return nil, err

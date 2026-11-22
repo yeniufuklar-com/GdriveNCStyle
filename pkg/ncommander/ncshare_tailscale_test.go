@@ -1,0 +1,805 @@
+package ncommander
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"errors"
+	"math/big"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/tailcfg"
+
+	"gdrive_mirror_wails/pkg/appdir"
+)
+
+func TestExtractTailscaleStatusFromIPN(t *testing.T) {
+	st := &ipnstate.Status{
+		BackendState: "Running",
+		CertDomains:  []string{"ncommander-pc.tail9988.ts.net"},
+		TailscaleIPs: []netip.Addr{
+			netip.MustParseAddr("fd7a:115c:a1e0::1"),
+			netip.MustParseAddr("100.101.102.105"),
+		},
+		Self: &ipnstate.PeerStatus{
+			DNSName: "ncommander-pc.tail9988.ts.net.",
+			CapMap: tailcfg.NodeCapMap{
+				tailcfg.CapabilityHTTPS:                        nil,
+				tailcfg.NodeAttrFunnel:                         nil,
+				tailcfg.CapabilityFunnelPorts + "?ports=443": nil,
+			},
+		},
+	}
+
+	got := extractTailscaleStatusFromIPN(st)
+	if !got.Installed || !got.Managed || !got.LoggedIn {
+		t.Fatalf("unexpected flags: %+v", got)
+	}
+	if got.SelfDNSName != "ncommander-pc.tail9988.ts.net" {
+		t.Fatalf("SelfDNSName=%q, want trailing dot stripped", got.SelfDNSName)
+	}
+	if got.FunnelURL != "https://ncommander-pc.tail9988.ts.net" {
+		t.Fatalf("FunnelURL=%q", got.FunnelURL)
+	}
+	if !got.FunnelAvailable || got.FunnelReason != "" {
+		t.Fatalf("expected FunnelAvailable=true with empty reason, got avail=%v reason=%q", got.FunnelAvailable, got.FunnelReason)
+	}
+	if len(got.TailscaleIPs) != 2 || got.TailscaleIPs[0] != "100.101.102.105" {
+		t.Fatalf("expected IPv4 prioritized first, got %v", got.TailscaleIPs)
+	}
+
+	// Missing HTTPS capability / Funnel node attribute / CertDomains must accurately report FunnelAvailable=false
+	noHTTPS := extractTailscaleStatusFromIPN(&ipnstate.Status{
+		BackendState: "Running",
+		Self: &ipnstate.PeerStatus{
+			DNSName: "ncommander-pc.tail9988.ts.net.",
+			CapMap:  tailcfg.NodeCapMap{},
+		},
+	})
+	if noHTTPS.FunnelAvailable || noHTTPS.FunnelReason == "" {
+		t.Fatalf("expected FunnelAvailable=false and non-empty FunnelReason when HTTPS/Funnel disabled, got: %+v", noHTTPS)
+	}
+
+	noCertDomain := extractTailscaleStatusFromIPN(&ipnstate.Status{
+		BackendState: "Running",
+		Self: &ipnstate.PeerStatus{
+			DNSName: "ncommander-pc.tail9988.ts.net.",
+			CapMap: tailcfg.NodeCapMap{
+				tailcfg.CapabilityHTTPS:                        nil,
+				tailcfg.NodeAttrFunnel:                         nil,
+				tailcfg.CapabilityFunnelPorts + "?ports=443": nil,
+			},
+		},
+	})
+	if noCertDomain.FunnelAvailable || noCertDomain.FunnelReason == "" {
+		t.Fatalf("expected FunnelAvailable=false when CertDomains is empty, got: %+v", noCertDomain)
+	}
+
+	needsLogin := extractTailscaleStatusFromIPN(&ipnstate.Status{
+		BackendState: "NeedsLogin",
+		AuthURL:      "https://login.tailscale.com/a/abc123",
+	})
+	if needsLogin.LoggedIn || needsLogin.AuthURL != "https://login.tailscale.com/a/abc123" || needsLogin.FunnelAvailable {
+		t.Fatalf("unexpected NeedsLogin status: %+v", needsLogin)
+	}
+}
+
+func TestEmbeddedTailscale_LazyStatusAndLogoutCleanup(t *testing.T) {
+	tmpAppDir := t.TempDir()
+	restoreAppdir := appdir.Override(tmpAppDir)
+	defer restoreAppdir()
+
+	// Without saved tsnet state, GetTailscaleStatus must NOT spawn tsnet and must return Stopped immediately.
+	st := GetTailscaleStatus(context.Background())
+	if !st.Installed || !st.Managed || st.LoggedIn || st.BackendState != "Stopped" {
+		t.Fatalf("expected lazy Stopped status when uninitialized, got: %+v", st)
+	}
+	if hasSavedTsnetState() {
+		t.Fatal("expected hasSavedTsnetState() == false cleanly")
+	}
+
+	pNoAuth := NewTailscaleFunnelProvider("https", "")
+	if pNoAuth.IsAvailable() {
+		t.Fatal("expected provider IsAvailable() == false without saved state or authKey")
+	}
+	pWithAuth := NewTailscaleFunnelProvider("https", "tskey-auth-test")
+	if !pWithAuth.IsAvailable() {
+		t.Fatal("expected provider IsAvailable() == true with authKey")
+	}
+
+	// Simulate saved tsnet state file and verify hasSavedTsnetState + LogoutTailscale cleanup
+	if err := os.MkdirAll(tsnetStateDir(), 0o700); err != nil {
+		t.Fatalf("MkdirAll failed: %v", err)
+	}
+	if err := os.WriteFile(tsnetStateFilePath(), []byte(`{"_current-profile":"dummy"}`), 0o600); err != nil {
+		t.Fatalf("WriteFile state failed: %v", err)
+	}
+	if !hasSavedTsnetState() {
+		t.Fatal("expected hasSavedTsnetState() == true when tailscaled.state exists")
+	}
+	if !pNoAuth.IsAvailable() {
+		t.Fatal("expected provider IsAvailable() == true when saved state exists")
+	}
+
+	if err := LogoutTailscale(context.Background()); err != nil {
+		t.Fatalf("LogoutTailscale failed: %v", err)
+	}
+	if _, err := os.Stat(tsnetStateDir()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected tsnetStateDir to be removed on logout, err=%v", err)
+	}
+	if hasSavedTsnetState() {
+		t.Fatal("expected hasSavedTsnetState() == false after logout")
+	}
+}
+
+func TestTailscaleFunnelProvider_LifecycleAndPreserveOnClose(t *testing.T) {
+	ctx := context.Background()
+
+	startCount := 0
+	stopCount := 0
+
+	p := NewTailscaleFunnelProvider("https", "")
+	p.statusFunc = func(context.Context) NCShareTailscaleStatus {
+		return NCShareTailscaleStatus{
+			Installed:   true,
+			Managed:     true,
+			LoggedIn:    true,
+			SelfDNSName: "ncommander.tail1234.ts.net",
+		}
+	}
+	p.startFunnelFunc = func(_ context.Context, localPort int) (string, error) {
+		if localPort != 49821 {
+			t.Fatalf("unexpected localPort=%d", localPort)
+		}
+		startCount++
+		return "https://ncommander.tail1234.ts.net", nil
+	}
+	p.stopFunnelFunc = func() error {
+		stopCount++
+		return nil
+	}
+
+	urlStr, err := p.Start(ctx, 49821)
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	if urlStr != "https://ncommander.tail1234.ts.net" {
+		t.Fatalf("urlStr=%q, want https://ncommander.tail1234.ts.net", urlStr)
+	}
+	if startCount != 1 {
+		t.Fatalf("startCount=%d, want 1", startCount)
+	}
+
+	// PreserveOnClose=true skips stopFunnelFunc
+	p.SetPreserveOnClose(true)
+	if err := p.Stop(); err != nil {
+		t.Fatalf("Stop(preserve) failed: %v", err)
+	}
+	if stopCount != 0 {
+		t.Fatalf("expected preserveOnClose to skip stopFunnelFunc, got stopCount=%d", stopCount)
+	}
+
+	// Subsequent Start resets preserveOnClose=false so Stop() calls stopFunnelFunc
+	if _, err := p.Start(ctx, 49821); err != nil {
+		t.Fatalf("second Start failed: %v", err)
+	}
+	if err := p.Stop(); err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+	if stopCount != 1 {
+		t.Fatalf("expected stopCount=1 after normal Stop, got %d", stopCount)
+	}
+}
+
+func TestSetupShareNetworking_TunnelProviderModes(t *testing.T) {
+	origTSFactory := tailscaleProviderFactory
+	origTSStatus := tailscaleStatusQueryFunc
+	origCFFactory := cloudflareTunnelFactory
+	defer func() {
+		tailscaleProviderFactory = origTSFactory
+		tailscaleStatusQueryFunc = origTSStatus
+		cloudflareTunnelFactory = origCFFactory
+	}()
+
+	tailscaleStatusQueryFunc = func(context.Context) NCShareTailscaleStatus {
+		return NCShareTailscaleStatus{
+			Installed:    true,
+			Managed:      true,
+			LoggedIn:     true,
+			TailscaleIPs: []string{"100.77.88.99"},
+			SelfDNSName:  "mybox.tail99.ts.net",
+			FunnelURL:    "https://mybox.tail99.ts.net",
+		}
+	}
+
+	t.Run("auto_prefers_tailscale_and_skips_cloudflare", func(t *testing.T) {
+		tailscaleProviderFactory = func(string, string) TunnelProvider {
+			return NewMockTunnelProvider("tailscale_funnel", "https://mybox.tail99.ts.net")
+		}
+		cloudflareTunnelFactory = func(string) TunnelProvider {
+			return NewMockTunnelProvider("cloudflare_quick", "https://cf-should-not-win.trycloudflare.com")
+		}
+		res := setupShareNetworking(
+			context.Background(),
+			49821,
+			"https",
+			true,
+			NCShareNetworkConfig{TunnelProvider: "auto"},
+			nil,
+			nil,
+			3*time.Second,
+		)
+		defer res.tunnelMgr.Stop()
+
+		if res.tunnelURL != "https://mybox.tail99.ts.net" {
+			t.Fatalf("tunnelURL=%q, want Tailscale Funnel URL", res.tunnelURL)
+		}
+		hasUserspaceIP := false
+		for _, ep := range res.endpoints {
+			if ep == "https://100.77.88.99:49821" {
+				hasUserspaceIP = true
+			}
+			if ep == "https://cf-should-not-win.trycloudflare.com" {
+				t.Fatalf("expected Cloudflare to be skipped when Tailscale succeeded, endpoints=%v", res.endpoints)
+			}
+		}
+		if !hasUserspaceIP {
+			t.Fatalf("expected embedded tsnet IP https://100.77.88.99:49821 in endpoints: %v", res.endpoints)
+		}
+	})
+
+	t.Run("cloudflare_mode_ignores_tailscale", func(t *testing.T) {
+		tailscaleProviderFactory = func(string, string) TunnelProvider {
+			return NewMockTunnelProvider("tailscale_funnel", "https://ts-should-not-run.ts.net")
+		}
+		cloudflareTunnelFactory = func(string) TunnelProvider {
+			return NewMockTunnelProvider("cloudflare_quick", "https://cf-only.trycloudflare.com")
+		}
+		res := setupShareNetworking(
+			context.Background(),
+			49821,
+			"https",
+			true,
+			NCShareNetworkConfig{TunnelProvider: "cloudflare"},
+			nil,
+			nil,
+			3*time.Second,
+		)
+		defer res.tunnelMgr.Stop()
+
+		if res.tunnelURL != "https://cf-only.trycloudflare.com" {
+			t.Fatalf("tunnelURL=%q, want Cloudflare URL", res.tunnelURL)
+		}
+		for _, ep := range res.endpoints {
+			if ep == "https://ts-should-not-run.ts.net" {
+				t.Fatalf("expected Tailscale to be ignored in cloudflare mode, endpoints=%v", res.endpoints)
+			}
+		}
+	})
+
+	t.Run("both_embeds_tailscale_and_cloudflare", func(t *testing.T) {
+		tailscaleProviderFactory = func(string, string) TunnelProvider {
+			return NewMockTunnelProvider("tailscale_funnel", "https://mybox.tail99.ts.net")
+		}
+		cloudflareTunnelFactory = func(string) TunnelProvider {
+			return NewMockTunnelProvider("cloudflare_quick", "https://cf-backup.trycloudflare.com")
+		}
+
+		res := setupShareNetworking(
+			context.Background(),
+			49821,
+			"https",
+			true,
+			NCShareNetworkConfig{TunnelProvider: "both"},
+			nil,
+			nil,
+			3*time.Second,
+		)
+		defer res.tunnelMgr.Stop()
+
+		var sawTS, sawCF bool
+		for _, ep := range res.endpoints {
+			if ep == "https://mybox.tail99.ts.net" {
+				sawTS = true
+			}
+			if ep == "https://cf-backup.trycloudflare.com" {
+				sawCF = true
+			}
+		}
+		if !sawTS || !sawCF {
+			t.Fatalf("expected both Tailscale and Cloudflare URLs in endpoints, got: %v", res.endpoints)
+		}
+	})
+
+	t.Run("auto_falls_back_when_tailscale_fails", func(t *testing.T) {
+		failTS := NewMockTunnelProvider("tailscale_funnel", "")
+		failTS.startErr = errors.New("funnel disabled")
+		tailscaleProviderFactory = func(string, string) TunnelProvider {
+			return failTS
+		}
+		cloudflareTunnelFactory = func(string) TunnelProvider {
+			return NewMockTunnelProvider("cloudflare_quick", "https://cf-fallback.trycloudflare.com")
+		}
+
+		res := setupShareNetworking(
+			context.Background(),
+			49821,
+			"https",
+			true,
+			NCShareNetworkConfig{TunnelProvider: "auto"},
+			nil,
+			nil,
+			3*time.Second,
+		)
+		defer res.tunnelMgr.Stop()
+
+		if res.tunnelURL != "https://cf-fallback.trycloudflare.com" {
+			t.Fatalf("expected fallback to Cloudflare URL, got %q (endpoints=%v)", res.tunnelURL, res.endpoints)
+		}
+	})
+}
+
+func TestLoadPersistentShares_RestoresSavedPortAndPreservesFunnelOnClose(t *testing.T) {
+	origTSFactory := tailscaleProviderFactory
+	origTSStatus := tailscaleStatusQueryFunc
+	defer func() {
+		tailscaleProviderFactory = origTSFactory
+		tailscaleStatusQueryFunc = origTSStatus
+	}()
+
+	stopCalls := 0
+	mockStatusFn := func(context.Context) NCShareTailscaleStatus {
+		return NCShareTailscaleStatus{
+			Installed:   true,
+			Managed:     true,
+			LoggedIn:    true,
+			SelfDNSName: "persist.tail1234.ts.net",
+		}
+	}
+
+	tailscaleProviderFactory = func(scheme, authKey string) TunnelProvider {
+		p := NewTailscaleFunnelProvider(scheme, authKey)
+		p.statusFunc = mockStatusFn
+		p.startFunnelFunc = func(context.Context, int) (string, error) {
+			return "https://persist.tail1234.ts.net", nil
+		}
+		p.stopFunnelFunc = func() error {
+			stopCalls++
+			return nil
+		}
+		return p
+	}
+	tailscaleStatusQueryFunc = mockStatusFn
+
+	storageFile := filepath.Join(t.TempDir(), "nc_shares.json")
+	shareDir := t.TempDir()
+
+	mgr1 := NewNCShareHostManager()
+	mgr1.SetStoragePath(storageFile)
+	mgr1.SetNetworkConfig(NCShareNetworkConfig{FixedPort: 0, TunnelProvider: "tailscale"})
+	if err := mgr1.StartServer("127.0.0.1:0"); err != nil {
+		t.Fatalf("mgr1.StartServer failed: %v", err)
+	}
+	port1 := mgr1.Port()
+
+	info, err := mgr1.CreateShare(NCShareCreateRequest{
+		LocalPath:    shareDir,
+		Name:         "PersistTS",
+		Permission:   NCSharePermRO,
+		EnableTunnel: true,
+		Persistent:   true,
+	})
+	if err != nil {
+		t.Fatalf("mgr1.CreateShare failed: %v", err)
+	}
+	if info.TunnelURL != "https://persist.tail1234.ts.net" {
+		t.Fatalf("expected Funnel URL, got %q (magnet=%s)", info.TunnelURL, info.MagnetURI)
+	}
+	if parsed, _, perr := ParseMagnetURI(info.MagnetURI); perr != nil || parsed == nil || len(parsed.Endpoints) == 0 || parsed.Endpoints[0] != "https://persist.tail1234.ts.net" {
+		t.Fatalf("expected Funnel URL as primary magnet endpoint, got parsed=%+v err=%v", parsed, perr)
+	}
+
+	// Closing host manager with persistent share preserves Funnel listener state
+	if err := mgr1.Close(); err != nil {
+		t.Fatalf("mgr1.Close failed: %v", err)
+	}
+	if stopCalls != 0 {
+		t.Fatalf("expected Close() to preserve persistent Funnel (stopCalls=%d)", stopCalls)
+	}
+
+	// Reload on a new host manager with FixedPort: 0 -> restores saved port1!
+	mgr2 := NewNCShareHostManager()
+	mgr2.SetStoragePath(storageFile)
+	mgr2.SetNetworkConfig(NCShareNetworkConfig{FixedPort: 0, TunnelProvider: "tailscale"})
+	loaded, err := mgr2.LoadPersistentShares()
+	if err != nil {
+		t.Fatalf("mgr2.LoadPersistentShares failed: %v", err)
+	}
+	if len(loaded) != 1 {
+		t.Fatalf("expected 1 loaded share, got %d", len(loaded))
+	}
+	if mgr2.Port() != port1 {
+		t.Fatalf("mgr2 restored port = %d, want saved port %d", mgr2.Port(), port1)
+	}
+
+	// Explicit StopShare MUST stop the Funnel listener!
+	if err := mgr2.StopShare(loaded[0].ShareID); err != nil {
+		t.Fatalf("mgr2.StopShare failed: %v", err)
+	}
+	_ = mgr2.Close()
+
+	if stopCalls == 0 {
+		t.Fatalf("expected StopShare() to stop Funnel listener (stopCalls=0)")
+	}
+}
+
+func TestHasSavedTsnetState_IgnoresEmptyJSON(t *testing.T) {
+	tmpAppDir := t.TempDir()
+	restoreAppdir := appdir.Override(tmpAppDir)
+	defer restoreAppdir()
+	_ = CloseEmbeddedTailscale()
+
+	if err := os.MkdirAll(tsnetStateDir(), 0o700); err != nil {
+		t.Fatalf("MkdirAll failed: %v", err)
+	}
+
+	cases := []struct {
+		name    string
+		content string
+		want    bool
+	}{
+		{name: "empty_json_object", content: `{}`, want: false},
+		{name: "whitespace_only", content: "  \n", want: false},
+		{name: "unrelated_json", content: `{"state":"dummy"}`, want: false},
+		{name: "with_current_profile", content: `{"_current-profile":"prof1"}`, want: true},
+		{name: "with_machinekey", content: `{"_machinekey":"mkey1"}`, want: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(tsnetStateFilePath(), []byte(tc.content), 0o600); err != nil {
+				t.Fatalf("WriteFile failed: %v", err)
+			}
+			if got := hasSavedTsnetState(); got != tc.want {
+				t.Fatalf("hasSavedTsnetState(%q) = %v, want %v", tc.content, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDialNCShareEndpoint_RoutesTailscaleIPViaEmbeddedTsnet(t *testing.T) {
+	origCanDial := canDialEmbeddedTailscaleFunc
+	origTSDial := embeddedTailscaleDialFunc
+	origOSDial := osDialContextFunc
+	defer func() {
+		canDialEmbeddedTailscaleFunc = origCanDial
+		embeddedTailscaleDialFunc = origTSDial
+		osDialContextFunc = origOSDial
+	}()
+
+	var lastRoute string
+	var tsErr, osErr error
+	tsDialCount := 0
+	osDialCount := 0
+
+	embeddedTailscaleDialFunc = func(_ context.Context, _ string, addr string) (net.Conn, error) {
+		tsDialCount++
+		lastRoute = "tsnet:" + addr
+		if tsErr != nil {
+			return nil, tsErr
+		}
+		c1, c2 := net.Pipe()
+		_ = c2.Close()
+		return c1, nil
+	}
+	osDialContextFunc = func(_ context.Context, _ string, addr string) (net.Conn, error) {
+		osDialCount++
+		lastRoute = "os:" + addr
+		if osErr != nil {
+			return nil, osErr
+		}
+		c1, c2 := net.Pipe()
+		_ = c2.Close()
+		return c1, nil
+	}
+
+	canDialEmbeddedTailscaleFunc = func() bool { return true }
+
+	conn, err := dialNCShareEndpoint(context.Background(), "tcp", "100.101.102.103:48921")
+	if err != nil {
+		t.Fatalf("dial 100.x failed: %v", err)
+	}
+	_ = conn.Close()
+	if lastRoute != "tsnet:100.101.102.103:48921" || tsDialCount != 1 || osDialCount != 0 {
+		t.Fatalf("expected Tailscale IP to route via tsnet, got route=%s ts=%d os=%d", lastRoute, tsDialCount, osDialCount)
+	}
+
+	conn, err = dialNCShareEndpoint(context.Background(), "tcp", "ncommander-desktop.tailnet-demo.ts.net:443")
+	if err != nil {
+		t.Fatalf("dial .ts.net failed: %v", err)
+	}
+	_ = conn.Close()
+	if lastRoute != "tsnet:ncommander-desktop.tailnet-demo.ts.net:443" || tsDialCount != 2 || osDialCount != 0 {
+		t.Fatalf("expected .ts.net host to route via tsnet, got route=%s ts=%d os=%d", lastRoute, tsDialCount, osDialCount)
+	}
+
+	conn, err = dialNCShareEndpoint(context.Background(), "tcp", "192.168.2.6:48921")
+	if err != nil {
+		t.Fatalf("dial LAN IP failed: %v", err)
+	}
+	_ = conn.Close()
+	if lastRoute != "os:192.168.2.6:48921" || osDialCount != 1 {
+		t.Fatalf("expected LAN IP to route via OS dialer, got route=%s ts=%d os=%d", lastRoute, tsDialCount, osDialCount)
+	}
+
+	// Fallback to OS dialer when tsnet dial returns error (e.g. system Tailscale or public Funnel)
+	tsErr = errors.New("tsnet dial failed")
+	conn, err = dialNCShareEndpoint(context.Background(), "tcp", "100.101.102.103:48921")
+	if err != nil {
+		t.Fatalf("fallback dial failed: %v", err)
+	}
+	_ = conn.Close()
+	if lastRoute != "os:100.101.102.103:48921" || osDialCount != 2 {
+		t.Fatalf("expected fallback to OS dialer on tsnet error, got route=%s os=%d", lastRoute, osDialCount)
+	}
+
+	// When both tsnet and OS dial fail, error preserves the tsnet failure cause transparently
+	osErr = errors.New("os dial timeout")
+	_, err = dialNCShareEndpoint(context.Background(), "tcp", "100.101.102.103:48921")
+	if err == nil || !strings.Contains(err.Error(), "tsnet dial failed") || !strings.Contains(err.Error(), "os dial timeout") {
+		t.Fatalf("expected combined transparent error containing both tsnet and os failures, got: %v", err)
+	}
+	osErr = nil
+
+	// When embedded tsnet has no saved session, go directly to OS dialer
+	tsErr = nil
+	canDialEmbeddedTailscaleFunc = func() bool { return false }
+	conn, err = dialNCShareEndpoint(context.Background(), "tcp", "100.101.102.103:48921")
+	if err != nil {
+		t.Fatalf("non-tsnet dial failed: %v", err)
+	}
+	_ = conn.Close()
+	if lastRoute != "os:100.101.102.103:48921" || tsDialCount != 4 || osDialCount != 4 {
+		t.Fatalf("expected direct OS dialer when tsnet disabled, got route=%s ts=%d os=%d", lastRoute, tsDialCount, osDialCount)
+	}
+}
+
+func TestVerifyNCSharePeerCertificates_WithIntermediateCA(t *testing.T) {
+	now := time.Now()
+	newKey := func() *ecdsa.PrivateKey {
+		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatalf("GenerateKey failed: %v", err)
+		}
+		return k
+	}
+
+	rootKey := newKey()
+	rootTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "Test Root CA"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	rootDER, err := x509.CreateCertificate(rand.Reader, rootTmpl, rootTmpl, &rootKey.PublicKey, rootKey)
+	if err != nil {
+		t.Fatalf("create root cert failed: %v", err)
+	}
+	rootCert, _ := x509.ParseCertificate(rootDER)
+
+	interKey := newKey()
+	interTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(2),
+		Subject:               pkix.Name{CommonName: "Test Intermediate CA"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	interDER, err := x509.CreateCertificate(rand.Reader, interTmpl, rootCert, &interKey.PublicKey, rootKey)
+	if err != nil {
+		t.Fatalf("create intermediate cert failed: %v", err)
+	}
+	interCert, _ := x509.ParseCertificate(interDER)
+
+	leafKey := newKey()
+	leafTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(3),
+		Subject:      pkix.Name{CommonName: "node.tailnet-demo.ts.net"},
+		DNSNames:     []string{"node.tailnet-demo.ts.net"},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, interCert, &leafKey.PublicKey, interKey)
+	if err != nil {
+		t.Fatalf("create leaf cert failed: %v", err)
+	}
+
+	roots := x509.NewCertPool()
+	roots.AddCert(rootCert)
+
+	// Full chain [leaf, intermediate] succeeds against trusted root even when pinnedFingerprint differs
+	if err := verifyNCSharePeerCertificatesWithRoots([][]byte{leafDER, interDER}, "SHA256:other-host-pin", roots); err != nil {
+		t.Fatalf("expected intermediate chain verification to pass, got: %v", err)
+	}
+
+	// Missing intermediate [leaf] fails verification
+	if err := verifyNCSharePeerCertificatesWithRoots([][]byte{leafDER}, "SHA256:other-host-pin", roots); err == nil {
+		t.Fatal("expected verification without intermediate CA to fail")
+	}
+
+	// Empty pin also verifies clean error behavior
+	if err := verifyNCSharePeerCertificatesWithRoots([][]byte{leafDER}, "", roots); err == nil {
+		t.Fatal("expected verification without intermediate CA to fail when pinnedFingerprint empty")
+	}
+}
+
+func TestTailscaleFunnelProvider_FallsBackToTailnetP2PWhenFunnelFails(t *testing.T) {
+	p := NewTailscaleFunnelProvider("http", "")
+	st := NCShareTailscaleStatus{
+		Installed:    true,
+		Managed:      true,
+		LoggedIn:     true,
+		TailscaleIPs: []string{"100.101.102.103"},
+		SelfDNSName:  "ncommander-node.tailnet-demo.ts.net",
+	}
+
+	u, err := p.serveTailscaleListenerOrFallback(
+		48921,
+		"http",
+		st,
+		nil,
+		func() (net.Listener, error) { return nil, errors.New("funnel ACL disabled") },
+		func() (net.Listener, error) { return nil, errors.New("HTTPS certs disabled") },
+	)
+	if err != nil {
+		t.Fatalf("expected fallback to Tailnet P2P IP, got err=%v", err)
+	}
+	if u != "http://100.101.102.103:48921" {
+		t.Fatalf("got %q, want http://100.101.102.103:48921", u)
+	}
+}
+
+func TestDialNCShareEndpoint_TsNetPublicDNSFallback(t *testing.T) {
+	origCanDial := canDialEmbeddedTailscaleFunc
+	origOSDial := osDialContextFunc
+	origPublicDNS := publicDNSLookupFunc
+	defer func() {
+		canDialEmbeddedTailscaleFunc = origCanDial
+		osDialContextFunc = origOSDial
+		publicDNSLookupFunc = origPublicDNS
+	}()
+
+	canDialEmbeddedTailscaleFunc = func() bool { return false }
+
+	var dialed []string
+	var lookupHosts []string
+	osDialContextFunc = func(_ context.Context, _ string, addr string) (net.Conn, error) {
+		dialed = append(dialed, addr)
+		if addr == "node.tailnet-demo.ts.net:443" || addr == "example.com:443" {
+			return nil, &net.DNSError{
+				Err:        "no such host",
+				Name:       strings.Split(addr, ":")[0],
+				IsNotFound: true,
+			}
+		}
+		c1, c2 := net.Pipe()
+		_ = c2.Close()
+		return c1, nil
+	}
+	publicDNSLookupFunc = func(_ context.Context, host string) ([]string, error) {
+		lookupHosts = append(lookupHosts, host)
+		return []string{"198.51.100.42"}, nil
+	}
+
+	conn, err := dialNCShareEndpoint(context.Background(), "tcp", "node.tailnet-demo.ts.net:443")
+	if err != nil {
+		t.Fatalf("expected public DNS fallback to succeed for .ts.net host, got err=%v", err)
+	}
+	_ = conn.Close()
+	if len(lookupHosts) != 1 || lookupHosts[0] != "node.tailnet-demo.ts.net" {
+		t.Fatalf("expected publicDNSLookupFunc called for node.tailnet-demo.ts.net, got %v", lookupHosts)
+	}
+	if len(dialed) != 2 || dialed[0] != "node.tailnet-demo.ts.net:443" || dialed[1] != "198.51.100.42:443" {
+		t.Fatalf("unexpected dial sequence: %v", dialed)
+	}
+
+	// Non-.ts.net domains must NOT trigger public DNS fallback on DNS failure
+	_, err = dialNCShareEndpoint(context.Background(), "tcp", "example.com:443")
+	if err == nil {
+		t.Fatal("expected example.com DNS failure not to trigger public DNS fallback")
+	}
+	if len(lookupHosts) != 1 {
+		t.Fatalf("expected publicDNSLookupFunc NOT called for example.com, lookupHosts=%v", lookupHosts)
+	}
+}
+
+func TestCreateAndReloadShare_PreservesHostNameInMagnet(t *testing.T) {
+	storageFile := filepath.Join(t.TempDir(), "nc_shares.json")
+	customDir := t.TempDir()
+	defaultDir := t.TempDir()
+
+	mgr := NewNCShareHostManager()
+	mgr.SetStoragePath(storageFile)
+	mgr.SetNetworkConfig(NCShareNetworkConfig{FixedPort: 0})
+	if err := mgr.StartServer("127.0.0.1:0"); err != nil {
+		t.Fatalf("StartServer failed: %v", err)
+	}
+
+	// 1. Custom HostName is embedded into magnet payload and preserved across LoadPersistentShares
+	infoCustom, err := mgr.CreateShare(NCShareCreateRequest{
+		LocalPath:    customDir,
+		Name:         "Belgeler",
+		HostName:     "Ofis-Sunucu",
+		Permission:   NCSharePermRO,
+		EnableTunnel: false,
+		Persistent:   true,
+	})
+	if err != nil {
+		t.Fatalf("CreateShare custom failed: %v", err)
+	}
+	if infoCustom.HostName != "Ofis-Sunucu" {
+		t.Fatalf("infoCustom.HostName = %q, want Ofis-Sunucu", infoCustom.HostName)
+	}
+	parsedCustom, _, err := ParseMagnetURI(infoCustom.MagnetURI)
+	if err != nil {
+		t.Fatalf("ParseMagnetURI custom failed: %v", err)
+	}
+	if parsedCustom.HostName != "Ofis-Sunucu" {
+		t.Fatalf("parsedCustom.HostName = %q, want Ofis-Sunucu", parsedCustom.HostName)
+	}
+
+	// 2. Omitting HostName defaults to os.Hostname()
+	expectedHost, _ := os.Hostname()
+	infoDef, err := mgr.CreateShare(NCShareCreateRequest{
+		LocalPath:    defaultDir,
+		Name:         "Genel",
+		Permission:   NCSharePermRO,
+		EnableTunnel: false,
+		Persistent:   false,
+	})
+	if err != nil {
+		t.Fatalf("CreateShare default failed: %v", err)
+	}
+	if infoDef.HostName != strings.TrimSpace(expectedHost) {
+		t.Fatalf("infoDef.HostName = %q, want %q", infoDef.HostName, strings.TrimSpace(expectedHost))
+	}
+
+	_ = mgr.Close()
+
+	// 3. Reload persistent share into new manager and confirm custom HostName persists
+	mgr2 := NewNCShareHostManager()
+	mgr2.SetStoragePath(storageFile)
+	mgr2.SetNetworkConfig(NCShareNetworkConfig{FixedPort: 0})
+	loaded, err := mgr2.LoadPersistentShares()
+	if err != nil {
+		t.Fatalf("LoadPersistentShares failed: %v", err)
+	}
+	defer mgr2.Close()
+	if len(loaded) != 1 {
+		t.Fatalf("expected 1 loaded persistent share, got %d", len(loaded))
+	}
+	if loaded[0].HostName != "Ofis-Sunucu" {
+		t.Fatalf("reloaded HostName = %q, want Ofis-Sunucu", loaded[0].HostName)
+	}
+	parsedReloaded, _, err := ParseMagnetURI(loaded[0].MagnetURI)
+	if err != nil || parsedReloaded.HostName != "Ofis-Sunucu" {
+		t.Fatalf("reloaded MagnetURI HostName = %v (err=%v), want Ofis-Sunucu", parsedReloaded, err)
+	}
+}

@@ -5,7 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"gdrive_mirror_wails/pkg/config"
 )
 
 func TestLocalDelete_FileOK(t *testing.T) {
@@ -304,5 +307,105 @@ func TestLocalDelete_ContextCancellation(t *testing.T) {
 	}
 	if err != context.Canceled {
 		t.Logf("got error on cancellation: %v", err)
+	}
+}
+
+func TestLocalTrash_UsesSystemTrashAndProtectsSystemPaths(t *testing.T) {
+	tempDir := t.TempDir()
+	filePath := filepath.Join(tempDir, "trash_me.txt")
+	if err := os.WriteFile(filePath, []byte("hello"), 0644); err != nil {
+		t.Fatalf("failed to write test file: %v", err)
+	}
+
+	origTrash := systemTrashFunc
+	t.Cleanup(func() { systemTrashFunc = origTrash })
+
+	var trashedPaths []string
+	systemTrashFunc = func(ctx context.Context, target string) error {
+		trashedPaths = append(trashedPaths, target)
+		return os.RemoveAll(target)
+	}
+
+	src := NewLocalFileSource()
+	if err := src.Trash(context.Background(), filePath); err != nil {
+		t.Fatalf("Trash failed: %v", err)
+	}
+	if len(trashedPaths) != 1 || trashedPaths[0] != filePath {
+		t.Fatalf("expected systemTrashFunc called with %q, got %+v", filePath, trashedPaths)
+	}
+	if _, err := os.Stat(filePath); !os.IsNotExist(err) {
+		t.Fatalf("expected file moved out of original location, got err=%v", err)
+	}
+
+	// Protected system paths must still be blocked before calling systemTrashFunc
+	trashedPaths = nil
+	homeDir, _ := os.UserHomeDir()
+	if homeDir != "" {
+		err := src.Trash(context.Background(), homeDir)
+		if err == nil || !strings.Contains(err.Error(), "korunan sistem") {
+			t.Fatalf("expected Trash(%q) rejected as protected path, got err=%v", homeDir, err)
+		}
+		if len(trashedPaths) != 0 {
+			t.Fatalf("systemTrashFunc must NOT be called for protected paths")
+		}
+	}
+}
+
+func TestLocalDeleteWithProgress_ParallelLeafBatchAndCancel(t *testing.T) {
+	tempDir := t.TempDir()
+	bigDir := filepath.Join(tempDir, "many_files")
+	if err := os.MkdirAll(bigDir, 0755); err != nil {
+		t.Fatalf("failed to create dir: %v", err)
+	}
+
+	// Create 30 leaf files (> 16 threshold) to exercise concurrent worker pool.
+	for i := 0; i < 30; i++ {
+		p := filepath.Join(bigDir, strings.Repeat("f", 1)+string(rune('a'+(i%26)))+strings.Repeat("x", i/26+1)+".txt")
+		if err := os.WriteFile(p, []byte("x"), 0644); err != nil {
+			t.Fatalf("failed to create leaf file %d: %v", i, err)
+		}
+	}
+
+	src := NewLocalFileSource()
+	var maxSeen atomic.Int64
+	var prev atomic.Int64
+	err := src.DeleteWithProgress(context.Background(), bigDir, func(name string, deletedCount int64) {
+		for {
+			cur := maxSeen.Load()
+			if deletedCount <= cur || maxSeen.CompareAndSwap(cur, deletedCount) {
+				break
+			}
+		}
+		_ = prev.Swap(deletedCount)
+	})
+	if err != nil {
+		t.Fatalf("DeleteWithProgress failed: %v", err)
+	}
+	if _, err := os.Stat(bigDir); !os.IsNotExist(err) {
+		t.Fatalf("expected bigDir deleted, got stat err=%v", err)
+	}
+	if maxSeen.Load() < 31 {
+		t.Fatalf("expected at least 31 reported deleted entries (30 files + 1 dir), got %d", maxSeen.Load())
+	}
+}
+
+func TestManager_DeleteWithOptions_RejectsPermanentOnDriveSources(t *testing.T) {
+	mgr := NewManager(nil, nil, nil)
+	mgr.RegisterGDriveAccount("acc_1", "acc1@example.com", nil)
+	mgr.RegisterRemoteProfile(config.RemoteServerProfile{
+		ID:          "gdlink_1",
+		Protocol:    string(SourceGDriveLink),
+		ShareURL:    "https://drive.google.com/drive/folders/1SharedFolderABC123",
+		DriveItemID: "1SharedFolderABC123",
+	})
+
+	for _, srcKind := range []string{"gdrive", "gdrive:acc_1", "gdlink_1"} {
+		err := mgr.DeleteWithOptions(context.Background(), srcKind, []string{"/SomeItem"}, true)
+		if err == nil {
+			t.Fatalf("expected permanent delete on %q to be rejected, got nil", srcKind)
+		}
+		if !strings.Contains(err.Error(), "yerel disk") {
+			t.Fatalf("unexpected error for %q: %v", srcKind, err)
+		}
 	}
 }

@@ -226,6 +226,7 @@ type NCShareHostInstance struct {
 	ShareID      string     `json:"share_id"`
 	LocalPath    string     `json:"local_path"`
 	Name         string     `json:"name"`
+	HostName     string     `json:"host_name,omitempty"`
 	Token        string     `json:"token"`
 	Permission   string     `json:"permission"`
 	PIN          string     `json:"pin,omitempty"`
@@ -264,6 +265,7 @@ func (inst *NCShareHostInstance) ToShareInfo() NCShareInfo {
 		ShareID:      inst.ShareID,
 		LocalPath:    inst.LocalPath,
 		Name:         inst.Name,
+		HostName:     inst.HostName,
 		MagnetURI:    inst.MagnetURI,
 		Permission:   inst.Permission,
 		ActiveGuests: activeGuests,
@@ -330,18 +332,31 @@ func (inst *NCShareHostInstance) GetPINSettings() (required bool, pinHash string
 // NCShare Host Manager
 // ---------------------------------------------------------
 
-// NCShareNetworkConfig configures WAN reachability, fixed listening port, UPnP, and Cloudflare Named Tunnels.
+// NCShareNetworkConfig configures WAN reachability, fixed listening port, UPnP, and Cloudflare/Tailscale tunnels.
 type NCShareNetworkConfig struct {
-	PublicHost      string `json:"public_host"`
-	FixedPort       int    `json:"fixed_port"`
-	IncludePublicIP bool   `json:"include_public_ip"`
-	EnableUPnP      bool   `json:"enable_upnp"`
-	CloudflareToken string `json:"cloudflare_token"`
+	PublicHost       string `json:"public_host"`
+	FixedPort        int    `json:"fixed_port"`
+	IncludePublicIP  bool   `json:"include_public_ip"`
+	EnableUPnP       bool   `json:"enable_upnp"`
+	CloudflareToken  string `json:"cloudflare_token"`
+	TunnelProvider   string `json:"tunnel_provider"`
+	TailscaleAuthKey string `json:"tailscale_auth_key"`
+}
+
+func normalizeTunnelProviderMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "tailscale", "cloudflare", "both":
+		return strings.ToLower(strings.TrimSpace(mode))
+	default:
+		return "auto"
+	}
 }
 
 func normalizeNetworkConfig(cfg NCShareNetworkConfig) NCShareNetworkConfig {
 	cfg.PublicHost = strings.TrimSpace(cfg.PublicHost)
 	cfg.CloudflareToken = strings.TrimSpace(cfg.CloudflareToken)
+	cfg.TunnelProvider = normalizeTunnelProviderMode(cfg.TunnelProvider)
+	cfg.TailscaleAuthKey = strings.TrimSpace(cfg.TailscaleAuthKey)
 	if cfg.FixedPort < 0 || cfg.FixedPort > 65535 {
 		cfg.FixedPort = 0
 	}
@@ -733,6 +748,12 @@ func (m *NCShareHostManager) Close() error {
 	tunnelMgrs := make([]*TunnelManager, 0, len(m.shares))
 	for _, share := range m.shares {
 		if share.TunnelMgr != nil {
+			share.mu.RLock()
+			isPersistent := share.Persistent
+			share.mu.RUnlock()
+			if isPersistent {
+				share.TunnelMgr.SetPreserveOnClose(true)
+			}
 			tunnelMgrs = append(tunnelMgrs, share.TunnelMgr)
 		}
 	}
@@ -807,6 +828,17 @@ func formatDDNSEndpoint(scheme, rawHost string, defaultPort int) string {
 	return fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(h, strconv.Itoa(defaultPort)))
 }
 
+var (
+	tailscaleProviderFactory = func(scheme, authKey string) TunnelProvider {
+		return NewTailscaleFunnelProvider(scheme, authKey)
+	}
+	cloudflareTunnelFactory = func(scheme string) TunnelProvider {
+		return NewCloudflareTunnelProviderWithScheme(scheme)
+	}
+	tailscaleStatusQueryFunc   = GetTailscaleStatus
+	ensureTailnetForwarderFunc = EnsureEmbeddedTailnetForwarder
+)
+
 // buildOrderedEndpoints constructs the deduplicated 5-tier endpoint list:
 // 1. Cloud Tunnel URLs -> 2. Dynamic DNS -> 3. External WAN IP -> 4. Local/VPN IPs -> 5. 127.0.0.1.
 func buildOrderedEndpoints(
@@ -816,6 +848,18 @@ func buildOrderedEndpoints(
 	tunnelURLs []string,
 	namedTunnelActive bool,
 	wanIP string,
+) (endpoints []string, tunnelURL string, directURL string) {
+	return buildOrderedEndpointsWithExtraLocalIPs(scheme, port, netCfg, tunnelURLs, namedTunnelActive, wanIP, nil)
+}
+
+func buildOrderedEndpointsWithExtraLocalIPs(
+	scheme string,
+	port int,
+	netCfg NCShareNetworkConfig,
+	tunnelURLs []string,
+	namedTunnelActive bool,
+	wanIP string,
+	extraLocalIPs []string,
 ) (endpoints []string, tunnelURL string, directURL string) {
 	seen := make(map[string]bool)
 	addEP := func(ep string) bool {
@@ -869,6 +913,20 @@ func buildOrderedEndpoints(
 		addEP(ep)
 		tier2To4 = append(tier2To4, ep)
 	}
+	for _, extraIP := range extraLocalIPs {
+		trimmed := strings.TrimSpace(extraIP)
+		if trimmed == "" {
+			continue
+		}
+		ip := net.ParseIP(trimmed)
+		if ip == nil || ip.IsLoopback() || ip.IsUnspecified() || ip.To4() == nil {
+			continue
+		}
+		extraEP := fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(ip.String(), strconv.Itoa(port)))
+		if addEP(extraEP) {
+			tier2To4 = append(tier2To4, extraEP)
+		}
+	}
 
 	// Tier 5: Loopback fallback
 	addEP(loopbackEP)
@@ -880,7 +938,7 @@ func buildOrderedEndpoints(
 	return endpoints, tunnelURL, directURL
 }
 
-// setupShareNetworking runs tunnel startup, WAN IP discovery, and UPnP mapping concurrently outside m.mu.
+// setupShareNetworking runs tunnel startup, WAN IP discovery, Tailscale IP discovery, and UPnP mapping concurrently outside m.mu.
 func setupShareNetworking(
 	parentCtx context.Context,
 	port int,
@@ -894,14 +952,54 @@ func setupShareNetworking(
 	tunnelMgr := NewTunnelManager(port, scheme)
 	var namedProv *CloudflareNamedTunnelProvider
 
-	if useTunnel {
+	buildCFProviders := func() []TunnelProvider {
 		if netCfg.CloudflareToken != "" {
 			namedProv = NewCloudflareNamedTunnelProvider(netCfg.CloudflareToken, scheme).
 				WithPublicHost(netCfg.PublicHost)
-			tunnelMgr.AddProvider(namedProv)
-		} else {
-			tunnelMgr.AddProvider(NewCloudflareTunnelProviderWithScheme(scheme))
-			tunnelMgr.AddProvider(NewSSHTunnelProviderWithScheme(scheme))
+			return []TunnelProvider{namedProv}
+		}
+		return []TunnelProvider{
+			cloudflareTunnelFactory(scheme),
+			NewSSHTunnelProviderWithScheme(scheme),
+		}
+	}
+
+	if useTunnel {
+		mode := normalizeTunnelProviderMode(netCfg.TunnelProvider)
+		switch mode {
+		case "tailscale":
+			if tsProv := tailscaleProviderFactory(scheme, netCfg.TailscaleAuthKey); tsProv != nil {
+				tunnelMgr.AddProvider(tsProv)
+			}
+		case "cloudflare":
+			for _, cfProv := range buildCFProviders() {
+				tunnelMgr.AddProvider(cfProv)
+			}
+		case "both":
+			tsProv := tailscaleProviderFactory(scheme, netCfg.TailscaleAuthKey)
+			cfProvs := buildCFProviders()
+			if tsProv != nil {
+				tunnelMgr.AddProvider(tsProv)
+			}
+			if len(cfProvs) > 0 && cfProvs[0] != nil {
+				tunnelMgr.AddProvider(cfProvs[0])
+			}
+			// Include SSH fallback only when neither Tailscale nor cloudflared is available.
+			tsAvail := tsProv != nil && tsProv.IsAvailable()
+			cfAvail := len(cfProvs) > 0 && cfProvs[0] != nil && cfProvs[0].IsAvailable()
+			if !tsAvail && !cfAvail && len(cfProvs) > 1 && cfProvs[1] != nil {
+				tunnelMgr.AddProvider(cfProvs[1])
+			}
+		default: // "auto": Tailscale Funnel -> Cloudflare -> SSH
+			cfProvs := buildCFProviders()
+			tsProv := tailscaleProviderFactory(scheme, netCfg.TailscaleAuthKey)
+			if tsProv != nil {
+				tunnelMgr.AddProvider(NewPriorityFallbackProvider(scheme, tsProv, cfProvs...))
+			} else {
+				for _, cfProv := range cfProvs {
+					tunnelMgr.AddProvider(cfProv)
+				}
+			}
 		}
 	}
 
@@ -909,9 +1007,29 @@ func setupShareNetworking(
 	var resMu sync.Mutex
 	var tunnelURLs []string
 	var wanIP string
+	var extraLocalIPs []string
 	var upnpExtIP string
 	var upnpMappedHere bool
 	var namedTunnelActive bool
+
+	// Collect userspace Tailscale IPs (if logged in) concurrently so Tier 4 includes 100.x.x.x even without OS TUN interface.
+	if tailscaleStatusQueryFunc != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tsCtx, tsCancel := context.WithTimeout(parentCtx, 1500*time.Millisecond)
+			defer tsCancel()
+			st := tailscaleStatusQueryFunc(tsCtx)
+			if st.LoggedIn && len(st.TailscaleIPs) > 0 {
+				if port > 0 && ensureTailnetForwarderFunc != nil {
+					_ = ensureTailnetForwarderFunc(port)
+				}
+				resMu.Lock()
+				extraLocalIPs = append(extraLocalIPs, st.TailscaleIPs...)
+				resMu.Unlock()
+			}
+		}()
+	}
 
 	if useTunnel {
 		wg.Add(1)
@@ -972,13 +1090,14 @@ func setupShareNetworking(
 		effectiveWANIP = upnpExtIP
 	}
 
-	endpoints, tunnelURL, directURL := buildOrderedEndpoints(
+	endpoints, tunnelURL, directURL := buildOrderedEndpointsWithExtraLocalIPs(
 		scheme,
 		port,
 		netCfg,
 		tunnelURLs,
 		namedTunnelActive,
 		effectiveWANIP,
+		extraLocalIPs,
 	)
 
 	return shareNetworkResult{
@@ -993,6 +1112,17 @@ func setupShareNetworking(
 // ---------------------------------------------------------
 // Share Creation & Management
 // ---------------------------------------------------------
+
+func resolveShareHostName(requested string) string {
+	trimmed := strings.TrimSpace(requested)
+	if trimmed != "" {
+		return trimmed
+	}
+	if h, err := os.Hostname(); err == nil {
+		return strings.TrimSpace(h)
+	}
+	return ""
+}
 
 // CreateShare starts hosting a local folder and generates its magnet link.
 func (m *NCShareHostManager) CreateShare(req NCShareCreateRequest) (*NCShareInfo, error) {
@@ -1071,6 +1201,7 @@ func (m *NCShareHostManager) CreateShare(req NCShareCreateRequest) (*NCShareInfo
 	if name == "" {
 		name = filepath.Base(canonicalPath)
 	}
+	hostName := resolveShareHostName(req.HostName)
 
 	var pinHash string
 	var pinSalt string
@@ -1117,6 +1248,7 @@ func (m *NCShareHostManager) CreateShare(req NCShareCreateRequest) (*NCShareInfo
 		Fingerprint: fingerprint,
 		Endpoints:   netRes.endpoints,
 		Name:        name,
+		HostName:    hostName,
 		Permission:  perm,
 		PINRequired: hasPIN,
 		ExpiresAt:   expUnix,
@@ -1136,6 +1268,7 @@ func (m *NCShareHostManager) CreateShare(req NCShareCreateRequest) (*NCShareInfo
 		ShareID:     shareID,
 		LocalPath:   canonicalPath,
 		Name:        name,
+		HostName:    hostName,
 		Token:       token,
 		Permission:  perm,
 		PIN:         req.PIN,
@@ -1246,10 +1379,25 @@ func (m *NCShareHostManager) UpdateShare(shareID string, req NCShareUpdateReques
 	return &info, nil
 }
 
-// StopShare shuts down and removes a specific share, cleaning up UPnP mapping when the last share stops.
+// StopShare shuts down and removes a specific share (by ID or local path), cleaning up UPnP mapping when the last share stops.
 func (m *NCShareHostManager) StopShare(shareID string) error {
 	m.mu.Lock()
 	inst, exists := m.shares[shareID]
+	if !exists {
+		if mappedID, ok := m.sharesByPath[shareID]; ok {
+			shareID = mappedID
+			inst, exists = m.shares[shareID]
+		} else if abs, err := filepath.Abs(shareID); err == nil {
+			canonPath := abs
+			if canon, err := filepath.EvalSymlinks(abs); err == nil {
+				canonPath = canon
+			}
+			if mappedID, ok := m.sharesByPath[canonPath]; ok {
+				shareID = mappedID
+				inst, exists = m.shares[shareID]
+			}
+		}
+	}
 	if !exists {
 		m.mu.Unlock()
 		return nil
@@ -1482,6 +1630,7 @@ func (m *NCShareHostManager) savePersistentSharesLocked() error {
 			ID:          inst.ShareID,
 			LocalPath:   inst.LocalPath,
 			Name:        inst.Name,
+			HostName:    inst.HostName,
 			Token:       inst.Token,
 			Permission:  inst.Permission,
 			PINHash:     inst.PINHash,
@@ -1580,8 +1729,26 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 		return nil, nil
 	}
 
-	if err := m.StartServer(""); err != nil {
-		return nil, err
+	m.mu.RLock()
+	needSavedPort := m.server == nil && m.netConfig.FixedPort == 0
+	m.mu.RUnlock()
+
+	var startErr error
+	if needSavedPort {
+		for _, entry := range validEntries {
+			if entry.state.Port >= 1 && entry.state.Port <= 65535 {
+				startErr = m.StartServer(fmt.Sprintf("0.0.0.0:%d", entry.state.Port))
+				break
+			}
+		}
+		if startErr != nil || m.Port() == 0 {
+			startErr = m.StartServer("")
+		}
+	} else {
+		startErr = m.StartServer("")
+	}
+	if startErr != nil {
+		return nil, startErr
 	}
 
 	var loaded []*NCShareHostInstance
@@ -1633,6 +1800,7 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 		if name == "" {
 			name = filepath.Base(canonicalPath)
 		}
+		hostName := resolveShareHostName(state.HostName)
 		perm := state.Permission
 		if !IsValidPermission(perm) {
 			perm = NCSharePermRO
@@ -1668,6 +1836,7 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 			Fingerprint: fingerprint,
 			Endpoints:   netRes.endpoints,
 			Name:        name,
+			HostName:    hostName,
 			Permission:  perm,
 			PINRequired: hasPIN,
 			ExpiresAt:   expUnix,
@@ -1692,6 +1861,7 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 			ShareID:     shareID,
 			LocalPath:   canonicalPath,
 			Name:        name,
+			HostName:    hostName,
 			Token:       token,
 			Permission:  perm,
 			PINHash:     state.PINHash,

@@ -11,7 +11,7 @@ import {
     SyncCompareDownload,
     ScanDuplicateFolders,
     StartDeduplicateDriveFolders
-} from '../../wailsjs/go/main/App';
+} from '../../wailsjs/go/main/App.js';
 import {
     state,
     formatDisplayName,
@@ -557,7 +557,7 @@ export async function loadCompareDriveFolderTree(rootID) {
     compareDriveTreeContainer.innerHTML = `<div class="tree-loading">${t('status_loading_folders')}</div>`;
     try {
         const rootDetails = await GetFolderDetails(rootID);
-        const rootNode = createCompareTargetTreeNode(rootDetails.id, rootDetails.name, true);
+        const rootNode = createCompareTargetTreeNode(rootDetails.id, rootDetails.name, true, rootDetails.shared_by || '', !!rootDetails.is_virtual);
         compareDriveTreeContainer.innerHTML = '';
         compareDriveTreeContainer.appendChild(rootNode);
         await expandCompareTargetFolderNode(rootNode, rootDetails.id);
@@ -566,11 +566,16 @@ export async function loadCompareDriveFolderTree(rootID) {
     }
 }
 
-export function createCompareTargetTreeNode(id, name, isExpanded = false) {
+export function createCompareTargetTreeNode(id, name, isExpanded = false, sharedBy = '', isVirtual = false) {
     const node = document.createElement('div');
     node.className = 'tree-node';
     node.dataset.id = id;
     node.dataset.name = name;
+    const isVirtualNode = id === '__shared_with_me__' || Boolean(isVirtual);
+    if (isVirtualNode) {
+        node.dataset.virtual = 'true';
+        node.classList.add('shared-with-me-node');
+    }
 
     const content = document.createElement('div');
     content.className = 'tree-node-content';
@@ -583,9 +588,13 @@ export function createCompareTargetTreeNode(id, name, isExpanded = false) {
     label.className = 'tree-label';
     label.style.fontWeight = '600';
     label.style.color = 'var(--primary)';
-    label.title = name;
-    label.textContent = `📁 ${name}`;
-
+    if (id === '__shared_with_me__') {
+        label.title = t('shared_with_me_virtual_tooltip', 'Sizinle paylaşılan Google Drive dosya ve klasörleri');
+        label.appendChild(document.createTextNode(`👥 ${t('shared_with_me_folder', name)}`));
+    } else {
+        label.title = name;
+        label.appendChild(document.createTextNode(`📁 ${name}`));
+    }
     content.addEventListener('click', (e) => {
         e.stopPropagation();
         const compareDriveFolderId = document.getElementById('compare-drive-folder-id');
@@ -648,7 +657,7 @@ export async function expandCompareTargetFolderNode(nodeElement, parentID) {
             childrenContainer.style.display = 'block';
             const sorted = sortDriveItems(subfolders);
             sorted.forEach(item => {
-                const childNode = createCompareTargetTreeNode(item.id, item.name, false);
+                const childNode = createCompareTargetTreeNode(item.id, item.name, false, item.shared_by || '', !!item.is_virtual);
                 childrenContainer.appendChild(childNode);
             });
         }

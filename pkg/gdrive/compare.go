@@ -289,7 +289,12 @@ func (c *CompareEngine) scanDriveConcurrent(ctx context.Context, rootFolderID st
 			return
 		}
 
-		query := fmt.Sprintf("'%s' in parents and trashed = false", folderID)
+		var query string
+		if folderID == SharedWithMeFolderID {
+			query = "sharedWithMe = true and trashed = false"
+		} else {
+			query = fmt.Sprintf("'%s' in parents and trashed = false", folderID)
+		}
 		pageToken := ""
 
 		var childFolders []struct {
@@ -307,6 +312,8 @@ func (c *CompareEngine) scanDriveConcurrent(ctx context.Context, rootFolderID st
 
 			call := c.srv.Files.List().
 				Q(query).
+				SupportsAllDrives(true).
+				IncludeItemsFromAllDrives(true).
 				PageSize(1000).
 				Fields("nextPageToken, files(id, name, mimeType, modifiedTime, size, parents)").
 				Context(ctx).

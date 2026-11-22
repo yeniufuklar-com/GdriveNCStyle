@@ -169,6 +169,7 @@ type NCMagnetPreview struct {
 type NCShareCreateRequest struct {
 	LocalPath    string `json:"local_path"`
 	Name         string `json:"name,omitempty"`
+	HostName     string `json:"host_name,omitempty"`
 	Permission   string `json:"permission"` // "ro", "drop", "rw"
 	EnableTunnel bool   `json:"enable_tunnel"`
 	PIN          string `json:"pin,omitempty"`
@@ -197,6 +198,7 @@ type NCShareInfo struct {
 	ShareID      string     `json:"share_id"`
 	LocalPath    string     `json:"local_path"`
 	Name         string     `json:"name"`
+	HostName     string     `json:"host_name,omitempty"`
 	MagnetURI    string     `json:"magnet_uri"`
 	Permission   string     `json:"permission"`
 	ActiveGuests int        `json:"active_guests"`
@@ -274,6 +276,7 @@ type NCShareState struct {
 	ID          string     `json:"id"`
 	LocalPath   string     `json:"local_path"`
 	Name        string     `json:"name"`
+	HostName    string     `json:"host_name,omitempty"`
 	Token       string     `json:"token"`
 	Permission  string     `json:"permission"`
 	PINHash     string     `json:"pin_hash,omitempty"`

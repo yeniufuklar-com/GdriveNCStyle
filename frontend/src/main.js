@@ -607,6 +607,10 @@ async function loadInitialData() {
             if (ncIncludePublicIpChk) ncIncludePublicIpChk.checked = (cfg.ncshare_include_public_ip !== false);
             const ncEnableUpnpChk = document.getElementById('ncshare-enable-upnp');
             if (ncEnableUpnpChk) ncEnableUpnpChk.checked = (cfg.ncshare_enable_upnp !== false);
+            const ncTunnelProvSel = document.getElementById('ncshare-tunnel-provider');
+            if (ncTunnelProvSel) ncTunnelProvSel.value = cfg.ncshare_tunnel_provider || 'auto';
+            const ncTsAuthKeyInp = document.getElementById('ncshare-tailscale-auth-key');
+            if (ncTsAuthKeyInp) ncTsAuthKeyInp.value = cfg.ncshare_tailscale_auth_key || '';
             const ncCfTokenInp = document.getElementById('ncshare-cloudflare-token');
             if (ncCfTokenInp) ncCfTokenInp.value = cfg.ncshare_cloudflare_token || '';
             const concurrencyModeSelect = document.getElementById('concurrency-mode-select');

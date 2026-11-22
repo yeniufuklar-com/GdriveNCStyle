@@ -8,7 +8,7 @@ import {
     StopGmailAttachmentSave,
     GetFolderDetails,
     GetSubfolders
-} from '../../wailsjs/go/main/App';
+} from '../../wailsjs/go/main/App.js';
 import {
     state,
     formatDisplayName,
@@ -267,7 +267,11 @@ export async function expandGmailTargetFolderNode(nodeElement, parentID) {
         const subfolders = await GetSubfolders(parentID);
         nodeElement.dataset.loaded = 'true';
 
-        if (!subfolders || subfolders.length === 0) {
+        const visibleSubfolders = Array.isArray(subfolders)
+            ? subfolders.filter(item => item && item.id !== '__shared_with_me__' && item.is_virtual !== true)
+            : [];
+
+        if (visibleSubfolders.length === 0) {
             togglerText(nodeElement, '•');
             return;
         }
@@ -275,7 +279,7 @@ export async function expandGmailTargetFolderNode(nodeElement, parentID) {
         togglerText(nodeElement, '▼');
         if (childrenContainer) {
             childrenContainer.style.display = 'block';
-            const sorted = sortDriveItems(subfolders);
+            const sorted = sortDriveItems(visibleSubfolders);
             sorted.forEach(item => {
                 const childNode = createGmailTargetTreeNode(item.id, item.name, false);
                 childrenContainer.appendChild(childNode);

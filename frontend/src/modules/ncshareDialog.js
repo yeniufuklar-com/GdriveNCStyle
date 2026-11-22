@@ -76,6 +76,7 @@ export function openNCShareCreateModal(folderPath, folderName) {
     const modal = document.getElementById('nc-ncshare-create-modal');
     if (!modal) return;
 
+    const domainInput = document.getElementById('nc-ncshare-create-domain');
     const pathInput = document.getElementById('nc-ncshare-create-path');
     const nameInput = document.getElementById('nc-ncshare-create-name');
     const permSelect = document.getElementById('nc-ncshare-create-perm');
@@ -85,6 +86,21 @@ export function openNCShareCreateModal(folderPath, folderName) {
     const speedInput = document.getElementById('nc-ncshare-create-speed');
     const errBox = document.getElementById('nc-ncshare-create-error');
 
+    if (domainInput) {
+        domainInput.value = '';
+        domainInput.dataset.userEdited = 'false';
+        if (!domainInput.dataset.boundInput) {
+            domainInput.dataset.boundInput = 'true';
+            domainInput.addEventListener('input', () => {
+                domainInput.dataset.userEdited = 'true';
+            });
+        }
+        callApp('NCGetDefaultShareDomain').then((defDomain) => {
+            if (domainInput && domainInput.dataset.userEdited !== 'true' && !domainInput.value) {
+                domainInput.value = String(defDomain || '').trim();
+            }
+        }).catch(() => { /* fallback handled on backend */ });
+    }
     if (pathInput) pathInput.value = folderPath || '';
     if (nameInput) {
         const defaultName = folderName || (folderPath ? folderPath.split(/[/\\]/).filter(Boolean).pop() : '') || 'SharedFolder';
@@ -110,6 +126,7 @@ export function closeNCShareCreateModal() {
 }
 
 async function submitNCShareCreate() {
+    const domainInput = document.getElementById('nc-ncshare-create-domain');
     const pathInput = document.getElementById('nc-ncshare-create-path');
     const nameInput = document.getElementById('nc-ncshare-create-name');
     const permSelect = document.getElementById('nc-ncshare-create-perm');
@@ -130,6 +147,7 @@ async function submitNCShareCreate() {
     }
 
     const name = (nameInput && nameInput.value.trim()) || 'SharedFolder';
+    const hostName = domainInput ? domainInput.value.trim() : '';
     const permission = (permSelect && permSelect.value) || 'ro';
     const enableTunnel = tunnelSelect ? tunnelSelect.value === 'true' : true;
     const durVal = durSelect ? parseInt(durSelect.value, 10) : 0;
@@ -140,6 +158,7 @@ async function submitNCShareCreate() {
     const req = {
         local_path: localPath,
         name: name,
+        host_name: hostName,
         permission: permission,
         enable_tunnel: enableTunnel,
         persistent: persistent,
@@ -271,7 +290,7 @@ async function renderMonitorShareSwitcher(currentShareID) {
     switcher.style.display = 'flex';
 }
 
-async function refreshNCShareMonitor() {
+async function refreshNCShareMonitor(allowFallback = true) {
     if (!activeMonitorShareID) return;
 
     try {
@@ -279,7 +298,19 @@ async function refreshNCShareMonitor() {
             callApp('NCGetLocalShareStatus', activeMonitorShareID),
             renderMonitorShareSwitcher(activeMonitorShareID)
         ]);
-        if (!status || !status.share_info) return;
+        if (!status || !status.share_info) {
+            if (allowFallback) {
+                const remaining = await callApp('NCGetLocalShares').catch(() => []);
+                if (Array.isArray(remaining) && remaining.length > 0) {
+                    activeMonitorShareID = remaining[0].share_id;
+                    activeMonitorPath = remaining[0].local_path || '';
+                    return refreshNCShareMonitor(false);
+                }
+            }
+            closeNCShareMonitorModal();
+            updateNCShareGlobalPill();
+            return;
+        }
 
         const info = status.share_info;
         activeMonitorShareID = info.share_id;
@@ -310,6 +341,17 @@ async function refreshNCShareMonitor() {
         // Render Activity Table
         renderActivityTable(status.recent_events || []);
     } catch (err) {
+        if (allowFallback) {
+            const remaining = await callApp('NCGetLocalShares').catch(() => []);
+            if (Array.isArray(remaining) && remaining.length > 0) {
+                activeMonitorShareID = remaining[0].share_id;
+                activeMonitorPath = remaining[0].local_path || '';
+                return refreshNCShareMonitor(false);
+            }
+            closeNCShareMonitorModal();
+            updateNCShareGlobalPill();
+            return;
+        }
         console.error('[NCShare] Monitor refresh error:', err);
     }
 }
@@ -462,22 +504,65 @@ export async function copyNCShareMagnet(folderPathOrShareID) {
     }
 }
 
+function setMonitorStopButtonsBusy(activeBtnId, busyText) {
+    const stopBtn = document.getElementById('btn-ncshare-monitor-stop');
+    const stopAllBtn = document.getElementById('btn-ncshare-monitor-stop-all');
+    const origStopText = stopBtn ? stopBtn.textContent : '';
+    const origStopAllText = stopAllBtn ? stopAllBtn.textContent : '';
+    if (stopBtn) stopBtn.disabled = true;
+    if (stopAllBtn) stopAllBtn.disabled = true;
+    const targetBtn = activeBtnId === 'all' ? stopAllBtn : stopBtn;
+    if (targetBtn && busyText) targetBtn.textContent = busyText;
+    return () => {
+        if (stopBtn) {
+            stopBtn.disabled = false;
+            if (origStopText) stopBtn.textContent = origStopText;
+        }
+        if (stopAllBtn) {
+            stopAllBtn.disabled = false;
+            if (origStopAllText) stopAllBtn.textContent = origStopAllText;
+        }
+    };
+}
+
 export async function stopNCShare(shareID) {
     const confirmMsg = t('nc_share_stop_confirm', 'Bu klasörün paylaşımını durdurmak istediğinize emin misiniz? Bağlı kullanıcıların erişimi kesilecektir.');
     const confirmed = await showAppConfirm(confirmMsg, t('nc_ctx_ncshare_stop', '🛑 Paylaşımı Durdur'));
     if (!confirmed) return;
 
+    if (monitorPollTimer) {
+        clearInterval(monitorPollTimer);
+        monitorPollTimer = null;
+    }
+    const restoreBtns = setMonitorStopButtonsBusy('one', '⏳ Durduruluyor...');
+
     try {
         await callApp('NCStopLocalShare', shareID);
-        closeNCShareMonitorModal();
-        updateNCShareGlobalPill();
+        const modal = document.getElementById('nc-ncshare-monitor-modal');
+        const isModalOpen = Boolean(modal && modal.style.display && modal.style.display !== 'none');
+        const remaining = await callApp('NCGetLocalShares').catch(() => []);
+        if (isModalOpen && Array.isArray(remaining) && remaining.length > 0) {
+            activeMonitorShareID = remaining[0].share_id;
+            activeMonitorPath = remaining[0].local_path || '';
+            await refreshNCShareMonitor(false);
+            monitorPollTimer = setInterval(refreshNCShareMonitor, 2000);
+        } else {
+            closeNCShareMonitorModal();
+        }
+        await updateNCShareGlobalPill();
         showNCShareToast(t('nc_ctx_ncshare_stop', '🛑 Paylaşımı Durdur'));
 
         if (typeof onSharesChangedCallback === 'function') {
             onSharesChangedCallback();
         }
     } catch (err) {
+        const modal = document.getElementById('nc-ncshare-monitor-modal');
+        if (modal && modal.style.display && modal.style.display !== 'none' && activeMonitorShareID) {
+            monitorPollTimer = setInterval(refreshNCShareMonitor, 2000);
+        }
         showNCShareToast(`Paylaşım durdurulamadı: ${err?.message || err}`, true);
+    } finally {
+        restoreBtns();
     }
 }
 
@@ -486,17 +571,29 @@ export async function stopAllNCShares() {
     const confirmed = await showAppConfirm(confirmMsg, t('nc_share_btn_stop_all', '🛑 Tüm Paylaşımları Durdur'));
     if (!confirmed) return;
 
+    if (monitorPollTimer) {
+        clearInterval(monitorPollTimer);
+        monitorPollTimer = null;
+    }
+    const restoreBtns = setMonitorStopButtonsBusy('all', '⏳ Durduruluyor...');
+
     try {
         await callApp('NCStopAllLocalShares');
         closeNCShareMonitorModal();
-        updateNCShareGlobalPill();
+        await updateNCShareGlobalPill();
         showNCShareToast(t('nc_share_btn_stop_all', '🛑 Tüm Paylaşımları Durdur'));
 
         if (typeof onSharesChangedCallback === 'function') {
             onSharesChangedCallback();
         }
     } catch (err) {
+        const modal = document.getElementById('nc-ncshare-monitor-modal');
+        if (modal && modal.style.display && modal.style.display !== 'none' && activeMonitorShareID) {
+            monitorPollTimer = setInterval(refreshNCShareMonitor, 2000);
+        }
         showNCShareToast(`Paylaşımlar durdurulamadı: ${err?.message || err}`, true);
+    } finally {
+        restoreBtns();
     }
 }
 

@@ -5,6 +5,97 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-11-20
+
+### Added
+- **NCommander (Local Recycle Bin / Trash by Default & Permanent Delete `Shift+Del`):**
+  - Default deletion (`Del` / `F8` / context menu `🗑️ Sil`) on local panels now moves files and folders into the OS Trash / Recycle Bin (`SHFileOperationW` via `shell32.dll` on Windows; `gio trash` + Freedesktop `.trashinfo` fallback on Linux; `~/.Trash` on macOS) instead of bypassing Trash, while never silently falling back to permanent deletion if Trash fails.
+  - Added `🔥 Kalıcı Olarak Sil` (`Shift+Del` / `Shift+F8` / context menu `#nc-ctx-delete-permanent`, calling `NCDeletePermanent`) strictly scoped to `local` panels; hidden and blocked on both frontend and backend for Google Drive and shared Drive links (`gdrive`, `gdrive:*`, `gdrive_link`).
+- **NCommander (Parallel Local Delete & Progressive Status Pill UX):**
+  - Accelerated `LocalFileSource.DeleteWithProgress` leaf-file removal using a 6-worker concurrent pool with context cancellation (`NCCancelDelete`) and throttled `nc:delete-progress` updates.
+  - Added a 700ms delayed toolbar status pill (`#nc-delete-status-pill`) with live item count and an isolated `[✕]` stop button (so fast deletes show zero flicker), an Option B busy-warning toast if another delete is triggered mid-operation, and 9-language translations across 661 symmetric keys.
+
+## [3.2.1] - 2026-11-20
+
+### Fixed
+- **NCommander / NCShare (Immediate Delete & Stop Refresh):**
+  - Eliminated stale remote profile aliases (`ncshare`, `ncshare:<shareID>`, etc.) inside `Manager.RemoveRemoteProfile`, refreshed remote profile lists synchronously & asynchronously on modal open/delete, immediately transitioned panels pointing to a deleted Magnet profile back to `local`, and fixed favorite item deletion (`showAppConfirm` + missing `fav` reference).
+  - Updated `NCShareHostManager.StopShare` to match both share IDs and canonicalized local folder paths, paused background monitor polling and disabled stop buttons cleanly during `stopNCShare` / `stopAllNCShares`, and auto-switched/closed stale monitor modals.
+- **NCommander (Panel Row Selection Clearing):**
+  - Cleared panel row cursor & selection state cleanly (`selectedIndex = -1`) on folder entry (`loadPanel`), on `clearSelection`, when clicking empty space inside `.nc-table-container`, when clicking `..`, and when single-clicking an already solely-selected row (preserving double-click navigation via non-destructive `syncRowSelectionUI`).
+
+## [3.2.0] - 2026-11-20
+
+### Added
+- NCShare (Host & Client): Added an editable "Paylaşım Domain İsmi" (`nc-ncshare-create-domain`) input above the folder path in the Magnet share modal, defaulted to `os.Hostname()` on first use (`NCGetDefaultShareDomain`) and remembering the user's last custom domain (`AppConfig.NCShareDomainName`), embedded into the magnet payload (`HostName`) and displayed consistently across breadcrumbs (`🧲 [NCSHARE] Domain\ShareName`), dropdowns, saved profiles, and labels.
+- NCommander (`gdrive_link` Display): Added persistent `drive_owner_email` metadata (with connected account email fallback) and formatted Google Drive share links consistently as `[DRIVE-LINK] owner@domain.com\ShareName` across breadcrumbs, dropdowns, saved profiles, and labels, along with 9-language i18n translations (652 keys).
+
+## [3.1.4] - 2026-11-19
+
+### Fixed
+- NCShare (Client `*.ts.net` Public DNS Fallback): When system DNS returns `no such host` / `net.DNSError` for a `*.ts.net` Funnel endpoint (e.g. stale Linux `systemd-resolved` Split-DNS search rules), automatically fall back in-process via Go `net.Resolver` to `1.1.1.1:53` / `8.8.8.8:53` without touching OS DNS configuration (`dialOSOrPublicDNSForTsNet` / `lookupPublicDNSForHost`), while leaving TLS SNI intact.
+
+## [3.1.3] - 2026-11-19
+
+### Fixed
+- NCShare (Host Funnel & TLS Pre-warming): Raised `TailscaleFunnelProvider` reverse-proxy `ReadHeaderTimeout` from 10s to 60s so first-time Let's Encrypt ACME DNS-01 certificate provisioning via `GetCertificate` is never interrupted mid-handshake, and added background `lc.CertPair` pre-warming + UI log integration (`SetTailscaleLogFunc`) when logged into embedded Tailscale.
+- NCShare (Client TLS & Diagnostics): Verified intermediate CA certificate chains (`rawCerts[1:]` in `x509.VerifyOptions.Intermediates`) inside `verifyNCSharePeerCertificates`, extended `TLSHandshakeTimeout` to 30s and `ncshareEndpointProbeTimeout` to 35s, validated peer visibility in `dialEmbeddedTailscaleReal`, and preserved transparent `tsnet` + OS dial errors in `dialNCShareEndpoint`.
+- NCShare (Funnel Readiness & Settings UI): Evaluated real `ipn.CheckFunnelAccess(443, st.Self)` and `st.CertDomains` in `extractTailscaleStatusFromIPN`, eliminated duplicate `StartLoginInteractive` calls in `LoginTailscale`, added a one-click `NCEnableTailscaleFunnel` button (`lc.QueryFeature("funnel")`) in Settings with 9-language i18n translations (651 keys), and extended browser approval polling.
+
+## [3.1.2] - 2026-11-19
+
+### Fixed
+- NCShare (Host): Always start embedded Tailnet TCP port forwarding (`EnsureEmbeddedTailnetForwarder` on `srv.Listen(":<port>")`) when logged into embedded `tsnet`, and allow `TailscaleFunnelProvider.Start` to fall back gracefully from `ListenFunnel(":443")` to `ListenTLS(":443")` or Tailnet P2P (`http(s)://<100.x.x.x>:<port>`) when Funnel ACL/HTTPS certs are not enabled in the Tailscale admin panel.
+- NCShare (Client): Route outbound HTTP dials for Tailscale CGNAT IPs (`100.64.0.0/10`) and `*.ts.net` domains through embedded `tsnet.Server.Dial` (`dialNCShareEndpoint` / `DialEmbeddedTailscale`) when an embedded Tailscale session is active (falling back to OS dialer if unavailable), enabling P2P connections between machines without system-wide Tailscale installed.
+- NCShare (Status & Settings UI): Validate real session state keys (`_current-profile` / `_machinekey`) in `hasSavedTsnetState()`, wait briefly for `"Starting"` -> `"Running"` transition in `GetTailscaleStatus()`, and automatically poll Tailscale login completion every 2 seconds after browser sign-in in Settings.
+
+## [3.1.1] - 2026-11-19
+
+### Changed
+- NCShare: Switched Tailscale & Funnel integration to pure in-process embedded `tailscale.com/tsnet` (`tsnet.Server` + `ListenFunnel`), eliminating external Tailscale CLI installation/download steps and replacing the Settings controls with direct Sign In / Disconnect & Disable actions across all 9 languages.
+
+## [3.1.0] - 2026-11-19
+
+### Added
+- NCShare: Hybrid Tailscale & Tailscale Funnel (`https://*.ts.net`) integration with configurable tunnel provider selection (`auto`, `tailscale`, `cloudflare`, `both`), optional Tailscale Auth Key (`tskey-auth-...`), browser login button, and one-click managed userspace installation/removal in Settings across all 9 languages.
+- NCShare: Automatic fixed port guarantee (`49821`) and saved port restoration for persistent shares, preserving Tailscale Funnel forwarding across app restarts while tearing down on explicit stop.
+
+## [3.0.3] - 2026-11-19
+
+### Fixed
+- NCShare: reject invalid/unauthorized ShareID responses during concurrent endpoint probing (`probeEndpoint`) and deprioritize loopback endpoints behind LAN/Tailscale CGNAT (`100.64.0.0/10`) and WAN/tunnel addresses, fixing `unauthorized: invalid or missing share identifier` when both peers run NCShare on the same fixed port.
+
+n## [3.0.2] - 2026-11-19
+
+### Changed
+- Release v3.0.2.
+
+n## [3.0.1] - 2026-11-19
+
+### Changed
+- Release v3.0.1.
+
+n## [3.0.0] - 2026-11-19
+
+### Changed
+- Release v3.0.0.
+
+n## [2.12.02] - 2026-11-19
+
+### Changed
+- Release v2.12.02.
+
+n## [2.12.01] - 2026-11-19
+
+### Changed
+- Release v2.12.01.
+
+n## [2.12.0] - 2026-11-18
+
+### Changed
+- Release v2.12.0.
+
+
 ## [2.11.03] - 2026-11-17
 
 ### Added

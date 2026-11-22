@@ -45,10 +45,7 @@ func markTaskWritten(ctx context.Context) {
 // StorageQuota reads about.storageQuota (limit <= 0: unlimited) with the
 // source's Drive service (WP4 space guard / pre-flight).
 func (s *GDriveFileSource) StorageQuota(ctx context.Context) (int64, int64, error) {
-	s.cacheMu.RLock()
-	srv := s.srv
-	s.cacheMu.RUnlock()
-	return gdrive.DriveStorageQuota(ctx, srv)
+	return gdrive.DriveStorageQuota(ctx, s.Service())
 }
 
 // TargetInSharedDrive reports whether the folder dir is in a Shared Drive
@@ -58,9 +55,22 @@ func (s *GDriveFileSource) TargetInSharedDrive(ctx context.Context, dir string) 
 	if err != nil {
 		return false, err
 	}
-	s.cacheMu.RLock()
-	srv := s.srv
-	s.cacheMu.RUnlock()
+	if id == SharedWithMeVirtualID {
+		return false, nil
+	}
+	srv := s.Service()
+	if srv != nil && id != "" && id != "root" && s.resourceKeyHeaderValue() != "" {
+		call := srv.Files.Get(id).Fields("id,driveId").SupportsAllDrives(true)
+		if ctx != nil {
+			call = call.Context(ctx)
+		}
+		s.applyResourceKeys(call.Header())
+		f, err := call.Do()
+		if err != nil {
+			return false, err
+		}
+		return f.DriveId != "", nil
+	}
 	return gdrive.FolderInSharedDrive(ctx, srv, id)
 }
 

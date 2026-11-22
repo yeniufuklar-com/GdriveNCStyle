@@ -358,8 +358,19 @@ func (s *SyncEngine) StartSync(ctx context.Context, targets []FolderTarget, loca
 			}
 			targetLocalPath := filepath.Join(localBasePath, sanitizePath(target.RelativePath))
 
+			// Virtual "Benimle Paylaşılanlar" root has no real Drive file object
+			if target.ID == SharedWithMeFolderID {
+				s.log("INFO", fmt.Sprintf("Klasör [%d/%d] taranıyor -> '%s' (Hedef Yol: '%s', ID: %s)...", i+1, len(targets), target.RelativePath, targetLocalPath, target.ID))
+				if err := os.MkdirAll(targetLocalPath, 0755); err != nil {
+					s.log("ERROR", fmt.Sprintf("Hedef klasör oluşturulamadı ('%s'): %v", targetLocalPath, err))
+					continue
+				}
+				s.traverseAndQueue(cancelCtx, SharedWithMeFolderID, targetLocalPath, taskChan)
+				continue
+			}
+
 			// Check if target is a file or folder
-			call := s.service().Files.Get(target.ID).Fields("id, name, mimeType, modifiedTime, size")
+			call := s.service().Files.Get(target.ID).SupportsAllDrives(true).Fields("id, name, mimeType, modifiedTime, size")
 			if cancelCtx != nil {
 				call = call.Context(cancelCtx)
 			}
@@ -560,7 +571,12 @@ func (s *SyncEngine) traverseAndQueue(ctx context.Context, folderID string, curr
 		return
 	}
 
-	query := fmt.Sprintf("'%s' in parents and trashed = false", folderID)
+	var query string
+	if folderID == SharedWithMeFolderID {
+		query = "sharedWithMe = true and trashed = false"
+	} else {
+		query = fmt.Sprintf("'%s' in parents and trashed = false", folderID)
+	}
 	s.log("DEBUG", fmt.Sprintf("Drive API sorgulanıyor: Q=\"%s\"", query))
 	pageToken := ""
 
@@ -571,6 +587,8 @@ func (s *SyncEngine) traverseAndQueue(ctx context.Context, folderID string, curr
 
 		call := s.service().Files.List().
 			Q(query).
+			SupportsAllDrives(true).
+			IncludeItemsFromAllDrives(true).
 			PageSize(1000).
 			Fields("nextPageToken, files(id, name, mimeType, modifiedTime, size, md5Checksum)").
 			PageToken(pageToken)
@@ -841,14 +859,14 @@ func (s *SyncEngine) processTask(ctx context.Context, workerID int, task Downloa
 		}
 		res, err = call.Download()
 	} else {
-		call := srv.Files.Get(task.FileID)
+		call := srv.Files.Get(task.FileID).SupportsAllDrives(true)
 		if ctx != nil {
 			call = call.Context(ctx)
 		}
 		res, err = call.Download()
 		if err != nil && (strings.Contains(err.Error(), "cannotDownloadAbusiveFile") || strings.Contains(err.Error(), "malware") || strings.Contains(err.Error(), "abuse")) {
 			s.log("WARNING", fmt.Sprintf("[Worker #%d] '%s' dosyası Google tarafından güvenlik riski/zararlı yazılım olarak işaretlenmiş. AcknowledgeAbuse ile güvenli modda indiriliyor...", workerID, task.FileName))
-			abuseCall := srv.Files.Get(task.FileID).AcknowledgeAbuse(true)
+			abuseCall := srv.Files.Get(task.FileID).SupportsAllDrives(true).AcknowledgeAbuse(true)
 			if ctx != nil {
 				abuseCall = abuseCall.Context(ctx)
 			}

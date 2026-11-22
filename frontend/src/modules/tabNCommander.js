@@ -1,7 +1,7 @@
 // frontend/src/modules/tabNCommander.js
 // NCommander: Dual-Panel Norton Commander Module for GDriveAynalama
 
-import { EventsOn } from '../../wailsjs/runtime/runtime';
+import { EventsOn } from '../../wailsjs/runtime/runtime.js';
 import { showAppAlert, showAppConfirm } from './dialogs.js';
 import { state, formatBytesProgress, setProgressFileText, formatFileSize } from './state.js';
 import { t } from './i18n.js';
@@ -23,6 +23,15 @@ import {
     updateNCShareGlobalPill,
     handleNCShareActivityEvent
 } from './ncshareDialog.js';
+
+function isSharedWithMeVirtualEntry(entry) {
+    return Boolean(entry && (entry.drive_id === '__shared_with_me__' || entry.is_virtual === true || entry.full_path === '/__shared_with_me__'));
+}
+
+function isSharedWithMeVirtualPath(p) {
+    const clean = String(p || '').replace(/\/+$/, '');
+    return clean === '/__shared_with_me__';
+}
 
 // Safe wrapper for Wails App methods
 const callApp = (method, ...args) => {
@@ -58,8 +67,8 @@ export const ncState = {
             currentPath: '',
             entries: [],
             filteredEntries: [],
-            selectedIndex: 0,
-            lastAnchorIndex: 0,
+            selectedIndex: -1,
+            lastAnchorIndex: -1,
             selectedItems: new Set(), // Set of full_path
             sortField: 'name',
             sortAsc: true,
@@ -73,8 +82,8 @@ export const ncState = {
             currentPath: '/',
             entries: [],
             filteredEntries: [],
-            selectedIndex: 0,
-            lastAnchorIndex: 0,
+            selectedIndex: -1,
+            lastAnchorIndex: -1,
             selectedItems: new Set(),
             sortField: 'name',
             sortAsc: true,
@@ -84,17 +93,101 @@ export const ncState = {
         }
     },
     columnConfig: {
-        widths: { name: 50, ext: 18, size: 14, date: 18 },
-        visible: { name: true, ext: true, size: true, date: true }
+        widths: { name: 38, owner: 20, ext: 14, size: 12, date: 16 },
+        visible: { name: true, owner: true, ext: true, size: true, date: true }
     },
-    remoteProfiles: [],
     gdriveAccounts: []
 };
 
 export const DEFAULT_COLUMN_CONFIG = {
-    widths: { name: 50, ext: 18, size: 14, date: 18 },
-    visible: { name: true, ext: true, size: true, date: true }
+    widths: { name: 38, owner: 20, ext: 14, size: 12, date: 16 },
+    visible: { name: true, owner: true, ext: true, size: true, date: true }
 };
+
+function isGDriveLinkProfile(p) {
+    return !!p && String(p.protocol || '').toLowerCase() === 'gdrive_link';
+}
+
+function isNCShareProfile(p) {
+    return !!p && (String(p.protocol || '').toLowerCase() === 'ncshare' || String(p.magnet_uri || '').trim().toLowerCase().startsWith('ncshare://'));
+}
+
+function partitionRemoteProfiles(profiles) {
+    const list = Array.isArray(profiles) ? profiles : [];
+    const gdriveLinkProfiles = [];
+    const ncshareProfiles = [];
+    const ftpServerProfiles = [];
+    list.forEach(p => {
+        if (!p) return;
+        if (isGDriveLinkProfile(p)) gdriveLinkProfiles.push(p);
+        else if (isNCShareProfile(p)) ncshareProfiles.push(p);
+        else ftpServerProfiles.push(p);
+    });
+    return { gdriveLinkProfiles, ncshareProfiles, ftpServerProfiles };
+}
+
+function extractMagnetHostName(magnetURI) {
+    try {
+        const raw = String(magnetURI || '').trim();
+        if (!raw.toLowerCase().startsWith('ncshare://v1/')) return '';
+        const body = raw.slice('ncshare://v1/'.length).split('#')[0].trim();
+        if (!body) return '';
+        let b64 = body.replace(/-/g, '+').replace(/_/g, '/');
+        while (b64.length % 4 !== 0) b64 += '=';
+        const bin = atob(b64);
+        const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+        const jsonStr = new TextDecoder().decode(bytes);
+        const parsed = JSON.parse(jsonStr);
+        return String(parsed?.host || '').trim();
+    } catch (_) {
+        return '';
+    }
+}
+
+function formatNCShareDisplayName(profile) {
+    if (!profile) return 'NCShare';
+    const name = String(profile.name || '').trim() || 'NCShare';
+    const domain = String(profile.host || extractMagnetHostName(profile.magnet_uri) || '').trim();
+    if (!domain) return name;
+    if (name.startsWith(`${domain}\\`)) return name;
+    return `${domain}\\${name}`;
+}
+
+function formatGDriveLinkDisplayName(profile) {
+    if (!profile) return 'Google Drive Link';
+    const name = String(profile.name || profile.drive_item_id || '').trim() || 'Google Drive Link';
+    let owner = String(profile.drive_owner_email || '').trim();
+    if (!owner && profile.drive_account_id && Array.isArray(ncState.gdriveAccounts)) {
+        const acc = ncState.gdriveAccounts.find(a => a && String(a.id || '').toLowerCase() === String(profile.drive_account_id).toLowerCase());
+        if (acc && acc.email) owner = String(acc.email).trim();
+    }
+    if (!owner) return name;
+    if (name.startsWith(`${owner}\\`)) return name;
+    return `${owner}\\${name}`;
+}
+
+function getGDriveLinkProfile(source) {
+    const src = String(source || '');
+    if (!src) return null;
+    return (ncState.remoteProfiles || []).find(p => isGDriveLinkProfile(p) && (p.id === src || `gdrive_link:${p.id}` === src)) || null;
+}
+
+function isGDrivePanelSource(source) {
+    const src = String(source || '');
+    return src === 'gdrive' || src.startsWith('gdrive:') || Boolean(getGDriveLinkProfile(src));
+}
+
+function getEffectiveGDriveAccountId(source) {
+    const src = String(source || '');
+    const accounts = Array.isArray(ncState.gdriveAccounts) ? ncState.gdriveAccounts : [];
+    const defAcc = accounts.find(a => a && a.is_default) || accounts[0];
+    const defId = defAcc?.id || 'default';
+    if (src === 'gdrive') return defId;
+    if (src.startsWith('gdrive:')) return src.substring(7) || defId;
+    const linkProf = getGDriveLinkProfile(src);
+    if (linkProf) return linkProf.drive_account_id || defId;
+    return '';
+}
 
 export function initColumnConfig() {
     try {
@@ -104,10 +197,12 @@ export function initColumnConfig() {
             ? savedConfig
             : (savedRaw ? JSON.parse(savedRaw) : null);
         if (parsed) {
-            ncState.columnConfig = {
-                widths: Object.assign({}, DEFAULT_COLUMN_CONFIG.widths, parsed.widths || {}),
-                visible: Object.assign({}, DEFAULT_COLUMN_CONFIG.visible, parsed.visible || {})
-            };
+            const hasOwnerWidth = parsed.widths && typeof parsed.widths.owner === 'number' && parsed.widths.owner > 0;
+            const widths = hasOwnerWidth
+                ? Object.assign({}, DEFAULT_COLUMN_CONFIG.widths, parsed.widths)
+                : JSON.parse(JSON.stringify(DEFAULT_COLUMN_CONFIG.widths));
+            const visible = Object.assign({}, DEFAULT_COLUMN_CONFIG.visible, parsed.visible || {});
+            ncState.columnConfig = { widths, visible };
             return;
         }
     } catch (e) {
@@ -136,7 +231,7 @@ export function applyColumnConfig() {
         const table = document.getElementById(`nc-${panelId}-table`);
         if (!table) return;
 
-        ['name', 'ext', 'size', 'date'].forEach(colKey => {
+        ['name', 'owner', 'ext', 'size', 'date'].forEach(colKey => {
             const col = table.querySelector(`col.nc-col-${colKey}`);
             const th = table.querySelector(`th.col-${colKey}`);
             const w = `${cfg.widths[colKey]}%`;
@@ -144,17 +239,21 @@ export function applyColumnConfig() {
             if (th) th.style.width = w;
         });
 
+        const showOwner = Boolean(cfg.visible.owner && isGDrivePanelSource(ncState.panels[panelId]?.source));
+        table.classList.toggle('nc-hide-col-owner', !showOwner);
         table.classList.toggle('nc-hide-col-ext', !cfg.visible.ext);
         table.classList.toggle('nc-hide-col-size', !cfg.visible.size);
         table.classList.toggle('nc-hide-col-date', !cfg.visible.date);
     });
 
     const chkName = document.getElementById('nc-col-chk-name');
+    const chkOwner = document.getElementById('nc-col-chk-owner');
     const chkExt = document.getElementById('nc-col-chk-ext');
     const chkSize = document.getElementById('nc-col-chk-size');
     const chkDate = document.getElementById('nc-col-chk-date');
 
     if (chkName) chkName.checked = true;
+    if (chkOwner) chkOwner.checked = !!cfg.visible.owner;
     if (chkExt) chkExt.checked = !!cfg.visible.ext;
     if (chkSize) chkSize.checked = !!cfg.visible.size;
     if (chkDate) chkDate.checked = !!cfg.visible.date;
@@ -166,8 +265,10 @@ export function resetColumnWidths() {
     saveColumnConfig();
 }
 
-export function getVisibleColumnCount() {
+export function getVisibleColumnCount(panelId = null) {
     let count = 1; // name is always visible
+    const isGDrive = panelId ? isGDrivePanelSource(ncState.panels[panelId]?.source) : true;
+    if (isGDrive && ncState.columnConfig?.visible?.owner) count++;
     if (ncState.columnConfig?.visible?.ext) count++;
     if (ncState.columnConfig?.visible?.size) count++;
     if (ncState.columnConfig?.visible?.date) count++;
@@ -189,7 +290,7 @@ export function setPanelSort(panelId, field, toggleDir = false) {
 
 export function updateSortIndicators(panelId) {
     const panel = ncState.panels[panelId];
-    ['name', 'ext', 'size', 'date'].forEach(f => {
+    ['name', 'owner', 'ext', 'size', 'date'].forEach(f => {
         const arrow = document.getElementById(`nc-${panelId}-sort-${f}`);
         if (arrow) {
             arrow.textContent = panel.sortField === f ? (panel.sortAsc ? ' ▲' : ' ▼') : '';
@@ -197,7 +298,7 @@ export function updateSortIndicators(panelId) {
     });
 
     if (panelId === ncState.activePanelId) {
-        ['name', 'ext', 'size', 'date'].forEach(f => {
+        ['name', 'owner', 'ext', 'size', 'date'].forEach(f => {
             const chk = document.getElementById(`nc-chk-sort-${f}`);
             if (chk) {
                 chk.textContent = panel.sortField === f ? '✓' : '';
@@ -874,21 +975,31 @@ export function renderBreadcrumbs(panelId) {
         if (clean) {
             const parts = clean.split(/\/+/).filter(Boolean);
             let acc = '';
-            parts.forEach(part => {
+            parts.forEach((part, idx) => {
                 acc += '/' + part;
+                const segLabel = (idx === 0 && part === '__shared_with_me__')
+                    ? `👥 ${t('shared_with_me_folder', 'Benimle Paylaşılanlar')}`
+                    : part;
                 segments.push({
-                    label: part,
+                    label: segLabel,
                     targetPath: acc
                 });
             });
         }
     } else {
-        // Remote server (FTP / SFTP)
+        // Remote server (FTP / SFTP / NCShare / Google Drive Share Link)
         const profile = (ncState.remoteProfiles || []).find(p => p.id === source);
-        const isSFTP = (profile?.protocol || 'ftp').toLowerCase() === 'sftp';
-        const protoIcon = isSFTP ? '🔐' : '🌐';
-        const protoName = (profile?.protocol || 'FTP').toUpperCase();
-        const serverLabel = profile ? `${protoIcon} [${protoName}] ${profile.name || profile.host}` : `${protoIcon} /`;
+        let serverLabel = '🌐 /';
+        if (profile && isGDriveLinkProfile(profile)) {
+            serverLabel = `🔗 [DRIVE-LINK] ${formatGDriveLinkDisplayName(profile)}`;
+        } else if (profile && String(profile.protocol || '').toLowerCase() === 'ncshare') {
+            serverLabel = `🧲 [NCSHARE] ${formatNCShareDisplayName(profile)}`;
+        } else {
+            const isSFTP = (profile?.protocol || 'ftp').toLowerCase() === 'sftp';
+            const protoIcon = isSFTP ? '🔐' : '🌐';
+            const protoName = (profile?.protocol || 'FTP').toUpperCase();
+            serverLabel = profile ? `${protoIcon} [${protoName}] ${profile.name || profile.host}` : `${protoIcon} /`;
+        }
 
         segments.push({
             label: serverLabel,
@@ -971,6 +1082,158 @@ export function renderBreadcrumbs(panelId) {
  */
 let selectedRemoteProfileId = null;
 let currentRemoteTargetPanelId = 'left';
+let parsedNCShareMeta = { magnet: '', host_name: '' };
+let parsedGDriveLinkMeta = { url: '', accountId: '', item_id: '', resource_key: '', owner_email: '', is_file: false };
+let gdriveLinkPreviewTimer = null;
+
+function applyRemoteProtocolUI(protoVal) {
+    const proto = String(protoVal || 'ftp').toLowerCase();
+    const standardFields = document.getElementById('nc-remote-standard-fields');
+    const ncshareGroup = document.getElementById('nc-remote-ncshare-group');
+    const gdriveLinkGroup = document.getElementById('nc-remote-gdrivelink-group');
+    const portInp = document.getElementById('nc-remote-port');
+    const keyRow = document.getElementById('nc-remote-keypath-row');
+
+    const isNCShare = proto === 'ncshare';
+    const isGDriveLink = proto === 'gdrive_link';
+    const isStandard = !isNCShare && !isGDriveLink;
+
+    if (standardFields) standardFields.style.display = isStandard ? 'flex' : 'none';
+    if (ncshareGroup) ncshareGroup.style.display = isNCShare ? 'flex' : 'none';
+    if (gdriveLinkGroup) gdriveLinkGroup.style.display = isGDriveLink ? 'flex' : 'none';
+
+    if (isStandard) {
+        if (proto === 'sftp') {
+            if (keyRow) keyRow.style.display = 'block';
+            if (portInp && (portInp.value === '21' || !portInp.value)) portInp.value = '22';
+        } else {
+            if (keyRow) keyRow.style.display = 'none';
+            if (portInp && (portInp.value === '22' || !portInp.value)) portInp.value = '21';
+        }
+    }
+}
+
+function populateRemoteGDriveAccountSelect(selectedAccountId = '') {
+    const sel = document.getElementById('nc-remote-gdrive-account');
+    if (!sel) return;
+    const accounts = Array.isArray(ncState.gdriveAccounts) ? ncState.gdriveAccounts : [];
+    const defAcc = accounts.find(a => a && a.is_default) || accounts[0];
+    const defLabel = defAcc
+        ? `${t('nc_remote_gdrive_account_default', 'Varsayılan Hesap')} (${defAcc.email || defAcc.display_name || defAcc.id})`
+        : t('nc_remote_gdrive_account_default', 'Varsayılan Hesap');
+
+    let html = `<option value="">${escapeHtml(defLabel)}</option>`;
+    accounts.forEach(acc => {
+        if (!acc || !acc.id) return;
+        const label = `☁️ ${acc.email || acc.display_name || acc.id}${acc.is_default ? ' ★' : ''}`;
+        html += `<option value="${escapeHtml(acc.id)}">${escapeHtml(label)}</option>`;
+    });
+    sel.innerHTML = html;
+    if (selectedAccountId && accounts.some(a => a && a.id === selectedAccountId)) {
+        sel.value = selectedAccountId;
+    } else {
+        sel.value = '';
+    }
+}
+
+function renderGDriveLinkPreviewCard(state, payload = null) {
+    const card = document.getElementById('nc-remote-gdrivelink-preview-card');
+    if (!card) return;
+    card.textContent = '';
+
+    if (state === 'hidden') {
+        card.style.display = 'none';
+        return;
+    }
+    card.style.display = 'block';
+
+    if (state === 'loading') {
+        card.style.background = 'rgba(59, 130, 246, 0.08)';
+        card.style.color = 'var(--text-color)';
+        card.style.borderColor = '#93c5fd';
+        card.textContent = `⏳ ${t('nc_remote_gdrive_checking', 'Google Drive bağlantısı doğrulanıyor...')}`;
+        return;
+    }
+
+    if (state === 'error') {
+        card.style.background = '#fee2e2';
+        card.style.color = '#b91c1c';
+        card.style.borderColor = '#fca5a5';
+        card.textContent = `❌ ${payload || 'Geçersiz Google Drive bağlantısı'}`;
+        return;
+    }
+
+    if (state === 'ok' && payload) {
+        card.style.background = 'rgba(34, 197, 94, 0.08)';
+        card.style.color = 'var(--text-color)';
+        card.style.borderColor = '#86efac';
+
+        const icon = payload.is_folder ? '📁' : '📄';
+        const typeLabel = payload.is_folder
+            ? t('nc_remote_gdrive_type_folder', 'Klasör')
+            : t('nc_remote_gdrive_type_file', 'Dosya');
+        const permLabel = payload.permission === 'rw'
+            ? `✏️ ${t('nc_remote_gdrive_perm_rw', 'Okuma ve Yazma')}`
+            : `👁️ ${t('nc_remote_gdrive_perm_ro', 'Salt Okunur')}`;
+
+        const titleLine = document.createElement('div');
+        titleLine.style.fontWeight = '700';
+        titleLine.textContent = `${icon} ${payload.name || payload.item_id} (${typeLabel})`;
+        card.appendChild(titleLine);
+
+        const metaLine = document.createElement('div');
+        metaLine.style.fontSize = '11.5px';
+        metaLine.style.marginTop = '2px';
+        const metaParts = [permLabel];
+        if (payload.owner_email) metaParts.push(payload.owner_email);
+        if (payload.account_email) metaParts.push(`via ${payload.account_email}`);
+        metaLine.textContent = metaParts.join(' • ');
+        card.appendChild(metaLine);
+    }
+}
+
+async function handleGDriveLinkInput(rawURL) {
+    const nameInp = document.getElementById('nc-remote-name');
+    const accountId = (document.getElementById('nc-remote-gdrive-account')?.value || '').trim();
+    const trimmed = (rawURL || '').trim();
+
+    if (!trimmed) {
+        parsedGDriveLinkMeta = { url: '', accountId: '', item_id: '', resource_key: '', owner_email: '', is_file: false };
+        renderGDriveLinkPreviewCard('hidden');
+        return null;
+    }
+
+    renderGDriveLinkPreviewCard('loading');
+    try {
+        const preview = await callApp('NCParseGDriveLink', trimmed, accountId);
+        // Ignore stale response if input changed while request was in flight
+        const curURL = (document.getElementById('nc-remote-gdrive-url')?.value || '').trim();
+        if (curURL !== trimmed) return null;
+
+        if (preview && preview.item_id) {
+            parsedGDriveLinkMeta = {
+                url: trimmed,
+                accountId: accountId,
+                item_id: preview.item_id,
+                resource_key: preview.resource_key || '',
+                owner_email: preview.owner_email || preview.account_email || '',
+                is_file: !preview.is_folder
+            };
+            renderGDriveLinkPreviewCard('ok', preview);
+            if (nameInp && preview.name && (!nameInp.value || nameInp.value === 'Google Drive Link' || nameInp.value === 'NCShare' || nameInp.value === 'Remote Server')) {
+                nameInp.value = preview.name;
+            }
+            return preview;
+        }
+    } catch (err) {
+        const curURL = (document.getElementById('nc-remote-gdrive-url')?.value || '').trim();
+        if (curURL === trimmed) {
+            parsedGDriveLinkMeta = { url: '', accountId: '', item_id: '', resource_key: '', owner_email: '', is_file: false };
+            renderGDriveLinkPreviewCard('error', err?.message || String(err));
+        }
+    }
+    return null;
+}
 
 export async function loadRemoteProfiles() {
     try {
@@ -989,6 +1252,7 @@ export async function loadGDriveAccounts() {
             const accs = await window.go.main.App.GetGDriveAccounts();
             ncState.gdriveAccounts = Array.isArray(accs) ? accs : [];
             updateSourceSelects();
+            populateRemoteGDriveAccountSelect(document.getElementById('nc-remote-gdrive-account')?.value || '');
         }
     } catch (err) {
         console.warn('Google Drive hesapları alınamadı:', err);
@@ -1017,7 +1281,15 @@ export function getSourceLabel(sourceKey) {
     }
     if (Array.isArray(ncState.remoteProfiles)) {
         const found = ncState.remoteProfiles.find(p => p && (p.id === sourceKey || String(p.id || '').toLowerCase() === sourceKey.toLowerCase()));
-        if (found) return `[${(found.protocol || 'FTP').toUpperCase()}] ${found.name || found.host}`;
+        if (found) {
+            if (isGDriveLinkProfile(found)) {
+                return `🔗 [DRIVE-LINK] ${formatGDriveLinkDisplayName(found)}`;
+            }
+            if (isNCShareProfile(found)) {
+                return `[NCSHARE] ${formatNCShareDisplayName(found)}`;
+            }
+            return `[${(found.protocol || 'FTP').toUpperCase()}] ${found.name || found.host}`;
+        }
     }
     return sourceKey.toUpperCase();
 }
@@ -1075,17 +1347,34 @@ export function updateSourceSelects() {
             html += `<option value="gdrive:add_new">➕ Yeni Google Hesabı Ekle...</option>`;
         }
 
-        if (ncState.remoteProfiles && ncState.remoteProfiles.length > 0) {
-            html += `<optgroup label="${t('nc_remote_servers', 'Uzak Sunucular (FTP / SFTP)')}">`;
-            ncState.remoteProfiles.forEach(p => {
-                const isSFTP = (p.protocol || 'ftp').toLowerCase() === 'sftp';
-                const protoIcon = isSFTP ? '🔐' : '🌐';
-                const protoName = (p.protocol || 'FTP').toUpperCase();
-                const label = `${protoIcon} [${protoName}] ${p.name || p.host}`;
-                html += `<option value="${escapeHtml(p.id)}">${escapeHtml(label)}</option>`;
-            });
-            html += `</optgroup>`;
-        }
+        const { gdriveLinkProfiles, ncshareProfiles, ftpServerProfiles } = partitionRemoteProfiles(ncState.remoteProfiles);
+
+        html += `<optgroup label="🔗 ${escapeHtml(t('nc_gdrive_links_group', 'Google Drive Paylaşım Bağlantıları'))}">`;
+        gdriveLinkProfiles.forEach(p => {
+            const label = `🔗 ${formatGDriveLinkDisplayName(p)}`;
+            html += `<option value="${escapeHtml(p.id)}">${escapeHtml(label)}</option>`;
+        });
+        html += `<option value="gdrive_link:add_new">➕ ${escapeHtml(t('nc_gdrive_link_add_new', 'Drive Paylaşım Bağlantısı Ekle...'))}</option>`;
+        html += `</optgroup>`;
+
+        html += `<optgroup label="🧲 ${escapeHtml(t('nc_ncshare_links_group', 'Magnet Paylaşımları (NCShare)'))}">`;
+        ncshareProfiles.forEach(p => {
+            const label = `🧲 ${formatNCShareDisplayName(p)}`;
+            html += `<option value="${escapeHtml(p.id)}">${escapeHtml(label)}</option>`;
+        });
+        html += `<option value="ncshare:add_new">➕ ${escapeHtml(t('nc_ncshare_add_new', 'Magnet Paylaşımı Ekle...'))}</option>`;
+        html += `</optgroup>`;
+
+        html += `<optgroup label="🌐 ${escapeHtml(t('nc_remote_servers', 'Uzak Sunucular (FTP / SFTP)'))}">`;
+        ftpServerProfiles.forEach(p => {
+            const protoLower = (p.protocol || 'ftp').toLowerCase();
+            const protoIcon = protoLower === 'sftp' ? '🔐' : '🌐';
+            const protoName = (p.protocol || 'FTP').toUpperCase();
+            const label = `${protoIcon} [${protoName}] ${p.name || p.host}`;
+            html += `<option value="${escapeHtml(p.id)}">${escapeHtml(label)}</option>`;
+        });
+        html += `<option value="remote:add_new">➕ ${escapeHtml(t('nc_remote_server_add_new', 'Uzak Sunucu (FTP / SFTP) Ekle...'))}</option>`;
+        html += `</optgroup>`;
 
         sel.innerHTML = html;
         const hasOption = Array.from(sel.options).some(opt => opt.value === curVal);
@@ -1106,13 +1395,35 @@ export function updateRemoteModalProfileList() {
     const sel = document.getElementById('nc-remote-saved-select');
     if (!sel) return;
 
+    const { gdriveLinkProfiles, ncshareProfiles, ftpServerProfiles } = partitionRemoteProfiles(ncState.remoteProfiles);
     let html = `<option value="new">${t('nc_remote_new_profile', '➕ Yeni Bağlantı Ekle...')}</option>`;
-    ncState.remoteProfiles.forEach(p => {
-        const isSFTP = (p.protocol || 'ftp').toLowerCase() === 'sftp';
-        const protoIcon = isSFTP ? '🔐' : '🌐';
-        const protoName = (p.protocol || 'FTP').toUpperCase();
-        html += `<option value="${escapeHtml(p.id)}">${protoIcon} [${protoName}] ${escapeHtml(p.name || p.host)} (${escapeHtml(p.host)}:${p.port})</option>`;
-    });
+
+    if (gdriveLinkProfiles.length > 0) {
+        html += `<optgroup label="🔗 ${escapeHtml(t('nc_gdrive_links_group', 'Google Drive Paylaşım Bağlantıları'))}">`;
+        gdriveLinkProfiles.forEach(p => {
+            html += `<option value="${escapeHtml(p.id)}">🔗 ${escapeHtml(formatGDriveLinkDisplayName(p))}</option>`;
+        });
+        html += `</optgroup>`;
+    }
+
+    if (ncshareProfiles.length > 0) {
+        html += `<optgroup label="🧲 ${escapeHtml(t('nc_ncshare_links_group', 'Magnet Paylaşımları (NCShare)'))}">`;
+        ncshareProfiles.forEach(p => {
+            html += `<option value="${escapeHtml(p.id)}">🧲 ${escapeHtml(formatNCShareDisplayName(p))}</option>`;
+        });
+        html += `</optgroup>`;
+    }
+
+    if (ftpServerProfiles.length > 0) {
+        html += `<optgroup label="🌐 ${escapeHtml(t('nc_remote_servers', 'Uzak Sunucular (FTP / SFTP)'))}">`;
+        ftpServerProfiles.forEach(p => {
+            const isSFTP = (p.protocol || 'ftp').toLowerCase() === 'sftp';
+            const protoIcon = isSFTP ? '🔐' : '🌐';
+            const protoName = (p.protocol || 'FTP').toUpperCase();
+            html += `<option value="${escapeHtml(p.id)}">${protoIcon} [${protoName}] ${escapeHtml(p.name || p.host)} (${escapeHtml(p.host)}:${p.port})</option>`;
+        });
+        html += `</optgroup>`;
+    }
 
     sel.innerHTML = html;
     if (selectedRemoteProfileId && ncState.remoteProfiles.some(p => p.id === selectedRemoteProfileId)) {
@@ -1131,7 +1442,7 @@ function toggleDeleteProfileBtn() {
     }
 }
 
-export function openRemoteModal(panelId = 'left') {
+export function openRemoteModal(panelId = 'left', options = {}) {
     currentRemoteTargetPanelId = panelId;
     const modal = document.getElementById('nc-remote-modal');
     if (!modal) return;
@@ -1143,8 +1454,35 @@ export function openRemoteModal(panelId = 'left') {
         statusEl.textContent = '';
     }
 
+    populateRemoteGDriveAccountSelect('');
     updateRemoteModalProfileList();
     const sel = document.getElementById('nc-remote-saved-select');
+
+    const wantNewDefault = Boolean(options && options.defaultProtocol);
+    if (typeof window?.go?.main?.App?.NCGetRemoteProfiles === 'function') {
+        loadRemoteProfiles().then(() => {
+            if (wantNewDefault && sel) {
+                sel.value = 'new';
+                toggleDeleteProfileBtn();
+            }
+        }).catch(() => {});
+    }
+
+    if (wantNewDefault) {
+        const defaultProto = String(options.defaultProtocol).toLowerCase();
+        if (sel) sel.value = 'new';
+        clearRemoteForm();
+        const protoSel = document.getElementById('nc-remote-proto');
+        if (protoSel) protoSel.value = defaultProto;
+        applyRemoteProtocolUI(defaultProto);
+        modal.style.display = 'flex';
+        const focusTargetId = defaultProto === 'gdrive_link'
+            ? 'nc-remote-gdrive-url'
+            : (defaultProto === 'ncshare' ? 'nc-remote-magnet' : 'nc-remote-name');
+        setTimeout(() => document.getElementById(focusTargetId)?.focus(), 50);
+        return;
+    }
+
     if (sel && sel.value && sel.value !== 'new') {
         const found = ncState.remoteProfiles.find(p => p.id === sel.value);
         if (found) populateRemoteForm(found);
@@ -1162,6 +1500,8 @@ export function closeRemoteModal() {
 
 export function clearRemoteForm() {
     selectedRemoteProfileId = null;
+    parsedNCShareMeta = { magnet: '', host_name: '' };
+    parsedGDriveLinkMeta = { url: '', accountId: '', item_id: '', resource_key: '', owner_email: '', is_file: false };
     const nameInp = document.getElementById('nc-remote-name');
     const protoSel = document.getElementById('nc-remote-proto');
     const hostInp = document.getElementById('nc-remote-host');
@@ -1172,12 +1512,11 @@ export function clearRemoteForm() {
     const keyInp = document.getElementById('nc-remote-keypath');
     const rootInp = document.getElementById('nc-remote-root');
     const passiveChk = document.getElementById('nc-remote-passive');
-    const standardFields = document.getElementById('nc-remote-standard-fields');
-    const ncshareGroup = document.getElementById('nc-remote-ncshare-group');
     const magnetInp = document.getElementById('nc-remote-magnet');
     const guestAliasInp = document.getElementById('nc-remote-guest-alias');
     const pinInp = document.getElementById('nc-remote-pin');
     const previewCard = document.getElementById('nc-remote-magnet-preview-card');
+    const gdriveUrlInp = document.getElementById('nc-remote-gdrive-url');
 
     if (nameInp) nameInp.value = '';
     if (protoSel) protoSel.value = 'ftp';
@@ -1190,8 +1529,6 @@ export function clearRemoteForm() {
     if (rootInp) rootInp.value = '/';
     if (passiveChk) passiveChk.checked = true;
 
-    if (standardFields) standardFields.style.display = 'flex';
-    if (ncshareGroup) ncshareGroup.style.display = 'none';
     if (magnetInp) magnetInp.value = '';
     if (guestAliasInp) guestAliasInp.value = '';
     if (pinInp) pinInp.value = '';
@@ -1199,6 +1536,10 @@ export function clearRemoteForm() {
         previewCard.textContent = '';
         previewCard.style.display = 'none';
     }
+    if (gdriveUrlInp) gdriveUrlInp.value = '';
+    populateRemoteGDriveAccountSelect('');
+    renderGDriveLinkPreviewCard('hidden');
+    applyRemoteProtocolUI('ftp');
 
     toggleDeleteProfileBtn();
 }
@@ -1213,26 +1554,27 @@ export function populateRemoteForm(profile) {
     const portInp = document.getElementById('nc-remote-port');
     const userInp = document.getElementById('nc-remote-user');
     const passInp = document.getElementById('nc-remote-pass');
-    const keyRow = document.getElementById('nc-remote-keypath-row');
     const keyInp = document.getElementById('nc-remote-keypath');
     const rootInp = document.getElementById('nc-remote-root');
     const passiveChk = document.getElementById('nc-remote-passive');
-    const standardFields = document.getElementById('nc-remote-standard-fields');
-    const ncshareGroup = document.getElementById('nc-remote-ncshare-group');
     const magnetInp = document.getElementById('nc-remote-magnet');
     const guestAliasInp = document.getElementById('nc-remote-guest-alias');
     const pinInp = document.getElementById('nc-remote-pin');
     const previewCard = document.getElementById('nc-remote-magnet-preview-card');
+    const gdriveUrlInp = document.getElementById('nc-remote-gdrive-url');
 
     if (nameInp) nameInp.value = profile.name || '';
     const proto = (profile.protocol || 'ftp').toLowerCase();
     if (protoSel) protoSel.value = proto;
 
-    const isNCShare = proto === 'ncshare';
-    if (standardFields) standardFields.style.display = isNCShare ? 'none' : 'flex';
-    if (ncshareGroup) ncshareGroup.style.display = isNCShare ? 'flex' : 'none';
+    applyRemoteProtocolUI(proto);
 
-    if (isNCShare) {
+    if (proto === 'ncshare') {
+        parsedNCShareMeta = {
+            magnet: profile.magnet_uri || '',
+            host_name: profile.host || extractMagnetHostName(profile.magnet_uri) || ''
+        };
+        parsedGDriveLinkMeta = { url: '', accountId: '', item_id: '', resource_key: '', owner_email: '', is_file: false };
         if (magnetInp) magnetInp.value = profile.magnet_uri || '';
         if (guestAliasInp) guestAliasInp.value = profile.client_alias || '';
         if (pinInp) pinInp.value = profile.pin || profile.password || '';
@@ -1240,15 +1582,33 @@ export function populateRemoteForm(profile) {
             previewCard.textContent = '';
             previewCard.style.display = 'none';
         }
+        renderGDriveLinkPreviewCard('hidden');
+    } else if (proto === 'gdrive_link') {
+        const shareUrl = profile.share_url || (profile.drive_item_id ? `https://drive.google.com/drive/folders/${profile.drive_item_id}` : '');
+        const accId = profile.drive_account_id || '';
+        parsedNCShareMeta = { magnet: '', host_name: '' };
+        parsedGDriveLinkMeta = {
+            url: shareUrl,
+            accountId: accId,
+            item_id: profile.drive_item_id || '',
+            resource_key: profile.drive_resource_key || '',
+            owner_email: profile.drive_owner_email || '',
+            is_file: Boolean(profile.drive_item_is_file)
+        };
+        if (gdriveUrlInp) gdriveUrlInp.value = shareUrl;
+        populateRemoteGDriveAccountSelect(accId);
+        renderGDriveLinkPreviewCard('hidden');
     } else {
+        parsedNCShareMeta = { magnet: '', host_name: '' };
+        parsedGDriveLinkMeta = { url: '', accountId: '', item_id: '', resource_key: '', owner_email: '', is_file: false };
         if (hostInp) hostInp.value = profile.host || '';
         if (portInp) portInp.value = profile.port || (proto === 'sftp' ? 22 : 21);
         if (userInp) userInp.value = profile.username || profile.user || '';
         if (passInp) passInp.value = profile.password || '';
-        if (keyRow) keyRow.style.display = proto === 'sftp' ? 'block' : 'none';
         if (keyInp) keyInp.value = profile.key_path || profile.private_key_path || '';
         if (rootInp) rootInp.value = profile.root_path || '/';
         if (passiveChk) passiveChk.checked = (profile.passive !== undefined ? profile.passive : profile.passive_mode !== false);
+        renderGDriveLinkPreviewCard('hidden');
     }
 
     toggleDeleteProfileBtn();
@@ -1265,11 +1625,18 @@ export function getRemoteFormData() {
         id = `remote_${Date.now()}`;
     }
 
+    const savedProf = (selectedRemoteProfileId && selectedRemoteProfileId !== 'new')
+        ? (ncState.remoteProfiles || []).find(p => p && p.id === selectedRemoteProfileId)
+        : null;
+
     if (proto === 'ncshare') {
         const magnetVal = (document.getElementById('nc-remote-magnet')?.value || '').trim();
         const aliasVal = (document.getElementById('nc-remote-guest-alias')?.value || '').trim();
         const pinVal = (document.getElementById('nc-remote-pin')?.value || '').trim();
         const nameVal = (document.getElementById('nc-remote-name')?.value || '').trim() || 'NCShare';
+        const resolvedHost = (parsedNCShareMeta.magnet === magnetVal && parsedNCShareMeta.host_name)
+            ? parsedNCShareMeta.host_name
+            : (extractMagnetHostName(magnetVal) || (savedProf && savedProf.magnet_uri === magnetVal ? (savedProf.host || '') : ''));
 
         return {
             id: id,
@@ -1279,10 +1646,41 @@ export function getRemoteFormData() {
             client_alias: aliasVal,
             pin: pinVal,
             password: pinVal,
-            host: '',
+            host: resolvedHost,
             port: 0,
             username: aliasVal,
             user: aliasVal,
+            root_path: '/',
+            passive: false,
+            passive_mode: false,
+            tls: false
+        };
+    }
+
+    if (proto === 'gdrive_link') {
+        const shareUrl = (document.getElementById('nc-remote-gdrive-url')?.value || '').trim();
+        const accId = (document.getElementById('nc-remote-gdrive-account')?.value || '').trim();
+        const nameVal = (document.getElementById('nc-remote-name')?.value || '').trim() || 'Google Drive Link';
+        const sameParsedUrl = parsedGDriveLinkMeta.url === shareUrl;
+        const resolvedOwnerEmail = sameParsedUrl
+            ? (parsedGDriveLinkMeta.owner_email || '')
+            : ((savedProf && savedProf.share_url === shareUrl) ? (savedProf.drive_owner_email || '') : '');
+
+        return {
+            id: id,
+            name: nameVal,
+            protocol: 'gdrive_link',
+            share_url: shareUrl,
+            drive_account_id: accId,
+            drive_item_id: sameParsedUrl ? parsedGDriveLinkMeta.item_id : '',
+            drive_resource_key: sameParsedUrl ? parsedGDriveLinkMeta.resource_key : '',
+            drive_owner_email: resolvedOwnerEmail,
+            drive_item_is_file: sameParsedUrl ? Boolean(parsedGDriveLinkMeta.is_file) : false,
+            host: '',
+            port: 0,
+            username: '',
+            user: '',
+            password: '',
             root_path: '/',
             passive: false,
             passive_mode: false,
@@ -1432,6 +1830,35 @@ async function retryPanelAfterHostKeyMismatch(panelId, source, targetPath, keepS
     }
 }
 
+async function hydrateGDriveLinkProfile(profile) {
+    if (!profile || profile.protocol !== 'gdrive_link') return profile;
+    const rawUrl = String(profile.share_url || '').trim();
+    if (!rawUrl || (profile.drive_item_id && profile.drive_owner_email)) return profile;
+    try {
+        const preview = await callApp('NCParseGDriveLink', rawUrl, profile.drive_account_id || '');
+        if (preview && preview.item_id) {
+            profile.drive_item_id = preview.item_id;
+            profile.drive_resource_key = preview.resource_key || '';
+            profile.drive_item_is_file = !preview.is_folder;
+            if (!profile.drive_owner_email && (preview.owner_email || preview.account_email)) {
+                profile.drive_owner_email = preview.owner_email || preview.account_email;
+            }
+            if ((!profile.name || profile.name === 'Google Drive Link' || profile.name === 'Remote Server') && preview.name) {
+                profile.name = preview.name;
+            }
+            parsedGDriveLinkMeta = {
+                url: rawUrl,
+                accountId: profile.drive_account_id || '',
+                item_id: preview.item_id,
+                resource_key: preview.resource_key || '',
+                owner_email: profile.drive_owner_email || '',
+                is_file: !preview.is_folder
+            };
+        }
+    } catch (_) { /* connect/save backend validation handles parse errors cleanly */ }
+    return profile;
+}
+
 export async function testRemoteConnection() {
     const profile = getRemoteFormData();
     if (profile.protocol === 'ncshare') {
@@ -1444,6 +1871,26 @@ export async function testRemoteConnection() {
             const preview = await callApp('NCParseMagnetURI', profile.magnet_uri);
             if (preview) {
                 showRemoteStatus(t('nc_remote_test_ok', 'Bağlantı başarılı! Sunucu ve dizin doğrulandı.'), true);
+            }
+        } catch (err) {
+            showRemoteStatus(`${t('nc_remote_test_failed', 'Bağlantı başarısız')}: ${err?.message || err}`, false);
+        }
+        return;
+    }
+
+    if (profile.protocol === 'gdrive_link') {
+        if (!profile.share_url && !profile.drive_item_id) {
+            showRemoteStatus(t('nc_remote_err_no_gdrive_link', 'Lütfen geçerli bir Google Drive paylaşım bağlantısı girin.'), false);
+            return;
+        }
+        showRemoteStatus(t('nc_remote_testing', 'Bağlantı test ediliyor...'), true);
+        try {
+            await handleGDriveLinkInput(profile.share_url);
+            const ok = await callApp('NCTestRemoteConnection', getRemoteFormData());
+            if (ok) {
+                showRemoteStatus(t('nc_remote_test_ok', 'Bağlantı başarılı! Sunucu ve dizin doğrulandı.'), true);
+            } else {
+                showRemoteStatus(t('nc_remote_test_failed', 'Bağlantı başarısız! Lütfen bilgileri kontrol edin.'), false);
             }
         } catch (err) {
             showRemoteStatus(`${t('nc_remote_test_failed', 'Bağlantı başarısız')}: ${err?.message || err}`, false);
@@ -1494,6 +1941,12 @@ export async function saveRemoteProfile() {
             showRemoteStatus(t('nc_remote_err_no_magnet', 'Lütfen geçerli bir NCShare magnet bağlantısı (ncshare://...) girin.'), false);
             return;
         }
+    } else if (profile.protocol === 'gdrive_link') {
+        if (!profile.share_url && !profile.drive_item_id) {
+            showRemoteStatus(t('nc_remote_err_no_gdrive_link', 'Lütfen geçerli bir Google Drive paylaşım bağlantısı girin.'), false);
+            return;
+        }
+        await hydrateGDriveLinkProfile(profile);
     } else if (!profile.host) {
         showRemoteStatus(t('nc_remote_err_no_host', 'Lütfen geçerli bir sunucu adresi (Host) girin.'), false);
         return;
@@ -1514,7 +1967,7 @@ export async function saveRemoteProfile() {
 
 export async function deleteRemoteProfile() {
     const sel = document.getElementById('nc-remote-saved-select');
-    const id = sel ? sel.value : null;
+    const id = (sel && sel.value && sel.value !== 'new') ? sel.value : selectedRemoteProfileId;
     if (!id || id === 'new') return;
 
     const confirmed = await showAppConfirm(
@@ -1523,15 +1976,34 @@ export async function deleteRemoteProfile() {
     );
     if (!confirmed) return;
 
+    const btnDel = document.getElementById('btn-nc-remote-delete-profile');
+    if (btnDel) btnDel.disabled = true;
+
     try {
         await callApp('NCDeleteRemoteProfile', id);
+        const affectedPanels = ['left', 'right'].filter(pid => ncState.panels[pid]?.source === id);
         selectedRemoteProfileId = null;
+        ncState.remoteProfiles = (ncState.remoteProfiles || []).filter(p => p && p.id !== id);
+        updateSourceSelects();
+        updateRemoteModalProfileList();
         await loadRemoteProfiles();
         clearRemoteForm();
         if (sel) sel.value = 'new';
+        toggleDeleteProfileBtn();
+
+        const defLocalPath = ncState.drives?.[0]?.full_path || (window.runtime?.Environment?.()?.platform === 'windows' ? 'C:\\' : '/');
+        for (const pid of affectedPanels) {
+            ncState.panels[pid].source = 'local';
+            const srcSel = document.getElementById(`nc-${pid}-source-select`);
+            if (srcSel) srcSel.value = 'local';
+            loadPanel(pid, defLocalPath);
+        }
+
         showRemoteStatus(t('nc_remote_deleted_msg', 'Profil başarıyla silindi.'), true);
     } catch (err) {
         showRemoteStatus(`Silme hatası: ${err.message || String(err)}`, false);
+    } finally {
+        if (btnDel) btnDel.disabled = false;
     }
 }
 
@@ -1542,6 +2014,12 @@ export async function connectRemoteProfile() {
             showRemoteStatus(t('nc_remote_err_no_magnet', 'Lütfen geçerli bir NCShare magnet bağlantısı (ncshare://...) girin.'), false);
             return;
         }
+    } else if (profile.protocol === 'gdrive_link') {
+        if (!profile.share_url && !profile.drive_item_id) {
+            showRemoteStatus(t('nc_remote_err_no_gdrive_link', 'Lütfen geçerli bir Google Drive paylaşım bağlantısı girin.'), false);
+            return;
+        }
+        await hydrateGDriveLinkProfile(profile);
     } else if (!profile.host) {
         showRemoteStatus(t('nc_remote_err_no_host', 'Lütfen geçerli bir sunucu adresi (Host) girin.'), false);
         return;
@@ -1606,7 +2084,8 @@ export async function loadPanel(panelId, targetPath, keepSelection = false) {
     panel.isLoading = true;
     if (!keepSelection) {
         panel.selectedItems.clear();
-        panel.lastAnchorIndex = 0;
+        panel.selectedIndex = -1;
+        panel.lastAnchorIndex = -1;
     }
 
     if (panel.source === 'local') {
@@ -1633,10 +2112,11 @@ export async function loadPanel(panelId, targetPath, keepSelection = false) {
             : (panel.currentPath || (panel.source === 'local' ? t('nc_my_computer', 'Bu Bilgisayar') : '/'));
     }
     renderBreadcrumbs(panelId);
+    applyColumnConfig();
 
     const tbody = document.getElementById(`nc-${panelId}-tbody`);
     if (tbody) {
-        tbody.innerHTML = `<tr><td colspan="${getVisibleColumnCount()}" class="nc-loading-cell">⏳ Yükleniyor...</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="${getVisibleColumnCount(panelId)}" class="nc-loading-cell">⏳ Yükleniyor...</td></tr>`;
     }
 
     try {
@@ -1648,7 +2128,7 @@ export async function loadPanel(panelId, targetPath, keepSelection = false) {
         panel.entries = [];
         panel.filteredEntries = [];
         if (tbody) {
-            tbody.innerHTML = `<tr><td colspan="${getVisibleColumnCount()}" class="nc-error-cell">⚠️ Hata: ${escapeHtml(err.message || String(err))}</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="${getVisibleColumnCount(panelId)}" class="nc-error-cell">⚠️ Hata: ${escapeHtml(err.message || String(err))}</td></tr>`;
         }
         updatePanelFooter(panelId);
         // Changed SFTP host key / FTPS certificate: ask the user (not awaited, so
@@ -1729,6 +2209,11 @@ function sortEntries(panelId) {
     const { sortField, sortAsc } = panel;
 
     panel.filteredEntries.sort((a, b) => {
+        const aVirtual = isSharedWithMeVirtualEntry(a);
+        const bVirtual = isSharedWithMeVirtualEntry(b);
+        if (aVirtual !== bVirtual) {
+            return aVirtual ? -1 : 1;
+        }
         // Directories always on top
         if (a.is_dir !== b.is_dir) {
             return a.is_dir ? -1 : 1;
@@ -1743,6 +2228,8 @@ function sortEntries(panelId) {
             res = da - db;
         } else if (sortField === 'ext') {
             res = (a.extension || '').localeCompare(b.extension || '');
+        } else if (sortField === 'owner') {
+            res = (a.shared_by || '').localeCompare(b.shared_by || '');
         } else {
             res = (a.name || '').localeCompare(b.name || '');
         }
@@ -1773,8 +2260,16 @@ function renderTable(panelId) {
     };
 
     tbody.oncontextmenu = handleEmptySpaceContextMenu;
+    const handleEmptySpaceClick = (e) => {
+        if (e?.target?.closest?.('.nc-row, thead, input, select, button, .nc-col-resizer, .nc-share-badge')) return;
+        if (e?.stopPropagation) e.stopPropagation();
+        setActivePanel(panelId);
+        clearSelection(panelId);
+    };
+    tbody.onclick = handleEmptySpaceClick;
     if (tableContainer) {
         tableContainer.oncontextmenu = handleEmptySpaceContextMenu;
+        tableContainer.onclick = handleEmptySpaceClick;
     }
 
     // Add ".." parent folder entry if not at root
@@ -1784,21 +2279,25 @@ function renderTable(panelId) {
         upTr.className = 'nc-row nc-row-up';
         upTr.innerHTML = `
             <td class="col-name"><span class="nc-icon">📁</span> <strong>..</strong></td>
+            <td class="col-owner"></td>
             <td class="col-ext">${escapeHtml(t('nc_btn_up_title', 'Üst Klasör'))}</td>
             <td class="col-size">&lt;UP&gt;</td>
             <td class="col-date">-</td>
         `;
-        upTr.onclick = () => {
+        upTr.onclick = (e) => {
+            if (e?.stopPropagation) e.stopPropagation();
             setActivePanel(panelId);
             panel.selectedItems.clear();
-            renderTable(panelId);
+            panel.selectedIndex = -1;
+            panel.lastAnchorIndex = -1;
+            syncRowSelectionUI(panelId);
         };
         upTr.ondblclick = () => navigateUp(panelId);
         tbody.appendChild(upTr);
     }
 
     if (panel.filteredEntries.length === 0 && !showParent) {
-        tbody.innerHTML = `<tr><td colspan="${getVisibleColumnCount()}" class="nc-empty-cell">${escapeHtml(t('nc_empty_folder', 'Klasör boş.'))}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="${getVisibleColumnCount(panelId)}" class="nc-empty-cell">${escapeHtml(t('nc_empty_folder', 'Klasör boş.'))}</td></tr>`;
         updatePanelFooter(panelId);
         updateSortIndicators(panelId);
         return;
@@ -1813,6 +2312,11 @@ function renderTable(panelId) {
             tr.dataset.driveId = entry.drive_id;
         }
 
+        const isVirtualSharedRoot = isSharedWithMeVirtualEntry(entry);
+        if (isVirtualSharedRoot) {
+            tr.classList.add('nc-row-virtual');
+        }
+
         if (idx === panel.selectedIndex) {
             tr.classList.add('nc-row-cursor');
         }
@@ -1821,10 +2325,12 @@ function renderTable(panelId) {
         }
 
         const isDrive = entry.full_path && /^[A-Za-z]:\\?$/.test(entry.full_path);
-        const icon = isDrive ? '💽' : (entry.is_dir ? '📁' : getFileIcon(entry.extension));
+        const icon = isVirtualSharedRoot ? '👥' : (isDrive ? '💽' : (entry.is_dir ? '📁' : getFileIcon(entry.extension)));
 
         let displayName = entry.name;
-        if (isDrive) {
+        if (isVirtualSharedRoot) {
+            displayName = t('shared_with_me_folder', entry.name || 'Benimle Paylaşılanlar');
+        } else if (isDrive) {
             const driveLetter = entry.full_path.substring(0, 2) + '\\';
             displayName = `${driveLetter} (${t('nc_drive_suffix', 'Sürücü')})`;
         }
@@ -1851,9 +2357,11 @@ function renderTable(panelId) {
                 : t('nc_share_badge_idle_hint', 'Paylaşımda (Bağlantı bekleniyor)');
             badgeHtml = ` <span class="${badgeCls}" data-share-id="${escapeHtml(entry.share_id || '')}" data-full-path="${escapeHtml(entry.full_path || '')}" title="${escapeHtml(badgeTitle)}">${escapeHtml(badgeText)}</span>`;
         }
+        const ownerEmail = isVirtualSharedRoot ? '' : (entry.shared_by || '');
 
         tr.innerHTML = `
             <td class="col-name"><span class="nc-icon">${icon}</span> <span class="nc-name-text">${escapeHtml(displayName)}</span>${badgeHtml}</td>
+            <td class="col-owner" title="${escapeHtml(ownerEmail)}">${escapeHtml(ownerEmail)}</td>
             <td class="col-ext">${escapeHtml(typeLabel)}</td>
             <td class="col-size">${entry.is_dir ? '&lt;DIR&gt;' : escapeHtml(entry.size_display || '0 B')}</td>
             <td class="col-date">${escapeHtml(entry.mod_time_str || '-')}</td>
@@ -2001,8 +2509,31 @@ async function openEntry(panelId, entry) {
     try {
         await callApp('NCOpenFile', panel.source, entry.full_path);
     } catch (err) {
-        showAppAlert(`Dosya açılamadı: ${err.message || String(err)}`, 'Hata');
+        const formatted = formatNCErrorDetails(err, 'open');
+        showAppAlert(`${t('nc_err_open_failed', 'Dosya açılamadı')}: ${formatted.message}`, t('dialog_title_error', 'Hata'), { type: 'error', details: formatted.details });
     }
+}
+
+function getPanelEntryRows(panelId) {
+    const tbody = document.getElementById(`nc-${panelId}-tbody`);
+    if (!tbody) return [];
+    return Array.from(tbody.children || []).filter(
+        r => r && r.classList && r.classList.contains('nc-row') && !r.classList.contains('nc-row-up')
+    );
+}
+
+function syncRowSelectionUI(panelId) {
+    const panel = ncState.panels[panelId];
+    if (!panel) return;
+    const rows = getPanelEntryRows(panelId);
+    rows.forEach((r, i) => {
+        const entry = panel.filteredEntries[i];
+        const isCursor = i === panel.selectedIndex;
+        const isSelected = Boolean(entry && panel.selectedItems.has(getEntryKey(entry)));
+        r.classList.toggle('nc-row-cursor', isCursor);
+        r.classList.toggle('nc-row-selected', isSelected);
+    });
+    updatePanelFooter(panelId);
 }
 
 /**
@@ -2013,9 +2544,14 @@ function moveCursor(panelId, delta) {
     const total = panel.filteredEntries.length;
     if (total === 0) return;
 
-    let newIdx = panel.selectedIndex + delta;
-    if (newIdx < 0) newIdx = 0;
-    if (newIdx >= total) newIdx = total - 1;
+    let newIdx;
+    if (typeof panel.selectedIndex !== 'number' || panel.selectedIndex < 0) {
+        newIdx = delta < 0 ? total - 1 : 0;
+    } else {
+        newIdx = panel.selectedIndex + delta;
+        if (newIdx < 0) newIdx = 0;
+        if (newIdx >= total) newIdx = total - 1;
+    }
 
     setCursorIndex(panelId, newIdx);
     panel.lastAnchorIndex = newIdx;
@@ -2023,13 +2559,17 @@ function moveCursor(panelId, delta) {
 
 function setCursorIndex(panelId, idx) {
     const panel = ncState.panels[panelId];
-    panel.selectedIndex = idx;
-    const tbody = document.getElementById(`nc-${panelId}-tbody`);
-    if (!tbody) return;
-
-    const rows = tbody.querySelectorAll('.nc-row:not(.nc-row-up)');
+    const total = panel.filteredEntries.length;
+    const rows = getPanelEntryRows(panelId);
+    if (total === 0 || idx < 0) {
+        panel.selectedIndex = -1;
+        rows.forEach((r) => r.classList.remove('nc-row-cursor'));
+        return;
+    }
+    const clamped = Math.max(0, Math.min(idx, total - 1));
+    panel.selectedIndex = clamped;
     rows.forEach((r, i) => {
-        if (i === idx) {
+        if (i === clamped) {
             r.classList.add('nc-row-cursor');
             r.scrollIntoView({ block: 'nearest' });
         } else {
@@ -2045,6 +2585,9 @@ function toggleItemSelection(panelId) {
     const panel = ncState.panels[panelId];
     if (panel.filteredEntries.length === 0) return;
 
+    if (typeof panel.selectedIndex !== 'number' || panel.selectedIndex < 0) {
+        panel.selectedIndex = 0;
+    }
     const currentEntry = panel.filteredEntries[panel.selectedIndex];
     if (!currentEntry) return;
 
@@ -2057,22 +2600,23 @@ function toggleItemSelection(panelId) {
 
     // Move cursor down one row (classic NC behavior)
     moveCursor(panelId, 1);
-    renderTable(panelId);
+    syncRowSelectionUI(panelId);
 }
 
 /**
  * Row Click Handler (Shift, Ctrl, Standard click)
  */
-function handleRowClick(panelId, idx, e) {
+export function handleRowClick(panelId, idx, e) {
     const panel = ncState.panels[panelId];
     const entry = panel.filteredEntries[idx];
     if (!entry) return;
 
-    if (e.shiftKey) {
+    const key = getEntryKey(entry);
+    if (e?.shiftKey) {
         // Shift + Click: Range selection between anchor and clicked item
         const anchor = (typeof panel.lastAnchorIndex === 'number' && panel.lastAnchorIndex >= 0)
             ? panel.lastAnchorIndex
-            : panel.selectedIndex;
+            : (panel.selectedIndex >= 0 ? panel.selectedIndex : idx);
         const start = Math.min(anchor, idx);
         const end = Math.max(anchor, idx);
 
@@ -2084,25 +2628,41 @@ function handleRowClick(panelId, idx, e) {
             }
         }
         panel.selectedIndex = idx;
-        renderTable(panelId);
-    } else if (e.ctrlKey || e.metaKey) {
+        panel.lastAnchorIndex = anchor;
+        syncRowSelectionUI(panelId);
+    } else if (e?.ctrlKey || e?.metaKey) {
         // Ctrl + Click: Toggle individual entry selection
-        const key = getEntryKey(entry);
         if (panel.selectedItems.has(key)) {
             panel.selectedItems.delete(key);
         } else {
             panel.selectedItems.add(key);
         }
-        panel.selectedIndex = idx;
-        panel.lastAnchorIndex = idx;
-        renderTable(panelId);
+        if (panel.selectedItems.size === 0) {
+            panel.selectedIndex = -1;
+            panel.lastAnchorIndex = -1;
+        } else {
+            panel.selectedIndex = idx;
+            panel.lastAnchorIndex = idx;
+        }
+        syncRowSelectionUI(panelId);
     } else {
-        // Standard Click: Clear multiple selections and select only this item
+        // Standard Click: Clicking the sole already-selected row on a single click deselects it;
+        // on double-click (detail >= 2), keep it selected so dblclick navigates/opens cleanly.
+        const isSingleClick = !e || typeof e.detail !== 'number' || e.detail <= 1;
+        const isSoleSelected = (panel.selectedItems.size === 1 && panel.selectedItems.has(key) && panel.selectedIndex === idx)
+            || (panel.selectedItems.size === 0 && panel.selectedIndex === idx);
+        if (isSingleClick && isSoleSelected) {
+            panel.selectedItems.clear();
+            panel.selectedIndex = -1;
+            panel.lastAnchorIndex = -1;
+            syncRowSelectionUI(panelId);
+            return;
+        }
         panel.selectedItems.clear();
-        panel.selectedItems.add(getEntryKey(entry));
+        panel.selectedItems.add(key);
         panel.selectedIndex = idx;
         panel.lastAnchorIndex = idx;
-        renderTable(panelId);
+        syncRowSelectionUI(panelId);
     }
 }
 
@@ -2122,7 +2682,7 @@ function handleRowContextMenu(panelId, idx, entry, e) {
         panel.selectedItems.add(key);
         panel.lastAnchorIndex = idx;
         panel.selectedIndex = idx;
-        renderTable(panelId);
+        syncRowSelectionUI(panelId);
     } else {
         // Keep existing multi-selection, but move cursor to this item
         setCursorIndex(panelId, idx);
@@ -2140,13 +2700,19 @@ export function selectAll(panelId) {
     panel.filteredEntries.forEach(entry => {
         panel.selectedItems.add(getEntryKey(entry));
     });
-    renderTable(panelId);
+    if (panel.filteredEntries.length === 0) {
+        panel.selectedIndex = -1;
+        panel.lastAnchorIndex = -1;
+    }
+    syncRowSelectionUI(panelId);
 }
 
 export function clearSelection(panelId) {
     const panel = ncState.panels[panelId];
     panel.selectedItems.clear();
-    renderTable(panelId);
+    panel.selectedIndex = -1;
+    panel.lastAnchorIndex = -1;
+    syncRowSelectionUI(panelId);
 }
 
 export function invertSelection(panelId) {
@@ -2159,7 +2725,11 @@ export function invertSelection(panelId) {
             panel.selectedItems.add(key);
         }
     });
-    renderTable(panelId);
+    if (panel.selectedItems.size === 0) {
+        panel.selectedIndex = -1;
+        panel.lastAnchorIndex = -1;
+    }
+    syncRowSelectionUI(panelId);
 }
 
 /**
@@ -2264,6 +2834,28 @@ export function showContextMenu(clientX, clientY) {
     const isGDrive = panel && isShareableSource(panel);
     const localDir = getSelectedLocalDirEntry(ncState.activePanelId);
 
+    let targetEntries = [];
+    if (panel) {
+        if (panel.selectedItems && panel.selectedItems.size > 0) {
+            targetEntries = panel.filteredEntries.filter(e => panel.selectedItems.has(getEntryKey(e)));
+        } else {
+            const cur = panel.filteredEntries[panel.selectedIndex];
+            if (cur) targetEntries = [cur];
+        }
+    }
+    const includesVirtualRoot = targetEntries.some(e => isSharedWithMeVirtualEntry(e));
+    const isVirtualCurrentDir = Boolean(panel && isSharedWithMeVirtualPath(panel.currentPath));
+
+    const ncCtxRename = document.getElementById('nc-ctx-rename');
+    const ncCtxDelete = document.getElementById('nc-ctx-delete');
+    const ncCtxDeletePerm = document.getElementById('nc-ctx-delete-permanent');
+    const ncCtxMkdir = document.getElementById('nc-ctx-mkdir');
+    const isLocalPanel = Boolean(panel && String(panel.source || '').toLowerCase() === 'local');
+    if (ncCtxRename) ncCtxRename.style.display = includesVirtualRoot ? 'none' : '';
+    if (ncCtxDelete) ncCtxDelete.style.display = includesVirtualRoot ? 'none' : '';
+    if (ncCtxDeletePerm) ncCtxDeletePerm.style.display = (isLocalPanel && !includesVirtualRoot && !isVirtualCurrentDir) ? '' : 'none';
+    if (ncCtxMkdir) ncCtxMkdir.style.display = (isVirtualCurrentDir || includesVirtualRoot) ? 'none' : '';
+
     if (isGDrive && canShareSelection(ncState.activePanelId)) {
         if (shareMenu) shareMenu.style.display = '';
         if (gdriveShareItem) gdriveShareItem.style.display = '';
@@ -2346,7 +2938,7 @@ function getShareItems(panelId) {
         if (cur) entries = [cur];
     }
     return entries
-        .filter(e => e && e.name !== '..')
+        .filter(e => e && e.name !== '..' && !isSharedWithMeVirtualEntry(e))
         .map(e => ({
             path: e.drive_id ? `id:${e.drive_id}` : e.full_path,
             name: e.name,
@@ -2468,7 +3060,7 @@ export function getConflictMode() {
  * the in-job guard still pauses the job before the Drive is full).
  */
 export async function confirmDriveQuota(srcPanel, tgtPanel, opType, selectedEntries) {
-    if (!tgtPanel || !String(tgtPanel.source || '').startsWith('gdrive')) return true;
+    if (!tgtPanel || !isGDrivePanelSource(tgtPanel.source)) return true;
     try {
         const est = estimateSelectionBytes(selectedEntries, srcPanel && srcPanel.filteredEntries);
         const r = await callApp('NCPreflightDriveQuota', srcPanel.source, tgtPanel.source, tgtPanel.currentPath, opType, est.bytes, est.known);
@@ -2500,7 +3092,8 @@ export async function performCopy() {
     const tgtLabel = getSourceLabel(tgtPanel.source);
     let confirmMsg = '';
 
-    const isCrossGDrive = srcPanel.source.startsWith('gdrive') && tgtPanel.source.startsWith('gdrive') && srcPanel.source !== tgtPanel.source;
+    const isCrossGDrive = isGDrivePanelSource(srcPanel.source) && isGDrivePanelSource(tgtPanel.source)
+        && getEffectiveGDriveAccountId(srcPanel.source) !== getEffectiveGDriveAccountId(tgtPanel.source);
     if (isCrossGDrive) {
         confirmMsg = `🚀 [HESAPLAR ARASI KOPYALAMA]\n\nSeçilen ${items.length} öğe [${tgtLabel}] hesabına kopyalanacaktır.\n(Bulut içi aktarım denenir, 0 KB internet kotası harcar).\n\nHedef: ${tgtPanel.currentPath}\n\nOnaylıyor musunuz?`;
     } else {
@@ -2524,7 +3117,8 @@ export async function performCopy() {
         if (!wasBusy) {
             hideOperationProgress();
         }
-        showAppAlert(`Kopyalama başlatılamadı: ${err.message || String(err)}`, 'Hata');
+        const formatted = formatNCErrorDetails(err, 'copy');
+        showAppAlert(`${t('nc_err_copy_failed', 'Kopyalama başlatılamadı')}: ${formatted.message}`, t('dialog_title_error', 'Hata'), { type: 'error', details: formatted.details });
     }
 }
 
@@ -2535,7 +3129,7 @@ export async function performMove() {
 
     const selectedEntries = getEffectiveSelectedEntries(ncState.activePanelId);
     if (selectedEntries.length === 0) {
-        showAppAlert(t('msg_select_at_least_one_folder', 'Seçim yapılmadı.'), 'Bilgi');
+        showAppAlert(t('msg_select_at_least_one_folder', 'Seçim yapılmadı.'), t('dialog_title_info', 'Bilgi'), { type: 'info' });
         return;
     }
     const items = selectedEntries.map(e => JSON.stringify(e));
@@ -2544,7 +3138,8 @@ export async function performMove() {
     const tgtLabel = getSourceLabel(tgtPanel.source);
     let confirmMsg = '';
 
-    const isCrossGDrive = srcPanel.source.startsWith('gdrive') && tgtPanel.source.startsWith('gdrive') && srcPanel.source !== tgtPanel.source;
+    const isCrossGDrive = isGDrivePanelSource(srcPanel.source) && isGDrivePanelSource(tgtPanel.source)
+        && getEffectiveGDriveAccountId(srcPanel.source) !== getEffectiveGDriveAccountId(tgtPanel.source);
     if (isCrossGDrive) {
         confirmMsg = `⚠️ [HESAPLAR ARASI TAŞIMA - MOVE]\n\nSeçilen ${items.length} öğe [${tgtLabel}] hesabına TAŞINACAK ve [${srcLabel}] hesabından silinecektir (Depolama kotası hedef hesaba geçecektir).\n\nHedef: ${tgtPanel.currentPath}\n\nOnaylıyor musunuz?`;
     } else {
@@ -2568,34 +3163,190 @@ export async function performMove() {
         if (!wasBusy) {
             hideOperationProgress();
         }
-        showAppAlert(`Taşıma başlatılamadı: ${err.message || String(err)}`, 'Hata');
+        const formatted = formatNCErrorDetails(err, 'move');
+        showAppAlert(`${t('nc_err_move_failed', 'Taşıma başlatılamadı')}: ${formatted.message}`, t('dialog_title_error', 'Hata'), { type: 'error', details: formatted.details });
     }
 }
 
-export async function performDelete() {
-    if (ncState.isDeleting) return;
-    const panel = ncState.panels[ncState.activePanelId];
-    if (!panel) return;
-    const items = getEffectiveSelection(ncState.activePanelId);
-    if (!items || items.length === 0) {
-        showAppAlert(t('msg_select_at_least_one_folder', 'Seçim yapılmadı.'), 'Bilgi');
+const deleteOpUiState = {
+    timer: null,
+    toastTimer: null,
+    visible: false,
+    cancelled: false,
+    label: '',
+    phase: '',
+    count: 0
+};
+
+function showNCDeleteToast(text, warn = false, ms = 2600) {
+    if (typeof document === 'undefined' || !document.body) return;
+    let el = document.getElementById('nc-share-toast');
+    if (!el) {
+        el = document.createElement('div');
+        el.id = 'nc-share-toast';
+        el.setAttribute('role', 'status');
+        document.body.appendChild(el);
+    }
+    el.className = 'nc-share-toast' + (warn ? ' warn' : '');
+    el.textContent = String(text || '');
+    el.style.display = 'block';
+    if (deleteOpUiState.toastTimer) clearTimeout(deleteOpUiState.toastTimer);
+    deleteOpUiState.toastTimer = setTimeout(() => {
+        el.style.display = 'none';
+        deleteOpUiState.toastTimer = null;
+    }, ms);
+}
+
+function renderDeletePillText() {
+    if (typeof document === 'undefined') return;
+    const textEl = document.getElementById('nc-delete-status-text');
+    if (!textEl) return;
+    const name = deleteOpUiState.label || '...';
+    const count = Number(deleteOpUiState.count) || 0;
+    if (deleteOpUiState.phase === 'scanning') {
+        textEl.textContent = t('nc_delete_pill_scanning', '🔍 Sayılıyor: {name}').replace('{name}', name);
+    } else if (deleteOpUiState.phase === 'trashing') {
+        textEl.textContent = t('nc_delete_pill_trashing', '🗑️ Çöp kutusuna taşınıyor: {name}').replace('{name}', name);
+    } else {
+        const countLabel = count > 0 ? String(count) : '0';
+        textEl.textContent = t('nc_delete_pill_deleting', '🗑️ Siliniyor: {name} ({count})')
+            .replace('{name}', name)
+            .replace('{count}', countLabel);
+    }
+}
+
+function scheduleDeletePill(phase, label, count = 0) {
+    deleteOpUiState.phase = phase;
+    deleteOpUiState.label = label;
+    deleteOpUiState.count = count;
+
+    const showNow = () => {
+        deleteOpUiState.visible = true;
+        if (typeof document === 'undefined') return;
+        const pill = document.getElementById('nc-delete-status-pill');
+        const cancelBtn = document.getElementById('btn-nc-cancel-delete');
+        if (cancelBtn) cancelBtn.disabled = false;
+        renderDeletePillText();
+        if (pill) pill.style.display = 'inline-flex';
+    };
+
+    if (deleteOpUiState.visible || count >= 50) {
+        if (deleteOpUiState.timer) {
+            clearTimeout(deleteOpUiState.timer);
+            deleteOpUiState.timer = null;
+        }
+        showNow();
         return;
     }
 
+    if (!deleteOpUiState.timer) {
+        deleteOpUiState.timer = setTimeout(() => {
+            deleteOpUiState.timer = null;
+            if (ncState.isDeleting) {
+                showNow();
+            }
+        }, 700);
+    }
+}
+
+function hideDeletePill() {
+    if (deleteOpUiState.timer) {
+        clearTimeout(deleteOpUiState.timer);
+        deleteOpUiState.timer = null;
+    }
+    deleteOpUiState.visible = false;
+    deleteOpUiState.phase = '';
+    deleteOpUiState.count = 0;
+    if (typeof document === 'undefined') return;
+    const pill = document.getElementById('nc-delete-status-pill');
+    const cancelBtn = document.getElementById('btn-nc-cancel-delete');
+    if (pill) pill.style.display = 'none';
+    if (cancelBtn) cancelBtn.disabled = false;
+}
+
+export async function performDelete(options = {}) {
+    const requestedPermanent = Boolean(options && options.permanent === true);
+    if (ncState.isDeleting) {
+        showNCDeleteToast(
+            t('nc_delete_busy_warn', '⏳ Devam eden bir silme işlemi var ({name}). Bitmesini bekleyin veya [✕] ile durdurun.')
+                .replace('{name}', deleteOpUiState.label || '...'),
+            true,
+            3000
+        );
+        return;
+    }
+    const panel = ncState.panels[ncState.activePanelId];
+    if (!panel) return;
+
+    const isLocal = String(panel.source || '').toLowerCase() === 'local';
+    const isDrive = isGDrivePanelSource(panel.source);
+    if (requestedPermanent && !isLocal) {
+        if (isDrive) {
+            showNCDeleteToast(
+                t('nc_delete_permanent_drive_blocked', 'Google Drive ve paylaşımlı Drive bağlantılarında kalıcı silme kapalıdır; öğeler yalnızca çöp kutusuna taşınabilir.'),
+                true,
+                3200
+            );
+        }
+        return;
+    }
+
+    const selectedVirtual = (panel.filteredEntries || []).some(entry => {
+        const key = getEntryKey(entry);
+        const isTargeted = panel.selectedItems && panel.selectedItems.size > 0
+            ? panel.selectedItems.has(key)
+            : panel.filteredEntries[panel.selectedIndex] === entry;
+        return isTargeted && isSharedWithMeVirtualEntry(entry);
+    });
+    if (selectedVirtual) {
+        showAppAlert(t('shared_with_me_read_only_root', "'Benimle Paylaşılanlar' sanal kökü üzerinde bu işlem yapılamaz."), t('dialog_title_warning', 'Uyarı'), { type: 'warning' });
+        return;
+    }
+    const items = getEffectiveSelection(ncState.activePanelId);
+    if (!items || items.length === 0) {
+        showAppAlert(t('msg_select_at_least_one_folder', 'Seçim yapılmadı.'), t('dialog_title_info', 'Bilgi'), { type: 'info' });
+        return;
+    }
+
+    const firstRaw = String(items[0] || '');
+    const firstBase = firstRaw.split(/[\\/]+/).filter(Boolean).pop() || firstRaw;
+    const opLabel = items.length === 1
+        ? firstBase
+        : `${items.length} ${t('nc_footer_items_unit', 'öğe')}`;
+
     ncState.isDeleting = true;
+    deleteOpUiState.cancelled = false;
+    deleteOpUiState.label = opLabel;
     try {
         logAction('INFO', t('nc_delete_scanning', 'Klasör içeriği denetleniyor…'));
+        scheduleDeletePill('scanning', opLabel, 0);
 
         let summary = null;
         let summaryFailed = false;
+        let scanCancelled = false;
         try {
             summary = await callApp('NCDeleteSummary', panel.source, items);
         } catch (e) {
-            summaryFailed = true;
+            const scanErrStr = String(e?.message || e || '').toLowerCase();
+            if (deleteOpUiState.cancelled || scanErrStr.includes('context canceled') || scanErrStr.includes('iptal')) {
+                scanCancelled = true;
+            } else {
+                summaryFailed = true;
+            }
+        } finally {
+            hideDeletePill();
         }
 
-        const isDrive = panel.source === 'gdrive';
-        const title = `${t('nc_f8', 'Sil')} (F8)`;
+        if (scanCancelled || deleteOpUiState.cancelled) {
+            showNCDeleteToast(t('nc_delete_cancelled', '🛑 Silme işlemi durduruldu.'), true, 2600);
+            return;
+        }
+
+        const isPermanentLocal = isLocal && requestedPermanent;
+        const useTrash = (isLocal && !isPermanentLocal) || isDrive;
+        const title = isPermanentLocal
+            ? `🔥 ${t('nc_ctx_delete_permanent', 'Kalıcı Olarak Sil').replace(/^🔥\s*/, '')} (Shift+Del)`
+            : `${t('nc_f8', 'Sil')} (F8)`;
         let confirmMsg = '';
         let confirmOptions = {};
 
@@ -2612,8 +3363,8 @@ export async function performDelete() {
             const nonEmptyItems = (summary.items || []).filter(it => it.nonEmpty);
 
             if (items.length === 1 && (nonEmptyItems.length === 1 || nonEmptyItems.length === 0)) {
-                const key = isDrive ? 'nc_confirm_delete_nonempty_single_trash' : 'nc_confirm_delete_nonempty_single';
-                const defaultMsg = isDrive
+                const key = useTrash ? 'nc_confirm_delete_nonempty_single_trash' : 'nc_confirm_delete_nonempty_single';
+                const defaultMsg = useTrash
                     ? "'{name}' klasörü dolu: {files} dosya, {dirs} alt klasör ({size}). İçindekilerle birlikte çöp kutusuna taşınacak. Devam edilsin mi?"
                     : "'{name}' klasörü dolu: {files} dosya, {dirs} alt klasör ({size}). İçindekilerle birlikte KALICI olarak silinecek. Devam edilsin mi?";
                 const name = (nonEmptyItems[0] && nonEmptyItems[0].name) ? nonEmptyItems[0].name : items[0];
@@ -2623,8 +3374,8 @@ export async function performDelete() {
                     .replace('{dirs}', dirsStr)
                     .replace('{size}', sizeStr);
             } else {
-                const key = isDrive ? 'nc_confirm_delete_nonempty_multi_trash' : 'nc_confirm_delete_nonempty_multi';
-                const defaultMsg = isDrive
+                const key = useTrash ? 'nc_confirm_delete_nonempty_multi_trash' : 'nc_confirm_delete_nonempty_multi';
+                const defaultMsg = useTrash
                     ? '{count} öğe seçildi; bunlardan {nonEmpty} klasör dolu. Toplam {files} dosya, {dirs} alt klasör ({size}) çöp kutusuna taşınacak. Devam edilsin mi?'
                     : '{count} öğe seçildi; bunlardan {nonEmpty} klasör dolu. Toplam {files} dosya, {dirs} alt klasör ({size}) KALICI olarak silinecek. Devam edilsin mi?';
                 confirmMsg = t(key, defaultMsg)
@@ -2636,35 +3387,68 @@ export async function performDelete() {
             }
             confirmOptions = { dangerous: true };
         } else {
-            if (isDrive) {
+            if (useTrash) {
                 confirmMsg = t('nc_confirm_delete_trash', 'Seçilen {count} öğeyi çöp kutusuna taşımak istediğinize emin misiniz?')
                     .replace('{count}', items.length);
+                confirmOptions = {};
+            } else if (isPermanentLocal) {
+                confirmMsg = t('nc_confirm_delete_permanent', 'Seçilen {count} öğe çöp kutusuna taşınmadan KALICI olarak silinecek. Devam edilsin mi?')
+                    .replace('{count}', items.length);
+                confirmOptions = { dangerous: true };
             } else {
                 confirmMsg = t('nc_confirm_delete', 'Seçilen {count} öğeyi silmek istediğinize emin misiniz?')
                     .replace('{count}', items.length);
+                confirmOptions = {};
             }
-            confirmOptions = {};
         }
 
         const confirmed = await showAppConfirm(confirmMsg, title, confirmOptions);
         if (!confirmed) return;
 
+        deleteOpUiState.cancelled = false;
+        const deleteStartMs = Date.now();
+        const opPhase = (isLocal && !isPermanentLocal) ? 'trashing' : 'deleting';
+        scheduleDeletePill(opPhase, opLabel, 0);
+
         try {
-            await callApp('NCDelete', panel.source, items);
+            if (isPermanentLocal) {
+                await callApp('NCDeletePermanent', panel.source, items);
+            } else {
+                await callApp('NCDelete', panel.source, items);
+            }
+            hideDeletePill();
             panel.selectedItems.clear();
+            panel.selectedIndex = -1;
+            panel.lastAnchorIndex = -1;
             loadPanel(ncState.activePanelId, panel.currentPath);
+            if (Date.now() - deleteStartMs >= 2000) {
+                showNCDeleteToast(
+                    t('nc_delete_done_toast', '✅ Silme tamamlandı: {name}').replace('{name}', opLabel),
+                    false,
+                    2600
+                );
+            }
         } catch (err) {
+            hideDeletePill();
             const errStr = err?.message || String(err);
-            if (errStr.includes('korunan sistem klasörü')) {
+            const lowerErr = errStr.toLowerCase();
+            if (deleteOpUiState.cancelled || lowerErr.includes('context canceled') || lowerErr.includes('iptal edildi')) {
+                loadPanel(ncState.activePanelId, panel.currentPath);
+                showNCDeleteToast(t('nc_delete_cancelled', '🛑 Silme işlemi durduruldu.'), true, 2600);
+            } else if (errStr.includes('korunan sistem klasörü')) {
                 const protMsg = t('nc_delete_protected_path', 'Korunan sistem klasörü silinemez: {path}')
                     .replace('{path}', items.length === 1 ? items[0] : (errStr.split(':').slice(1).join(':').trim() || items.join(', ')));
-                showAppAlert(protMsg, 'Hata');
+                showAppAlert(protMsg, t('dialog_title_error', 'Hata'), { type: 'error' });
             } else {
-                showAppAlert(formatNCError(err, 'delete'), 'Hata');
+                const formatted = formatNCErrorDetails(err, 'delete');
+                showAppAlert(formatted.message, t('dialog_title_error', 'Hata'), { type: 'error', details: formatted.details });
             }
         }
     } finally {
+        hideDeletePill();
         ncState.isDeleting = false;
+        deleteOpUiState.label = '';
+        deleteOpUiState.cancelled = false;
     }
 }
 
@@ -2775,6 +3559,10 @@ export function openRenameModal() {
         showAppAlert(t('nc_select_item_to_rename', 'İsim değiştirmek için geçerli bir dosya veya klasör seçin.'), 'Bilgi');
         return;
     }
+    if (isSharedWithMeVirtualEntry(current)) {
+        showAppAlert(t('shared_with_me_read_only_root', "'Benimle Paylaşılanlar' sanal kökü üzerinde bu işlem yapılamaz."), 'Uyarı');
+        return;
+    }
 
     const modal = document.getElementById('nc-rename-modal');
     const input = document.getElementById('nc-rename-input');
@@ -2806,38 +3594,71 @@ async function submitRename() {
         if (modal) modal.style.display = 'none';
         loadPanel(ncState.activePanelId, panel.currentPath);
     } catch (err) {
-        showAppAlert(`İsim değiştirilemedi: ${formatNCError(err)}`, 'Hata');
+        const formatted = formatNCErrorDetails(err, 'rename');
+        showAppAlert(`${t('nc_err_rename_failed', 'İsim değiştirilemedi')}: ${formatted.message}`, t('dialog_title_error', 'Hata'), { type: 'error', details: formatted.details });
     }
+}
+
+function formatNCErrorDetails(err, op = '') {
+    const raw = (err && err.message) ? err.message : String(err || '');
+    const lower = raw.toLowerCase();
+
+    const translate = (friendly) => ({ message: friendly, details: raw && raw !== friendly ? raw : '' });
+
+    if (raw.includes('userRateLimitExceeded') || raw.includes('rateLimitExceeded') || (raw.includes('403') && lower.includes('rate limit'))) {
+        return translate(t('nc_err_gdrive_rate_limit', 'Google Drive istek hız sınırı aşıldı (Geçici sunucu yoğunluğu). Lütfen birkaç saniye bekleyip tekrar deneyin.'));
+    }
+    if (raw.includes('quotaExceeded') || raw.includes('storageQuotaExceeded') || raw.includes('dailyLimitExceeded')) {
+        return translate(t('nc_err_gdrive_quota_exceeded', 'Google Drive depolama veya API kotası aşıldı.'));
+    }
+    if (lower.includes('cannot delete root shared directory') || lower.includes('cannot remove root shared directory') || lower.includes('cannot rename root shared directory')) {
+        return translate(t('nc_err_root_protected', 'Paylaşılan ana klasörün kendisi silinemez veya yeniden adlandırılamaz; yalnızca içindeki öğelerde işlem yapabilirsiniz.'));
+    }
+    if (lower.includes('single-file shared link')) {
+        return translate(t('nc_err_gdrive_single_file_write', 'Bu paylaşım bağlantısı tek bir dosyaya ait olduğu için içine yeni dosya yüklenemez veya klasör oluşturulamaz.'));
+    }
+    if (lower.includes('uploads not allowed under read-only') || lower.includes('read-only permission')) {
+        return translate(t('nc_err_readonly_write', 'Bu paylaşılan klasör yalnızca okunabilir (Salt Okunur) olarak paylaşılmış. Buraya dosya yükleyemez veya değişiklik yapamazsınız.'));
+    }
+    if (lower.includes('drop-only permission')) {
+        return translate(t('nc_err_drop_only_modify', 'Bu paylaşımda silme veya mevcut dosyaları değiştirme yetkiniz bulunmuyor. Yalnızca yeni dosya ve klasör ekleyebilirsiniz.'));
+    }
+    if (
+        lower.includes('insufficientfilepermissions') ||
+        lower.includes('does not have sufficient permissions') ||
+        lower.includes('cannotdeletefile') ||
+        lower.includes('cannottrashfile') ||
+        lower.includes('cannotmodifyinheritedpermission') ||
+        lower.includes('permission denied') ||
+        (lower.includes('error 403') && lower.includes('permission'))
+    ) {
+        if (op === 'delete') {
+            return translate(t('nc_err_gdrive_insufficient_delete', 'Bu paylaşılan dosya veya klasörü silme yetkiniz bulunmuyor. Paylaşım sahibi size yalnızca görüntüleme veya ekleme izni vermiş olabilir.'));
+        }
+        if (op === 'rename' || op === 'mkdir' || op === 'write' || op === 'copy' || op === 'move') {
+            return translate(t('nc_err_gdrive_insufficient_write', 'Bu paylaşılan öğe üzerinde değişiklik yapma (yazma, yeniden adlandırma veya oluşturma) yetkiniz bulunmuyor.'));
+        }
+        return translate(t('nc_err_permission_denied', 'Bu işlem için gerekli paylaşım yetkiniz bulunmuyor. Lütfen paylaşım sahibinden izinleri kontrol etmesini isteyin.'));
+    }
+    if (lower.includes('error 404') || lower.includes('filenotfound') || (lower.includes('notfound') && lower.includes('googleapi'))) {
+        return translate(t('nc_err_gdrive_not_found', 'İlgili dosya veya klasör Google Drive üzerinde bulunamadı. Silinmiş veya erişim izniniz kaldırılmış olabilir.'));
+    }
+    if (lower.includes('error 401') || lower.includes('invalidcredentials') || lower.includes('autherror')) {
+        return translate(t('nc_err_gdrive_unauthorized', 'Google Drive oturum veya yetkilendirme süresi dolmuş. Lütfen hesabınızı yeniden bağlayın.'));
+    }
+    return { message: raw, details: '' };
 }
 
 function formatNCError(err, op = '') {
-    const raw = (err && err.message) ? err.message : String(err || '');
-    const lower = raw.toLowerCase();
-    if (raw.includes('userRateLimitExceeded') || raw.includes('rateLimitExceeded') || (raw.includes('403') && (raw.includes('Rate limit') || raw.includes('rate limit')))) {
-        return 'Google Drive istek hız sınırı aşıldı (Geçici sunucu yoğunluğu). Lütfen birkaç saniye bekleyip tekrar deneyin.';
-    }
-    if (raw.includes('quotaExceeded') || raw.includes('dailyLimitExceeded')) {
-        return 'Google Drive depolama veya API kotası aşıldı.';
-    }
-    if (lower.includes('cannot delete root shared directory') || lower.includes('cannot remove root shared directory') || lower.includes('cannot rename root shared directory')) {
-        return t('nc_err_root_protected', 'Paylaşılan ana klasörün kendisi silinemez veya yeniden adlandırılamaz; yalnızca içindeki öğelerde işlem yapabilirsiniz.');
-    }
-    if (lower.includes('uploads not allowed under read-only') || lower.includes('read-only permission')) {
-        return t('nc_err_readonly_write', 'Bu paylaşılan klasör yalnızca okunabilir (Salt Okunur) olarak paylaşılmış. Buraya dosya yükleyemez veya değişiklik yapamazsınız.');
-    }
-    if (lower.includes('drop-only permission')) {
-        return t('nc_err_drop_only_modify', 'Bu paylaşımda silme veya mevcut dosyaları değiştirme yetkiniz bulunmuyor. Yalnızca yeni dosya ve klasör ekleyebilirsiniz.');
-    }
-    if (lower.includes('permission denied')) {
-        if (op === 'delete') {
-            return t('nc_err_drop_only_modify', 'Bu paylaşımda silme veya mevcut dosyaları değiştirme yetkiniz bulunmuyor. Yalnızca yeni dosya ve klasör ekleyebilirsiniz.');
-        }
-        return t('nc_err_permission_denied', 'Bu işlem için gerekli paylaşım yetkiniz bulunmuyor. Lütfen paylaşım sahibinden izinleri kontrol etmesini isteyin.');
-    }
-    return raw;
+    return formatNCErrorDetails(err, op).message;
 }
 
 export function openMkDirModal() {
+    const panel = ncState.panels[ncState.activePanelId];
+    if (panel && isSharedWithMeVirtualPath(panel.currentPath)) {
+        showAppAlert(t('shared_with_me_read_only_root', "'Benimle Paylaşılanlar' sanal kökü üzerinde bu işlem yapılamaz."), t('dialog_title_warning', 'Uyarı'), { type: 'warning' });
+        return;
+    }
     const modal = document.getElementById('nc-mkdir-modal');
     const input = document.getElementById('nc-mkdir-input');
     if (modal && input) {
@@ -2860,7 +3681,8 @@ async function submitMkDir() {
         if (modal) modal.style.display = 'none';
         loadPanel(ncState.activePanelId, panel.currentPath);
     } catch (err) {
-        showAppAlert(`Klasör oluşturulamadı: ${formatNCError(err)}`, 'Hata');
+        const formatted = formatNCErrorDetails(err, 'mkdir');
+        showAppAlert(`${t('nc_err_mkdir_failed', 'Klasör oluşturulamadı')}: ${formatted.message}`, t('dialog_title_error', 'Hata'), { type: 'error', details: formatted.details });
     }
 }
 
@@ -3023,7 +3845,7 @@ export async function openPropertiesModal(customSource, customPaths) {
         const isCloud = Boolean(
             (props.source_kind && props.source_kind.startsWith('gdrive')) ||
             props.is_cloud ||
-            (source && source.startsWith('gdrive'))
+            isGDrivePanelSource(source)
         );
 
         // Sizes
@@ -5008,6 +5830,21 @@ function setupDOMListeners() {
                     await handleAddNewGDriveAccountFromNC(panelId);
                     return;
                 }
+                if (val === 'gdrive_link:add_new') {
+                    sel.value = ncState.panels[panelId].source || 'local';
+                    openRemoteModal(panelId, { defaultProtocol: 'gdrive_link' });
+                    return;
+                }
+                if (val === 'ncshare:add_new') {
+                    sel.value = ncState.panels[panelId].source || 'local';
+                    openRemoteModal(panelId, { defaultProtocol: 'ncshare' });
+                    return;
+                }
+                if (val === 'remote:add_new') {
+                    sel.value = ncState.panels[panelId].source || 'local';
+                    openRemoteModal(panelId, { defaultProtocol: 'ftp' });
+                    return;
+                }
                 ncState.panels[panelId].source = val;
                 const defPath = val === 'local' ? (ncState.drives[0]?.full_path || (window.runtime?.Environment?.()?.platform === 'windows' ? 'C:\\' : '/')) : '/';
                 loadPanel(panelId, defPath);
@@ -5097,12 +5934,18 @@ function setupDOMListeners() {
             };
         }
 
-        // Panel focus click & empty space context menu
+        // Panel focus click & empty space selection clear / context menu
         const panelEl = document.getElementById(`nc-panel-${panelId}`);
         if (panelEl) {
             panelEl.onclick = () => setActivePanel(panelId);
             const tableContainer = panelEl.querySelector('.nc-table-container');
             if (tableContainer) {
+                tableContainer.onclick = (e) => {
+                    if (e?.target?.closest?.('.nc-row, thead, input, select, button, .nc-col-resizer, .nc-share-badge')) return;
+                    if (e?.stopPropagation) e.stopPropagation();
+                    setActivePanel(panelId);
+                    clearSelection(panelId);
+                };
                 tableContainer.oncontextmenu = (e) => {
                     if (e.target.closest('.nc-row, thead, input, select, button, .nc-col-resizer')) return;
                     e.preventDefault();
@@ -5306,25 +6149,37 @@ function setupDOMListeners() {
     });
 
     document.getElementById('nc-remote-proto')?.addEventListener('change', (e) => {
-        const proto = (e.target.value || 'ftp').toLowerCase();
-        const portInp = document.getElementById('nc-remote-port');
-        const keyRow = document.getElementById('nc-remote-keypath-row');
-        const standardFields = document.getElementById('nc-remote-standard-fields');
-        const ncshareGroup = document.getElementById('nc-remote-ncshare-group');
+        applyRemoteProtocolUI(e.target.value);
+    });
 
-        if (proto === 'ncshare') {
-            if (standardFields) standardFields.style.display = 'none';
-            if (ncshareGroup) ncshareGroup.style.display = 'flex';
-        } else {
-            if (standardFields) standardFields.style.display = 'flex';
-            if (ncshareGroup) ncshareGroup.style.display = 'none';
-            if (proto === 'sftp') {
-                if (keyRow) keyRow.style.display = 'block';
-                if (portInp && (portInp.value === '21' || !portInp.value)) portInp.value = '22';
-            } else {
-                if (keyRow) keyRow.style.display = 'none';
-                if (portInp && (portInp.value === '22' || !portInp.value)) portInp.value = '21';
+    document.getElementById('btn-nc-remote-paste-gdrive-url')?.addEventListener('click', async () => {
+        let text = '';
+        try {
+            if (navigator?.clipboard?.readText) {
+                text = await navigator.clipboard.readText();
+            } else if (window.runtime?.ClipboardGetText) {
+                text = await window.runtime.ClipboardGetText();
             }
+        } catch (_) { /* ignore */ }
+        const urlInp = document.getElementById('nc-remote-gdrive-url');
+        if (urlInp && text) {
+            urlInp.value = text.trim();
+            handleGDriveLinkInput(text.trim());
+        }
+    });
+
+    document.getElementById('nc-remote-gdrive-url')?.addEventListener('input', (e) => {
+        const val = e.target.value;
+        if (gdriveLinkPreviewTimer) clearTimeout(gdriveLinkPreviewTimer);
+        gdriveLinkPreviewTimer = setTimeout(() => {
+            handleGDriveLinkInput(val);
+        }, 350);
+    });
+
+    document.getElementById('nc-remote-gdrive-account')?.addEventListener('change', () => {
+        const val = document.getElementById('nc-remote-gdrive-url')?.value || '';
+        if (val.trim()) {
+            handleGDriveLinkInput(val);
         }
     });
 
@@ -5343,12 +6198,16 @@ function setupDOMListeners() {
         try {
             const preview = await callApp('NCParseMagnetURI', magnet);
             if (preview) {
+                parsedNCShareMeta = { magnet: magnet, host_name: preview.host_name || '' };
+                const previewName = preview.host_name
+                    ? `${preview.host_name}\\${preview.name || 'Share'}`
+                    : (preview.name || 'Share');
                 previewCard.style.display = 'block';
                 previewCard.style.background = 'rgba(59, 130, 246, 0.08)';
                 previewCard.style.color = 'var(--text-color)';
                 previewCard.style.borderColor = '#93c5fd';
                 const parsedMsg = t('nc_remote_magnet_parsed', 'Bağlantı doğrulandı: {name} ({perm})')
-                    .replace('{name}', preview.name || 'Share')
+                    .replace('{name}', previewName)
                     .replace('{perm}', String(preview.permission || 'ro').toUpperCase());
                 previewCard.textContent = `✅ ${parsedMsg}`;
 
@@ -5357,6 +6216,7 @@ function setupDOMListeners() {
                 }
             }
         } catch (err) {
+            parsedNCShareMeta = { magnet: '', host_name: '' };
             previewCard.style.display = 'block';
             previewCard.style.background = '#fee2e2';
             previewCard.style.color = '#b91c1c';
@@ -5509,6 +6369,17 @@ function setupDOMListeners() {
     document.getElementById('nc-ctx-delete')?.addEventListener('click', () => {
         hideContextMenu();
         performDelete();
+    });
+    document.getElementById('nc-ctx-delete-permanent')?.addEventListener('click', () => {
+        hideContextMenu();
+        performDelete({ permanent: true });
+    });
+    document.getElementById('btn-nc-cancel-delete')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        deleteOpUiState.cancelled = true;
+        const cancelBtn = document.getElementById('btn-nc-cancel-delete');
+        if (cancelBtn) cancelBtn.disabled = true;
+        callApp('NCCancelDelete').catch(() => {});
     });
     document.getElementById('nc-ctx-compare')?.addEventListener('click', () => {
         hideContextMenu();
@@ -5754,12 +6625,21 @@ function setupColumnResizers() {
     let resizingTable = null;
     let tableWidth = 0;
 
+    const getVisibleColsForTable = (table) => {
+        const panelId = table?.id === 'nc-right-table' ? 'right' : 'left';
+        const showOwner = isGDrivePanelSource(ncState.panels[panelId]?.source);
+        return ['name', 'owner', 'ext', 'size', 'date'].filter(c => {
+            if (c === 'owner' && !showOwner) return false;
+            return Boolean(ncState.columnConfig?.visible?.[c]);
+        });
+    };
+
     const onMouseMove = (e) => {
         if (!resizingCol || !resizingTable) return;
         const deltaX = e.clientX - startX;
         const deltaPercent = (deltaX / tableWidth) * 100;
 
-        const visibleCols = ['name', 'ext', 'size', 'date'].filter(c => ncState.columnConfig?.visible?.[c]);
+        const visibleCols = getVisibleColsForTable(resizingTable);
         const colIdx = visibleCols.indexOf(resizingCol);
         if (colIdx < 0 || colIdx >= visibleCols.length - 1) return;
 
@@ -5808,7 +6688,7 @@ function setupColumnResizers() {
             const table = resizer.closest('.nc-file-table');
             if (!table) return;
 
-            const visibleCols = ['name', 'ext', 'size', 'date'].filter(c => ncState.columnConfig?.visible?.[c]);
+            const visibleCols = getVisibleColsForTable(table);
             const colIdx = visibleCols.indexOf(col);
             if (colIdx < 0 || colIdx >= visibleCols.length - 1) return;
 
@@ -5875,7 +6755,7 @@ function setupHeaderContextMenu() {
         };
     });
 
-    ['ext', 'size', 'date'].forEach(col => {
+    ['owner', 'ext', 'size', 'date'].forEach(col => {
         const chk = document.getElementById(`nc-col-chk-${col}`);
         if (!chk) return;
         chk.onchange = () => {
@@ -5902,6 +6782,7 @@ function setupHeaderContextMenu() {
 
     const sortItems = [
         { id: 'nc-sort-by-name', field: 'name' },
+        { id: 'nc-sort-by-owner', field: 'owner' },
         { id: 'nc-sort-by-ext', field: 'ext' },
         { id: 'nc-sort-by-date', field: 'date' },
         { id: 'nc-sort-by-size', field: 'size' }
@@ -6036,6 +6917,14 @@ function handleGlobalKeydown(e) {
         return;
     }
 
+    // Shift + F8 (Permanent local delete shortcut)
+    if (e.shiftKey && (fMatch === 'F8' || e.key === 'F8' || e.code === 'F8')) {
+        e.preventDefault();
+        e.stopPropagation();
+        performDelete({ permanent: true });
+        return;
+    }
+
     // Ctrl + F3..F6 Sorting shortcuts
     if ((e.ctrlKey || e.metaKey) && fMatch) {
         e.preventDefault();
@@ -6125,13 +7014,20 @@ function handleGlobalKeydown(e) {
         const total = panel.filteredEntries.length;
         if (total === 0) return;
 
-        const anchor = (typeof panel.lastAnchorIndex === 'number' && panel.lastAnchorIndex >= 0)
-            ? panel.lastAnchorIndex
-            : panel.selectedIndex;
-
-        let newIdx = panel.selectedIndex + delta;
-        if (newIdx < 0) newIdx = 0;
-        if (newIdx >= total) newIdx = total - 1;
+        let newIdx;
+        let anchor;
+        if (typeof panel.selectedIndex !== 'number' || panel.selectedIndex < 0) {
+            newIdx = delta > 0 ? 0 : total - 1;
+            anchor = newIdx;
+            panel.lastAnchorIndex = anchor;
+        } else {
+            anchor = (typeof panel.lastAnchorIndex === 'number' && panel.lastAnchorIndex >= 0)
+                ? panel.lastAnchorIndex
+                : panel.selectedIndex;
+            newIdx = panel.selectedIndex + delta;
+            if (newIdx < 0) newIdx = 0;
+            if (newIdx >= total) newIdx = total - 1;
+        }
 
         panel.selectedIndex = newIdx;
         panel.selectedItems.clear();
@@ -6143,7 +7039,8 @@ function handleGlobalKeydown(e) {
             if (ent) panel.selectedItems.add(getEntryKey(ent));
         }
 
-        renderTable(panelId);
+        syncRowSelectionUI(panelId);
+        ensureRowVisible(panelId);
         return;
     }
 
@@ -6213,7 +7110,7 @@ function handleGlobalKeydown(e) {
             break;
         case 'Delete':
             e.preventDefault();
-            performDelete();
+            performDelete({ permanent: Boolean(e.shiftKey) });
             break;
     }
 }
@@ -6434,6 +7331,18 @@ function setupWailsEventListeners() {
                 loadPanel(pid, p.currentPath, true);
             }
         });
+    });
+
+    EventsOn('nc:delete-progress', (ev) => {
+        if (!ev) return;
+        if (ev.phase === 'done' || ev.phase === 'cancelled' || ev.phase === 'error') {
+            hideDeletePill();
+            return;
+        }
+        if (!ncState.isDeleting) return;
+        const name = ev.item_name || deleteOpUiState.label || '...';
+        const count = Number(ev.deleted_count) || 0;
+        scheduleDeletePill(ev.phase || 'deleting', name, count);
     });
 }
 
@@ -6687,6 +7596,7 @@ function getSourceBadgeLabel(source) {
     if (source === 'gdrive' || source.startsWith('gdrive:')) return '☁️ GDRIVE';
     const profile = (ncState.remoteProfiles || []).find(p => p.id === source);
     if (profile) {
+        if (isGDriveLinkProfile(profile)) return '🔗 DRIVE-LINK';
         const proto = (profile.protocol || 'ftp').toUpperCase();
         return `${proto === 'SFTP' ? '🔐' : '🌐'} ${proto}`;
     }
@@ -7105,13 +8015,17 @@ function renderManageFavoritesList() {
             }
         });
 
-        btnDelete?.addEventListener('click', () => {
-            if (confirm(t('nc_fav_delete_confirm', 'Bu favoriyi kaldırmak istediğinize emin misiniz?'))) {
-                let favs = getFavorites();
-                favs = favs.filter(f => f.id !== favId && (f.id || f.path !== fav.path));
-                saveFavorites(favs);
-                renderManageFavoritesList();
-            }
+        btnDelete?.addEventListener('click', async () => {
+            const confirmed = await showAppConfirm(
+                t('nc_fav_delete_confirm', 'Bu favoriyi kaldırmak istediğinize emin misiniz?'),
+                t('btn_delete', 'Sil')
+            );
+            if (!confirmed) return;
+            const targetFav = sorted.find(f => f && f.id === favId);
+            let favs = getFavorites();
+            favs = favs.filter(f => f && f.id !== favId && !(targetFav && !f.id && f.path === targetFav.path));
+            saveFavorites(favs);
+            renderManageFavoritesList();
         });
     });
 }

@@ -97,7 +97,7 @@ export async function loadFolderTree(rootID) {
     try {
         const targetID = rootID || state.configuredRootID || 'root';
         const rootDetails = await GetFolderDetails(targetID);
-        const rootNode = createTreeNode(rootDetails.id, rootDetails.name, true);
+        const rootNode = createTreeNode(rootDetails.id, rootDetails.name, true, true, 0, '', rootDetails.shared_by || '', !!rootDetails.is_virtual);
         rootNode.classList.add('tree-root-node');
         treeContainer.innerHTML = '';
         treeContainer.appendChild(rootNode);
@@ -221,7 +221,7 @@ export function syncDownloadTargetsFromTree() {
     autoSaveConfig();
 }
 
-export function createTreeNode(id, name, isExpanded = false, isFolder = true, size = 0, mimeType = '') {
+export function createTreeNode(id, name, isExpanded = false, isFolder = true, size = 0, mimeType = '', sharedBy = '', isVirtual = false) {
     const node = document.createElement('div');
     node.className = 'tree-node';
     node.dataset.id = id;
@@ -229,6 +229,11 @@ export function createTreeNode(id, name, isExpanded = false, isFolder = true, si
     node.dataset.isFolder = isFolder ? 'true' : 'false';
     node.dataset.size = size || 0;
     node.dataset.mimeType = mimeType || '';
+    const isVirtualNode = id === '__shared_with_me__' || Boolean(isVirtual);
+    if (isVirtualNode) {
+        node.dataset.virtual = 'true';
+        node.classList.add('shared-with-me-node');
+    }
 
     const content = document.createElement('div');
     content.className = 'tree-node-content';
@@ -278,15 +283,21 @@ export function createTreeNode(id, name, isExpanded = false, isFolder = true, si
 
     const label = document.createElement('span');
     label.className = 'tree-label';
-    label.title = name;
-    if (isFolder) {
-        label.textContent = `📁 ${name}`;
+    if (id === '__shared_with_me__') {
+        const displayName = t('shared_with_me_folder', name);
+        label.title = t('shared_with_me_virtual_tooltip', 'Sizinle paylaşılan Google Drive dosya ve klasörleri');
+        label.appendChild(document.createTextNode(`👥 ${displayName}`));
+        label.style.fontWeight = '600';
+    } else if (isFolder) {
+        label.title = name;
+        label.appendChild(document.createTextNode(`📁 ${name}`));
         label.style.fontWeight = '600';
     } else {
+        label.title = name;
         const { icon, ext } = getFileIconAndExt(name, mimeType);
         const fullName = name + ext;
         const sizeStr = size > 0 ? ` (${formatFileSize(size)})` : '';
-        label.textContent = `${icon} ${fullName}${sizeStr}`;
+        label.appendChild(document.createTextNode(`${icon} ${fullName}${sizeStr}`));
         label.style.fontWeight = '400';
     }
 
@@ -354,7 +365,7 @@ export async function expandFolderNode(nodeElement, parentID) {
 
         const sorted = sortDriveItems(items);
         sorted.forEach(item => {
-            const childNode = createTreeNode(item.id, item.name, false, item.is_folder, item.size, item.mime_type);
+            const childNode = createTreeNode(item.id, item.name, false, item.is_folder, item.size, item.mime_type, item.shared_by || '', !!item.is_virtual);
             if (shouldCheck) {
                 const childCb = getNodeCheckbox(childNode);
                 if (childCb) childCb.checked = true;
@@ -526,7 +537,7 @@ export function setupDownloadTab(switchTabCallback) {
                 }
 
                 results.forEach(item => {
-                    const node = createTreeNode(item.id, item.name, false, item.is_folder, item.size, item.mime_type);
+                    const node = createTreeNode(item.id, item.name, false, item.is_folder, item.size, item.mime_type, item.shared_by || '', !!item.is_virtual);
                     treeContainer.appendChild(node);
                 });
             } catch (err) {

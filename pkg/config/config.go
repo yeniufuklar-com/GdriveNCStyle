@@ -24,19 +24,25 @@ type DownloadTargetItem struct {
 }
 
 type RemoteServerProfile struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Protocol    string `json:"protocol"` // "ftp", "ftps", "sftp", "ncshare"
-	Host        string `json:"host"`
-	Port        int    `json:"port"`
-	Username    string `json:"username"`
-	Password    string `json:"password"`
-	KeyPath     string `json:"key_path,omitempty"`
-	RootPath    string `json:"root_path"`
-	Passive     bool   `json:"passive"`
-	TLS         bool   `json:"tls"`
-	MagnetURI   string `json:"magnet_uri,omitempty"`
-	ClientAlias string `json:"client_alias,omitempty"`
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	Protocol         string `json:"protocol"` // "ftp", "ftps", "sftp", "ncshare", "gdrive_link"
+	Host             string `json:"host"`
+	Port             int    `json:"port"`
+	Username         string `json:"username"`
+	Password         string `json:"password"`
+	KeyPath          string `json:"key_path,omitempty"`
+	RootPath         string `json:"root_path"`
+	Passive          bool   `json:"passive"`
+	TLS              bool   `json:"tls"`
+	MagnetURI        string `json:"magnet_uri,omitempty"`
+	ClientAlias      string `json:"client_alias,omitempty"`
+	ShareURL         string `json:"share_url,omitempty"`
+	DriveItemID      string `json:"drive_item_id,omitempty"`
+	DriveResourceKey string `json:"drive_resource_key,omitempty"`
+	DriveAccountID   string `json:"drive_account_id,omitempty"`
+	DriveOwnerEmail  string `json:"drive_owner_email,omitempty"`
+	DriveItemIsFile  bool   `json:"drive_item_is_file,omitempty"`
 }
 
 type NCThemeSlot struct {
@@ -125,13 +131,24 @@ type AppConfig struct {
 	// APIMaxBackoffSecondsValue. config.json only; kept by
 	// KeepBackendOnlySettings.
 	APIMaxBackoffSeconds *int `json:"api_max_backoff_seconds,omitempty"`
-	// NCShare network, DDNS, UPnP & Cloudflare Tunnel settings.
-	NCSharePublicHost      string `json:"ncshare_public_host,omitempty"`
-	NCShareFixedPort       *int   `json:"ncshare_fixed_port,omitempty"`
-	NCShareIncludePublicIP *bool  `json:"ncshare_include_public_ip,omitempty"`
-	NCShareEnableUPnP      *bool  `json:"ncshare_enable_upnp,omitempty"`
-	NCShareCloudflareToken string `json:"ncshare_cloudflare_token,omitempty"`
+	// NCShare network, DDNS, UPnP, Cloudflare & Tailscale Funnel settings.
+	NCSharePublicHost       string `json:"ncshare_public_host,omitempty"`
+	NCShareFixedPort        *int   `json:"ncshare_fixed_port,omitempty"`
+	NCShareIncludePublicIP  *bool  `json:"ncshare_include_public_ip,omitempty"`
+	NCShareEnableUPnP       *bool  `json:"ncshare_enable_upnp,omitempty"`
+	NCShareCloudflareToken  string `json:"ncshare_cloudflare_token,omitempty"`
+	NCShareTunnelProvider   string `json:"ncshare_tunnel_provider,omitempty"`
+	NCShareTailscaleAuthKey string `json:"ncshare_tailscale_auth_key,omitempty"`
+	NCShareDomainName       string `json:"ncshare_domain_name,omitempty"`
 }
+
+// Tunnel provider preference modes for NCShare cloud reachability.
+const (
+	NCShareTunnelProviderAuto       = "auto"
+	NCShareTunnelProviderTailscale  = "tailscale"
+	NCShareTunnelProviderCloudflare = "cloudflare"
+	NCShareTunnelProviderBoth       = "both"
+)
 
 // DefaultNCShareFixedPort is the default listening port for NCShare (0 = dynamic OS port).
 const DefaultNCShareFixedPort = 49821
@@ -245,6 +262,30 @@ func (c *AppConfig) NCShareEnableUPnPEnabled() bool {
 	return c == nil || c.NCShareEnableUPnP == nil || *c.NCShareEnableUPnP
 }
 
+// NormalizeNCShareTunnelProvider maps any valid mode ("tailscale", "cloudflare",
+// "both") case-insensitively and defaults anything else to "auto".
+func NormalizeNCShareTunnelProvider(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case NCShareTunnelProviderTailscale:
+		return NCShareTunnelProviderTailscale
+	case NCShareTunnelProviderCloudflare:
+		return NCShareTunnelProviderCloudflare
+	case NCShareTunnelProviderBoth:
+		return NCShareTunnelProviderBoth
+	default:
+		return NCShareTunnelProviderAuto
+	}
+}
+
+// NCShareTunnelProviderValue returns the normalized NCShare tunnel provider mode,
+// defaulting to NCShareTunnelProviderAuto ("auto") when unset.
+func (c *AppConfig) NCShareTunnelProviderValue() string {
+	if c == nil {
+		return NCShareTunnelProviderAuto
+	}
+	return NormalizeNCShareTunnelProvider(c.NCShareTunnelProvider)
+}
+
 // NormalizeConfig normalizes user-editable and defaulted config fields in
 // place. Must be called AFTER KeepBackendOnlySettings merges onDisk values so
 // an omitted (nil) NCShareIncludePublicIP is not defaulted before onDisk is
@@ -256,6 +297,9 @@ func NormalizeConfig(cfg *AppConfig) {
 	cfg.ConcurrencyMode = NormalizeConcurrencyMode(cfg.ConcurrencyMode)
 	cfg.NCSharePublicHost = strings.TrimSpace(cfg.NCSharePublicHost)
 	cfg.NCShareCloudflareToken = strings.TrimSpace(cfg.NCShareCloudflareToken)
+	cfg.NCShareTunnelProvider = NormalizeNCShareTunnelProvider(cfg.NCShareTunnelProvider)
+	cfg.NCShareTailscaleAuthKey = strings.TrimSpace(cfg.NCShareTailscaleAuthKey)
+	cfg.NCShareDomainName = strings.TrimSpace(cfg.NCShareDomainName)
 	if cfg.NCShareFixedPort == nil {
 		defPort := DefaultNCShareFixedPort
 		cfg.NCShareFixedPort = &defPort
@@ -323,6 +367,12 @@ func KeepBackendOnlySettings(cfg *AppConfig, onDisk *AppConfig) {
 	if cfg.NCShareEnableUPnP == nil && onDisk != nil && onDisk.NCShareEnableUPnP != nil {
 		v := *onDisk.NCShareEnableUPnP
 		cfg.NCShareEnableUPnP = &v
+	}
+	if strings.TrimSpace(cfg.NCShareTunnelProvider) == "" && onDisk != nil {
+		cfg.NCShareTunnelProvider = onDisk.NCShareTunnelProvider
+	}
+	if strings.TrimSpace(cfg.NCShareDomainName) == "" && onDisk != nil {
+		cfg.NCShareDomainName = onDisk.NCShareDomainName
 	}
 	NormalizeConfig(cfg)
 }

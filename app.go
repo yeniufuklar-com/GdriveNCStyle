@@ -33,7 +33,7 @@ import (
 //go:embed lang/*.json
 var langFS embed.FS
 
-const AppVersion = "2.11.05"
+const AppVersion = "3.3.0"
 
 func (a *App) GetAppVersion() string {
 	return AppVersion
@@ -105,6 +105,11 @@ type App struct {
 
 	// profilesMu serializes the load-modify-save cycle of remote profiles.
 	profilesMu sync.Mutex
+
+	// deleteMu tracks only the active NCommander delete / folder-scan cancellation.
+	deleteMu     sync.Mutex
+	deleteCancel context.CancelFunc
+	deleteOpSeq  uint64
 
 	// Minimize-to-tray watcher lifecycle (stopped by shutdown).
 	trayWatchMu     sync.Mutex
@@ -783,6 +788,7 @@ func (a *App) startup(ctx context.Context) {
 	}
 	if a.ncManager != nil {
 		a.ncManager.SetCallbacks(a.LogToUI, a.emit)
+		ncommander.SetTailscaleLogFunc(a.LogToUI)
 		if profiles, err := a.loadProfiles(); err == nil && len(profiles) > 0 {
 			for _, p := range profiles {
 				a.ncManager.RegisterRemoteProfile(p)
@@ -1044,6 +1050,7 @@ func (a *App) shutdown(ctx context.Context) {
 		if hostMgr := a.ncManager.HostManager(); hostMgr != nil {
 			_ = hostMgr.Close()
 		}
+		_ = ncommander.CloseEmbeddedTailscale()
 		if qdb := a.ncManager.GetQueueDB(); qdb != nil {
 			_ = qdb.Checkpoint()
 			_ = qdb.Close()
@@ -1394,7 +1401,7 @@ func (a *App) SaveConfig(cfg config.AppConfig) error {
 
 	// Settings the UI does not manage arrive absent: keep the stored value.
 	// (concurrency_mode is UI-managed; an older frontend omits it: keep it.)
-	if cfg.CleanupEmptyCreatedDirs == nil || strings.TrimSpace(cfg.ConcurrencyMode) == "" || cfg.DailyUploadSoftLimitGB == nil || cfg.StorageSpaceGuard == nil || cfg.StrictIdempotentCreate == nil || cfg.APIMaxRetries == nil || cfg.APIMaxBackoffSeconds == nil {
+	if cfg.CleanupEmptyCreatedDirs == nil || strings.TrimSpace(cfg.ConcurrencyMode) == "" || cfg.DailyUploadSoftLimitGB == nil || cfg.StorageSpaceGuard == nil || cfg.StrictIdempotentCreate == nil || cfg.APIMaxRetries == nil || cfg.APIMaxBackoffSeconds == nil || strings.TrimSpace(cfg.NCShareDomainName) == "" {
 		onDisk, _ := config.LoadConfig()
 		config.KeepBackendOnlySettings(&cfg, onDisk)
 	}
@@ -2339,12 +2346,16 @@ func (a *App) NCGetDrives() []ncommander.FileEntry {
 }
 
 func (a *App) ensureSourceAuthenticated(sourceKind string) bool {
-	k := strings.ToLower(sourceKind)
-	if strings.HasPrefix(k, "gdrive") {
+	trimmed := strings.TrimSpace(sourceKind)
+	k := strings.ToLower(trimmed)
+	if k == "gdrive" || strings.HasPrefix(k, "gdrive:") {
 		if strings.HasPrefix(k, "gdrive:") {
 			// Per-account sources do not touch the App's default services; the
 			// account manager guards its own service cache.
-			accID := strings.TrimPrefix(sourceKind, "gdrive:")
+			accID := strings.TrimSpace(trimmed[len("gdrive:"):])
+			if accID == "" || strings.EqualFold(accID, "default") {
+				return a.EnsureAuthenticated()
+			}
 			srv, prof, err := a.accountService(a.opCtx(), accID)
 			if err != nil || srv == nil {
 				a.LogToUI("ERROR", fmt.Sprintf("Google Drive hesabı doğrulanamadı (%s): %v", accID, err))
@@ -2356,6 +2367,29 @@ func (a *App) ensureSourceAuthenticated(sourceKind string) bool {
 			return true
 		}
 		return a.EnsureAuthenticated()
+	}
+
+	profID := trimmed
+	hasGDriveLinkPrefix := strings.HasPrefix(k, "gdrive_link:")
+	if hasGDriveLinkPrefix {
+		profID = strings.TrimSpace(trimmed[len("gdrive_link:"):])
+	}
+	if profID != "" {
+		if prof, err := a.findRemoteProfile(profID); err == nil && strings.EqualFold(strings.TrimSpace(prof.Protocol), "gdrive_link") {
+			targetKind := "gdrive"
+			if accID := strings.TrimSpace(prof.DriveAccountID); accID != "" && !strings.EqualFold(accID, "default") {
+				targetKind = "gdrive:" + accID
+			}
+			if !a.ensureSourceAuthenticated(targetKind) {
+				return false
+			}
+			if a.ncManager != nil {
+				if _, getErr := a.ncManager.GetSource(trimmed); getErr != nil {
+					a.ncManager.RegisterRemoteProfile(prof)
+				}
+			}
+			return true
+		}
 	}
 	return true
 }
@@ -2620,13 +2654,41 @@ func (a *App) NCResumeQueueJob(jobID string) error {
 	return a.ncManager.ResumeQueueJob(a.opCtx(), jobID)
 }
 
-// driveAccountOfKind returns the Google account a "gdrive" / "gdrive:<id>"
-// source kind writes with ("" for the default account when unknown).
+func (a *App) isGDriveSourceKind(kind string) bool {
+	trimmed := strings.TrimSpace(kind)
+	k := strings.ToLower(trimmed)
+	if k == "gdrive" || strings.HasPrefix(k, "gdrive:") || strings.HasPrefix(k, "gdrive_link:") {
+		return true
+	}
+	if a.ncManager != nil {
+		if src, err := a.ncManager.GetSource(trimmed); err == nil && src != nil && src.Kind() == ncommander.SourceGDrive {
+			return true
+		}
+	}
+	if prof, err := a.findRemoteProfile(trimmed); err == nil && strings.EqualFold(strings.TrimSpace(prof.Protocol), "gdrive_link") {
+		return true
+	}
+	return false
+}
+
+// driveAccountOfKind returns the Google account a "gdrive" / "gdrive:<id>" /
+// gdrive_link source kind writes with ("" for the default account when unknown).
 func (a *App) driveAccountOfKind(kind string) string {
 	k := strings.TrimSpace(kind)
-	if strings.HasPrefix(strings.ToLower(k), "gdrive:") {
+	lower := strings.ToLower(k)
+	if strings.HasPrefix(lower, "gdrive:") {
 		if id := k[len("gdrive:"):]; id != "" && id != "default" {
 			return id
+		}
+		return a.defaultAccountID()
+	}
+	profID := k
+	if strings.HasPrefix(lower, "gdrive_link:") {
+		profID = strings.TrimSpace(k[len("gdrive_link:"):])
+	}
+	if prof, err := a.findRemoteProfile(profID); err == nil && strings.EqualFold(strings.TrimSpace(prof.Protocol), "gdrive_link") {
+		if accID := strings.TrimSpace(prof.DriveAccountID); accID != "" && !strings.EqualFold(accID, "default") {
+			return accID
 		}
 	}
 	return a.defaultAccountID()
@@ -2647,10 +2709,10 @@ func (a *App) driveAccountOfKind(kind string) string {
 // storage check too. The daily soft limit is checked in every case.
 func (a *App) NCPreflightDriveQuota(srcKind string, targetKind string, targetDir string, opType string, estimatedBytes int64, sizeKnown bool) (*gdrive.QuotaPreflightResult, error) {
 	empty := &gdrive.QuotaPreflightResult{Required: estimatedBytes, SizeKnown: sizeKnown}
-	if a.ncManager == nil || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(targetKind)), "gdrive") {
+	if a.ncManager == nil || !a.isGDriveSourceKind(targetKind) {
 		return empty, nil
 	}
-	if strings.EqualFold(opType, "move") && strings.HasPrefix(strings.ToLower(srcKind), "gdrive") &&
+	if strings.EqualFold(opType, "move") && a.isGDriveSourceKind(srcKind) &&
 		a.driveAccountOfKind(srcKind) == a.driveAccountOfKind(targetKind) {
 		return empty, nil // same-account move: parents change, no storage used
 	}
@@ -2786,7 +2848,48 @@ func (a *App) NCCancelOperation() {
 	a.NCStopTransfer()
 }
 
-// NCDelete deletes items from the specified source (local, gdrive, ftp, sftp)
+func (a *App) startDeleteCtx(parent context.Context, timeout time.Duration) (context.Context, func()) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if timeout > 0 {
+		ctx, cancel = context.WithTimeout(parent, timeout)
+	} else {
+		ctx, cancel = context.WithCancel(parent)
+	}
+	a.deleteMu.Lock()
+	if a.deleteCancel != nil {
+		a.deleteCancel()
+	}
+	a.deleteOpSeq++
+	mySeq := a.deleteOpSeq
+	a.deleteCancel = cancel
+	a.deleteMu.Unlock()
+
+	return ctx, func() {
+		cancel()
+		a.deleteMu.Lock()
+		if a.deleteOpSeq == mySeq {
+			a.deleteCancel = nil
+		}
+		a.deleteMu.Unlock()
+	}
+}
+
+// NCCancelDelete cancels only the active NCommander delete or delete-scan operation.
+func (a *App) NCCancelDelete() {
+	a.deleteMu.Lock()
+	cancel := a.deleteCancel
+	a.deleteMu.Unlock()
+	if cancel != nil {
+		a.LogToUI("WARNING", "NCommander: Kullanıcı isteğiyle silme işlemi durduruluyor...")
+		cancel()
+	}
+}
+
+// NCDelete deletes items from the specified source (moves to OS Trash on local, Drive Trash on Google Drive).
 func (a *App) NCDelete(sourceKind string, items []string) error {
 	if a.ncManager == nil {
 		return fmt.Errorf("NCommander başlatılamadı")
@@ -2794,13 +2897,50 @@ func (a *App) NCDelete(sourceKind string, items []string) error {
 	if !a.ensureSourceAuthenticated(sourceKind) {
 		return fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
 	}
-	a.LogToUI("INFO", fmt.Sprintf("NCommander: Siliniyor (%s, %d öğe)...", sourceKind, len(items)))
-	err := a.ncManager.Delete(a.opCtx(), sourceKind, items)
+	ctx, cleanup := a.startDeleteCtx(a.opCtx(), 0)
+	defer cleanup()
+
+	if strings.EqualFold(strings.TrimSpace(sourceKind), "local") {
+		a.LogToUI("INFO", fmt.Sprintf("NCommander: Çöp kutusuna taşınıyor (%s, %d öğe)...", sourceKind, len(items)))
+	} else {
+		a.LogToUI("INFO", fmt.Sprintf("NCommander: Siliniyor (%s, %d öğe)...", sourceKind, len(items)))
+	}
+	err := a.ncManager.DeleteWithOptions(ctx, sourceKind, items, false)
 	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("NCommander silme hatası: %v", err))
+		if errors.Is(err, context.Canceled) {
+			a.LogToUI("WARNING", "NCommander: Silme işlemi kullanıcı tarafından iptal edildi.")
+		} else {
+			a.LogToUI("ERROR", fmt.Sprintf("NCommander silme hatası: %v", err))
+		}
 		return err
 	}
 	a.LogToUI("INFO", fmt.Sprintf("NCommander: Silme işlemi tamamlandı (%d öğe)", len(items)))
+	return nil
+}
+
+// NCDeletePermanent permanently deletes local items without using the OS Trash.
+// Strictly restricted to the local sourceKind; Google Drive and shared Drive links are blocked.
+func (a *App) NCDeletePermanent(sourceKind string, items []string) error {
+	if a.ncManager == nil {
+		return fmt.Errorf("NCommander başlatılamadı")
+	}
+	if !strings.EqualFold(strings.TrimSpace(sourceKind), "local") {
+		return fmt.Errorf("kalıcı silme yalnızca yerel disk için kullanılabilir")
+	}
+	ctx, cleanup := a.startDeleteCtx(a.opCtx(), 0)
+	defer cleanup()
+
+	a.LogToUI("INFO", fmt.Sprintf("NCommander: Kalıcı olarak siliniyor (%s, %d öğe)...", sourceKind, len(items)))
+	err := a.ncManager.DeleteWithOptions(ctx, sourceKind, items, true)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			a.LogToUI("WARNING", "NCommander: Kalıcı silme işlemi kullanıcı tarafından iptal edildi.")
+		} else {
+			a.LogToUI("ERROR", fmt.Sprintf("NCommander kalıcı silme hatası: %v", err))
+		}
+		return err
+	}
+	a.LogToUI("INFO", fmt.Sprintf("NCommander: Kalıcı silme tamamlandı (%d öğe)", len(items)))
 	return nil
 }
 
@@ -2812,8 +2952,8 @@ func (a *App) NCDeleteSummary(sourceKind string, items []string) (*ncommander.De
 	if !a.ensureSourceAuthenticated(sourceKind) {
 		return nil, fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
 	}
-	ctx, cancel := context.WithTimeout(a.opCtx(), 15*time.Second)
-	defer cancel()
+	ctx, cleanup := a.startDeleteCtx(a.opCtx(), 15*time.Second)
+	defer cleanup()
 	return a.ncManager.DeleteSummary(ctx, sourceKind, items, 0)
 }
 
@@ -3061,13 +3201,25 @@ func (a *App) NCComparePanels(
 	leftSrc := strings.ToLower(leftSource)
 	rightSrc := strings.ToLower(rightSource)
 
-	leftIsGDrive := strings.HasPrefix(leftSrc, "gdrive")
-	rightIsGDrive := strings.HasPrefix(rightSrc, "gdrive")
+	leftIsGDrive := a.isGDriveSourceKind(leftSource)
+	rightIsGDrive := a.isGDriveSourceKind(rightSource)
 	leftIsLocal := (leftSrc == string(ncommander.SourceLocal))
 	rightIsLocal := (rightSrc == string(ncommander.SourceLocal))
 
+	isSingleFileLink := false
+	if leftIsGDrive {
+		if prof, pErr := a.findRemoteProfile(leftSource); pErr == nil && strings.EqualFold(prof.Protocol, "gdrive_link") && prof.DriveItemIsFile {
+			isSingleFileLink = true
+		}
+	}
+	if rightIsGDrive && !isSingleFileLink {
+		if prof, pErr := a.findRemoteProfile(rightSource); pErr == nil && strings.EqualFold(prof.Protocol, "gdrive_link") && prof.DriveItemIsFile {
+			isSingleFileLink = true
+		}
+	}
+
 	// 1. Local ↔ GDrive comparison (or GDrive ↔ Local)
-	if (leftIsLocal && rightIsGDrive) || (leftIsGDrive && rightIsLocal) {
+	if !isSingleFileLink && ((leftIsLocal && rightIsGDrive) || (leftIsGDrive && rightIsLocal)) {
 
 		var localPath, gdrivePath, gdriveSourceKind string
 		var localItems, gdriveItems []ncommander.FileEntry
@@ -3192,22 +3344,26 @@ func (a *App) NCComparePanels(
 	}, nil
 }
 
-// NCTestRemoteConnection tests connectivity to remote FTP/SFTP server
+// NCTestRemoteConnection tests connectivity to remote FTP/SFTP/NCShare/GDriveLink source
 func (a *App) NCTestRemoteConnection(profile config.RemoteServerProfile) (bool, error) {
 	if a.ncManager == nil {
 		return false, fmt.Errorf("NCommander başlatılamadı")
 	}
-	a.LogToUI("INFO", fmt.Sprintf("NCommander: Uzak sunucu bağlantısı test ediliyor (%s: %s@%s:%d)...", strings.ToUpper(profile.Protocol), profile.Username, profile.Host, profile.Port))
+	if strings.EqualFold(strings.TrimSpace(profile.Protocol), "gdrive_link") {
+		a.LogToUI("INFO", fmt.Sprintf("NCommander: Google Drive paylaşım bağlantısı test ediliyor (%s)...", profile.Name))
+	} else {
+		a.LogToUI("INFO", fmt.Sprintf("NCommander: Uzak sunucu bağlantısı test ediliyor (%s: %s@%s:%d)...", strings.ToUpper(profile.Protocol), profile.Username, profile.Host, profile.Port))
+	}
 	ok, err := a.ncManager.TestConnection(a.opCtx(), profile)
 	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("NCommander uzak sunucu bağlantı hatası: %v", err))
+		a.LogToUI("ERROR", fmt.Sprintf("NCommander uzak bağlantı hatası: %v", err))
 		return false, err
 	}
-	a.LogToUI("INFO", "NCommander: Uzak sunucu bağlantısı başarılı!")
+	a.LogToUI("INFO", "NCommander: Uzak bağlantı testi başarılı!")
 	return ok, nil
 }
 
-// NCSaveRemoteProfile saves or updates an FTP/SFTP connection profile
+// NCSaveRemoteProfile saves or updates a remote/share connection profile
 func (a *App) NCSaveRemoteProfile(profile config.RemoteServerProfile) error {
 	a.profilesMu.Lock()
 	defer a.profilesMu.Unlock()
@@ -3220,6 +3376,34 @@ func (a *App) NCSaveRemoteProfile(profile config.RemoteServerProfile) error {
 	}
 	if profiles == nil {
 		profiles = []config.RemoteServerProfile{}
+	}
+
+	if strings.EqualFold(strings.TrimSpace(profile.Protocol), "ncshare") && strings.TrimSpace(profile.Host) == "" && strings.TrimSpace(profile.MagnetURI) != "" {
+		if payload, _, perr := ncommander.ParseMagnetURI(profile.MagnetURI); perr == nil && payload != nil && strings.TrimSpace(payload.HostName) != "" {
+			profile.Host = strings.TrimSpace(payload.HostName)
+		}
+	}
+
+	if strings.EqualFold(strings.TrimSpace(profile.Protocol), "gdrive_link") {
+		if strings.TrimSpace(profile.DriveItemID) == "" && strings.TrimSpace(profile.ShareURL) != "" {
+			itemID, resKey, parseErr := ncommander.ParseGDriveShareURL(profile.ShareURL)
+			if parseErr != nil {
+				return parseErr
+			}
+			profile.DriveItemID = itemID
+			if profile.DriveResourceKey == "" {
+				profile.DriveResourceKey = resKey
+			}
+		}
+		if strings.TrimSpace(profile.DriveOwnerEmail) == "" && strings.TrimSpace(profile.ShareURL) != "" && a.ncManager != nil {
+			if prev, ierr := a.NCParseGDriveLink(profile.ShareURL, profile.DriveAccountID); ierr == nil && prev != nil {
+				if owner := strings.TrimSpace(prev.OwnerEmail); owner != "" {
+					profile.DriveOwnerEmail = owner
+				} else if acc := strings.TrimSpace(prev.AccountEmail); acc != "" {
+					profile.DriveOwnerEmail = acc
+				}
+			}
+		}
 	}
 
 	if profile.ID == "" {
@@ -3246,7 +3430,11 @@ func (a *App) NCSaveRemoteProfile(profile config.RemoteServerProfile) error {
 		a.ncManager.RegisterRemoteProfile(profile)
 	}
 
-	a.LogToUI("INFO", fmt.Sprintf("NCommander: Uzak sunucu profili kaydedildi: '%s' (%s)", profile.Name, profile.Host))
+	if strings.EqualFold(strings.TrimSpace(profile.Protocol), "gdrive_link") {
+		a.LogToUI("INFO", fmt.Sprintf("NCommander: Google Drive paylaşım bağlantısı kaydedildi: '%s'", profile.Name))
+	} else {
+		a.LogToUI("INFO", fmt.Sprintf("NCommander: Uzak sunucu profili kaydedildi: '%s' (%s)", profile.Name, profile.Host))
+	}
 	return a.saveProfiles(profiles)
 }
 
@@ -3290,6 +3478,17 @@ func (a *App) NCConnectRemote(profile config.RemoteServerProfile) (string, error
 		return "", fmt.Errorf("NCommander başlatılamadı")
 	}
 
+	if strings.EqualFold(strings.TrimSpace(profile.Protocol), "gdrive_link") && strings.TrimSpace(profile.DriveItemID) == "" && strings.TrimSpace(profile.ShareURL) != "" {
+		itemID, resKey, parseErr := ncommander.ParseGDriveShareURL(profile.ShareURL)
+		if parseErr != nil {
+			return "", parseErr
+		}
+		profile.DriveItemID = itemID
+		if profile.DriveResourceKey == "" {
+			profile.DriveResourceKey = resKey
+		}
+	}
+
 	if profile.ID == "" {
 		profile.ID = fmt.Sprintf("remote_%d", time.Now().UnixNano())
 	}
@@ -3299,7 +3498,11 @@ func (a *App) NCConnectRemote(profile config.RemoteServerProfile) (string, error
 	if root == "" {
 		root = "/"
 	}
-	a.LogToUI("INFO", fmt.Sprintf("NCommander: Uzak sunucuya bağlanıldı: '%s' (%s:%d)", profile.Name, profile.Host, profile.Port))
+	if strings.EqualFold(strings.TrimSpace(profile.Protocol), "gdrive_link") {
+		a.LogToUI("INFO", fmt.Sprintf("NCommander: Google Drive paylaşım bağlantısına bağlanıldı: '%s'", profile.Name))
+	} else {
+		a.LogToUI("INFO", fmt.Sprintf("NCommander: Uzak sunucuya bağlanıldı: '%s' (%s:%d)", profile.Name, profile.Host, profile.Port))
+	}
 	return root, nil
 }
 
@@ -3384,6 +3587,19 @@ func (a *App) resetRemoteSourceConnections(profileID string) {
 // NCommander NCShare Wails Bindings
 // ============================================================================
 
+// NCGetDefaultShareDomain returns the remembered custom share domain name or the OS hostname.
+func (a *App) NCGetDefaultShareDomain() string {
+	if cfg, err := config.LoadConfig(); err == nil && cfg != nil {
+		if domain := strings.TrimSpace(cfg.NCShareDomainName); domain != "" {
+			return domain
+		}
+	}
+	if h, err := os.Hostname(); err == nil {
+		return strings.TrimSpace(h)
+	}
+	return ""
+}
+
 // NCCreateLocalShare creates and starts hosting a local folder with NCShare.
 func (a *App) NCCreateLocalShare(req ncommander.NCShareCreateRequest) (*ncommander.NCShareInfo, error) {
 	if a.ncManager == nil {
@@ -3394,10 +3610,31 @@ func (a *App) NCCreateLocalShare(req ncommander.NCShareCreateRequest) (*ncommand
 		return nil, fmt.Errorf("NCShare host yöneticisi başlatılamadı")
 	}
 
+	if req.Persistent {
+		netCfg := hostMgr.GetNetworkConfig()
+		if netCfg.FixedPort == 0 {
+			netCfg.FixedPort = config.DefaultNCShareFixedPort
+			hostMgr.SetNetworkConfig(netCfg)
+			if cfg, err := config.LoadConfig(); err == nil && cfg != nil {
+				defPort := config.DefaultNCShareFixedPort
+				cfg.NCShareFixedPort = &defPort
+				_ = config.SaveConfig(cfg)
+			}
+			a.LogToUI("INFO", fmt.Sprintf("NCShare: Kalıcı paylaşım için sabit port otomatik %d olarak ayarlandı", config.DefaultNCShareFixedPort))
+		}
+	}
+
 	info, err := hostMgr.CreateShare(req)
 	if err != nil {
 		a.LogToUI("ERROR", fmt.Sprintf("NCShare: Paylaşım oluşturulamadı (%s): %v", req.LocalPath, err))
 		return nil, err
+	}
+
+	if trimmedHost := strings.TrimSpace(req.HostName); trimmedHost != "" {
+		if cfg, cerr := config.LoadConfig(); cerr == nil && cfg != nil && cfg.NCShareDomainName != trimmedHost {
+			cfg.NCShareDomainName = trimmedHost
+			_ = config.SaveConfig(cfg)
+		}
 	}
 
 	a.LogToUI("INFO", fmt.Sprintf("NCShare: Yeni paylaşım oluşturuldu: '%s' [%s] (%s)", info.Name, info.Permission, info.ShareID))
@@ -3528,12 +3765,36 @@ func (a *App) NCParseMagnetURI(magnetURI string) (*ncommander.NCMagnetPreview, e
 	return preview, nil
 }
 
+// NCParseGDriveLink parses a Google Drive/Docs share URL and inspects live metadata and permissions.
+func (a *App) NCParseGDriveLink(rawURL string, accountID string) (*ncommander.GDriveLinkPreview, error) {
+	if a.ncManager == nil {
+		return nil, fmt.Errorf("NCommander başlatılamadı")
+	}
+	authKind := "gdrive"
+	if accID := strings.TrimSpace(accountID); accID != "" && !strings.EqualFold(accID, "default") {
+		authKind = "gdrive:" + accID
+	}
+	_ = a.ensureSourceAuthenticated(authKind)
+	return a.ncManager.InspectGDriveLink(a.opCtx(), rawURL, accountID)
+}
+
 // NCTunnelCapabilities describes available zero-config tunnel backends on this host.
 type NCTunnelCapabilities struct {
-	CloudflaredInstalled bool   `json:"cloudflared_installed"`
-	CloudflaredManaged   bool   `json:"cloudflared_managed"`
-	CloudflaredPath      string `json:"cloudflared_path,omitempty"`
-	SSHTunnelAvailable   bool   `json:"ssh_tunnel_available"`
+	CloudflaredInstalled  bool   `json:"cloudflared_installed"`
+	CloudflaredManaged    bool   `json:"cloudflared_managed"`
+	CloudflaredPath       string `json:"cloudflared_path,omitempty"`
+	SSHTunnelAvailable    bool   `json:"ssh_tunnel_available"`
+	TailscaleInstalled    bool   `json:"tailscale_installed"`
+	TailscaleManaged      bool   `json:"tailscale_managed"`
+	TailscalePath         string `json:"tailscale_path,omitempty"`
+	TailscaleVersion      string `json:"tailscale_version,omitempty"`
+	TailscaleBackendState string `json:"tailscale_backend_state,omitempty"`
+	TailscaleLoggedIn     bool   `json:"tailscale_logged_in"`
+	TailscaleIP           string `json:"tailscale_ip,omitempty"`
+	TailscaleDNSName      string `json:"tailscale_dns_name,omitempty"`
+	TailscaleFunnelURL    string `json:"tailscale_funnel_url,omitempty"`
+	TailscaleFunnelReady  bool   `json:"tailscale_funnel_ready"`
+	TailscaleFunnelReason string `json:"tailscale_funnel_reason,omitempty"`
 }
 
 func (a *App) applyNCShareNetworkConfig(cfg *config.AppConfig) {
@@ -3542,24 +3803,84 @@ func (a *App) applyNCShareNetworkConfig(cfg *config.AppConfig) {
 	}
 	if hostMgr := a.ncManager.HostManager(); hostMgr != nil {
 		hostMgr.SetNetworkConfig(ncommander.NCShareNetworkConfig{
-			PublicHost:      cfg.NCSharePublicHost,
-			FixedPort:       cfg.NCShareFixedPortValue(),
-			IncludePublicIP: cfg.NCShareIncludePublicIPEnabled(),
-			EnableUPnP:      cfg.NCShareEnableUPnPEnabled(),
-			CloudflareToken: cfg.NCShareCloudflareToken,
+			PublicHost:       cfg.NCSharePublicHost,
+			FixedPort:        cfg.NCShareFixedPortValue(),
+			IncludePublicIP:  cfg.NCShareIncludePublicIPEnabled(),
+			EnableUPnP:       cfg.NCShareEnableUPnPEnabled(),
+			CloudflareToken:  cfg.NCShareCloudflareToken,
+			TunnelProvider:   cfg.NCShareTunnelProviderValue(),
+			TailscaleAuthKey: cfg.NCShareTailscaleAuthKey,
 		})
 	}
 }
 
-// NCGetTunnelCapabilities reports whether cloudflared and built-in SSH reverse tunneling are available.
+// NCGetTunnelCapabilities reports whether cloudflared, embedded Tailscale Funnel and SSH reverse tunneling are available.
 func (a *App) NCGetTunnelCapabilities() NCTunnelCapabilities {
 	binPath := ncommander.ResolveCloudflaredBinary()
-	return NCTunnelCapabilities{
-		CloudflaredInstalled: binPath != "",
-		CloudflaredManaged:   ncommander.IsManagedCloudflared(),
-		CloudflaredPath:      binPath,
-		SSHTunnelAvailable:   true,
+	tsSt := ncommander.GetTailscaleStatus(a.opCtx())
+	primaryIP := ""
+	for _, ip := range tsSt.TailscaleIPs {
+		if strings.TrimSpace(ip) != "" {
+			primaryIP = strings.TrimSpace(ip)
+			break
+		}
 	}
+	return NCTunnelCapabilities{
+		CloudflaredInstalled:  binPath != "",
+		CloudflaredManaged:    ncommander.IsManagedCloudflared(),
+		CloudflaredPath:       binPath,
+		SSHTunnelAvailable:    true,
+		TailscaleInstalled:    tsSt.Installed,
+		TailscaleManaged:      tsSt.Managed,
+		TailscalePath:         tsSt.BinaryPath,
+		TailscaleVersion:      tsSt.Version,
+		TailscaleBackendState: tsSt.BackendState,
+		TailscaleLoggedIn:     tsSt.LoggedIn,
+		TailscaleIP:           primaryIP,
+		TailscaleDNSName:      tsSt.SelfDNSName,
+		TailscaleFunnelURL:    tsSt.FunnelURL,
+		TailscaleFunnelReady:  tsSt.FunnelAvailable,
+		TailscaleFunnelReason: tsSt.FunnelReason,
+	}
+}
+
+// NCEnableTailscaleFunnel opens Tailscale's Funnel/HTTPS activation flow in the user's browser.
+func (a *App) NCEnableTailscaleFunnel() (string, error) {
+	a.LogToUI("INFO", "NCShare: Tailscale Funnel etkinleştirme sayfası açılıyor...")
+	res, err := ncommander.EnableTailscaleFunnel(a.opCtx())
+	if err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("NCShare: Tailscale Funnel etkinleştirilemedi: %v", err))
+		return "", err
+	}
+	a.LogToUI("INFO", fmt.Sprintf("NCShare: Tailscale Funnel etkinleştirme sonucu: %s", res))
+	return res, nil
+}
+
+// NCLogoutTailscale logs out embedded Tailscale Funnel, stops tsnet, and clears saved credentials.
+func (a *App) NCLogoutTailscale() error {
+	if err := ncommander.LogoutTailscale(a.opCtx()); err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("NCShare: Gömülü Tailscale oturumu kapatılamadı: %v", err))
+		return err
+	}
+	a.LogToUI("INFO", "NCShare: Gömülü Tailscale oturumu kapatıldı ve Funnel devre dışı bırakıldı")
+	return nil
+}
+
+// NCUninstallTailscale delegates to NCLogoutTailscale to disable embedded Tailscale Funnel and clear its state.
+func (a *App) NCUninstallTailscale() error {
+	return a.NCLogoutTailscale()
+}
+
+// NCLoginTailscale signs in to embedded Tailscale silently via AuthKey or opens the interactive browser login URL.
+func (a *App) NCLoginTailscale(authKey string) (string, error) {
+	a.LogToUI("INFO", "NCShare: Tailscale oturum işlemi başlatılıyor...")
+	res, err := ncommander.LoginTailscale(a.opCtx(), authKey)
+	if err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("NCShare: Tailscale oturumu açılamadı: %v", err))
+		return "", err
+	}
+	a.LogToUI("INFO", fmt.Sprintf("NCShare: Tailscale oturum sonucu: %s", res))
+	return res, nil
 }
 
 // NCInstallCloudflared downloads and installs the official cloudflared binary into appdir/bin.

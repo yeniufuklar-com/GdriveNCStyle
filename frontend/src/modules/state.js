@@ -1,6 +1,6 @@
 // Global Shared Application State & Utility Functions
 
-export const APP_VERSION = '2.11.03';
+export const APP_VERSION = '3.3.0';
 
 export const state = {
     configuredRootID: 'root',
@@ -254,7 +254,13 @@ export function getFileIconAndExt(name, mimeType = '') {
 export function sortDriveItems(items, sortOrder = state.driveTreeSortOrder) {
     if (!items || !Array.isArray(items) || items.length === 0) return items || [];
     const copy = [...items];
+    const isVirtualItem = (item) => Boolean(item && (item.id === '__shared_with_me__' || item.is_virtual === true));
     copy.sort((a, b) => {
+        const aVirtual = isVirtualItem(a);
+        const bVirtual = isVirtualItem(b);
+        if (aVirtual !== bVirtual) {
+            return aVirtual ? -1 : 1;
+        }
         if (a.is_folder !== b.is_folder) {
             return a.is_folder ? -1 : 1;
         }

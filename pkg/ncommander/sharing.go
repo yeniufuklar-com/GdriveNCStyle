@@ -262,6 +262,9 @@ func (s *GDriveFileSource) resolveShareItem(ctx context.Context, p string, logf 
 	if p == "root" || p == "" || norm == "/" || (strings.HasPrefix(p, "id:") && (rawID == "" || rawID == "." || rawID == "root")) {
 		return nil, newShareError(ShareErrNotAllowed, "Kök dizin paylaşılamaz.")
 	}
+	if isSharedWithMeRoot(p) || isSharedWithMeRoot(norm) {
+		return nil, newShareError(ShareErrNotAllowed, "Sanal 'Benimle Paylaşılanlar' klasörü paylaşılamaz.")
+	}
 
 	fetch := func(id string) (*drive.File, error) {
 		var f *drive.File
@@ -300,6 +303,9 @@ func (s *GDriveFileSource) resolveShareItem(ctx context.Context, p string, logf 
 	if f == nil {
 		if fileID == "root" {
 			return nil, newShareError(ShareErrNotAllowed, "Kök dizin paylaşılamaz.")
+		}
+		if fileID == SharedWithMeVirtualID {
+			return nil, newShareError(ShareErrNotAllowed, "Sanal 'Benimle Paylaşılanlar' klasörü paylaşılamaz.")
 		}
 		var err error
 		f, err = fetch(fileID)

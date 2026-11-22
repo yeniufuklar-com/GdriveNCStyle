@@ -14,11 +14,12 @@ import (
 type FileSourceKind string
 
 const (
-	SourceLocal   FileSourceKind = "local"
-	SourceGDrive  FileSourceKind = "gdrive"
-	SourceFTP     FileSourceKind = "ftp"
-	SourceSFTP    FileSourceKind = "sftp"
-	SourceNCShare FileSourceKind = "ncshare"
+	SourceLocal      FileSourceKind = "local"
+	SourceGDrive     FileSourceKind = "gdrive"
+	SourceGDriveLink FileSourceKind = "gdrive_link"
+	SourceFTP        FileSourceKind = "ftp"
+	SourceSFTP       FileSourceKind = "sftp"
+	SourceNCShare    FileSourceKind = "ncshare"
 )
 
 // ConflictAction represents conflict resolution choices
@@ -50,6 +51,8 @@ type FileEntry struct {
 	DriveID     string     `json:"drive_id,omitempty"`     // Only for Google Drive
 	MimeType    string     `json:"mime_type,omitempty"`    // Only for Google Drive
 	Md5Checksum string     `json:"md5_checksum,omitempty"` // MD5 digest for Google Drive / Hash-verified files
+	SharedBy    string     `json:"shared_by,omitempty"`    // Only for Google Drive shared items
+	IsVirtual   bool       `json:"is_virtual,omitempty"`   // Virtual folder marker (e.g. __shared_with_me__)
 
 	// NCShare folder badge and sharing status fields
 	IsShared         bool   `json:"is_shared,omitempty"`
@@ -276,6 +279,17 @@ type TransferStatusSummary struct {
 	OpType         string `json:"op_type"`
 	QueuedJobs     int    `json:"queued_jobs"`
 	ActiveJobID    string `json:"active_job_id"`
+}
+
+// DeleteProgressEvent is emitted as "nc:delete-progress" during long-running deletions.
+type DeleteProgressEvent struct {
+	Phase        string `json:"phase"`
+	ItemName     string `json:"item_name"`
+	CurrentItem  string `json:"current_item,omitempty"`
+	DeletedCount int64  `json:"deleted_count"`
+	TotalItems   int    `json:"total_items"`
+	Permanent    bool   `json:"permanent"`
+	SourceKind   string `json:"source_kind"`
 }
 
 // CompareDiffItem represents an item differing in a panel comparison

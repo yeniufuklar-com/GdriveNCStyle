@@ -114,6 +114,10 @@ export function NCCancelAllJobs() {
   return window['go']['main']['App']['NCCancelAllJobs']();
 }
 
+export function NCCancelDelete() {
+  return window['go']['main']['App']['NCCancelDelete']();
+}
+
 export function NCCancelOperation() {
   return window['go']['main']['App']['NCCancelOperation']();
 }
@@ -162,6 +166,10 @@ export function NCDelete(arg1, arg2) {
   return window['go']['main']['App']['NCDelete'](arg1, arg2);
 }
 
+export function NCDeletePermanent(arg1, arg2) {
+  return window['go']['main']['App']['NCDeletePermanent'](arg1, arg2);
+}
+
 export function NCDeleteRemoteProfile(arg1) {
   return window['go']['main']['App']['NCDeleteRemoteProfile'](arg1);
 }
@@ -170,12 +178,20 @@ export function NCDeleteSummary(arg1, arg2) {
   return window['go']['main']['App']['NCDeleteSummary'](arg1, arg2);
 }
 
+export function NCEnableTailscaleFunnel() {
+  return window['go']['main']['App']['NCEnableTailscaleFunnel']();
+}
+
 export function NCForgetKnownHost(arg1) {
   return window['go']['main']['App']['NCForgetKnownHost'](arg1);
 }
 
 export function NCGetContent(arg1, arg2) {
   return window['go']['main']['App']['NCGetContent'](arg1, arg2);
+}
+
+export function NCGetDefaultShareDomain() {
+  return window['go']['main']['App']['NCGetDefaultShareDomain']();
 }
 
 export function NCGetDrives() {
@@ -246,6 +262,14 @@ export function NCListEntries(arg1, arg2) {
   return window['go']['main']['App']['NCListEntries'](arg1, arg2);
 }
 
+export function NCLoginTailscale(arg1) {
+  return window['go']['main']['App']['NCLoginTailscale'](arg1);
+}
+
+export function NCLogoutTailscale() {
+  return window['go']['main']['App']['NCLogoutTailscale']();
+}
+
 export function NCMergeDuplicateFolders(arg1, arg2, arg3) {
   return window['go']['main']['App']['NCMergeDuplicateFolders'](arg1, arg2, arg3);
 }
@@ -256,6 +280,10 @@ export function NCMove(arg1, arg2, arg3, arg4, arg5) {
 
 export function NCOpenFile(arg1, arg2) {
   return window['go']['main']['App']['NCOpenFile'](arg1, arg2);
+}
+
+export function NCParseGDriveLink(arg1, arg2) {
+  return window['go']['main']['App']['NCParseGDriveLink'](arg1, arg2);
 }
 
 export function NCParseMagnetURI(arg1) {
@@ -352,6 +380,10 @@ export function NCTrustKnownHost(arg1, arg2, arg3) {
 
 export function NCUninstallCloudflared() {
   return window['go']['main']['App']['NCUninstallCloudflared']();
+}
+
+export function NCUninstallTailscale() {
+  return window['go']['main']['App']['NCUninstallTailscale']();
 }
 
 export function NCUpdateLocalShare(arg1, arg2) {

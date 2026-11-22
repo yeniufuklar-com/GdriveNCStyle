@@ -555,11 +555,16 @@ export function getTargetTreeNodeFullPath(nodeElement) {
     return pathParts.join(' / ');
 }
 
-export function createTargetTreeNode(id, name, isExpanded = false) {
+export function createTargetTreeNode(id, name, isExpanded = false, sharedBy = '', isVirtual = false) {
     const node = document.createElement('div');
     node.className = 'tree-node target-tree-node';
     node.dataset.id = id;
     node.dataset.name = name;
+    const isVirtualNode = id === '__shared_with_me__' || Boolean(isVirtual);
+    if (isVirtualNode) {
+        node.dataset.virtual = 'true';
+        node.classList.add('shared-with-me-node');
+    }
 
     const content = document.createElement('div');
     content.className = 'tree-node-content target-tree-node-content';
@@ -572,11 +577,31 @@ export function createTargetTreeNode(id, name, isExpanded = false) {
     label.className = 'tree-label';
     label.style.fontWeight = '600';
     label.style.color = 'var(--primary)';
-    label.title = name;
-    label.textContent = `📁 ${name}`;
+    if (id === '__shared_with_me__') {
+        label.title = t('shared_with_me_virtual_tooltip', 'Sizinle paylaşılan Google Drive dosya ve klasörleri');
+        label.appendChild(document.createTextNode(`👥 ${t('shared_with_me_folder', name)}`));
+    } else {
+        label.title = name;
+        label.appendChild(document.createTextNode(`📁 ${name}`));
+    }
+    const childrenContainer = document.createElement('div');
+    childrenContainer.className = 'tree-children';
+    childrenContainer.style.display = isExpanded ? 'block' : 'none';
 
-    content.addEventListener('click', (e) => {
+    content.addEventListener('click', async (e) => {
         e.stopPropagation();
+        if (id === '__shared_with_me__') {
+            childrenContainer.style.display = 'block';
+            toggler.textContent = '▼';
+            if (!node.dataset.loaded) {
+                await expandTargetFolderNode(node, id);
+            }
+            showAppAlert(
+                t('shared_with_me_upload_root_warning', "Doğrudan 'Benimle Paylaşılanlar' köküne yükleme yapılamaz. Lütfen içindeki paylaşılan bir alt klasörü seçin."),
+                t('dialog_warning', 'Uyarı')
+            );
+            return;
+        }
         state.lastActiveDriveFolderID = id;
         state.lastActiveDriveFolderName = name;
         const uploadTargetDriveIDInput = document.getElementById('upload-target-drive-id');
@@ -608,10 +633,6 @@ export function createTargetTreeNode(id, name, isExpanded = false) {
     content.appendChild(toggler);
     content.appendChild(label);
     node.appendChild(content);
-
-    const childrenContainer = document.createElement('div');
-    childrenContainer.className = 'tree-children';
-    childrenContainer.style.display = isExpanded ? 'block' : 'none';
     node.appendChild(childrenContainer);
 
     toggler.addEventListener('click', async (e) => {
@@ -651,7 +672,7 @@ export async function expandTargetFolderNode(nodeElement, parentID) {
 
         const sorted = sortDriveItems(subfolders);
         sorted.forEach(item => {
-            const childNode = createTargetTreeNode(item.id, item.name, false);
+            const childNode = createTargetTreeNode(item.id, item.name, false, item.shared_by || '', !!item.is_virtual);
             childrenContainer.appendChild(childNode);
         });
     } catch (err) {
@@ -667,7 +688,7 @@ export async function loadTargetDriveFolderTree(rootID) {
     targetTreeContainer.innerHTML = `<div class="tree-loading">${t('status_loading_folders')}</div>`;
     try {
         const rootDetails = await GetFolderDetails(rootID);
-        const rootNode = createTargetTreeNode(rootDetails.id, rootDetails.name, true);
+        const rootNode = createTargetTreeNode(rootDetails.id, rootDetails.name, true, rootDetails.shared_by || '', !!rootDetails.is_virtual);
         targetTreeContainer.innerHTML = '';
         targetTreeContainer.appendChild(rootNode);
 
@@ -904,7 +925,7 @@ export function setupUploadTab(switchTabFunc) {
                 }
 
                 results.forEach(item => {
-                    const node = createTargetTreeNode(item.id, item.name, false);
+                    const node = createTargetTreeNode(item.id, item.name, false, item.shared_by || '', !!item.is_virtual);
                     targetTreeContainer.appendChild(node);
                 });
             } catch (err) {

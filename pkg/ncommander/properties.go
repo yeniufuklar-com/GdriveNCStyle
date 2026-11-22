@@ -279,6 +279,17 @@ func (m *Manager) getGDriveItemProperties(ctx context.Context, src *GDriveFileSo
 			SourceKind: sourceKind,
 		}, nil
 	}
+	if isSharedWithMeRoot(virtualPath) || isSharedWithMeRoot(normPath) || rawID == SharedWithMeVirtualID {
+		return &ItemProperties{
+			Name:       SharedWithMeDisplayName,
+			FullPath:   SharedWithMeVirtualPath,
+			IsDir:      true,
+			TypeLabel:  "Google Drive Sanal Klasörü",
+			Location:   "Google Drive",
+			DriveID:    SharedWithMeVirtualID,
+			SourceKind: sourceKind,
+		}, nil
+	}
 
 	var f *drive.File
 	var fileID string
@@ -568,7 +579,7 @@ func (m *Manager) CalculateFolderStats(ctx context.Context, sourceKind string, f
 			return listErr
 		}
 		for _, ent := range entries {
-			if ent.Name == ".." {
+			if ent.Name == ".." || ent.IsVirtual {
 				continue
 			}
 			if ent.IsDir {

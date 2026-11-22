@@ -62,6 +62,8 @@ export function NCCancelActiveJob():Promise<void>;
 
 export function NCCancelAllJobs():Promise<void>;
 
+export function NCCancelDelete():Promise<void>;
+
 export function NCCancelOperation():Promise<void>;
 
 export function NCCancelQueueJob(arg1:string):Promise<void>;
@@ -86,13 +88,19 @@ export function NCDeduplicateFiles(arg1:string,arg2:string,arg3:Array<string>):P
 
 export function NCDelete(arg1:string,arg2:Array<string>):Promise<void>;
 
+export function NCDeletePermanent(arg1:string,arg2:Array<string>):Promise<void>;
+
 export function NCDeleteRemoteProfile(arg1:string):Promise<void>;
 
 export function NCDeleteSummary(arg1:string,arg2:Array<string>):Promise<ncommander.DeleteSummary>;
 
+export function NCEnableTailscaleFunnel():Promise<string>;
+
 export function NCForgetKnownHost(arg1:string):Promise<void>;
 
 export function NCGetContent(arg1:string,arg2:string):Promise<string>;
+
+export function NCGetDefaultShareDomain():Promise<string>;
 
 export function NCGetDrives():Promise<Array<ncommander.FileEntry>>;
 
@@ -128,11 +136,17 @@ export function NCKickShareSession(arg1:string,arg2:string):Promise<void>;
 
 export function NCListEntries(arg1:string,arg2:string):Promise<Array<ncommander.FileEntry>>;
 
+export function NCLoginTailscale(arg1:string):Promise<string>;
+
+export function NCLogoutTailscale():Promise<void>;
+
 export function NCMergeDuplicateFolders(arg1:string,arg2:string,arg3:Array<string>):Promise<ncommander.MergeFoldersResult>;
 
 export function NCMove(arg1:string,arg2:Array<string>,arg3:string,arg4:string,arg5:string):Promise<void>;
 
 export function NCOpenFile(arg1:string,arg2:string):Promise<void>;
+
+export function NCParseGDriveLink(arg1:string,arg2:string):Promise<ncommander.GDriveLinkPreview>;
 
 export function NCParseMagnetURI(arg1:string):Promise<ncommander.NCMagnetPreview>;
 
@@ -181,6 +195,8 @@ export function NCTestRemoteConnection(arg1:config.RemoteServerProfile):Promise<
 export function NCTrustKnownHost(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function NCUninstallCloudflared():Promise<void>;
+
+export function NCUninstallTailscale():Promise<void>;
 
 export function NCUpdateLocalShare(arg1:string,arg2:ncommander.NCShareUpdateRequest):Promise<ncommander.NCShareInfo>;
 

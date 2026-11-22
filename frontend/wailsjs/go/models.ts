@@ -28,6 +28,12 @@ export namespace config {
 	    tls: boolean;
 	    magnet_uri?: string;
 	    client_alias?: string;
+	    share_url?: string;
+	    drive_item_id?: string;
+	    drive_resource_key?: string;
+	    drive_account_id?: string;
+	    drive_owner_email?: string;
+	    drive_item_is_file?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new RemoteServerProfile(source);
@@ -48,6 +54,12 @@ export namespace config {
 	        this.tls = source["tls"];
 	        this.magnet_uri = source["magnet_uri"];
 	        this.client_alias = source["client_alias"];
+	        this.share_url = source["share_url"];
+	        this.drive_item_id = source["drive_item_id"];
+	        this.drive_resource_key = source["drive_resource_key"];
+	        this.drive_account_id = source["drive_account_id"];
+	        this.drive_owner_email = source["drive_owner_email"];
+	        this.drive_item_is_file = source["drive_item_is_file"];
 	    }
 	}
 	export class PathSelectionSummary {
@@ -132,6 +144,9 @@ export namespace config {
 	    ncshare_include_public_ip?: boolean;
 	    ncshare_enable_upnp?: boolean;
 	    ncshare_cloudflare_token?: string;
+	    ncshare_tunnel_provider?: string;
+	    ncshare_tailscale_auth_key?: string;
+	    ncshare_domain_name?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new AppConfig(source);
@@ -186,6 +201,9 @@ export namespace config {
 	        this.ncshare_include_public_ip = source["ncshare_include_public_ip"];
 	        this.ncshare_enable_upnp = source["ncshare_enable_upnp"];
 	        this.ncshare_cloudflare_token = source["ncshare_cloudflare_token"];
+	        this.ncshare_tunnel_provider = source["ncshare_tunnel_provider"];
+	        this.ncshare_tailscale_auth_key = source["ncshare_tailscale_auth_key"];
+	        this.ncshare_domain_name = source["ncshare_domain_name"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -489,6 +507,8 @@ export namespace gdrive {
 	    size: number;
 	    is_folder: boolean;
 	    has_children: boolean;
+	    shared_by?: string;
+	    is_virtual?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new DriveItem(source);
@@ -503,6 +523,8 @@ export namespace gdrive {
 	        this.size = source["size"];
 	        this.is_folder = source["is_folder"];
 	        this.has_children = source["has_children"];
+	        this.shared_by = source["shared_by"];
+	        this.is_virtual = source["is_virtual"];
 	    }
 	}
 	
@@ -649,6 +671,17 @@ export namespace main {
 	    cloudflared_managed: boolean;
 	    cloudflared_path?: string;
 	    ssh_tunnel_available: boolean;
+	    tailscale_installed: boolean;
+	    tailscale_managed: boolean;
+	    tailscale_path?: string;
+	    tailscale_version?: string;
+	    tailscale_backend_state?: string;
+	    tailscale_logged_in: boolean;
+	    tailscale_ip?: string;
+	    tailscale_dns_name?: string;
+	    tailscale_funnel_url?: string;
+	    tailscale_funnel_ready: boolean;
+	    tailscale_funnel_reason?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new NCTunnelCapabilities(source);
@@ -660,6 +693,17 @@ export namespace main {
 	        this.cloudflared_managed = source["cloudflared_managed"];
 	        this.cloudflared_path = source["cloudflared_path"];
 	        this.ssh_tunnel_available = source["ssh_tunnel_available"];
+	        this.tailscale_installed = source["tailscale_installed"];
+	        this.tailscale_managed = source["tailscale_managed"];
+	        this.tailscale_path = source["tailscale_path"];
+	        this.tailscale_version = source["tailscale_version"];
+	        this.tailscale_backend_state = source["tailscale_backend_state"];
+	        this.tailscale_logged_in = source["tailscale_logged_in"];
+	        this.tailscale_ip = source["tailscale_ip"];
+	        this.tailscale_dns_name = source["tailscale_dns_name"];
+	        this.tailscale_funnel_url = source["tailscale_funnel_url"];
+	        this.tailscale_funnel_ready = source["tailscale_funnel_ready"];
+	        this.tailscale_funnel_reason = source["tailscale_funnel_reason"];
 	    }
 	}
 	export class SetupStatus {
@@ -814,6 +858,8 @@ export namespace ncommander {
 	    drive_id?: string;
 	    mime_type?: string;
 	    md5_checksum?: string;
+	    shared_by?: string;
+	    is_virtual?: boolean;
 	    is_shared?: boolean;
 	    share_id?: string;
 	    share_active_count?: number;
@@ -837,6 +883,8 @@ export namespace ncommander {
 	        this.drive_id = source["drive_id"];
 	        this.mime_type = source["mime_type"];
 	        this.md5_checksum = source["md5_checksum"];
+	        this.shared_by = source["shared_by"];
+	        this.is_virtual = source["is_virtual"];
 	        this.is_shared = source["is_shared"];
 	        this.share_id = source["share_id"];
 	        this.share_active_count = source["share_active_count"];
@@ -880,6 +928,40 @@ export namespace ncommander {
 	        this.size = source["size"];
 	        this.name = source["name"];
 	        this.info = source["info"];
+	    }
+	}
+	export class GDriveLinkPreview {
+	    item_id: string;
+	    resource_key?: string;
+	    name: string;
+	    mime_type: string;
+	    is_folder: boolean;
+	    size: number;
+	    owner_email?: string;
+	    can_edit: boolean;
+	    can_delete: boolean;
+	    permission: string;
+	    account_id?: string;
+	    account_email?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new GDriveLinkPreview(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.item_id = source["item_id"];
+	        this.resource_key = source["resource_key"];
+	        this.name = source["name"];
+	        this.mime_type = source["mime_type"];
+	        this.is_folder = source["is_folder"];
+	        this.size = source["size"];
+	        this.owner_email = source["owner_email"];
+	        this.can_edit = source["can_edit"];
+	        this.can_delete = source["can_delete"];
+	        this.permission = source["permission"];
+	        this.account_id = source["account_id"];
+	        this.account_email = source["account_email"];
 	    }
 	}
 	export class ItemProperties {
@@ -1202,6 +1284,7 @@ export namespace ncommander {
 	export class NCShareCreateRequest {
 	    local_path: string;
 	    name?: string;
+	    host_name?: string;
 	    permission: string;
 	    enable_tunnel: boolean;
 	    pin?: string;
@@ -1217,6 +1300,7 @@ export namespace ncommander {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.local_path = source["local_path"];
 	        this.name = source["name"];
+	        this.host_name = source["host_name"];
 	        this.permission = source["permission"];
 	        this.enable_tunnel = source["enable_tunnel"];
 	        this.pin = source["pin"];
@@ -1285,6 +1369,7 @@ export namespace ncommander {
 	    share_id: string;
 	    local_path: string;
 	    name: string;
+	    host_name?: string;
 	    magnet_uri: string;
 	    permission: string;
 	    active_guests: number;
@@ -1308,6 +1393,7 @@ export namespace ncommander {
 	        this.share_id = source["share_id"];
 	        this.local_path = source["local_path"];
 	        this.name = source["name"];
+	        this.host_name = source["host_name"];
 	        this.magnet_uri = source["magnet_uri"];
 	        this.permission = source["permission"];
 	        this.active_guests = source["active_guests"];

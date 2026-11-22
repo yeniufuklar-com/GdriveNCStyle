@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gdrive_mirror_wails/pkg/fsutil"
@@ -360,31 +361,68 @@ func normalizeWindowsPathForCompare(p string) string {
 	return p
 }
 
-func (s *LocalFileSource) Delete(ctx context.Context, path string) error {
+func validateLocalDeleteTarget(path string) (string, os.FileInfo, error) {
 	clean := filepath.Clean(path)
 	if isRootOrVolume(clean) {
-		return fmt.Errorf("kök dizin silinemez: %s", path)
+		return "", nil, fmt.Errorf("kök dizin silinemez: %s", path)
 	}
 	if isProtectedSystemPath(clean) {
-		return fmt.Errorf("korunan sistem klasörü silinemez: %s", path)
+		return "", nil, fmt.Errorf("korunan sistem klasörü silinemez: %s", path)
 	}
 	fi, err := os.Lstat(clean)
+	if err != nil {
+		return "", nil, err
+	}
+	if fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
+		if realPath, err := filepath.EvalSymlinks(clean); err == nil {
+			realClean := filepath.Clean(realPath)
+			if isRootOrVolume(realClean) || isProtectedSystemPath(realClean) {
+				return "", nil, fmt.Errorf("korunan sistem klasörü silinemez: %s", path)
+			}
+		}
+	}
+	return clean, fi, nil
+}
+
+// Trash moves a local file, symlink, or directory into the OS Trash / Recycle Bin.
+func (s *LocalFileSource) Trash(ctx context.Context, path string) error {
+	clean, _, err := validateLocalDeleteTarget(path)
+	if err != nil {
+		return err
+	}
+	return moveToSystemTrash(ctx, clean)
+}
+
+func (s *LocalFileSource) Delete(ctx context.Context, path string) error {
+	return s.DeleteWithProgress(ctx, path, nil)
+}
+
+// DeleteWithProgress permanently deletes a local file, symlink, or directory tree,
+// parallelizing large leaf-file sets and reporting deleted item counts via onProgress.
+func (s *LocalFileSource) DeleteWithProgress(ctx context.Context, path string, onProgress func(itemName string, deletedCount int64)) error {
+	clean, fi, err := validateLocalDeleteTarget(path)
 	if err != nil {
 		return err
 	}
 	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-		return os.Remove(clean)
-	}
-	if realPath, err := filepath.EvalSymlinks(clean); err == nil {
-		realClean := filepath.Clean(realPath)
-		if isRootOrVolume(realClean) || isProtectedSystemPath(realClean) {
-			return fmt.Errorf("korunan sistem klasörü silinemez: %s", path)
+		if err := os.Remove(clean); err != nil {
+			return err
 		}
+		if onProgress != nil {
+			onProgress(filepath.Base(clean), 1)
+		}
+		return nil
 	}
-	return removeAllWithContext(ctx, clean)
+	var counter atomic.Int64
+	return removeAllWithProgress(ctx, clean, &counter, onProgress)
 }
 
 func removeAllWithContext(ctx context.Context, dir string) error {
+	var counter atomic.Int64
+	return removeAllWithProgress(ctx, dir, &counter, nil)
+}
+
+func removeAllWithProgress(ctx context.Context, dir string, counter *atomic.Int64, onProgress func(itemName string, deletedCount int64)) error {
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -397,28 +435,106 @@ func removeAllWithContext(ctx context.Context, dir string) error {
 		return err
 	}
 
+	leafPaths := make([]string, 0, len(entries))
+	subDirs := make([]string, 0)
 	for _, de := range entries {
-		if ctx != nil && ctx.Err() != nil {
-			return ctx.Err()
-		}
-
 		childPath := filepath.Join(dir, de.Name())
 		// İçerideki symlink'leri asla takip etme, os.Remove ile yalnızca bağı sil.
 		if de.Type()&os.ModeSymlink != 0 || !de.IsDir() {
+			leafPaths = append(leafPaths, childPath)
+		} else {
+			subDirs = append(subDirs, childPath)
+		}
+	}
+
+	if len(leafPaths) > 16 {
+		if err := removeLeafBatchConcurrent(ctx, leafPaths, counter, onProgress); err != nil {
+			return err
+		}
+	} else {
+		for _, childPath := range leafPaths {
+			if ctx != nil && ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if err := removeFileOrSymlink(childPath); err != nil && !os.IsNotExist(err) {
 				return err
 			}
-		} else {
-			if err := removeAllWithContext(ctx, childPath); err != nil {
-				return err
+			n := counter.Add(1)
+			if onProgress != nil {
+				onProgress(filepath.Base(childPath), n)
 			}
+		}
+	}
+
+	for _, childDir := range subDirs {
+		if err := removeAllWithProgress(ctx, childDir, counter, onProgress); err != nil {
+			return err
 		}
 	}
 
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return removeFileOrSymlink(dir)
+	if err := removeFileOrSymlink(dir); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	n := counter.Add(1)
+	if onProgress != nil {
+		onProgress(filepath.Base(dir), n)
+	}
+	return nil
+}
+
+func removeLeafBatchConcurrent(ctx context.Context, paths []string, counter *atomic.Int64, onProgress func(itemName string, deletedCount int64)) error {
+	baseCtx := ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	wCtx, wCancel := context.WithCancel(baseCtx)
+	defer wCancel()
+
+	const maxWorkers = 6
+	workers := maxWorkers
+	if len(paths) < workers {
+		workers = len(paths)
+	}
+
+	var idx atomic.Int64
+	var firstErr error
+	var errOnce sync.Once
+	var wg sync.WaitGroup
+
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				if wCtx.Err() != nil {
+					errOnce.Do(func() { firstErr = wCtx.Err() })
+					return
+				}
+				i := int(idx.Add(1) - 1)
+				if i >= len(paths) {
+					return
+				}
+				p := paths[i]
+				if err := removeFileOrSymlink(p); err != nil && !os.IsNotExist(err) {
+					errOnce.Do(func() {
+						firstErr = err
+						wCancel()
+					})
+					return
+				}
+				n := counter.Add(1)
+				if onProgress != nil {
+					onProgress(filepath.Base(p), n)
+				}
+			}
+		}()
+	}
+
+	wg.Wait()
+	return firstErr
 }
 
 func removeFileOrSymlink(path string) error {

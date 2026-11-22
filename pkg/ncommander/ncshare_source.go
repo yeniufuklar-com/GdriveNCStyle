@@ -113,43 +113,22 @@ func NewNCShareFileSource(profile config.RemoteServerProfile) (*NCShareFileSourc
 
 	pin := profile.Password
 
-	// Custom transport with TLS fingerprint pinning
+	// Custom transport with TLS fingerprint pinning and embedded Tailscale tsnet routing
 	tr := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{
-			Timeout:   10 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           dialNCShareEndpoint,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
 		MaxIdleConnsPerHost:   10,
 		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
+		TLSHandshakeTimeout:   30 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
 	}
 
 	tr.TLSClientConfig = &tls.Config{
 		InsecureSkipVerify: true,
 		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-			if len(rawCerts) == 0 {
-				return errors.New("sunucu TLS sertifikası bulunamadı")
-			}
-			fp := tlsCertFingerprintSHA256(rawCerts[0])
-			if payload.Fingerprint != "" && fp == payload.Fingerprint {
-				return nil
-			}
-			// Fallback: verify against standard CA pool (e.g. Cloudflare Quick Tunnels)
-			cert, err := x509.ParseCertificate(rawCerts[0])
-			if err != nil {
-				return fmt.Errorf("%s sertifika ayrıştırılamadı: %w", HostKeyMismatchMarker, err)
-			}
-			if _, err := cert.Verify(x509.VerifyOptions{}); err == nil {
-				return nil
-			}
-			if payload.Fingerprint != "" {
-				return fmt.Errorf("%s sunucu TLS parmak izi eşleşmedi: beklenen %s, sunulan %s", HostKeyMismatchMarker, payload.Fingerprint, fp)
-			}
-			return fmt.Errorf("TLS sertifika doğrulaması başarısız: %w", err)
+			return verifyNCSharePeerCertificates(rawCerts, payload.Fingerprint)
 		},
 	}
 
@@ -200,9 +179,18 @@ func NewNCShareFileSourceFromMagnet(magnetURI, pin, clientAlias string) (*NCShar
 // Endpoint Discovery & Prioritization
 // -----------------------------------------------------------------------------
 
+func isTailscaleCGNAT(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	ip4 := ip.To4()
+	return ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127
+}
+
 func prioritizeEndpoints(eps []string) []string {
 	var lan []string
 	var others []string
+	var loopback []string
 	for _, ep := range eps {
 		ep = strings.TrimRight(strings.TrimSpace(ep), "/")
 		if ep == "" {
@@ -213,27 +201,190 @@ func prioritizeEndpoints(eps []string) []string {
 			others = append(others, ep)
 			continue
 		}
-		host := u.Hostname()
-		if host == "localhost" || host == "127.0.0.1" || host == "::1" ||
-			strings.HasPrefix(host, "192.168.") || strings.HasPrefix(host, "10.") ||
-			strings.HasPrefix(host, "172.16.") || strings.HasPrefix(host, "172.17.") ||
-			strings.HasPrefix(host, "172.18.") || strings.HasPrefix(host, "172.19.") ||
-			strings.HasPrefix(host, "172.20.") || strings.HasPrefix(host, "172.21.") ||
-			strings.HasPrefix(host, "172.22.") || strings.HasPrefix(host, "172.23.") ||
-			strings.HasPrefix(host, "172.24.") || strings.HasPrefix(host, "172.25.") ||
-			strings.HasPrefix(host, "172.26.") || strings.HasPrefix(host, "172.27.") ||
-			strings.HasPrefix(host, "172.28.") || strings.HasPrefix(host, "172.29.") ||
-			strings.HasPrefix(host, "172.30.") || strings.HasPrefix(host, "172.31.") ||
-			strings.HasSuffix(host, ".local") {
+		host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+		ip := net.ParseIP(host)
+		if host == "localhost" || strings.HasPrefix(host, "127.") || (ip != nil && ip.IsLoopback()) {
+			loopback = append(loopback, ep)
+		} else if strings.HasSuffix(host, ".local") || (ip != nil && (ip.IsPrivate() || isTailscaleCGNAT(ip))) {
 			lan = append(lan, ep)
 		} else {
 			others = append(others, ep)
 		}
 	}
-	return append(lan, others...)
+	res := make([]string, 0, len(lan)+len(others)+len(loopback))
+	res = append(res, lan...)
+	res = append(res, others...)
+	res = append(res, loopback...)
+	return res
 }
 
-const ncshareEndpointProbeTimeout = 10 * time.Second
+func verifyNCSharePeerCertificates(rawCerts [][]byte, pinnedFingerprint string) error {
+	return verifyNCSharePeerCertificatesWithRoots(rawCerts, pinnedFingerprint, nil)
+}
+
+func verifyNCSharePeerCertificatesWithRoots(rawCerts [][]byte, pinnedFingerprint string, roots *x509.CertPool) error {
+	if len(rawCerts) == 0 {
+		return errors.New("sunucu TLS sertifikası bulunamadı")
+	}
+	fp := tlsCertFingerprintSHA256(rawCerts[0])
+	if pinnedFingerprint != "" && fp == pinnedFingerprint {
+		return nil
+	}
+	// Fallback: verify against trusted CA pool including intermediate chain (Cloudflare Quick Tunnels / Tailscale Funnel)
+	cert, err := x509.ParseCertificate(rawCerts[0])
+	if err != nil {
+		return fmt.Errorf("%s sertifika ayrıştırılamadı: %w", HostKeyMismatchMarker, err)
+	}
+	intermediates := x509.NewCertPool()
+	for _, rawInter := range rawCerts[1:] {
+		if inter, parseErr := x509.ParseCertificate(rawInter); parseErr == nil {
+			intermediates.AddCert(inter)
+		}
+	}
+	opts := x509.VerifyOptions{
+		Intermediates: intermediates,
+		Roots:         roots,
+	}
+	if _, verifyErr := cert.Verify(opts); verifyErr == nil {
+		return nil
+	} else {
+		if pinnedFingerprint != "" {
+			return fmt.Errorf("%s sunucu TLS parmak izi eşleşmedi: beklenen %s, sunulan %s", HostKeyMismatchMarker, pinnedFingerprint, fp)
+		}
+		return fmt.Errorf("TLS sertifika doğrulaması başarısız: %w", verifyErr)
+	}
+}
+
+var osDialContextFunc = (&net.Dialer{
+	Timeout:   10 * time.Second,
+	KeepAlive: 30 * time.Second,
+}).DialContext
+
+var publicDNSLookupFunc = lookupPublicDNSForHost
+
+func isDNSLookupFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no such host") || strings.Contains(msg, "server misbehaving")
+}
+
+func lookupPublicDNSForHost(ctx context.Context, host string) ([]string, error) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return nil, errors.New("boş alan adı")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	publicServers := []string{"1.1.1.1:53", "8.8.8.8:53"}
+	var lastErr error
+	for _, dnsAddr := range publicServers {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		serverAddr := dnsAddr
+		resolver := &net.Resolver{
+			PreferGo: true,
+			Dial: func(dCtx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(dCtx, "udp", serverAddr)
+			},
+		}
+		rCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		addrs, err := resolver.LookupHost(rCtx, host)
+		cancel()
+		if err != nil {
+			lastErr = err
+			continue
+		}
+
+		var v4, v6 []string
+		for _, a := range addrs {
+			ip := net.ParseIP(strings.TrimSpace(a))
+			if ip == nil || ip.IsLoopback() || ip.IsUnspecified() {
+				continue
+			}
+			if ip.To4() != nil {
+				v4 = append(v4, ip.String())
+			} else {
+				v6 = append(v6, ip.String())
+			}
+		}
+		ordered := append(v4, v6...)
+		if len(ordered) > 0 {
+			return ordered, nil
+		}
+	}
+
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("genel DNS yanıtında adres bulunamadı: %s", host)
+}
+
+func dialOSOrPublicDNSForTsNet(ctx context.Context, network, addr, host, port string, isTsNet bool) (net.Conn, error) {
+	conn, err := osDialContextFunc(ctx, network, addr)
+	if err == nil || !isTsNet || !isDNSLookupFailure(err) || publicDNSLookupFunc == nil {
+		return conn, err
+	}
+
+	resolvedIPs, dnsErr := publicDNSLookupFunc(ctx, host)
+	if dnsErr != nil || len(resolvedIPs) == 0 {
+		return nil, err
+	}
+
+	targetPort := port
+	if targetPort == "" {
+		targetPort = "443"
+	}
+	for _, resolvedIP := range resolvedIPs {
+		dConn, dErr := osDialContextFunc(ctx, network, net.JoinHostPort(resolvedIP, targetPort))
+		if dErr == nil {
+			return dConn, nil
+		}
+	}
+	return nil, err
+}
+
+func dialNCShareEndpoint(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+		port = ""
+	}
+	host = strings.Trim(strings.TrimSpace(host), "[]")
+	ip := net.ParseIP(host)
+	isTsNet := strings.HasSuffix(strings.ToLower(host), ".ts.net")
+	isTailnetTarget := (ip != nil && isTailscaleCGNAT(ip)) || isTsNet
+
+	if isTailnetTarget && CanDialEmbeddedTailscale() {
+		conn, derr := DialEmbeddedTailscale(ctx, network, addr)
+		if derr == nil {
+			return conn, nil
+		}
+		// Fallback briefly to OS network in case system Tailscale or public Funnel is reachable
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		osCtx, osCancel := context.WithTimeout(ctx, 3*time.Second)
+		osConn, osErr := dialOSOrPublicDNSForTsNet(osCtx, network, addr, host, port, isTsNet)
+		osCancel()
+		if osErr == nil {
+			return osConn, nil
+		}
+		return nil, fmt.Errorf("gömülü Tailscale: %w; sistem ağı: %v", derr, osErr)
+	}
+
+	return dialOSOrPublicDNSForTsNet(ctx, network, addr, host, port, isTsNet)
+}
+
+const ncshareEndpointProbeTimeout = 35 * time.Second
 
 func (s *NCShareFileSource) probeEndpoint(ctx context.Context, ep string) error {
 	probeURL := fmt.Sprintf("%s/api/v1/share/%s/info", ep, s.payload.ShareID)
@@ -258,8 +409,24 @@ func (s *NCShareFileSource) probeEndpoint(ctx context.Context, ep string) error 
 	if err != nil {
 		return err
 	}
-	_ = resp.Body.Close()
-	return nil
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusOK {
+		return nil
+	}
+
+	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	var errResp NCShareErrorResponse
+	if json.Unmarshal(bodyBytes, &errResp) == nil {
+		switch errResp.Error.Code {
+		case NCShareErrInvalidPIN, NCShareErrPINLocked, NCShareErrShareExpired, NCShareErrSessionRevoked:
+			// ShareID and 256-bit Bearer Token matched on this host; allow
+			// the subsequent operation to surface the specific PIN/expiry/revocation error.
+			return nil
+		}
+	}
+
+	return s.parseErrorBytes(resp.StatusCode, resp.Status, bodyBytes)
 }
 
 func (s *NCShareFileSource) getActiveEndpoint(ctx context.Context) (string, error) {
@@ -370,6 +537,10 @@ func (s *NCShareFileSource) parseError(resp *http.Response) error {
 	}
 
 	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	return s.parseErrorBytes(resp.StatusCode, resp.Status, bodyBytes)
+}
+
+func (s *NCShareFileSource) parseErrorBytes(statusCode int, statusText string, bodyBytes []byte) error {
 	var errResp NCShareErrorResponse
 	var code, msg string
 	if err := json.Unmarshal(bodyBytes, &errResp); err == nil && errResp.Error.Code != "" {
@@ -378,11 +549,11 @@ func (s *NCShareFileSource) parseError(resp *http.Response) error {
 	} else {
 		msg = strings.TrimSpace(string(bodyBytes))
 		if msg == "" {
-			msg = resp.Status
+			msg = statusText
 		}
 	}
 
-	switch resp.StatusCode {
+	switch statusCode {
 	case http.StatusNotFound:
 		if msg != "" {
 			return fmt.Errorf("%w: %s", os.ErrNotExist, msg)
@@ -438,7 +609,7 @@ func (s *NCShareFileSource) parseError(resp *http.Response) error {
 		return errContentTooLarge
 
 	default:
-		return fmt.Errorf("HTTP %d (%s): %s", resp.StatusCode, code, msg)
+		return fmt.Errorf("HTTP %d (%s): %s", statusCode, code, msg)
 	}
 }
 

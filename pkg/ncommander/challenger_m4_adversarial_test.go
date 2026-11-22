@@ -577,8 +577,14 @@ func TestChallengerM4_ExactCaseSensitivityAndAmbiguityResolution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("List failed: %v", err)
 	}
-	if len(entries) != 4 {
-		t.Fatalf("expected 4 files to coexist in index, got %d", len(entries))
+	var nonVirtual int
+	for _, e := range entries {
+		if !e.IsVirtual {
+			nonVirtual++
+		}
+	}
+	if nonVirtual != 4 {
+		t.Fatalf("expected 4 non-virtual files to coexist in index, got %d (total %d)", nonVirtual, len(entries))
 	}
 
 	// Step 2: Exact matches resolve to exact IDs

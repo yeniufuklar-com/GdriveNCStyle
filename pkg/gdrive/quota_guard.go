@@ -392,7 +392,7 @@ func DriveStorageQuota(ctx context.Context, srv *drive.Service) (int64, int64, e
 // storage quota, so the free space guard does not apply. "root"/"" is My
 // Drive.
 func FolderInSharedDrive(ctx context.Context, srv *drive.Service, folderID string) (bool, error) {
-	if folderID == "" || folderID == "root" {
+	if folderID == "" || folderID == "root" || folderID == SharedWithMeFolderID {
 		return false, nil
 	}
 	if srv == nil {
