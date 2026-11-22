@@ -34,7 +34,7 @@
       and look for "Refused to ..." console messages; relax only this tag.
     -->
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; media-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"/>
-    <title>GDrive Araçları v3.4.1</title>
+    <title>GDrive Araçları v3.4.3</title>
     <link rel="stylesheet" href="./src/style.css">
 </head>
 <body>
@@ -42,7 +42,7 @@
         <!-- Top Header -->
         <header class="app-header">
             <div class="header-title">
-                <h1 data-i18n="app_title">GDrive Araçları v3.4.1</h1>
+                <h1 data-i18n="app_title">GDrive Araçları v3.4.3</h1>
                 <div class="header-right-tools">
                     <button id="btn-open-setup-guide" type="button" class="btn btn-sm btn-outline" style="font-size: 12px; padding: 4px 9px; display: flex; align-items: center; gap: 4px; border-color: rgba(255,255,255,0.35); color: #fff; background: rgba(255,255,255,0.1);" data-i18n="btn_setup_guide" title="İlk Kurulum & Başlangıç Rehberi">❓ Kurulum Rehberi</button>
                     <select id="lang-selector" class="lang-selector">
@@ -463,6 +463,9 @@
                     <div class="nc-toolbar-right">
                         <button type="button" id="nc-share-global-pill" class="nc-share-global-pill" style="display: none;" title="Aktif Paylaşımlar ve Canlı Bağlantılar">
                             <span id="nc-share-global-pill-text">📡 0 Paylaşım</span>
+                        </button>
+                        <button type="button" id="nc-weblink-global-pill" class="nc-weblink-global-pill" style="display: none;" data-i18n-title="nc_weblink_pill_title" title="Tarayıcı İndirme Linkleri ve Arşiv">
+                            <span id="nc-weblink-global-pill-text">🔗 0 Canlı Link</span>
                         </button>
                         <div id="nc-delete-status-pill" class="nc-delete-status-pill" style="display: none;">
                             <span id="nc-delete-status-text">🗑️ Siliniyor...</span>
@@ -2203,6 +2206,46 @@
             <div class="modal-footer" style="display: flex; justify-content: space-between; align-items: center; padding: 10px 16px; border-top: 1px solid var(--border-color); flex-shrink: 0;">
                 <button type="button" id="btn-ncshare-monitor-stop-all" class="btn btn-sm btn-outline-danger" data-i18n="nc_share_btn_stop_all">🛑 Tüm Paylaşımları Durdur</button>
                 <button type="button" id="btn-ncshare-monitor-close" class="btn btn-primary" data-i18n="btn_close">Kapat</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- NCommander Web Link Live Tracker & Archive Modal -->
+    <div id="nc-weblink-manager-modal" class="modal-overlay" style="display: none; z-index: 10010;">
+        <div class="modal-card" style="max-width: 820px; width: 95vw; max-height: 88vh; display: flex; flex-direction: column;">
+            <div class="modal-header" style="flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;">
+                <div style="display: flex; align-items: center; gap: 8px; min-width: 0;">
+                    <h3 id="nc-weblink-manager-title" data-i18n="nc_weblink_manager_title" style="margin: 0; font-size: 15px; white-space: nowrap;">🔗 Tarayıcı Linkleri & Arşiv</h3>
+                </div>
+                <button type="button" id="btn-close-weblink-manager" class="btn btn-sm btn-outline">✕</button>
+            </div>
+            <div style="display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border-color); background: var(--bg-card-header, #f1f5f9); padding: 6px 16px 0; gap: 8px;">
+                <div style="display: flex; gap: 6px;">
+                    <button type="button" id="btn-weblink-tab-live" class="nc-prop-tab-btn active">
+                        <span data-i18n="nc_weblink_tab_live">🟢 Canlı Linkler</span>
+                        <span id="nc-weblink-live-count" class="nc-weblink-tab-count">0</span>
+                    </button>
+                    <button type="button" id="btn-weblink-tab-archive" class="nc-prop-tab-btn">
+                        <span data-i18n="nc_weblink_tab_archive">📦 Arşiv</span>
+                        <span id="nc-weblink-archive-count" class="nc-weblink-tab-count">0</span>
+                    </button>
+                </div>
+                <button type="button" id="btn-weblink-clear-archive" class="btn btn-sm btn-outline-danger" style="display: none; margin-bottom: 6px; font-size: 11.5px;" data-i18n="nc_weblink_btn_clear_archive">🧹 Arşivi Temizle</button>
+            </div>
+            <div class="modal-body" style="padding: 14px 16px; overflow-y: auto; flex: 1; min-height: 240px;">
+                <!-- Tab 1: Live Web Links -->
+                <div id="nc-weblink-view-live">
+                    <div id="nc-weblink-live-list" class="nc-weblink-cards"></div>
+                    <div id="nc-weblink-no-live" style="display: none; padding: 32px 16px; text-align: center; color: var(--text-muted); font-size: 13px;" data-i18n="nc_weblink_no_live">Şu anda canlı tarayıcı indirme linki bulunmuyor.</div>
+                </div>
+                <!-- Tab 2: Archived Web Links -->
+                <div id="nc-weblink-view-archive" style="display: none;">
+                    <div id="nc-weblink-archive-list" class="nc-weblink-cards"></div>
+                    <div id="nc-weblink-no-archive" style="display: none; padding: 32px 16px; text-align: center; color: var(--text-muted); font-size: 13px;" data-i18n="nc_weblink_no_archive">Arşivde henüz kayıtlı tarayıcı linki bulunmuyor.</div>
+                </div>
+            </div>
+            <div class="modal-footer" style="display: flex; justify-content: flex-end; align-items: center; padding: 10px 16px; border-top: 1px solid var(--border-color); flex-shrink: 0;">
+                <button type="button" id="btn-weblink-manager-close" class="btn btn-primary" data-i18n="btn_close">Kapat</button>
             </div>
         </div>
     </div>

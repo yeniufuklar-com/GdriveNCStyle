@@ -130,6 +130,10 @@ export function NCClearUnfinishedJobs() {
   return window['go']['main']['App']['NCClearUnfinishedJobs']();
 }
 
+export function NCClearWebLinkArchive() {
+  return window['go']['main']['App']['NCClearWebLinkArchive']();
+}
+
 export function NCCompare(arg1, arg2) {
   return window['go']['main']['App']['NCCompare'](arg1, arg2);
 }
@@ -178,8 +182,16 @@ export function NCDeleteSummary(arg1, arg2) {
   return window['go']['main']['App']['NCDeleteSummary'](arg1, arg2);
 }
 
+export function NCDeleteWebLinkArchiveEntry(arg1) {
+  return window['go']['main']['App']['NCDeleteWebLinkArchiveEntry'](arg1);
+}
+
 export function NCEnableTailscaleFunnel() {
   return window['go']['main']['App']['NCEnableTailscaleFunnel']();
+}
+
+export function NCExtendWebLink(arg1, arg2) {
+  return window['go']['main']['App']['NCExtendWebLink'](arg1, arg2);
 }
 
 export function NCForgetKnownHost(arg1) {
@@ -250,6 +262,10 @@ export function NCGetTunnelCapabilities() {
   return window['go']['main']['App']['NCGetTunnelCapabilities']();
 }
 
+export function NCGetWebLinkDashboard() {
+  return window['go']['main']['App']['NCGetWebLinkDashboard']();
+}
+
 export function NCInstallCloudflared() {
   return window['go']['main']['App']['NCInstallCloudflared']();
 }
@@ -296,6 +312,10 @@ export function NCPauseTransfer() {
 
 export function NCPreflightDriveQuota(arg1, arg2, arg3, arg4, arg5, arg6) {
   return window['go']['main']['App']['NCPreflightDriveQuota'](arg1, arg2, arg3, arg4, arg5, arg6);
+}
+
+export function NCReactivateWebLink(arg1) {
+  return window['go']['main']['App']['NCReactivateWebLink'](arg1);
 }
 
 export function NCRename(arg1, arg2, arg3) {

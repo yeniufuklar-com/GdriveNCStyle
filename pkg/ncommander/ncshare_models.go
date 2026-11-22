@@ -62,6 +62,17 @@ const (
 
 	// DefaultWebLinkMaxDownloads is the default 4-download limit for Web Links.
 	DefaultWebLinkMaxDownloads = 4
+
+	// DefaultWebLinkSessionPassTTL is the duration a single browser session can download multiple files from a folder Web Link on 1 credit.
+	DefaultWebLinkSessionPassTTL = 2 * time.Hour
+
+	// MaxWebLinkArchiveEntries caps persisted Web Link archive entries (newest first).
+	MaxWebLinkArchiveEntries = 200
+
+	// Web Link archive reasons.
+	NCWebLinkArchiveReasonExpired      = "expired"
+	NCWebLinkArchiveReasonLimitReached = "limit_reached"
+	NCWebLinkArchiveReasonStopped      = "stopped"
 )
 
 // ---------------------------------------------------------
@@ -228,11 +239,64 @@ type NCShareInfo struct {
 	DirectURL     string     `json:"direct_url,omitempty"`
 	Persistent    bool       `json:"persistent"`
 	HasPIN        bool       `json:"has_pin"`
-	CreatedAt     time.Time  `json:"created_at"`
-	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
-	MaxDownloads  int        `json:"max_downloads,omitempty"`
-	DownloadCount int        `json:"download_count,omitempty"`
-	MaxUploadMB   int        `json:"max_upload_mb,omitempty"`
+	CreatedAt       time.Time                `json:"created_at"`
+	ExpiresAt       *time.Time               `json:"expires_at,omitempty"`
+	ActivePassUntil *time.Time               `json:"active_pass_until,omitempty"`
+	MaxDownloads    int                      `json:"max_downloads,omitempty"`
+	DownloadCount   int                      `json:"download_count,omitempty"`
+	Downloads       []NCWebLinkDownloadEvent `json:"downloads,omitempty"`
+	MaxUploadMB     int                      `json:"max_upload_mb,omitempty"`
+}
+
+// NCWebLinkDownloadEvent captures a single browser download event for a Web Link.
+type NCWebLinkDownloadEvent struct {
+	Timestamp   time.Time `json:"timestamp"`
+	RemoteIP    string    `json:"remote_ip"`
+	Path        string    `json:"path"`
+	Size        int64     `json:"size,omitempty"`
+	UserAgent   string    `json:"user_agent,omitempty"`
+	SameSession bool      `json:"same_session,omitempty"`
+}
+
+// NCWebLinkArchiveEntry represents an expired, exhausted, or manually stopped Web Link.
+type NCWebLinkArchiveEntry struct {
+	ShareID       string                   `json:"share_id"`
+	Token         string                   `json:"token"`
+	LocalPath     string                   `json:"local_path"`
+	Name          string                   `json:"name"`
+	IsFile        bool                     `json:"is_file,omitempty"`
+	WebURL        string                   `json:"web_url,omitempty"`
+	UseTunnel     bool                     `json:"use_tunnel"`
+	PINHash       string                   `json:"pin_hash,omitempty"`
+	PINSalt       string                   `json:"pin_salt,omitempty"`
+	PINRequired   bool                     `json:"pin_required,omitempty"`
+	CreatedAt     time.Time                `json:"created_at"`
+	ExpiresAt     *time.Time               `json:"expires_at,omitempty"`
+	ArchivedAt    time.Time                `json:"archived_at"`
+	ArchiveReason string                   `json:"archive_reason"`
+	MaxDownloads  int                      `json:"max_downloads,omitempty"`
+	DownloadCount int                      `json:"download_count,omitempty"`
+	Downloads     []NCWebLinkDownloadEvent `json:"downloads,omitempty"`
+}
+
+// NCWebLinkArchiveFile represents the root JSON schema for appdir.Path("nc_weblink_archive.json").
+type NCWebLinkArchiveFile struct {
+	Version int                     `json:"version"`
+	Entries []NCWebLinkArchiveEntry `json:"entries"`
+}
+
+// NCWebLinkExtendRequest updates expiry and/or download limit on an active Web Link.
+type NCWebLinkExtendRequest struct {
+	AddMinutes            int  `json:"add_minutes,omitempty"`
+	SetUnlimitedExpiry    bool `json:"set_unlimited_expiry,omitempty"`
+	AddDownloads          int  `json:"add_downloads,omitempty"`
+	SetUnlimitedDownloads bool `json:"set_unlimited_downloads,omitempty"`
+}
+
+// NCWebLinkDashboard provides both active Web Links and archived Web Links for the tracker modal.
+type NCWebLinkDashboard struct {
+	Live    []NCShareInfo           `json:"live"`
+	Archive []NCWebLinkArchiveEntry `json:"archive"`
 }
 
 // NCShareDetailedStatus provides the complete live state of a share for the Live Monitor modal.
@@ -312,9 +376,11 @@ type NCShareState struct {
 	Persistent    bool       `json:"persistent"`
 	CreatedAt     time.Time  `json:"created_at"`
 	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
-	MaxDownloads  int        `json:"max_downloads,omitempty"`
-	DownloadCount int        `json:"download_count,omitempty"`
-	MaxUploadMB   int        `json:"max_upload_mb,omitempty"`
+	MaxDownloads  int                        `json:"max_downloads,omitempty"`
+	DownloadCount int                        `json:"download_count,omitempty"`
+	Downloads     []NCWebLinkDownloadEvent `json:"downloads,omitempty"`
+	SessionPasses map[string]time.Time       `json:"session_passes,omitempty"`
+	MaxUploadMB   int                        `json:"max_upload_mb,omitempty"`
 }
 
 // ---------------------------------------------------------

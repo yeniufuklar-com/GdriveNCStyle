@@ -240,18 +240,21 @@ type NCShareHostInstance struct {
 	Persistent    bool       `json:"persistent"`
 	CreatedAt     time.Time  `json:"created_at"`
 	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
-	MaxDownloads  int        `json:"max_downloads,omitempty"`
-	DownloadCount int        `json:"download_count,omitempty"`
-	MaxUploadMB   int        `json:"max_upload_mb,omitempty"`
-	MagnetURI     string     `json:"magnet_uri"`
-	WebURL        string     `json:"web_url,omitempty"`
-	DirectURL     string     `json:"direct_url,omitempty"`
-	TunnelURL     string     `json:"tunnel_url,omitempty"`
+	MaxDownloads    int                        `json:"max_downloads,omitempty"`
+	DownloadCount   int                        `json:"download_count,omitempty"`
+	Downloads       []NCWebLinkDownloadEvent `json:"downloads,omitempty"`
+	SessionPasses   map[string]time.Time       `json:"session_passes,omitempty"`
+	MaxUploadMB     int                        `json:"max_upload_mb,omitempty"`
+	MagnetURI       string                     `json:"magnet_uri"`
+	WebURL          string                     `json:"web_url,omitempty"`
+	DirectURL       string                     `json:"direct_url,omitempty"`
+	TunnelURL       string                     `json:"tunnel_url,omitempty"`
 
-	TunnelMgr    *TunnelManager             `json:"-"`
-	Sessions     map[string]*NCShareSession `json:"-"` // session_id -> session
-	ClientSess   map[string]string          `json:"-"` // client_id -> session_id
-	RevokedIDs   map[string]bool            `json:"-"` // client_id -> revoked
+	activeDownloads int                        `json:"-"`
+	TunnelMgr       *TunnelManager             `json:"-"`
+	Sessions        map[string]*NCShareSession `json:"-"` // session_id -> session
+	ClientSess      map[string]string          `json:"-"` // client_id -> session_id
+	RevokedIDs      map[string]bool            `json:"-"` // client_id -> revoked
 }
 
 // ToShareInfo converts the instance to the external NCShareInfo DTO.
@@ -271,27 +274,36 @@ func (inst *NCShareHostInstance) ToShareInfo() NCShareInfo {
 		kind = NCShareKindMagnet
 	}
 
+	var downloadsCopy []NCWebLinkDownloadEvent
+	if len(inst.Downloads) > 0 {
+		downloadsCopy = make([]NCWebLinkDownloadEvent, len(inst.Downloads))
+		copy(downloadsCopy, inst.Downloads)
+	}
+	activePassUntil := latestActiveSessionPass(inst.SessionPasses, time.Now())
+
 	return NCShareInfo{
-		ShareID:       inst.ShareID,
-		LocalPath:     inst.LocalPath,
-		Name:          inst.Name,
-		HostName:      inst.HostName,
-		ShareKind:     kind,
-		IsFile:        inst.IsFile,
-		MagnetURI:     inst.MagnetURI,
-		WebURL:        inst.WebURL,
-		Permission:    inst.Permission,
-		ActiveGuests:  activeGuests,
-		TunnelActive:  inst.UseTunnel && inst.TunnelURL != "",
-		TunnelURL:     inst.TunnelURL,
-		DirectURL:     inst.DirectURL,
-		Persistent:    inst.Persistent,
-		HasPIN:        inst.PINRequired,
-		CreatedAt:     inst.CreatedAt,
-		ExpiresAt:     inst.ExpiresAt,
-		MaxDownloads:  inst.MaxDownloads,
-		DownloadCount: inst.DownloadCount,
-		MaxUploadMB:   inst.MaxUploadMB,
+		ShareID:         inst.ShareID,
+		LocalPath:       inst.LocalPath,
+		Name:            inst.Name,
+		HostName:        inst.HostName,
+		ShareKind:       kind,
+		IsFile:          inst.IsFile,
+		MagnetURI:       inst.MagnetURI,
+		WebURL:          inst.WebURL,
+		Permission:      inst.Permission,
+		ActiveGuests:    activeGuests,
+		TunnelActive:    inst.UseTunnel && inst.TunnelURL != "",
+		TunnelURL:       inst.TunnelURL,
+		DirectURL:       inst.DirectURL,
+		Persistent:      inst.Persistent,
+		HasPIN:          inst.PINRequired,
+		CreatedAt:       inst.CreatedAt,
+		ExpiresAt:       inst.ExpiresAt,
+		ActivePassUntil: activePassUntil,
+		MaxDownloads:    inst.MaxDownloads,
+		DownloadCount:   inst.DownloadCount,
+		Downloads:       downloadsCopy,
+		MaxUploadMB:     inst.MaxUploadMB,
 	}
 }
 
@@ -419,6 +431,8 @@ type NCShareHostManager struct {
 	activityBuffer       *ActivityRingBuffer
 	limiter              *PINRateLimiter
 	storagePath          string
+	weblinkArchive       []NCWebLinkArchiveEntry
+	archiveLoaded        bool
 	onActivity           func(event NCShareActivityEvent)
 	ctx                  context.Context
 	cancel               context.CancelFunc
@@ -472,6 +486,8 @@ func (m *NCShareHostManager) SetStoragePath(p string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.storagePath = p
+	m.archiveLoaded = false
+	m.weblinkArchive = nil
 }
 
 // SetCertDir sets the directory used to persist ncshare_cert.pem and ncshare_key.pem,
@@ -1493,11 +1509,12 @@ func (m *NCShareHostManager) CreateShare(req NCShareCreateRequest) (*NCShareInfo
 		MagnetURI:    magnetURI,
 		WebURL:       webURL,
 		DirectURL:    netRes.directURL,
-		TunnelURL:    netRes.tunnelURL,
-		TunnelMgr:    netRes.tunnelMgr,
-		Sessions:     make(map[string]*NCShareSession),
-		ClientSess:   make(map[string]string),
-		RevokedIDs:   make(map[string]bool),
+		TunnelURL:     netRes.tunnelURL,
+		TunnelMgr:     netRes.tunnelMgr,
+		SessionPasses: make(map[string]time.Time),
+		Sessions:      make(map[string]*NCShareSession),
+		ClientSess:    make(map[string]string),
+		RevokedIDs:    make(map[string]bool),
 	}
 
 	m.mu.Lock()
@@ -1636,6 +1653,11 @@ func (m *NCShareHostManager) StopShare(shareID string) error {
 	}
 	delete(m.sharesByToken, inst.Token)
 
+	if inst.ShareKind == NCShareKindWebLink {
+		entry := archiveEntryFromInstance(inst, NCWebLinkArchiveReasonStopped, time.Now())
+		m.appendWebLinkArchiveLocked(entry)
+	}
+
 	_ = m.savePersistentSharesLocked()
 	tunnelMgr := inst.TunnelMgr
 
@@ -1678,9 +1700,13 @@ func (m *NCShareHostManager) StopShare(shareID string) error {
 func (m *NCShareHostManager) StopAllShares() error {
 	m.mu.Lock()
 	var tunnelMgrs []*TunnelManager
+	now := time.Now()
 	for shareID, inst := range m.shares {
 		if inst.TunnelMgr != nil {
 			tunnelMgrs = append(tunnelMgrs, inst.TunnelMgr)
+		}
+		if inst.ShareKind == NCShareKindWebLink {
+			m.appendWebLinkArchiveLocked(archiveEntryFromInstance(inst, NCWebLinkArchiveReasonStopped, now))
 		}
 		delete(m.shares, shareID)
 	}
@@ -1859,6 +1885,11 @@ func (m *NCShareHostManager) savePersistentSharesLocked() error {
 		if kind == "" {
 			kind = NCShareKindMagnet
 		}
+		var downloadsCopy []NCWebLinkDownloadEvent
+		if len(inst.Downloads) > 0 {
+			downloadsCopy = make([]NCWebLinkDownloadEvent, len(inst.Downloads))
+			copy(downloadsCopy, inst.Downloads)
+		}
 		state := NCShareState{
 			ID:            inst.ShareID,
 			LocalPath:     inst.LocalPath,
@@ -1878,6 +1909,8 @@ func (m *NCShareHostManager) savePersistentSharesLocked() error {
 			ExpiresAt:     inst.ExpiresAt,
 			MaxDownloads:  inst.MaxDownloads,
 			DownloadCount: inst.DownloadCount,
+			Downloads:     downloadsCopy,
+			SessionPasses: cloneActiveSessionPasses(inst.SessionPasses, time.Now()),
 			MaxUploadMB:   inst.MaxUploadMB,
 		}
 		inst.mu.RUnlock()
@@ -1937,6 +1970,7 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 		canonicalPath string
 	}
 	validEntries := make([]validPersistentEntry, 0, len(storageFile.Shares))
+	var prunedWebLinks []NCWebLinkArchiveEntry
 	now := time.Now()
 	for _, state := range storageFile.Shares {
 		shareKind, err := resolveShareKind(state.ShareKind)
@@ -1946,10 +1980,14 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 		state.ShareKind = shareKind
 		// Prune expired
 		if state.ExpiresAt != nil && now.After(*state.ExpiresAt) {
+			if shareKind == NCShareKindWebLink {
+				prunedWebLinks = append(prunedWebLinks, archiveEntryFromState(state, NCWebLinkArchiveReasonExpired, now))
+			}
 			continue
 		}
-		// Prune exhausted weblinks
-		if shareKind == NCShareKindWebLink && state.MaxDownloads > 0 && state.DownloadCount >= state.MaxDownloads {
+		// Prune exhausted weblinks (unless an active folder session pass still grants access)
+		if shareKind == NCShareKindWebLink && state.MaxDownloads > 0 && state.DownloadCount >= state.MaxDownloads && latestActiveSessionPass(state.SessionPasses, now) == nil {
+			prunedWebLinks = append(prunedWebLinks, archiveEntryFromState(state, NCWebLinkArchiveReasonLimitReached, now))
 			continue
 		}
 		// Prune non-existent paths
@@ -1978,6 +2016,17 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 			state:         state,
 			canonicalPath: canonicalPath,
 		})
+	}
+
+	if len(prunedWebLinks) > 0 {
+		m.mu.Lock()
+		for _, entry := range prunedWebLinks {
+			m.appendWebLinkArchiveLocked(entry)
+		}
+		if len(validEntries) == 0 {
+			_ = m.savePersistentSharesLocked()
+		}
+		m.mu.Unlock()
 	}
 
 	if len(validEntries) == 0 {
@@ -2122,6 +2171,17 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 			createdAt = time.Now()
 		}
 
+		var downloadsCopy []NCWebLinkDownloadEvent
+		if len(state.Downloads) > 0 {
+			downloadsCopy = make([]NCWebLinkDownloadEvent, len(state.Downloads))
+			copy(downloadsCopy, state.Downloads)
+		}
+
+		restoredPasses := cloneActiveSessionPasses(state.SessionPasses, now)
+		if restoredPasses == nil {
+			restoredPasses = make(map[string]time.Time)
+		}
+
 		inst := &NCShareHostInstance{
 			ShareID:       shareID,
 			LocalPath:     canonicalPath,
@@ -2141,6 +2201,8 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 			ExpiresAt:     state.ExpiresAt,
 			MaxDownloads:  state.MaxDownloads,
 			DownloadCount: state.DownloadCount,
+			Downloads:     downloadsCopy,
+			SessionPasses: restoredPasses,
 			MaxUploadMB:   state.MaxUploadMB,
 			MagnetURI:     magnetURI,
 			WebURL:        webURL,

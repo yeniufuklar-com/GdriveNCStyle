@@ -387,8 +387,9 @@ async function renderMonitorShareSwitcher(currentShareID) {
     const switcher = document.getElementById('nc-ncshare-monitor-switcher');
     if (!switcher) return;
 
-    const shares = await callApp('NCGetLocalShares').catch(() => []);
-    if (!Array.isArray(shares) || shares.length <= 1) {
+    const sharesAll = await callApp('NCGetLocalShares').catch(() => []);
+    const shares = Array.isArray(sharesAll) ? sharesAll.filter((s) => s.share_kind !== 'weblink') : [];
+    if (shares.length <= 1) {
         switcher.style.display = 'none';
         switcher.innerHTML = '';
         return;
@@ -401,15 +402,8 @@ async function renderMonitorShareSwitcher(currentShareID) {
         const isActive = s.share_id === currentShareID;
         btn.className = isActive ? 'btn btn-sm btn-primary' : 'btn btn-sm btn-outline';
         btn.style.cssText = 'font-size: 11.5px; padding: 4px 10px; display: inline-flex; align-items: center; gap: 5px;';
-        if (s.share_kind === 'weblink') {
-            const dlCount = s.download_count || 0;
-            const dlStatus = s.max_downloads > 0 ? `${dlCount}/${s.max_downloads}` : `${dlCount}/∞`;
-            const itemIcon = s.is_file ? '📄' : '📁';
-            btn.textContent = `🔗 ${itemIcon} ${s.name || s.local_path} (${dlStatus})`;
-        } else {
-            const online = s.active_guests || 0;
-            btn.textContent = `📁 ${s.name || s.local_path} (${online > 0 ? `🟢 ${online}` : '🧲'})`;
-        }
+        const online = s.active_guests || 0;
+        btn.textContent = `📁 ${s.name || s.local_path} (${online > 0 ? `🟢 ${online}` : '🧲'})`;
         btn.title = s.local_path || '';
         btn.addEventListener('click', () => {
             activeMonitorShareID = s.share_id;
@@ -786,31 +780,541 @@ export async function stopAllNCShares() {
 }
 
 // ---------------------------------------------------------------------------
-// Global Status Bar Pill
+// Global Status Bar Pills (Magnet Shares + Web Links)
 // ---------------------------------------------------------------------------
 export async function updateNCShareGlobalPill() {
     const pill = document.getElementById('nc-share-global-pill');
     const pillText = document.getElementById('nc-share-global-pill-text');
+
+    if (pill) {
+        try {
+            const allShares = await callApp('NCGetLocalShares').catch(() => []);
+            const magnetShares = Array.isArray(allShares)
+                ? allShares.filter((s) => s.share_kind !== 'weblink')
+                : [];
+            if (magnetShares.length > 0) {
+                let totalOnline = 0;
+                magnetShares.forEach((s) => {
+                    totalOnline += (s.active_guests || 0);
+                });
+
+                const template = t('nc_share_global_pill', '📡 {shares} Paylaşım ({online} Online)');
+                const text = template.replace('{shares}', String(magnetShares.length)).replace('{online}', String(totalOnline));
+                if (pillText) pillText.textContent = text;
+                pill.style.display = 'inline-flex';
+            } else {
+                pill.style.display = 'none';
+            }
+        } catch (_) {
+            pill.style.display = 'none';
+        }
+    }
+
+    await updateWebLinkGlobalPill();
+}
+
+export async function updateWebLinkGlobalPill() {
+    const pill = document.getElementById('nc-weblink-global-pill');
+    const pillText = document.getElementById('nc-weblink-global-pill-text');
     if (!pill) return;
 
     try {
-        const shares = await callApp('NCGetLocalShares').catch(() => []);
-        if (shares && shares.length > 0) {
-            let totalOnline = 0;
-            shares.forEach((s) => {
-                totalOnline += (s.active_guests || 0);
-            });
+        const dash = await callApp('NCGetWebLinkDashboard').catch(() => null);
+        const live = Array.isArray(dash?.live) ? dash.live : [];
+        const archive = Array.isArray(dash?.archive) ? dash.archive : [];
 
-            const template = t('nc_share_global_pill', '📡 {shares} Paylaşım ({online} Online)');
-            const text = template.replace('{shares}', String(shares.length)).replace('{online}', String(totalOnline));
-            if (pillText) pillText.textContent = text;
+        if (live.length > 0) {
+            pill.classList.remove('archive-only');
+            const tmpl = t('nc_weblink_pill_live', '🔗 {count} Canlı Link');
+            if (pillText) pillText.textContent = tmpl.replace('{count}', String(live.length));
+            pill.style.display = 'inline-flex';
+        } else if (archive.length > 0) {
+            pill.classList.add('archive-only');
+            const tmpl = t('nc_weblink_pill_archive', '🔗 Link Arşivi ({count})');
+            if (pillText) pillText.textContent = tmpl.replace('{count}', String(archive.length));
             pill.style.display = 'inline-flex';
         } else {
+            pill.classList.remove('archive-only');
             pill.style.display = 'none';
         }
     } catch (_) {
         pill.style.display = 'none';
     }
+}
+
+// ---------------------------------------------------------------------------
+// Web Link Live Tracker & Archive Manager Modal
+// ---------------------------------------------------------------------------
+let weblinkManagerPollTimer = null;
+let weblinkActiveTab = 'live';
+
+export async function openWebLinkManagerModal(defaultTab) {
+    const modal = document.getElementById('nc-weblink-manager-modal');
+    if (!modal) return;
+
+    let initialTab = defaultTab || 'live';
+    if (!defaultTab) {
+        const dash = await callApp('NCGetWebLinkDashboard').catch(() => null);
+        const liveLen = Array.isArray(dash?.live) ? dash.live.length : 0;
+        const archLen = Array.isArray(dash?.archive) ? dash.archive.length : 0;
+        initialTab = (liveLen === 0 && archLen > 0) ? 'archive' : 'live';
+    }
+
+    switchWebLinkManagerTab(initialTab);
+    modal.style.display = 'flex';
+    await refreshWebLinkManager();
+
+    if (weblinkManagerPollTimer) clearInterval(weblinkManagerPollTimer);
+    weblinkManagerPollTimer = setInterval(refreshWebLinkManager, 3000);
+}
+
+export function closeWebLinkManagerModal() {
+    const modal = document.getElementById('nc-weblink-manager-modal');
+    if (modal) modal.style.display = 'none';
+    if (weblinkManagerPollTimer) {
+        clearInterval(weblinkManagerPollTimer);
+        weblinkManagerPollTimer = null;
+    }
+}
+
+function switchWebLinkManagerTab(tabName) {
+    weblinkActiveTab = tabName === 'archive' ? 'archive' : 'live';
+    const tabLive = document.getElementById('btn-weblink-tab-live');
+    const tabArch = document.getElementById('btn-weblink-tab-archive');
+    const viewLive = document.getElementById('nc-weblink-view-live');
+    const viewArch = document.getElementById('nc-weblink-view-archive');
+    const clearBtn = document.getElementById('btn-weblink-clear-archive');
+
+    if (weblinkActiveTab === 'live') {
+        if (tabLive) tabLive.classList.add('active');
+        if (tabArch) tabArch.classList.remove('active');
+        if (viewLive) viewLive.style.display = 'block';
+        if (viewArch) viewArch.style.display = 'none';
+        if (clearBtn) clearBtn.style.display = 'none';
+    } else {
+        if (tabLive) tabLive.classList.remove('active');
+        if (tabArch) tabArch.classList.add('active');
+        if (viewLive) viewLive.style.display = 'none';
+        if (viewArch) viewArch.style.display = 'block';
+        if (clearBtn) {
+            const archCount = Number(document.getElementById('nc-weblink-archive-count')?.textContent || '0');
+            clearBtn.style.display = archCount > 0 ? 'inline-flex' : 'none';
+        }
+    }
+}
+
+async function refreshWebLinkManager() {
+    const modal = document.getElementById('nc-weblink-manager-modal');
+    if (!modal || modal.style.display === 'none') return;
+
+    try {
+        const dash = await callApp('NCGetWebLinkDashboard');
+        const live = Array.isArray(dash?.live) ? dash.live : [];
+        const archive = Array.isArray(dash?.archive) ? dash.archive : [];
+
+        const liveCountEl = document.getElementById('nc-weblink-live-count');
+        const archCountEl = document.getElementById('nc-weblink-archive-count');
+        const clearBtn = document.getElementById('btn-weblink-clear-archive');
+        if (liveCountEl) liveCountEl.textContent = String(live.length);
+        if (archCountEl) archCountEl.textContent = String(archive.length);
+        if (clearBtn) {
+            clearBtn.style.display = (weblinkActiveTab === 'archive' && archive.length > 0) ? 'inline-flex' : 'none';
+        }
+
+        renderWebLinkLiveList(live);
+        renderWebLinkArchiveList(archive);
+    } catch (err) {
+        console.error('[NCShare WebLink] Manager refresh error:', err);
+    }
+}
+
+function formatDateTimeShort(ts) {
+    if (!ts) return '-';
+    const d = new Date(ts);
+    if (Number.isNaN(d.getTime())) return '-';
+    return d.toLocaleString();
+}
+
+function buildWebLinkHistoryBlock(downloads) {
+    const wrap = document.createElement('div');
+    wrap.className = 'nc-weblink-history-wrap';
+
+    const list = Array.isArray(downloads) ? downloads : [];
+    const summary = document.createElement('div');
+    summary.className = 'nc-weblink-history-summary';
+    if (list.length === 0) {
+        summary.textContent = t('nc_weblink_history_empty', 'Henüz indirme kaydı yok.');
+        wrap.appendChild(summary);
+        return wrap;
+    }
+
+    summary.textContent = t('nc_weblink_history_title', 'İndirme Geçmişi ({count})').replace('{count}', String(list.length));
+    wrap.appendChild(summary);
+
+    const table = document.createElement('table');
+    table.className = 'nc-weblink-history-table';
+
+    const thead = document.createElement('thead');
+    const headRow = document.createElement('tr');
+    [
+        t('nc_weblink_col_time', 'Tarih / Saat'),
+        t('nc_weblink_col_ip', 'İndiren IP'),
+        t('nc_weblink_col_item', 'Dosya / ZIP'),
+        t('nc_weblink_col_size', 'Boyut'),
+        t('nc_weblink_col_agent', 'Tarayıcı / Cihaz')
+    ].forEach((label) => {
+        const th = document.createElement('th');
+        th.textContent = label;
+        headRow.appendChild(th);
+    });
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+
+    const tbody = document.createElement('tbody');
+    for (let i = list.length - 1; i >= 0; i--) {
+        const ev = list[i];
+        const tr = document.createElement('tr');
+
+        const tdTime = document.createElement('td');
+        tdTime.textContent = formatDateTimeShort(ev.timestamp);
+
+        const tdIP = document.createElement('td');
+        tdIP.textContent = ev.remote_ip || '-';
+
+        const tdPath = document.createElement('td');
+        const pathSpan = document.createElement('span');
+        pathSpan.textContent = ev.path || '-';
+        tdPath.appendChild(pathSpan);
+
+        const dlTag = document.createElement('span');
+        if (ev.same_session) {
+            dlTag.className = 'nc-weblink-dl-tag session';
+            dlTag.textContent = t('nc_weblink_badge_session', 'Oturum');
+        } else {
+            dlTag.className = 'nc-weblink-dl-tag credit';
+            dlTag.textContent = t('nc_weblink_badge_credit', '+1 Hak');
+        }
+        tdPath.appendChild(dlTag);
+
+        const tdSize = document.createElement('td');
+        tdSize.textContent = ev.size > 0 ? formatBytes(ev.size) : '-';
+
+        const tdAgent = document.createElement('td');
+        tdAgent.textContent = ev.user_agent || '-';
+
+        tr.appendChild(tdTime);
+        tr.appendChild(tdIP);
+        tr.appendChild(tdPath);
+        tr.appendChild(tdSize);
+        tr.appendChild(tdAgent);
+        tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    return wrap;
+}
+
+function renderWebLinkLiveList(live) {
+    const container = document.getElementById('nc-weblink-live-list');
+    const emptyEl = document.getElementById('nc-weblink-no-live');
+    if (!container) return;
+
+    while (container.firstChild) container.removeChild(container.firstChild);
+    if (!live || live.length === 0) {
+        if (emptyEl) emptyEl.style.display = 'block';
+        return;
+    }
+    if (emptyEl) emptyEl.style.display = 'none';
+
+    live.forEach((item) => {
+        const card = document.createElement('div');
+        card.className = 'nc-weblink-card';
+
+        const head = document.createElement('div');
+        head.className = 'nc-weblink-card-head';
+
+        const left = document.createElement('div');
+        const title = document.createElement('div');
+        title.className = 'nc-weblink-card-title';
+        const icon = item.is_file ? '📄' : '📁';
+        title.textContent = `${icon} ${item.name || item.local_path}${item.has_pin ? ' 🔒' : ''}`;
+        left.appendChild(title);
+
+        const pathEl = document.createElement('div');
+        pathEl.className = 'nc-weblink-card-path';
+        pathEl.textContent = item.local_path || '';
+        left.appendChild(pathEl);
+
+        if (item.web_url) {
+            const urlEl = document.createElement('div');
+            urlEl.className = 'nc-weblink-card-path';
+            urlEl.style.fontFamily = 'monospace';
+            urlEl.textContent = item.web_url;
+            left.appendChild(urlEl);
+        }
+
+        const badges = document.createElement('div');
+        badges.className = 'nc-weblink-badges';
+
+        const dlCount = item.download_count || 0;
+        const dlBadge = document.createElement('span');
+        dlBadge.className = 'nc-weblink-pill-badge';
+        dlBadge.textContent = item.max_downloads > 0
+            ? `⬇️ ${dlCount} / ${item.max_downloads}`
+            : `⬇️ ${dlCount} / ∞`;
+        badges.appendChild(dlBadge);
+
+        const expBadge = document.createElement('span');
+        expBadge.className = 'nc-weblink-pill-badge';
+        expBadge.textContent = `⏳ ${formatMonitorRemainingTime(item.expires_at)}`;
+        badges.appendChild(expBadge);
+
+        if (item.max_downloads > 0 && dlCount >= item.max_downloads && item.active_pass_until) {
+            const sessBadge = document.createElement('span');
+            sessBadge.className = 'nc-weblink-pill-badge session-wait';
+            sessBadge.textContent = `⏳ ${t('nc_weblink_active_session_wait', 'Aktif oturum ({time})').replace('{time}', formatMonitorRemainingTime(item.active_pass_until))}`;
+            badges.appendChild(sessBadge);
+        }
+
+        head.appendChild(left);
+        head.appendChild(badges);
+        card.appendChild(head);
+
+        const controls = document.createElement('div');
+        controls.className = 'nc-weblink-controls';
+
+        // Copy button
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'btn btn-sm btn-outline';
+        copyBtn.textContent = t('nc_weblink_btn_copy', '📋 Kopyala');
+        copyBtn.addEventListener('click', async () => {
+            if (item.web_url) {
+                await copyTextToClipboard(item.web_url);
+                showNCShareToast(`${t('nc_weblink_copied_toast', '🔗 Tarayıcı İndirme Linki Panoya Kopyalandı')}: ${item.name}`);
+            }
+        });
+        controls.appendChild(copyBtn);
+
+        // Extend duration group
+        const expGroup = document.createElement('div');
+        expGroup.className = 'nc-weblink-inline-group';
+        const expSel = document.createElement('select');
+        expSel.className = 'nc-weblink-inline-select';
+        [
+            ['60', t('nc_weblink_add_1h', '+1 Saat')],
+            ['360', t('nc_weblink_add_6h', '+6 Saat')],
+            ['1440', t('nc_weblink_add_24h', '+24 Saat')],
+            ['10080', t('nc_weblink_add_7d', '+7 Gün')],
+            ['unlimited', t('nc_weblink_exp_unlimited', 'Süresiz')]
+        ].forEach(([val, lbl]) => {
+            const opt = document.createElement('option');
+            opt.value = val;
+            opt.textContent = lbl;
+            if (val === '1440') opt.selected = true;
+            expSel.appendChild(opt);
+        });
+        const expBtn = document.createElement('button');
+        expBtn.type = 'button';
+        expBtn.className = 'btn btn-sm btn-outline';
+        expBtn.textContent = t('nc_weblink_btn_extend_time', '⏱️ Süre Uzat');
+        expBtn.addEventListener('click', async () => {
+            const v = expSel.value;
+            const req = v === 'unlimited'
+                ? { set_unlimited_expiry: true }
+                : { add_minutes: parseInt(v, 10) || 60 };
+            try {
+                await callApp('NCExtendWebLink', item.share_id, req);
+                showNCShareToast(t('nc_weblink_extended_toast', '✅ Link süresi/limiti güncellendi'));
+                await refreshWebLinkManager();
+                await updateNCShareGlobalPill();
+            } catch (err) {
+                showNCShareToast(`Hata: ${err?.message || err}`, true);
+            }
+        });
+        expGroup.appendChild(expSel);
+        expGroup.appendChild(expBtn);
+        controls.appendChild(expGroup);
+
+        // Increase downloads group
+        const dlGroup = document.createElement('div');
+        dlGroup.className = 'nc-weblink-inline-group';
+        const dlSel = document.createElement('select');
+        dlSel.className = 'nc-weblink-inline-select';
+        [
+            ['1', t('nc_weblink_add_dl_1', '+1 Hak')],
+            ['4', t('nc_weblink_add_dl_4', '+4 Hak')],
+            ['10', t('nc_weblink_add_dl_10', '+10 Hak')],
+            ['unlimited', t('nc_weblink_dl_unlimited', 'Sınırsız')]
+        ].forEach(([val, lbl]) => {
+            const opt = document.createElement('option');
+            opt.value = val;
+            opt.textContent = lbl;
+            if (val === '4') opt.selected = true;
+            dlSel.appendChild(opt);
+        });
+        const dlBtn = document.createElement('button');
+        dlBtn.type = 'button';
+        dlBtn.className = 'btn btn-sm btn-outline';
+        dlBtn.textContent = t('nc_weblink_btn_add_downloads', '➕ Hak Artır');
+        dlBtn.addEventListener('click', async () => {
+            const v = dlSel.value;
+            const req = v === 'unlimited'
+                ? { set_unlimited_downloads: true }
+                : { add_downloads: parseInt(v, 10) || 1 };
+            try {
+                await callApp('NCExtendWebLink', item.share_id, req);
+                showNCShareToast(t('nc_weblink_extended_toast', '✅ Link süresi/limiti güncellendi'));
+                await refreshWebLinkManager();
+                await updateNCShareGlobalPill();
+            } catch (err) {
+                showNCShareToast(`Hata: ${err?.message || err}`, true);
+            }
+        });
+        dlGroup.appendChild(dlSel);
+        dlGroup.appendChild(dlBtn);
+        controls.appendChild(dlGroup);
+
+        // Stop button
+        const stopBtn = document.createElement('button');
+        stopBtn.type = 'button';
+        stopBtn.className = 'btn btn-sm btn-danger';
+        stopBtn.textContent = t('nc_weblink_btn_stop', '🛑 Sonlandır');
+        stopBtn.addEventListener('click', async () => {
+            const confirmed = await showAppConfirm(
+                t('nc_weblink_stop_confirm', 'Bu tarayıcı indirme linkini sonlandırmak istediğinize emin misiniz? Link arşive taşınacaktır.'),
+                t('nc_weblink_btn_stop', '🛑 Sonlandır')
+            );
+            if (!confirmed) return;
+            try {
+                await callApp('NCStopLocalShare', item.share_id);
+                showNCShareToast(t('nc_weblink_stopped_toast', '🛑 Link sonlandırıldı ve arşive taşındı'));
+                await refreshWebLinkManager();
+                await updateNCShareGlobalPill();
+            } catch (err) {
+                showNCShareToast(`Hata: ${err?.message || err}`, true);
+            }
+        });
+        controls.appendChild(stopBtn);
+
+        card.appendChild(controls);
+        card.appendChild(buildWebLinkHistoryBlock(item.downloads));
+        container.appendChild(card);
+    });
+}
+
+function getArchiveReasonView(reason) {
+    switch (reason) {
+        case 'expired':
+            return { cls: 'reason-expired', text: t('nc_weblink_reason_expired', '⌛ Süresi Doldu') };
+        case 'limit_reached':
+            return { cls: 'reason-limit', text: t('nc_weblink_reason_limit', '⛔ Limit Doldu') };
+        default:
+            return { cls: 'reason-stopped', text: t('nc_weblink_reason_stopped', '🛑 Sonlandırıldı') };
+    }
+}
+
+function renderWebLinkArchiveList(archive) {
+    const container = document.getElementById('nc-weblink-archive-list');
+    const emptyEl = document.getElementById('nc-weblink-no-archive');
+    if (!container) return;
+
+    while (container.firstChild) container.removeChild(container.firstChild);
+    if (!archive || archive.length === 0) {
+        if (emptyEl) emptyEl.style.display = 'block';
+        return;
+    }
+    if (emptyEl) emptyEl.style.display = 'none';
+
+    archive.forEach((entry) => {
+        const card = document.createElement('div');
+        card.className = 'nc-weblink-card';
+
+        const head = document.createElement('div');
+        head.className = 'nc-weblink-card-head';
+
+        const left = document.createElement('div');
+        const title = document.createElement('div');
+        title.className = 'nc-weblink-card-title';
+        const icon = entry.is_file ? '📄' : '📁';
+        title.textContent = `${icon} ${entry.name || entry.local_path}${entry.pin_required ? ' 🔒' : ''}`;
+        left.appendChild(title);
+
+        const pathEl = document.createElement('div');
+        pathEl.className = 'nc-weblink-card-path';
+        pathEl.textContent = entry.local_path || '';
+        left.appendChild(pathEl);
+
+        const badges = document.createElement('div');
+        badges.className = 'nc-weblink-badges';
+
+        const reasonInfo = getArchiveReasonView(entry.archive_reason);
+        const reasonBadge = document.createElement('span');
+        reasonBadge.className = `nc-weblink-pill-badge ${reasonInfo.cls}`;
+        reasonBadge.textContent = reasonInfo.text;
+        badges.appendChild(reasonBadge);
+
+        const dlCount = entry.download_count || 0;
+        const dlBadge = document.createElement('span');
+        dlBadge.className = 'nc-weblink-pill-badge';
+        dlBadge.textContent = entry.max_downloads > 0
+            ? `⬇️ ${dlCount} / ${entry.max_downloads}`
+            : `⬇️ ${dlCount} / ∞`;
+        badges.appendChild(dlBadge);
+
+        const timeBadge = document.createElement('span');
+        timeBadge.className = 'nc-weblink-pill-badge';
+        timeBadge.textContent = `🕒 ${formatDateTimeShort(entry.archived_at)}`;
+        badges.appendChild(timeBadge);
+
+        head.appendChild(left);
+        head.appendChild(badges);
+        card.appendChild(head);
+
+        const controls = document.createElement('div');
+        controls.className = 'nc-weblink-controls';
+
+        const reactivateBtn = document.createElement('button');
+        reactivateBtn.type = 'button';
+        reactivateBtn.className = 'btn btn-sm btn-primary';
+        reactivateBtn.textContent = t('nc_weblink_btn_reactivate', '🔄 Yeniden Canlıya Al (24s / 4 Hak)');
+        reactivateBtn.addEventListener('click', async () => {
+            reactivateBtn.disabled = true;
+            try {
+                const info = await callApp('NCReactivateWebLink', entry.share_id);
+                if (info?.web_url) {
+                    await copyTextToClipboard(info.web_url).catch(() => {});
+                }
+                showNCShareToast(t('nc_weblink_reactivated_toast', '🔄 Link yeniden canlıya alındı ve panoya kopyalandı'));
+                switchWebLinkManagerTab('live');
+                await refreshWebLinkManager();
+                await updateNCShareGlobalPill();
+            } catch (err) {
+                showNCShareToast(`Hata: ${err?.message || err}`, true);
+                reactivateBtn.disabled = false;
+            }
+        });
+        controls.appendChild(reactivateBtn);
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn btn-sm btn-outline-danger';
+        delBtn.textContent = t('nc_weblink_btn_delete_entry', '🗑️ Sil');
+        delBtn.addEventListener('click', async () => {
+            try {
+                await callApp('NCDeleteWebLinkArchiveEntry', entry.share_id);
+                await refreshWebLinkManager();
+                await updateNCShareGlobalPill();
+            } catch (err) {
+                showNCShareToast(`Hata: ${err?.message || err}`, true);
+            }
+        });
+        controls.appendChild(delBtn);
+
+        card.appendChild(controls);
+        card.appendChild(buildWebLinkHistoryBlock(entry.downloads));
+        container.appendChild(card);
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -825,6 +1329,12 @@ export function handleNCShareActivityEvent(eventData) {
         if (!eventData?.share_id || eventData.share_id === activeMonitorShareID) {
             refreshNCShareMonitor();
         }
+    }
+
+    // If Web Link manager modal is open, refresh immediately
+    const webModal = document.getElementById('nc-weblink-manager-modal');
+    if (webModal && webModal.style.display !== 'none') {
+        refreshWebLinkManager();
     }
 }
 
@@ -893,13 +1403,55 @@ export function initNCShareUI() {
     const tabActivity = document.getElementById('btn-ncshare-tab-activity');
     if (tabActivity) tabActivity.addEventListener('click', () => switchMonitorTab('activity'));
 
-    // 3. Global Pill Click
+    // 3. Global Pill Clicks
     const pill = document.getElementById('nc-share-global-pill');
     if (pill) {
         pill.addEventListener('click', async () => {
-            const shares = await callApp('NCGetLocalShares').catch(() => []);
-            if (shares && shares.length > 0) {
-                openNCShareMonitorModal(shares[0].share_id);
+            const allShares = await callApp('NCGetLocalShares').catch(() => []);
+            const magnetShares = Array.isArray(allShares)
+                ? allShares.filter((s) => s.share_kind !== 'weblink')
+                : [];
+            if (magnetShares.length > 0) {
+                openNCShareMonitorModal(magnetShares[0].share_id);
+            }
+        });
+    }
+
+    const weblinkPill = document.getElementById('nc-weblink-global-pill');
+    if (weblinkPill) {
+        weblinkPill.addEventListener('click', () => {
+            openWebLinkManagerModal();
+        });
+    }
+
+    // 4. Web Link Manager Modal Buttons & Tabs
+    const btnCloseWebLinkMgr = document.getElementById('btn-close-weblink-manager');
+    if (btnCloseWebLinkMgr) btnCloseWebLinkMgr.addEventListener('click', closeWebLinkManagerModal);
+
+    const btnFooterCloseWebLinkMgr = document.getElementById('btn-weblink-manager-close');
+    if (btnFooterCloseWebLinkMgr) btnFooterCloseWebLinkMgr.addEventListener('click', closeWebLinkManagerModal);
+
+    const tabWebLinkLive = document.getElementById('btn-weblink-tab-live');
+    if (tabWebLinkLive) tabWebLinkLive.addEventListener('click', () => switchWebLinkManagerTab('live'));
+
+    const tabWebLinkArchive = document.getElementById('btn-weblink-tab-archive');
+    if (tabWebLinkArchive) tabWebLinkArchive.addEventListener('click', () => switchWebLinkManagerTab('archive'));
+
+    const btnClearArchive = document.getElementById('btn-weblink-clear-archive');
+    if (btnClearArchive) {
+        btnClearArchive.addEventListener('click', async () => {
+            const confirmed = await showAppConfirm(
+                t('nc_weblink_clear_archive_confirm', 'Arşivdeki tüm tarayıcı linki kayıtlarını silmek istediğinize emin misiniz?'),
+                t('nc_weblink_btn_clear_archive', '🧹 Arşivi Temizle')
+            );
+            if (!confirmed) return;
+            try {
+                await callApp('NCClearWebLinkArchive');
+                showNCShareToast(t('nc_weblink_archive_cleared_toast', '🧹 Arşiv temizlendi'));
+                await refreshWebLinkManager();
+                await updateNCShareGlobalPill();
+            } catch (err) {
+                showNCShareToast(`Hata: ${err?.message || err}`, true);
             }
         });
     }

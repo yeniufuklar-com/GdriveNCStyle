@@ -5,6 +5,27 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [3.4.3] - 2026-11-23
+
+### Added
+- **NCommander / NCShare (Folder Web Link 2-Hour Session Pass):**
+  - Shared folders now issue a 2-hour browser session pass (`DefaultWebLinkSessionPassTTL = 2 * time.Hour`, `ncw_sid_<shareID>` HttpOnly cookie) on the visitor's first file or ZIP download: subsequent individual files or ZIP downloads in the same session do not consume extra download credits (`same_session: true` in `NCWebLinkDownloadEvent`), while single-file Web Links continue to count each new download individually.
+  - When a folder link reaches `MaxDownloads`, new visitors without a pass are blocked immediately (`410 Gone`), while active pass holders can continue downloading until their 2-hour window ends, after which `SweepExpiredWebLinks` archives the link (`limit_reached`); active `SessionPasses` persist across restarts in `nc_shares.json`.
+  - Updated the Web Link Manager UI with `+1 Hak` / `Oturum` tags per download history row, an `⏳ Aktif oturum ({time})` card badge (`ActivePassUntil`), and symmetric 9-language i18n translations (727 keys per language).
+
+### Fixed
+- **NCShare Web Link (Chunked `Range` Credit Counting & Reverse-Proxy Real Client IP):**
+  - Updated `isCreditableDownloadRequest` so multi-chunk/parallel downloads starting at `Range: bytes=0-N` are properly credited once (while tiny prefix probes `endVal <= 1024 && endVal < fileSize-1`, `HEAD` requests, and continuation chunks `start > 0` consume 0 extra credits).
+  - Added `extractWebClientIP` to extract the real client IP from `CF-Connecting-IP`, `X-Forwarded-For`, or `X-Real-IP` when requests arrive via loopback reverse proxies (Tailscale Funnel / Cloudflare Tunnel) while ignoring spoofed headers from direct peers, and forwarded `X-Forwarded-Proto: https` + `X-Real-IP` in `sharedTsnetFunnel`.
+
+## [3.4.2] - 2026-11-22
+
+### Added
+- **NCommander / NCShare (Web Link Live Tracker & Archive Manager):**
+  - Added a dedicated toolbar pill (`#nc-weblink-global-pill`: `🔗 X Canlı Link` when live links exist, muted `🔗 Link Arşivi (Y)` when only archive entries exist) separate from the Magnet share pill (`#nc-share-global-pill`).
+  - Added `#nc-weblink-manager-modal` with two tabs: **Canlı Linkler** (live count/remaining time, copy URL, extend time `+1h/+6h/+24h/+7d/Unlimited`, increase download limit `+1/+4/+10/Unlimited`, stop link, and per-download history table with IP, timestamp, item, size, and browser/OS summary) and **Arşiv** (auto-archived expired, exhausted, and manually stopped links capped at 200 entries in `nc_weblink_archive.json`, one-click `🔄 Yeniden Canlıya Al` preserving original ShareID/Token with fresh 24h & 4-download limits, delete entry, and clear archive).
+  - Added persistent download event history (`NCWebLinkDownloadEvent` in `nc_shares.json` & `nc_weblink_archive.json`), automatic archive-on-completion/expiry (`finishWebLinkDownload`, `SweepExpiredWebLinks`), and Wails IPC methods (`NCGetWebLinkDashboard`, `NCExtendWebLink`, `NCReactivateWebLink`, `NCDeleteWebLinkArchiveEntry`, `NCClearWebLinkArchive`) with 9-language symmetric i18n (724 keys).
+
 ## [3.4.1] - 2026-11-22
 
 ### Fixed

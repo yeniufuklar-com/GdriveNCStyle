@@ -2,14 +2,17 @@ package ncommander
 
 import (
 	"archive/zip"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,6 +21,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"gdrive_mirror_wails/pkg/appdir"
+	"gdrive_mirror_wails/pkg/fsutil"
 )
 
 // ---------------------------------------------------------
@@ -46,7 +52,33 @@ func (m *NCShareHostManager) handleWebLink(w http.ResponseWriter, r *http.Reques
 	inst := m.shares[shareID]
 	m.mu.RUnlock()
 
+	token := strings.TrimSpace(r.URL.Query().Get("t"))
+	if token == "" {
+		token = strings.TrimSpace(r.URL.Query().Get("token"))
+	}
+	if token == "" {
+		if c, err := r.Cookie(webLinkTokenCookieName(shareID)); err == nil {
+			token = strings.TrimSpace(c.Value)
+		}
+	}
+
 	if inst == nil {
+		if archived, ok := m.findArchivedWebLink(shareID, token); ok {
+			switch archived.ArchiveReason {
+			case NCWebLinkArchiveReasonExpired:
+				writeWebErrorPage(w, http.StatusGone, "Bağlantı Süresi Doldu", "Bu indirme bağlantısının geçerlilik süresi sona ermiştir.")
+			case NCWebLinkArchiveReasonLimitReached:
+				writeWebErrorPage(
+					w,
+					http.StatusGone,
+					"İndirme Limiti Doldu",
+					fmt.Sprintf("Bu paylaşım bağlantısı maksimum indirme sayısına ulaştı (%d/%d).", archived.DownloadCount, archived.MaxDownloads),
+				)
+			default:
+				writeWebErrorPage(w, http.StatusGone, "Paylaşım Sonlandırıldı", "Bu indirme bağlantısı sahibi tarafından sonlandırılmıştır.")
+			}
+			return
+		}
 		writeWebErrorPage(w, http.StatusNotFound, "Paylaşım Bulunamadı", "Bu indirme bağlantısı kaldırılmış, süresi dolmuş veya geçersiz.")
 		return
 	}
@@ -58,15 +90,6 @@ func (m *NCShareHostManager) handleWebLink(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Authenticate token from ?t=, ?token=, or session cookie
-	token := strings.TrimSpace(r.URL.Query().Get("t"))
-	if token == "" {
-		token = strings.TrimSpace(r.URL.Query().Get("token"))
-	}
-	if token == "" {
-		if c, err := r.Cookie(webLinkTokenCookieName(shareID)); err == nil {
-			token = strings.TrimSpace(c.Value)
-		}
-	}
 	if len(token) == 0 || subtle.ConstantTimeCompare([]byte(token), []byte(inst.Token)) != 1 {
 		writeWebErrorPage(w, http.StatusForbidden, "Erişim Reddedildi", "Paylaşım anahtarı geçersiz veya eksik.")
 		return
@@ -74,19 +97,27 @@ func (m *NCShareHostManager) handleWebLink(w http.ResponseWriter, r *http.Reques
 
 	// Check expiration
 	if snap.ExpiresAt != nil && time.Now().After(*snap.ExpiresAt) {
+		go m.SweepExpiredWebLinks()
 		writeWebErrorPage(w, http.StatusGone, "Bağlantı Süresi Doldu", "Bu indirme bağlantısının geçerlilik süresi sona ermiştir.")
 		return
 	}
 
-	// Check download limit
+	// Check download limit (folder shares allow visitors with an active 2-hour session pass)
 	if snap.MaxDownloads > 0 && snap.DownloadCount >= snap.MaxDownloads {
-		writeWebErrorPage(
-			w,
-			http.StatusGone,
-			"İndirme Limiti Doldu",
-			fmt.Sprintf("Bu paylaşım bağlantısı maksimum indirme sayısına ulaştı (%d/%d).", snap.DownloadCount, snap.MaxDownloads),
-		)
-		return
+		sid := readWebLinkSessionID(r, inst.ShareID)
+		hasPass := false
+		if !snap.IsFile {
+			hasPass, _ = hasValidSessionPass(inst, sid, time.Now())
+		}
+		if !hasPass {
+			writeWebErrorPage(
+				w,
+				http.StatusGone,
+				"İndirme Limiti Doldu",
+				fmt.Sprintf("Bu paylaşım bağlantısı maksimum indirme sayısına ulaştı (%d/%d).", snap.DownloadCount, snap.MaxDownloads),
+			)
+			return
+		}
 	}
 
 	// PIN Protection
@@ -166,7 +197,7 @@ func (m *NCShareHostManager) enforceWebLinkPIN(
 		directPIN = r.URL.Query().Get("pin")
 	}
 	if directPIN != "" {
-		if err := VerifyPIN(r.RemoteAddr, directPIN, expectedHash, snap.PINSalt, m.limiter); err == nil {
+		if err := VerifyPIN(extractWebClientIP(r), directPIN, expectedHash, snap.PINSalt, m.limiter); err == nil {
 			setWebLinkCookies(w, r, inst.ShareID, token, expectedProof)
 			return true
 		} else if errors.Is(err, ErrPINLocked) {
@@ -185,7 +216,7 @@ func (m *NCShareHostManager) enforceWebLinkPIN(
 	if r.Method == http.MethodPost && subRoute == "" {
 		if err := r.ParseForm(); err == nil {
 			formPIN := r.FormValue("pin")
-			if err := VerifyPIN(r.RemoteAddr, formPIN, expectedHash, snap.PINSalt, m.limiter); err != nil {
+			if err := VerifyPIN(extractWebClientIP(r), formPIN, expectedHash, snap.PINSalt, m.limiter); err != nil {
 				if errors.Is(err, ErrPINLocked) {
 					writeWebErrorPage(w, http.StatusTooManyRequests, "Çok Fazla Deneme", "Çok fazla hatalı PIN denemesi yaptınız. Lütfen biraz sonra tekrar deneyin.")
 					return false
@@ -233,11 +264,124 @@ func setWebLinkCookies(w http.ResponseWriter, r *http.Request, shareID, token, p
 }
 
 // ---------------------------------------------------------
-// Download Credit Accounting & Range Detection
+// Session Pass, Client IP & Range Download Credit Helpers
 // ---------------------------------------------------------
 
+func latestActiveSessionPass(passes map[string]time.Time, now time.Time) *time.Time {
+	var latest time.Time
+	for _, exp := range passes {
+		if exp.After(now) && exp.After(latest) {
+			latest = exp
+		}
+	}
+	if latest.IsZero() {
+		return nil
+	}
+	cp := latest
+	return &cp
+}
+
+func cloneActiveSessionPasses(passes map[string]time.Time, now time.Time) map[string]time.Time {
+	if len(passes) == 0 {
+		return nil
+	}
+	var out map[string]time.Time
+	for k, exp := range passes {
+		if exp.After(now) {
+			if out == nil {
+				out = make(map[string]time.Time)
+			}
+			out[k] = exp
+		}
+	}
+	return out
+}
+
+func webLinkSessionCookieName(shareID string) string {
+	return "ncw_sid_" + shareID
+}
+
+func readWebLinkSessionID(r *http.Request, shareID string) string {
+	if r == nil || shareID == "" {
+		return ""
+	}
+	c, err := r.Cookie(webLinkSessionCookieName(shareID))
+	if err != nil {
+		return ""
+	}
+	val := strings.TrimSpace(c.Value)
+	if val == "" || len(val) > 64 {
+		return ""
+	}
+	return val
+}
+
+func setWebLinkSessionCookie(w http.ResponseWriter, r *http.Request, shareID, sid string, ttl time.Duration) {
+	if w == nil || shareID == "" || sid == "" {
+		return
+	}
+	secure := r != nil && (r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"))
+	maxAge := int(ttl.Seconds())
+	if maxAge <= 0 {
+		maxAge = 3600 * 24
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     webLinkSessionCookieName(shareID),
+		Value:    sid,
+		Path:     "/d/" + shareID,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   secure,
+		MaxAge:   maxAge,
+	})
+}
+
+func hasValidSessionPass(inst *NCShareHostInstance, sid string, now time.Time) (bool, time.Time) {
+	if inst == nil || sid == "" {
+		return false, time.Time{}
+	}
+	inst.mu.RLock()
+	defer inst.mu.RUnlock()
+	if inst.IsFile || len(inst.SessionPasses) == 0 {
+		return false, time.Time{}
+	}
+	exp, ok := inst.SessionPasses[sid]
+	if ok && now.Before(exp) {
+		return true, exp
+	}
+	return false, time.Time{}
+}
+
+func extractWebClientIP(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	direct := ExtractClientIP(r.RemoteAddr)
+	if ip := net.ParseIP(direct); ip != nil && ip.IsLoopback() {
+		if cfIP := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cfIP != "" {
+			if parsed := net.ParseIP(ExtractClientIP(cfIP)); parsed != nil {
+				return parsed.String()
+			}
+		}
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			for _, part := range strings.Split(xff, ",") {
+				cand := ExtractClientIP(strings.TrimSpace(part))
+				if parsed := net.ParseIP(cand); parsed != nil {
+					return parsed.String()
+				}
+			}
+		}
+		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
+			if parsed := net.ParseIP(ExtractClientIP(realIP)); parsed != nil {
+				return parsed.String()
+			}
+		}
+	}
+	return direct
+}
+
 // isCreditableDownloadRequest returns true when a request represents a fresh download initiation
-// rather than an HTTP HEAD probe, a Range continuation/resume chunk, or a tiny prefix probe (e.g. bytes=0-1).
+// rather than an HTTP HEAD probe, a Range continuation/resume chunk (start > 0), or a tiny prefix probe (e.g. bytes=0-1).
 func isCreditableDownloadRequest(r *http.Request, fileSize int64) bool {
 	if r.Method == http.MethodHead {
 		return false
@@ -269,38 +413,159 @@ func isCreditableDownloadRequest(r *http.Request, fileSize int64) bool {
 	if endStr == "" {
 		return true
 	}
-	// Bounded range starting at 0 (e.g. bytes=0-1 probe or small chunk): only charge if it spans the whole file.
-	if fileSize > 0 {
-		if endVal, err := strconv.ParseInt(endStr, 10, 64); err == nil && endVal >= fileSize-1 {
-			return true
-		}
+	// Bounded range starting at 0: exclude only tiny header/sniff probes that don't span the full file;
+	// count real chunked downloads and whole-file bounded ranges once.
+	endVal, err := strconv.ParseInt(endStr, 10, 64)
+	if err != nil || endVal < 0 {
+		return false
 	}
-	return false
+	if endVal <= 1024 && (fileSize <= 0 || endVal < fileSize-1) {
+		return false
+	}
+	return true
+}
+
+func summarizeUserAgent(ua string) string {
+	raw := strings.TrimSpace(ua)
+	if raw == "" {
+		return "-"
+	}
+	low := strings.ToLower(raw)
+
+	var browser string
+	switch {
+	case strings.Contains(low, "edg/") || strings.Contains(low, "edge/"):
+		browser = "Edge"
+	case strings.Contains(low, "opr/") || strings.Contains(low, "opera"):
+		browser = "Opera"
+	case strings.Contains(low, "firefox/"):
+		browser = "Firefox"
+	case strings.Contains(low, "chrome/") || strings.Contains(low, "crios/"):
+		browser = "Chrome"
+	case strings.Contains(low, "safari/"):
+		browser = "Safari"
+	case strings.Contains(low, "curl/"):
+		browser = "curl"
+	case strings.Contains(low, "wget/"):
+		browser = "wget"
+	default:
+		if len(raw) > 28 {
+			return raw[:28] + "…"
+		}
+		return raw
+	}
+
+	var osName string
+	switch {
+	case strings.Contains(low, "windows"):
+		osName = "Windows"
+	case strings.Contains(low, "android"):
+		osName = "Android"
+	case strings.Contains(low, "iphone") || strings.Contains(low, "ipad"):
+		osName = "iOS"
+	case strings.Contains(low, "mac os x") || strings.Contains(low, "macintosh"):
+		osName = "macOS"
+	case strings.Contains(low, "linux"):
+		osName = "Linux"
+	}
+
+	if osName != "" {
+		return browser + " / " + osName
+	}
+	return browser
 }
 
 func (m *NCShareHostManager) tryConsumeDownloadCredit(
+	w http.ResponseWriter,
+	r *http.Request,
 	inst *NCShareHostInstance,
 	relPath string,
 	size int64,
-	remoteAddr string,
 ) (allowed bool, count int, max int, expired bool) {
-	inst.mu.Lock()
-	if inst.ExpiresAt != nil && time.Now().After(*inst.ExpiresAt) {
-		inst.mu.Unlock()
-		return false, inst.DownloadCount, inst.MaxDownloads, true
+	now := time.Now()
+	remoteIP := extractWebClientIP(r)
+	uaSummary := summarizeUserAgent(r.UserAgent())
+	sid := ""
+	if !inst.IsFile {
+		sid = readWebLinkSessionID(r, inst.ShareID)
 	}
-	if inst.MaxDownloads > 0 && inst.DownloadCount >= inst.MaxDownloads {
+
+	var needSetCookieSID string
+	sameSession := false
+
+	inst.mu.Lock()
+	if inst.ExpiresAt != nil && now.After(*inst.ExpiresAt) {
 		count = inst.DownloadCount
 		max = inst.MaxDownloads
 		inst.mu.Unlock()
-		return false, count, max, false
+		return false, count, max, true
 	}
-	inst.DownloadCount++
+
+	// Prune expired folder session passes
+	for k, exp := range inst.SessionPasses {
+		if !now.Before(exp) {
+			delete(inst.SessionPasses, k)
+		}
+	}
+
+	if !inst.IsFile {
+		if sid != "" {
+			if exp, ok := inst.SessionPasses[sid]; ok && now.Before(exp) {
+				sameSession = true
+			}
+		}
+		if !sameSession {
+			if inst.MaxDownloads > 0 && inst.DownloadCount >= inst.MaxDownloads {
+				count = inst.DownloadCount
+				max = inst.MaxDownloads
+				inst.mu.Unlock()
+				return false, count, max, false
+			}
+			inst.DownloadCount++
+			if sid == "" {
+				sid = randHex(16)
+				needSetCookieSID = sid
+			}
+			passExp := now.Add(DefaultWebLinkSessionPassTTL)
+			if inst.ExpiresAt != nil && passExp.After(*inst.ExpiresAt) {
+				passExp = *inst.ExpiresAt
+			}
+			if inst.SessionPasses == nil {
+				inst.SessionPasses = make(map[string]time.Time)
+			}
+			inst.SessionPasses[sid] = passExp
+		}
+	} else {
+		if inst.MaxDownloads > 0 && inst.DownloadCount >= inst.MaxDownloads {
+			count = inst.DownloadCount
+			max = inst.MaxDownloads
+			inst.mu.Unlock()
+			return false, count, max, false
+		}
+		inst.DownloadCount++
+	}
+
+	inst.activeDownloads++
+	inst.Downloads = append(inst.Downloads, NCWebLinkDownloadEvent{
+		Timestamp:   now,
+		RemoteIP:    remoteIP,
+		Path:        relPath,
+		Size:        size,
+		UserAgent:   uaSummary,
+		SameSession: sameSession,
+	})
+	if len(inst.Downloads) > MaxWebLinkArchiveEntries {
+		inst.Downloads = inst.Downloads[len(inst.Downloads)-MaxWebLinkArchiveEntries:]
+	}
 	count = inst.DownloadCount
 	max = inst.MaxDownloads
 	isPersistent := inst.Persistent
 	shareID := inst.ShareID
 	inst.mu.Unlock()
+
+	if needSetCookieSID != "" && w != nil {
+		setWebLinkSessionCookie(w, r, shareID, needSetCookieSID, 24*time.Hour)
+	}
 
 	if isPersistent {
 		m.mu.Lock()
@@ -310,15 +575,42 @@ func (m *NCShareHostManager) tryConsumeDownloadCredit(
 
 	m.activityBuffer.Add(NCShareActivityEvent{
 		ShareID:   shareID,
-		RemoteIP:  ExtractClientIP(remoteAddr),
+		RemoteIP:  remoteIP,
 		Action:    NCShareActionDownload,
 		Status:    NCShareStatusStarted,
 		Path:      relPath,
 		Size:      size,
-		Timestamp: time.Now(),
+		Timestamp: now,
 	})
 
 	return true, count, max, false
+}
+
+func (m *NCShareHostManager) finishWebLinkDownload(inst *NCShareHostInstance) {
+	if inst == nil {
+		return
+	}
+	now := time.Now()
+	var archiveReason string
+	var shareID string
+
+	inst.mu.Lock()
+	if inst.activeDownloads > 0 {
+		inst.activeDownloads--
+	}
+	if inst.activeDownloads == 0 && inst.ShareKind == NCShareKindWebLink {
+		if inst.ExpiresAt != nil && now.After(*inst.ExpiresAt) {
+			archiveReason = NCWebLinkArchiveReasonExpired
+		} else if inst.MaxDownloads > 0 && inst.DownloadCount >= inst.MaxDownloads && latestActiveSessionPass(inst.SessionPasses, now) == nil {
+			archiveReason = NCWebLinkArchiveReasonLimitReached
+		}
+	}
+	shareID = inst.ShareID
+	inst.mu.Unlock()
+
+	if archiveReason != "" {
+		m.archiveAndStopWebLink(shareID, archiveReason)
+	}
 }
 
 // ---------------------------------------------------------
@@ -460,6 +752,14 @@ func (m *NCShareHostManager) handleWebLinkPage(
 		data.ZipHref = fmt.Sprintf("/d/%s/zip?t=%s", url.PathEscape(inst.ShareID), url.QueryEscape(token))
 		data.SubPath = sub
 
+		sid := readWebLinkSessionID(r, inst.ShareID)
+		if sid == "" {
+			sid = randHex(16)
+			setWebLinkSessionCookie(w, r, inst.ShareID, sid, 24*time.Hour)
+		} else if hasPass, passExp := hasValidSessionPass(inst, sid, time.Now()); hasPass {
+			data.DownloadsText = fmt.Sprintf("Aktif oturum (%s) • %s", formatRemainingTimeText(&passExp), formatDownloadsText(snap.DownloadCount, snap.MaxDownloads))
+		}
+
 		if sub != "" {
 			data.HasParent = true
 			parentRel := ""
@@ -587,8 +887,9 @@ func (m *NCShareHostManager) handleWebLinkRaw(
 
 	credited := isCreditableDownloadRequest(r, fi.Size())
 	if credited {
-		allowed, count, max, expired := m.tryConsumeDownloadCredit(inst, relPath, fi.Size(), r.RemoteAddr)
+		allowed, count, max, expired := m.tryConsumeDownloadCredit(w, r, inst, relPath, fi.Size())
 		if expired {
+			go m.SweepExpiredWebLinks()
 			writeWebErrorPage(w, http.StatusGone, "Bağlantı Süresi Doldu", "Bu indirme bağlantısının geçerlilik süresi sona ermiştir.")
 			return
 		}
@@ -601,6 +902,7 @@ func (m *NCShareHostManager) handleWebLinkRaw(
 			)
 			return
 		}
+		defer m.finishWebLinkDownload(inst)
 	}
 
 	setAttachmentHeaders(w, fi.Name())
@@ -611,7 +913,7 @@ func (m *NCShareHostManager) handleWebLinkRaw(
 	if credited && r.Context().Err() == nil {
 		m.activityBuffer.Add(NCShareActivityEvent{
 			ShareID:   inst.ShareID,
-			RemoteIP:  ExtractClientIP(r.RemoteAddr),
+			RemoteIP:  extractWebClientIP(r),
 			Action:    NCShareActionDownload,
 			Status:    NCShareStatusCompleted,
 			Path:      relPath,
@@ -670,8 +972,9 @@ func (m *NCShareHostManager) handleWebLinkZip(
 	}
 
 	totalBytes, _ := summarizeFolderForWeb(inst.LocalPath)
-	allowed, count, max, expired := m.tryConsumeDownloadCredit(inst, "/"+zipName, totalBytes, r.RemoteAddr)
+	allowed, count, max, expired := m.tryConsumeDownloadCredit(w, r, inst, "/"+zipName, totalBytes)
 	if expired {
+		go m.SweepExpiredWebLinks()
 		writeWebErrorPage(w, http.StatusGone, "Bağlantı Süresi Doldu", "Bu indirme bağlantısının geçerlilik süresi sona ermiştir.")
 		return
 	}
@@ -684,6 +987,7 @@ func (m *NCShareHostManager) handleWebLinkZip(
 		)
 		return
 	}
+	defer m.finishWebLinkDownload(inst)
 
 	setAttachmentHeaders(w, zipName)
 	w.Header().Set("Content-Type", "application/zip")
@@ -764,7 +1068,7 @@ func (m *NCShareHostManager) handleWebLinkZip(
 	if walkErr == nil && ctx.Err() == nil {
 		m.activityBuffer.Add(NCShareActivityEvent{
 			ShareID:   inst.ShareID,
-			RemoteIP:  ExtractClientIP(r.RemoteAddr),
+			RemoteIP:  extractWebClientIP(r),
 			Action:    NCShareActionDownload,
 			Status:    NCShareStatusCompleted,
 			Path:      "/" + zipName,
@@ -955,3 +1259,521 @@ var webErrorTmpl = template.Must(template.New("weblink_err").Parse(`<!DOCTYPE ht
   </div>
 </body>
 </html>`))
+
+// ---------------------------------------------------------
+// Web Link Archive Storage, Sweep, Extend & Reactivate
+// ---------------------------------------------------------
+
+func archiveEntryFromInstance(inst *NCShareHostInstance, reason string, archivedAt time.Time) NCWebLinkArchiveEntry {
+	inst.mu.RLock()
+	defer inst.mu.RUnlock()
+
+	var dlCopy []NCWebLinkDownloadEvent
+	if len(inst.Downloads) > 0 {
+		dlCopy = make([]NCWebLinkDownloadEvent, len(inst.Downloads))
+		copy(dlCopy, inst.Downloads)
+	}
+	return NCWebLinkArchiveEntry{
+		ShareID:       inst.ShareID,
+		Token:         inst.Token,
+		LocalPath:     inst.LocalPath,
+		Name:          inst.Name,
+		IsFile:        inst.IsFile,
+		WebURL:        inst.WebURL,
+		UseTunnel:     inst.UseTunnel,
+		PINHash:       inst.PINHash,
+		PINSalt:       inst.PINSalt,
+		PINRequired:   inst.PINRequired,
+		CreatedAt:     inst.CreatedAt,
+		ExpiresAt:     inst.ExpiresAt,
+		ArchivedAt:    archivedAt,
+		ArchiveReason: reason,
+		MaxDownloads:  inst.MaxDownloads,
+		DownloadCount: inst.DownloadCount,
+		Downloads:     dlCopy,
+	}
+}
+
+func archiveEntryFromState(state NCShareState, reason string, archivedAt time.Time) NCWebLinkArchiveEntry {
+	var dlCopy []NCWebLinkDownloadEvent
+	if len(state.Downloads) > 0 {
+		dlCopy = make([]NCWebLinkDownloadEvent, len(state.Downloads))
+		copy(dlCopy, state.Downloads)
+	}
+	return NCWebLinkArchiveEntry{
+		ShareID:       state.ID,
+		Token:         state.Token,
+		LocalPath:     state.LocalPath,
+		Name:          state.Name,
+		IsFile:        state.IsFile,
+		UseTunnel:     state.UseTunnel,
+		PINHash:       state.PINHash,
+		PINSalt:       state.PINSalt,
+		PINRequired:   state.PINRequired,
+		CreatedAt:     state.CreatedAt,
+		ExpiresAt:     state.ExpiresAt,
+		ArchivedAt:    archivedAt,
+		ArchiveReason: reason,
+		MaxDownloads:  state.MaxDownloads,
+		DownloadCount: state.DownloadCount,
+		Downloads:     dlCopy,
+	}
+}
+
+func (m *NCShareHostManager) archiveStoragePathLocked() string {
+	if strings.TrimSpace(m.storagePath) != "" {
+		return filepath.Join(filepath.Dir(m.storagePath), "nc_weblink_archive.json")
+	}
+	return appdir.Path("nc_weblink_archive.json")
+}
+
+func (m *NCShareHostManager) ensureWebLinkArchiveLoadedLocked() {
+	if m.archiveLoaded {
+		return
+	}
+	m.archiveLoaded = true
+	target := m.archiveStoragePathLocked()
+	data, err := os.ReadFile(target)
+	if err != nil {
+		return
+	}
+	var file NCWebLinkArchiveFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		return
+	}
+	if len(file.Entries) > MaxWebLinkArchiveEntries {
+		file.Entries = file.Entries[:MaxWebLinkArchiveEntries]
+	}
+	m.weblinkArchive = file.Entries
+}
+
+func (m *NCShareHostManager) saveWebLinkArchiveLocked() error {
+	entries := m.weblinkArchive
+	if entries == nil {
+		entries = []NCWebLinkArchiveEntry{}
+	}
+	if len(entries) > MaxWebLinkArchiveEntries {
+		entries = entries[:MaxWebLinkArchiveEntries]
+	}
+	data, err := json.MarshalIndent(NCWebLinkArchiveFile{
+		Version: 1,
+		Entries: entries,
+	}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return fsutil.WriteFileAtomic(m.archiveStoragePathLocked(), data, 0600)
+}
+
+func (m *NCShareHostManager) appendWebLinkArchiveLocked(entry NCWebLinkArchiveEntry) {
+	m.ensureWebLinkArchiveLoadedLocked()
+	filtered := make([]NCWebLinkArchiveEntry, 0, len(m.weblinkArchive)+1)
+	filtered = append(filtered, entry)
+	for _, existing := range m.weblinkArchive {
+		if existing.ShareID == entry.ShareID {
+			continue
+		}
+		filtered = append(filtered, existing)
+		if len(filtered) >= MaxWebLinkArchiveEntries {
+			break
+		}
+	}
+	m.weblinkArchive = filtered
+	_ = m.saveWebLinkArchiveLocked()
+}
+
+func (m *NCShareHostManager) removeWebLinkArchiveLocked(shareID string) bool {
+	m.ensureWebLinkArchiveLoadedLocked()
+	idx := -1
+	for i, ent := range m.weblinkArchive {
+		if ent.ShareID == shareID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return false
+	}
+	m.weblinkArchive = append(m.weblinkArchive[:idx], m.weblinkArchive[idx+1:]...)
+	_ = m.saveWebLinkArchiveLocked()
+	return true
+}
+
+func (m *NCShareHostManager) findArchivedWebLink(shareID, token string) (NCWebLinkArchiveEntry, bool) {
+	if shareID == "" || token == "" {
+		return NCWebLinkArchiveEntry{}, false
+	}
+	m.mu.Lock()
+	m.ensureWebLinkArchiveLoadedLocked()
+	var found *NCWebLinkArchiveEntry
+	for i := range m.weblinkArchive {
+		if m.weblinkArchive[i].ShareID == shareID {
+			cp := m.weblinkArchive[i]
+			found = &cp
+			break
+		}
+	}
+	m.mu.Unlock()
+	if found == nil {
+		return NCWebLinkArchiveEntry{}, false
+	}
+	if subtle.ConstantTimeCompare([]byte(token), []byte(found.Token)) != 1 {
+		return NCWebLinkArchiveEntry{}, false
+	}
+	return *found, true
+}
+
+func (m *NCShareHostManager) archiveAndStopWebLink(shareID, reason string) {
+	m.mu.Lock()
+	inst, exists := m.shares[shareID]
+	if !exists || inst.ShareKind != NCShareKindWebLink {
+		m.mu.Unlock()
+		return
+	}
+	inst.mu.RLock()
+	active := inst.activeDownloads
+	inst.mu.RUnlock()
+	if active > 0 {
+		m.mu.Unlock()
+		return
+	}
+
+	entry := archiveEntryFromInstance(inst, reason, time.Now())
+	m.appendWebLinkArchiveLocked(entry)
+	delete(m.shares, shareID)
+	delete(m.sharesByToken, inst.Token)
+	_ = m.savePersistentSharesLocked()
+
+	tunnelMgr := inst.TunnelMgr
+	var upnpPort int
+	var upnpDel func(ctx context.Context, externalPort int, protocol string) error
+	var delGen uint64
+	if len(m.shares) == 0 && m.upnpMappedPort > 0 {
+		upnpPort = m.upnpMappedPort
+		upnpDel = m.upnpDeleteFunc
+		m.upnpMappedPort = 0
+		m.upnpGen++
+		delGen = m.upnpGen
+	}
+	if tunnelMgr != nil || upnpPort > 0 {
+		m.inFlight.Add(1)
+		defer m.inFlight.Done()
+	}
+	m.mu.Unlock()
+
+	if tunnelMgr != nil {
+		_ = tunnelMgr.Stop()
+	}
+	if upnpPort > 0 && upnpDel != nil {
+		m.deleteUPnPIfNotSuperseded(upnpPort, delGen, upnpDel)
+	}
+
+	m.activityBuffer.Add(NCShareActivityEvent{
+		ShareID:   shareID,
+		Action:    NCShareActionDisconnect,
+		Status:    NCShareStatusCompleted,
+		Path:      "/",
+		Timestamp: time.Now(),
+	})
+}
+
+// SweepExpiredWebLinks moves expired or exhausted inactive Web Links into the persistent archive.
+func (m *NCShareHostManager) SweepExpiredWebLinks() {
+	now := time.Now()
+	type targetArchive struct {
+		shareID string
+		reason  string
+	}
+	var targets []targetArchive
+
+	m.mu.RLock()
+	for id, inst := range m.shares {
+		if inst.ShareKind != NCShareKindWebLink {
+			continue
+		}
+		inst.mu.RLock()
+		active := inst.activeDownloads
+		expired := inst.ExpiresAt != nil && now.After(*inst.ExpiresAt)
+		exhausted := inst.MaxDownloads > 0 && inst.DownloadCount >= inst.MaxDownloads
+		hasActivePass := latestActiveSessionPass(inst.SessionPasses, now) != nil
+		inst.mu.RUnlock()
+
+		if active == 0 {
+			if expired {
+				targets = append(targets, targetArchive{shareID: id, reason: NCWebLinkArchiveReasonExpired})
+			} else if exhausted && !hasActivePass {
+				targets = append(targets, targetArchive{shareID: id, reason: NCWebLinkArchiveReasonLimitReached})
+			}
+		}
+	}
+	m.mu.RUnlock()
+
+	for _, tgt := range targets {
+		m.archiveAndStopWebLink(tgt.shareID, tgt.reason)
+	}
+}
+
+// GetWebLinkDashboard returns all currently live Web Links and the historical Web Link archive.
+func (m *NCShareHostManager) GetWebLinkDashboard() NCWebLinkDashboard {
+	m.SweepExpiredWebLinks()
+
+	m.mu.Lock()
+	m.ensureWebLinkArchiveLoadedLocked()
+
+	live := make([]NCShareInfo, 0)
+	for _, inst := range m.shares {
+		if inst.ShareKind == NCShareKindWebLink {
+			live = append(live, inst.ToShareInfo())
+		}
+	}
+	sort.Slice(live, func(i, j int) bool {
+		return live[i].CreatedAt.After(live[j].CreatedAt)
+	})
+
+	archive := make([]NCWebLinkArchiveEntry, len(m.weblinkArchive))
+	for i, ent := range m.weblinkArchive {
+		if len(ent.Downloads) > 0 {
+			dlCopy := make([]NCWebLinkDownloadEvent, len(ent.Downloads))
+			copy(dlCopy, ent.Downloads)
+			ent.Downloads = dlCopy
+		}
+		archive[i] = ent
+	}
+	m.mu.Unlock()
+
+	return NCWebLinkDashboard{
+		Live:    live,
+		Archive: archive,
+	}
+}
+
+// ExtendWebLink extends the expiration time and/or increases the download limit of an active Web Link.
+func (m *NCShareHostManager) ExtendWebLink(shareID string, req NCWebLinkExtendRequest) (*NCShareInfo, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	inst, exists := m.shares[shareID]
+	if !exists || inst.ShareKind != NCShareKindWebLink {
+		return nil, errors.New("canlı tarayıcı indirme linki bulunamadı")
+	}
+
+	now := time.Now()
+	inst.mu.Lock()
+	if req.SetUnlimitedExpiry {
+		inst.ExpiresAt = nil
+	} else if req.AddMinutes > 0 {
+		base := now
+		if inst.ExpiresAt != nil && inst.ExpiresAt.After(now) {
+			base = *inst.ExpiresAt
+		}
+		newExp := base.Add(time.Duration(req.AddMinutes) * time.Minute)
+		inst.ExpiresAt = &newExp
+	}
+
+	if req.SetUnlimitedDownloads {
+		inst.MaxDownloads = 0
+	} else if req.AddDownloads > 0 {
+		if inst.MaxDownloads > 0 {
+			inst.MaxDownloads += req.AddDownloads
+		} else {
+			inst.MaxDownloads = inst.DownloadCount + req.AddDownloads
+		}
+	}
+	isPersistent := inst.Persistent
+	inst.mu.Unlock()
+
+	if isPersistent {
+		_ = m.savePersistentSharesLocked()
+	}
+
+	info := inst.ToShareInfo()
+	return &info, nil
+}
+
+// ReactivateWebLink restores an archived Web Link with its original ShareID/Token,
+// resetting the download counter (4 downloads) and granting a fresh 24-hour expiration.
+func (m *NCShareHostManager) ReactivateWebLink(shareID string) (*NCShareInfo, error) {
+	m.mu.Lock()
+	if m.closed || m.ctx.Err() != nil {
+		err := m.closedErr()
+		m.mu.Unlock()
+		return nil, err
+	}
+	if existing, ok := m.shares[shareID]; ok && existing.ShareKind == NCShareKindWebLink {
+		m.mu.Unlock()
+		info := existing.ToShareInfo()
+		return &info, nil
+	}
+	m.ensureWebLinkArchiveLoadedLocked()
+	var archived *NCWebLinkArchiveEntry
+	for i := range m.weblinkArchive {
+		if m.weblinkArchive[i].ShareID == shareID {
+			cp := m.weblinkArchive[i]
+			archived = &cp
+			break
+		}
+	}
+	if archived == nil {
+		m.mu.Unlock()
+		return nil, errors.New("arşivde bu kimlikte bir tarayıcı linki bulunamadı")
+	}
+	m.inFlight.Add(1)
+	defer m.inFlight.Done()
+	m.mu.Unlock()
+
+	absPath, err := filepath.Abs(archived.LocalPath)
+	if err != nil {
+		return nil, fmt.Errorf("geçersiz dosya yolu: %w", err)
+	}
+	canonicalPath, err := filepath.EvalSymlinks(absPath)
+	if err != nil {
+		return nil, fmt.Errorf("paylaşılan dosya veya klasör artık diskte bulunamıyor: %w", err)
+	}
+	fi, err := os.Stat(canonicalPath)
+	if err != nil || (!fi.IsDir() && !fi.Mode().IsRegular()) {
+		return nil, errors.New("paylaşılan dosya veya klasör artık diskte mevcut değil")
+	}
+	isFile := !fi.IsDir()
+
+	if err := m.StartServer(""); err != nil {
+		return nil, err
+	}
+
+	m.mu.RLock()
+	if m.closed || m.ctx.Err() != nil {
+		err := m.closedErr()
+		m.mu.RUnlock()
+		return nil, err
+	}
+	port := m.port
+	useTLS := m.useTLS
+	netCfg := m.netConfig
+	discoverIPFn := m.discoverPublicIPFunc
+	upnpAddFn := m.upnpAddFunc
+	upnpDelFn := m.upnpDeleteFunc
+	parentCtx := m.ctx
+	if port <= 0 {
+		m.mu.RUnlock()
+		return nil, errors.New("server listener not active")
+	}
+	m.mu.RUnlock()
+
+	scheme := "http"
+	if useTLS {
+		scheme = "https"
+	}
+
+	netRes := setupShareNetworkingEx(
+		parentCtx,
+		port,
+		scheme,
+		archived.UseTunnel,
+		netCfg,
+		discoverIPFn,
+		func(uCtx context.Context) (string, bool) {
+			return m.tryAddUPnPMapping(uCtx, port, upnpAddFn, upnpDelFn)
+		},
+		6*time.Second,
+		true,
+	)
+
+	token := archived.Token
+	if token == "" {
+		token = randHex(32)
+	}
+	webURL := buildWebShareURL(archived.UseTunnel, netRes.tunnelURL, netRes.directURL, netRes.endpoints, shareID, token)
+
+	now := time.Now()
+	exp := now.Add(time.Duration(DefaultWebLinkExpiresMin) * time.Minute)
+	var dlCopy []NCWebLinkDownloadEvent
+	if len(archived.Downloads) > 0 {
+		dlCopy = make([]NCWebLinkDownloadEvent, len(archived.Downloads))
+		copy(dlCopy, archived.Downloads)
+	}
+	name := archived.Name
+	if name == "" {
+		name = filepath.Base(canonicalPath)
+	}
+
+	inst := &NCShareHostInstance{
+		ShareID:       shareID,
+		LocalPath:     canonicalPath,
+		Name:          name,
+		HostName:      resolveShareHostName(""),
+		ShareKind:     NCShareKindWebLink,
+		IsFile:        isFile,
+		Token:         token,
+		Permission:    NCSharePermRO,
+		PINHash:       archived.PINHash,
+		PINSalt:       archived.PINSalt,
+		PINRequired:   archived.PINRequired,
+		Port:          port,
+		UseTunnel:     archived.UseTunnel,
+		Persistent:    true,
+		CreatedAt:     now,
+		ExpiresAt:     &exp,
+		MaxDownloads:  DefaultWebLinkMaxDownloads,
+		DownloadCount: 0,
+		Downloads:     dlCopy,
+		WebURL:        webURL,
+		DirectURL:     netRes.directURL,
+		TunnelURL:     netRes.tunnelURL,
+		TunnelMgr:     netRes.tunnelMgr,
+		SessionPasses: make(map[string]time.Time),
+		Sessions:      make(map[string]*NCShareSession),
+		ClientSess:    make(map[string]string),
+		RevokedIDs:    make(map[string]bool),
+	}
+
+	m.mu.Lock()
+	if m.closed || m.ctx.Err() != nil {
+		err := m.closedErr()
+		m.mu.Unlock()
+		_ = netRes.tunnelMgr.Stop()
+		if netRes.upnpMappedHere {
+			m.releaseUPnPIfUnused(port, upnpDelFn)
+		}
+		return nil, err
+	}
+	if existing, ok := m.shares[shareID]; ok {
+		m.mu.Unlock()
+		_ = netRes.tunnelMgr.Stop()
+		info := existing.ToShareInfo()
+		return &info, nil
+	}
+	m.shares[shareID] = inst
+	m.sharesByToken[token] = shareID
+	m.removeWebLinkArchiveLocked(shareID)
+	_ = m.savePersistentSharesLocked()
+	m.mu.Unlock()
+
+	m.activityBuffer.Add(NCShareActivityEvent{
+		ShareID:   shareID,
+		Action:    NCShareActionConnect,
+		Status:    NCShareStatusCompleted,
+		Path:      "/",
+		Timestamp: now,
+	})
+
+	info := inst.ToShareInfo()
+	return &info, nil
+}
+
+// DeleteWebLinkArchiveEntry removes a single entry from the Web Link archive.
+func (m *NCShareHostManager) DeleteWebLinkArchiveEntry(shareID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.removeWebLinkArchiveLocked(shareID) {
+		return nil
+	}
+	return nil
+}
+
+// ClearWebLinkArchive wipes all entries from the Web Link archive.
+func (m *NCShareHostManager) ClearWebLinkArchive() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ensureWebLinkArchiveLoadedLocked()
+	m.weblinkArchive = []NCWebLinkArchiveEntry{}
+	return m.saveWebLinkArchiveLocked()
+}

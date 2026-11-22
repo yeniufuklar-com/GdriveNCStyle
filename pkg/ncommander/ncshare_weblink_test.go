@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -590,5 +591,545 @@ func TestWebLink_LANOnlyIgnoresPublicIPAndTailscale(t *testing.T) {
 	}
 	if info.WebURL == "" {
 		t.Fatalf("expected non-empty WebURL")
+	}
+}
+
+func TestWebLink_DownloadHistoryPersistenceAndAutoArchive(t *testing.T) {
+	tmpDir := t.TempDir()
+	storageFile := filepath.Join(tmpDir, "nc_shares.json")
+	filePath := filepath.Join(t.TempDir(), "report.pdf")
+	payload := []byte("%PDF-1.4 tracked payload")
+	if err := os.WriteFile(filePath, payload, 0644); err != nil {
+		t.Fatalf("write failed: %v", err)
+	}
+
+	mgr1 := NewNCShareHostManager()
+	mgr1.SetCertDir(tmpDir)
+	mgr1.SetStoragePath(storageFile)
+	mgr1.SetUseTLS(false)
+	if err := mgr1.StartServer("127.0.0.1:0"); err != nil {
+		t.Fatalf("StartServer failed: %v", err)
+	}
+
+	info, err := mgr1.CreateShare(NCShareCreateRequest{
+		LocalPath:    filePath,
+		ShareKind:    NCShareKindWebLink,
+		MaxDownloads: 2,
+		Persistent:   true,
+	})
+	if err != nil {
+		t.Fatalf("CreateShare failed: %v", err)
+	}
+	tok := extractTokenFromWebURL(t, info.WebURL)
+
+	// 1st download with IP + User-Agent
+	req1 := httptest.NewRequest(http.MethodGet, "/d/"+info.ShareID+"/raw?t="+tok, nil)
+	req1.RemoteAddr = "203.0.113.55:54321"
+	req1.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36")
+	rec1 := httptest.NewRecorder()
+	mgr1.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("1st download expected 200, got %d", rec1.Code)
+	}
+	_ = mgr1.Close()
+
+	// Reload into mgr2 and confirm download history persisted
+	mgr2 := NewNCShareHostManager()
+	mgr2.SetCertDir(tmpDir)
+	mgr2.SetStoragePath(storageFile)
+	mgr2.SetUseTLS(false)
+	t.Cleanup(func() { _ = mgr2.Close() })
+	if _, err := mgr2.LoadPersistentShares(); err != nil {
+		t.Fatalf("LoadPersistentShares failed: %v", err)
+	}
+
+	dash1 := mgr2.GetWebLinkDashboard()
+	if len(dash1.Live) != 1 || len(dash1.Live[0].Downloads) != 1 {
+		t.Fatalf("expected 1 live link with 1 persisted download, got live=%+v", dash1.Live)
+	}
+	if dash1.Live[0].Downloads[0].RemoteIP != "203.0.113.55" || dash1.Live[0].Downloads[0].UserAgent != "Chrome / Windows" {
+		t.Fatalf("unexpected download event metadata: %+v", dash1.Live[0].Downloads[0])
+	}
+
+	// 2nd download exhausts limit (2/2) -> auto-archives immediately on completion
+	req2 := httptest.NewRequest(http.MethodGet, "/d/"+info.ShareID+"/raw?t="+tok, nil)
+	req2.RemoteAddr = "198.51.100.12:12345"
+	req2.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64; rv:131.0) Gecko/20100101 Firefox/131.0")
+	rec2 := httptest.NewRecorder()
+	mgr2.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("2nd download expected 200, got %d", rec2.Code)
+	}
+
+	dash2 := mgr2.GetWebLinkDashboard()
+	if len(dash2.Live) != 0 {
+		t.Fatalf("expected 0 live links after reaching 2/2 limit, got %d", len(dash2.Live))
+	}
+	if len(dash2.Archive) != 1 {
+		t.Fatalf("expected 1 archived link, got %d", len(dash2.Archive))
+	}
+	arch := dash2.Archive[0]
+	if arch.ArchiveReason != NCWebLinkArchiveReasonLimitReached || arch.DownloadCount != 2 || len(arch.Downloads) != 2 {
+		t.Fatalf("unexpected archive state: %+v", arch)
+	}
+
+	// Subsequent visit to archived link still returns 410 Gone
+	recAfter := httptest.NewRecorder()
+	mgr2.ServeHTTP(recAfter, httptest.NewRequest(http.MethodGet, "/d/"+info.ShareID+"?t="+tok, nil))
+	if recAfter.Code != http.StatusGone {
+		t.Fatalf("expected 410 Gone for archived link, got %d", recAfter.Code)
+	}
+}
+
+func TestWebLink_ExtendDurationAndDownloadLimit(t *testing.T) {
+	mgr := newTestWebLinkManager(t)
+	filePath := filepath.Join(t.TempDir(), "bundle.zip")
+	if err := os.WriteFile(filePath, []byte("PK-sample"), 0644); err != nil {
+		t.Fatalf("write failed: %v", err)
+	}
+
+	info, err := mgr.CreateShare(NCShareCreateRequest{
+		LocalPath:    filePath,
+		ShareKind:    NCShareKindWebLink,
+		ExpiresInMin: 60,
+		MaxDownloads: 4,
+		Persistent:   true,
+	})
+	if err != nil {
+		t.Fatalf("CreateShare failed: %v", err)
+	}
+	origExp := *info.ExpiresAt
+
+	// +120 min & +4 downloads
+	ext1, err := mgr.ExtendWebLink(info.ShareID, NCWebLinkExtendRequest{
+		AddMinutes:   120,
+		AddDownloads: 4,
+	})
+	if err != nil {
+		t.Fatalf("ExtendWebLink failed: %v", err)
+	}
+	if ext1.MaxDownloads != 8 {
+		t.Fatalf("expected MaxDownloads=8, got %d", ext1.MaxDownloads)
+	}
+	if ext1.ExpiresAt == nil || ext1.ExpiresAt.Sub(origExp) < 119*time.Minute {
+		t.Fatalf("expected ExpiresAt extended by ~120m, orig=%v new=%v", origExp, ext1.ExpiresAt)
+	}
+
+	// Set unlimited expiry & downloads
+	ext2, err := mgr.ExtendWebLink(info.ShareID, NCWebLinkExtendRequest{
+		SetUnlimitedExpiry:    true,
+		SetUnlimitedDownloads: true,
+	})
+	if err != nil {
+		t.Fatalf("ExtendWebLink unlimited failed: %v", err)
+	}
+	if ext2.ExpiresAt != nil || ext2.MaxDownloads != 0 {
+		t.Fatalf("expected unlimited expiry=nil and max=0, got exp=%v max=%d", ext2.ExpiresAt, ext2.MaxDownloads)
+	}
+}
+
+func TestWebLink_StopArchiveReactivateAndClear(t *testing.T) {
+	tmpDir := t.TempDir()
+	storageFile := filepath.Join(tmpDir, "nc_shares.json")
+	filePath := filepath.Join(t.TempDir(), "setup.exe")
+	if err := os.WriteFile(filePath, []byte("MZ-binary"), 0644); err != nil {
+		t.Fatalf("write failed: %v", err)
+	}
+
+	mgr := NewNCShareHostManager()
+	mgr.SetCertDir(tmpDir)
+	mgr.SetStoragePath(storageFile)
+	mgr.SetUseTLS(false)
+	t.Cleanup(func() { _ = mgr.Close() })
+	if err := mgr.StartServer("127.0.0.1:0"); err != nil {
+		t.Fatalf("StartServer failed: %v", err)
+	}
+
+	info, err := mgr.CreateShare(NCShareCreateRequest{
+		LocalPath:  filePath,
+		ShareKind:  NCShareKindWebLink,
+		Persistent: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateShare failed: %v", err)
+	}
+	origTok := extractTokenFromWebURL(t, info.WebURL)
+
+	// Consume 1 download before stopping
+	rec1 := httptest.NewRecorder()
+	mgr.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, "/d/"+info.ShareID+"/raw?t="+origTok, nil))
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("download failed: %d", rec1.Code)
+	}
+
+	// Stop -> moves to Archive with reason="stopped"
+	if err := mgr.StopShare(info.ShareID); err != nil {
+		t.Fatalf("StopShare failed: %v", err)
+	}
+	dash1 := mgr.GetWebLinkDashboard()
+	if len(dash1.Live) != 0 || len(dash1.Archive) != 1 {
+		t.Fatalf("expected 0 live and 1 archive after stop, got live=%d arch=%d", len(dash1.Live), len(dash1.Archive))
+	}
+	if dash1.Archive[0].ArchiveReason != NCWebLinkArchiveReasonStopped {
+		t.Fatalf("expected reason=%q, got %q", NCWebLinkArchiveReasonStopped, dash1.Archive[0].ArchiveReason)
+	}
+
+	// Reactivate -> keeps ShareID & Token, resets count=0 & max=4, keeps download history
+	reactivated, err := mgr.ReactivateWebLink(info.ShareID)
+	if err != nil {
+		t.Fatalf("ReactivateWebLink failed: %v", err)
+	}
+	if reactivated.ShareID != info.ShareID || extractTokenFromWebURL(t, reactivated.WebURL) != origTok {
+		t.Fatalf("expected preserved ShareID and Token on reactivate, got id=%s url=%s", reactivated.ShareID, reactivated.WebURL)
+	}
+	if reactivated.DownloadCount != 0 || reactivated.MaxDownloads != DefaultWebLinkMaxDownloads || len(reactivated.Downloads) != 1 {
+		t.Fatalf("unexpected reactivated counters/history: count=%d max=%d hist=%d", reactivated.DownloadCount, reactivated.MaxDownloads, len(reactivated.Downloads))
+	}
+
+	// Verify old link works again
+	rec2 := httptest.NewRecorder()
+	mgr.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/d/"+info.ShareID+"/raw?t="+origTok, nil))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("download after reactivation expected 200, got %d", rec2.Code)
+	}
+
+	// Stop again and test Delete + Clear archive
+	_ = mgr.StopShare(info.ShareID)
+	if err := mgr.DeleteWebLinkArchiveEntry(info.ShareID); err != nil {
+		t.Fatalf("DeleteWebLinkArchiveEntry failed: %v", err)
+	}
+	if len(mgr.GetWebLinkDashboard().Archive) != 0 {
+		t.Fatalf("expected empty archive after delete")
+	}
+
+	// Test ClearWebLinkArchive with a fresh stopped share
+	info2, err := mgr.CreateShare(NCShareCreateRequest{LocalPath: filePath, ShareKind: NCShareKindWebLink, Persistent: true})
+	if err != nil {
+		t.Fatalf("CreateShare 2 failed: %v", err)
+	}
+	_ = mgr.StopShare(info2.ShareID)
+	if err := mgr.ClearWebLinkArchive(); err != nil {
+		t.Fatalf("ClearWebLinkArchive failed: %v", err)
+	}
+	if len(mgr.GetWebLinkDashboard().Archive) != 0 {
+		t.Fatalf("expected empty archive after clear")
+	}
+}
+
+func TestWebLink_FolderSessionPass(t *testing.T) {
+	mgr := newTestWebLinkManager(t)
+	folder := t.TempDir()
+	for _, name := range []string{"a.txt", "b.txt", "c.txt"} {
+		if err := os.WriteFile(filepath.Join(folder, name), []byte("content-"+name), 0644); err != nil {
+			t.Fatalf("write %s failed: %v", name, err)
+		}
+	}
+
+	info, err := mgr.CreateShare(NCShareCreateRequest{
+		LocalPath:    folder,
+		Name:         "Album",
+		ShareKind:    NCShareKindWebLink,
+		MaxDownloads: 2,
+		Persistent:   true,
+	})
+	if err != nil {
+		t.Fatalf("CreateShare folder failed: %v", err)
+	}
+	tok := extractTokenFromWebURL(t, info.WebURL)
+
+	ts := httptest.NewServer(mgr)
+	defer ts.Close()
+
+	newVisitorClient := func() *http.Client {
+		jar, err := cookiejar.New(nil)
+		if err != nil {
+			t.Fatalf("cookiejar failed: %v", err)
+		}
+		return &http.Client{Jar: jar}
+	}
+
+	// Visitor 1: visits landing page (0 credits), downloads 3 individual files + zip -> only 1 credit used!
+	v1 := newVisitorClient()
+	respPage, err := v1.Get(ts.URL + "/d/" + info.ShareID + "?t=" + tok)
+	if err != nil {
+		t.Fatalf("v1 page get failed: %v", err)
+	}
+	_ = respPage.Body.Close()
+	if respPage.StatusCode != http.StatusOK {
+		t.Fatalf("v1 page expected 200, got %d", respPage.StatusCode)
+	}
+
+	st0, err := mgr.GetShareStatus(info.ShareID)
+	if err != nil || st0.ShareInfo.DownloadCount != 0 {
+		t.Fatalf("landing page must consume 0 credits, got count=%d err=%v", st0.ShareInfo.DownloadCount, err)
+	}
+
+	for _, u := range []string{
+		ts.URL + "/d/" + info.ShareID + "/raw?t=" + tok + "&path=a.txt",
+		ts.URL + "/d/" + info.ShareID + "/raw?t=" + tok + "&path=b.txt",
+		ts.URL + "/d/" + info.ShareID + "/raw?t=" + tok + "&path=c.txt",
+		ts.URL + "/d/" + info.ShareID + "/zip?t=" + tok,
+	} {
+		r, err := v1.Get(u)
+		if err != nil {
+			t.Fatalf("v1 get %s failed: %v", u, err)
+		}
+		_, _ = io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("v1 get %s expected 200, got %d", u, r.StatusCode)
+		}
+	}
+
+	st1, err := mgr.GetShareStatus(info.ShareID)
+	if err != nil {
+		t.Fatalf("GetShareStatus failed: %v", err)
+	}
+	if st1.ShareInfo.DownloadCount != 1 {
+		t.Fatalf("expected 1 credit consumed for entire folder session, got %d", st1.ShareInfo.DownloadCount)
+	}
+	if len(st1.ShareInfo.Downloads) != 4 {
+		t.Fatalf("expected 4 download events logged, got %d", len(st1.ShareInfo.Downloads))
+	}
+	if st1.ShareInfo.Downloads[0].SameSession {
+		t.Fatalf("expected first event SameSession=false")
+	}
+	for i := 1; i < 4; i++ {
+		if !st1.ShareInfo.Downloads[i].SameSession {
+			t.Fatalf("expected event %d SameSession=true", i)
+		}
+	}
+
+	// Visitor 2 (separate cookie jar): consumes 2/2, share must remain LIVE because active session pass exists
+	v2 := newVisitorClient()
+	r2a, err := v2.Get(ts.URL + "/d/" + info.ShareID + "/raw?t=" + tok + "&path=a.txt")
+	if err != nil {
+		t.Fatalf("v2 get a.txt failed: %v", err)
+	}
+	_, _ = io.ReadAll(r2a.Body)
+	_ = r2a.Body.Close()
+	if r2a.StatusCode != http.StatusOK {
+		t.Fatalf("v2 get a.txt expected 200, got %d", r2a.StatusCode)
+	}
+
+	dashMid := mgr.GetWebLinkDashboard()
+	if len(dashMid.Live) != 1 || dashMid.Live[0].DownloadCount != 2 || dashMid.Live[0].ActivePassUntil == nil {
+		t.Fatalf("expected folder link to stay live with active pass at 2/2, got live=%+v", dashMid.Live)
+	}
+
+	// Visitor 2 can still download b.txt using its active 2-hour session pass
+	r2b, err := v2.Get(ts.URL + "/d/" + info.ShareID + "/raw?t=" + tok + "&path=b.txt")
+	if err != nil {
+		t.Fatalf("v2 get b.txt failed: %v", err)
+	}
+	_, _ = io.ReadAll(r2b.Body)
+	_ = r2b.Body.Close()
+	if r2b.StatusCode != http.StatusOK {
+		t.Fatalf("v2 get b.txt within active pass expected 200, got %d", r2b.StatusCode)
+	}
+
+	// Visitor 3 (fresh visitor without pass) is rejected with 410 Gone on both landing page and /raw
+	v3 := newVisitorClient()
+	r3Page, err := v3.Get(ts.URL + "/d/" + info.ShareID + "?t=" + tok)
+	if err != nil {
+		t.Fatalf("v3 page get failed: %v", err)
+	}
+	_ = r3Page.Body.Close()
+	if r3Page.StatusCode != http.StatusGone {
+		t.Fatalf("v3 landing page expected 410 Gone, got %d", r3Page.StatusCode)
+	}
+	r3Raw, err := v3.Get(ts.URL + "/d/" + info.ShareID + "/raw?t=" + tok + "&path=a.txt")
+	if err != nil {
+		t.Fatalf("v3 raw get failed: %v", err)
+	}
+	_ = r3Raw.Body.Close()
+	if r3Raw.StatusCode != http.StatusGone {
+		t.Fatalf("v3 raw expected 410 Gone, got %d", r3Raw.StatusCode)
+	}
+
+	// Expire all session passes -> SweepExpiredWebLinks archives as limit_reached
+	inst, ok := mgr.GetShare(info.ShareID)
+	if !ok {
+		t.Fatalf("expected share still active")
+	}
+	inst.mu.Lock()
+	past := time.Now().Add(-1 * time.Minute)
+	for k := range inst.SessionPasses {
+		inst.SessionPasses[k] = past
+	}
+	inst.mu.Unlock()
+
+	mgr.SweepExpiredWebLinks()
+	dashEnd := mgr.GetWebLinkDashboard()
+	if len(dashEnd.Live) != 0 || len(dashEnd.Archive) != 1 {
+		t.Fatalf("expected 0 live and 1 archived after pass expiry sweep, got live=%d arch=%d", len(dashEnd.Live), len(dashEnd.Archive))
+	}
+	if dashEnd.Archive[0].ArchiveReason != NCWebLinkArchiveReasonLimitReached {
+		t.Fatalf("expected archive reason=%q, got %q", NCWebLinkArchiveReasonLimitReached, dashEnd.Archive[0].ArchiveReason)
+	}
+}
+
+func TestWebLink_SingleFileNoSessionPass(t *testing.T) {
+	mgr := newTestWebLinkManager(t)
+	filePath := filepath.Join(t.TempDir(), "single.bin")
+	if err := os.WriteFile(filePath, []byte("single-file-bytes"), 0644); err != nil {
+		t.Fatalf("write failed: %v", err)
+	}
+
+	info, err := mgr.CreateShare(NCShareCreateRequest{
+		LocalPath:    filePath,
+		ShareKind:    NCShareKindWebLink,
+		MaxDownloads: 2,
+		Persistent:   true,
+	})
+	if err != nil {
+		t.Fatalf("CreateShare failed: %v", err)
+	}
+	tok := extractTokenFromWebURL(t, info.WebURL)
+
+	ts := httptest.NewServer(mgr)
+	defer ts.Close()
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+
+	for i := 1; i <= 2; i++ {
+		r, err := client.Get(ts.URL + "/d/" + info.ShareID + "/raw?t=" + tok)
+		if err != nil {
+			t.Fatalf("download %d failed: %v", i, err)
+		}
+		_, _ = io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("download %d expected 200, got %d", i, r.StatusCode)
+		}
+	}
+
+	dash := mgr.GetWebLinkDashboard()
+	if len(dash.Live) != 0 || len(dash.Archive) != 1 || dash.Archive[0].ArchiveReason != NCWebLinkArchiveReasonLimitReached {
+		t.Fatalf("expected immediate limit_reached archive for single file, got live=%d arch=%+v", len(dash.Live), dash.Archive)
+	}
+}
+
+func TestWebLink_ChunkedRangeDownloadCreditsOnce(t *testing.T) {
+	mgr := newTestWebLinkManager(t)
+	filePath := filepath.Join(t.TempDir(), "chunked.bin")
+	payload := bytes.Repeat([]byte("A"), 100*1024)
+	if err := os.WriteFile(filePath, payload, 0644); err != nil {
+		t.Fatalf("write failed: %v", err)
+	}
+
+	info, err := mgr.CreateShare(NCShareCreateRequest{
+		LocalPath:    filePath,
+		ShareKind:    NCShareKindWebLink,
+		MaxDownloads: 4,
+	})
+	if err != nil {
+		t.Fatalf("CreateShare failed: %v", err)
+	}
+	tok := extractTokenFromWebURL(t, info.WebURL)
+
+	// 1. Tiny sniff probe (bytes=0-1) -> 0 credits
+	reqProbe := httptest.NewRequest(http.MethodGet, "/d/"+info.ShareID+"/raw?t="+tok, nil)
+	reqProbe.Header.Set("Range", "bytes=0-1")
+	recProbe := httptest.NewRecorder()
+	mgr.ServeHTTP(recProbe, reqProbe)
+	if recProbe.Code != http.StatusPartialContent {
+		t.Fatalf("probe expected 206, got %d", recProbe.Code)
+	}
+	st0, _ := mgr.GetShareStatus(info.ShareID)
+	if st0.ShareInfo.DownloadCount != 0 {
+		t.Fatalf("tiny probe must consume 0 credits, got %d", st0.ShareInfo.DownloadCount)
+	}
+
+	// 2. First chunk of parallel/chunked download (bytes=0-32767) -> 1 credit
+	reqChunk1 := httptest.NewRequest(http.MethodGet, "/d/"+info.ShareID+"/raw?t="+tok, nil)
+	reqChunk1.Header.Set("Range", "bytes=0-32767")
+	recChunk1 := httptest.NewRecorder()
+	mgr.ServeHTTP(recChunk1, reqChunk1)
+	if recChunk1.Code != http.StatusPartialContent {
+		t.Fatalf("chunk1 expected 206, got %d", recChunk1.Code)
+	}
+	st1, _ := mgr.GetShareStatus(info.ShareID)
+	if st1.ShareInfo.DownloadCount != 1 {
+		t.Fatalf("chunk1 must consume 1 credit, got %d", st1.ShareInfo.DownloadCount)
+	}
+
+	// 3. Continuation chunk (bytes=32768-65535) -> 0 additional credits
+	reqChunk2 := httptest.NewRequest(http.MethodGet, "/d/"+info.ShareID+"/raw?t="+tok, nil)
+	reqChunk2.Header.Set("Range", "bytes=32768-65535")
+	recChunk2 := httptest.NewRecorder()
+	mgr.ServeHTTP(recChunk2, reqChunk2)
+	if recChunk2.Code != http.StatusPartialContent {
+		t.Fatalf("chunk2 expected 206, got %d", recChunk2.Code)
+	}
+	st2, _ := mgr.GetShareStatus(info.ShareID)
+	if st2.ShareInfo.DownloadCount != 1 {
+		t.Fatalf("continuation chunk must stay at 1 credit, got %d", st2.ShareInfo.DownloadCount)
+	}
+}
+
+func TestWebLink_ReverseProxyRealClientIP(t *testing.T) {
+	mgr := newTestWebLinkManager(t)
+	filePath := filepath.Join(t.TempDir(), "proxied.txt")
+	if err := os.WriteFile(filePath, []byte("ip-test"), 0644); err != nil {
+		t.Fatalf("write failed: %v", err)
+	}
+
+	info, err := mgr.CreateShare(NCShareCreateRequest{
+		LocalPath:    filePath,
+		ShareKind:    NCShareKindWebLink,
+		MaxDownloads: 4,
+	})
+	if err != nil {
+		t.Fatalf("CreateShare failed: %v", err)
+	}
+	tok := extractTokenFromWebURL(t, info.WebURL)
+
+	// 1. Loopback proxy with X-Forwarded-For -> takes first XFF IP
+	req1 := httptest.NewRequest(http.MethodGet, "/d/"+info.ShareID+"/raw?t="+tok, nil)
+	req1.RemoteAddr = "127.0.0.1:54321"
+	req1.Header.Set("X-Forwarded-For", "203.0.113.45, 10.0.0.1")
+	rec1 := httptest.NewRecorder()
+	mgr.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("req1 expected 200, got %d", rec1.Code)
+	}
+
+	// 2. Loopback proxy with CF-Connecting-IP -> prefers CF-Connecting-IP
+	req2 := httptest.NewRequest(http.MethodGet, "/d/"+info.ShareID+"/raw?t="+tok, nil)
+	req2.RemoteAddr = "127.0.0.1:54322"
+	req2.Header.Set("CF-Connecting-IP", "198.51.100.77")
+	req2.Header.Set("X-Forwarded-For", "203.0.113.99")
+	rec2 := httptest.NewRecorder()
+	mgr.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("req2 expected 200, got %d", rec2.Code)
+	}
+
+	// 3. Direct LAN client with spoofed X-Forwarded-For -> ignores header and keeps RemoteAddr IP
+	req3 := httptest.NewRequest(http.MethodGet, "/d/"+info.ShareID+"/raw?t="+tok, nil)
+	req3.RemoteAddr = "192.168.1.50:44444"
+	req3.Header.Set("X-Forwarded-For", "1.2.3.4")
+	rec3 := httptest.NewRecorder()
+	mgr.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("req3 expected 200, got %d", rec3.Code)
+	}
+
+	st, err := mgr.GetShareStatus(info.ShareID)
+	if err != nil {
+		t.Fatalf("GetShareStatus failed: %v", err)
+	}
+	if len(st.ShareInfo.Downloads) != 3 {
+		t.Fatalf("expected 3 download records, got %d", len(st.ShareInfo.Downloads))
+	}
+	if got := st.ShareInfo.Downloads[0].RemoteIP; got != "203.0.113.45" {
+		t.Fatalf("event 0 expected 203.0.113.45, got %q", got)
+	}
+	if got := st.ShareInfo.Downloads[1].RemoteIP; got != "198.51.100.77" {
+		t.Fatalf("event 1 expected 198.51.100.77, got %q", got)
+	}
+	if got := st.ShareInfo.Downloads[2].RemoteIP; got != "192.168.1.50" {
+		t.Fatalf("event 2 expected 192.168.1.50 (spoof ignored), got %q", got)
 	}
 }

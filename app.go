@@ -33,7 +33,7 @@ import (
 //go:embed lang/*.json
 var langFS embed.FS
 
-const AppVersion = "3.4.1"
+const AppVersion = "3.4.3"
 
 func (a *App) GetAppVersion() string {
 	return AppVersion
@@ -3757,6 +3757,95 @@ func (a *App) NCKickShareSession(shareID string, sessionID string) error {
 	}
 
 	a.LogToUI("INFO", fmt.Sprintf("NCShare: Misafir bağlantısı kesildi (Oturum: %s, Paylaşım: %s)", sessionID, shareID))
+	return nil
+}
+
+// NCGetWebLinkDashboard returns active (live) Web Links and historical archived Web Links.
+func (a *App) NCGetWebLinkDashboard() (ncommander.NCWebLinkDashboard, error) {
+	if a.ncManager == nil {
+		return ncommander.NCWebLinkDashboard{Live: []ncommander.NCShareInfo{}, Archive: []ncommander.NCWebLinkArchiveEntry{}}, nil
+	}
+	hostMgr := a.ncManager.HostManager()
+	if hostMgr == nil {
+		return ncommander.NCWebLinkDashboard{Live: []ncommander.NCShareInfo{}, Archive: []ncommander.NCWebLinkArchiveEntry{}}, nil
+	}
+	dash := hostMgr.GetWebLinkDashboard()
+	if dash.Live == nil {
+		dash.Live = []ncommander.NCShareInfo{}
+	}
+	if dash.Archive == nil {
+		dash.Archive = []ncommander.NCWebLinkArchiveEntry{}
+	}
+	return dash, nil
+}
+
+// NCExtendWebLink extends expiration time and/or increases max downloads on a live Web Link.
+func (a *App) NCExtendWebLink(shareID string, req ncommander.NCWebLinkExtendRequest) (*ncommander.NCShareInfo, error) {
+	if a.ncManager == nil {
+		return nil, fmt.Errorf("NCommander başlatılamadı")
+	}
+	hostMgr := a.ncManager.HostManager()
+	if hostMgr == nil {
+		return nil, fmt.Errorf("NCShare host yöneticisi başlatılamadı")
+	}
+	info, err := hostMgr.ExtendWebLink(shareID, req)
+	if err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("NCShare Web Link: Süre/hak uzatılamadı (%s): %v", shareID, err))
+		return nil, err
+	}
+	a.LogToUI("INFO", fmt.Sprintf("NCShare Web Link: '%s' güncellendi (%s)", info.Name, shareID))
+	a.emit("nc:shares-changed", info)
+	return info, nil
+}
+
+// NCReactivateWebLink brings an archived Web Link back online with the same URL/token and fresh 24h / 4-download limits.
+func (a *App) NCReactivateWebLink(shareID string) (*ncommander.NCShareInfo, error) {
+	if a.ncManager == nil {
+		return nil, fmt.Errorf("NCommander başlatılamadı")
+	}
+	hostMgr := a.ncManager.HostManager()
+	if hostMgr == nil {
+		return nil, fmt.Errorf("NCShare host yöneticisi başlatılamadı")
+	}
+	info, err := hostMgr.ReactivateWebLink(shareID)
+	if err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("NCShare Web Link: Arşivden yeniden canlıya alınamadı (%s): %v", shareID, err))
+		return nil, err
+	}
+	a.LogToUI("INFO", fmt.Sprintf("NCShare Web Link: '%s' yeniden canlıya alındı (%s)", info.Name, shareID))
+	a.emit("nc:shares-changed", info)
+	return info, nil
+}
+
+// NCDeleteWebLinkArchiveEntry deletes a single entry from the Web Link archive.
+func (a *App) NCDeleteWebLinkArchiveEntry(shareID string) error {
+	if a.ncManager == nil {
+		return fmt.Errorf("NCommander başlatılamadı")
+	}
+	hostMgr := a.ncManager.HostManager()
+	if hostMgr == nil {
+		return fmt.Errorf("NCShare host yöneticisi başlatılamadı")
+	}
+	if err := hostMgr.DeleteWebLinkArchiveEntry(shareID); err != nil {
+		return err
+	}
+	a.emit("nc:shares-changed", map[string]string{"share_id": shareID, "action": "archive_deleted"})
+	return nil
+}
+
+// NCClearWebLinkArchive clears all entries from the Web Link archive.
+func (a *App) NCClearWebLinkArchive() error {
+	if a.ncManager == nil {
+		return fmt.Errorf("NCommander başlatılamadı")
+	}
+	hostMgr := a.ncManager.HostManager()
+	if hostMgr == nil {
+		return fmt.Errorf("NCShare host yöneticisi başlatılamadı")
+	}
+	if err := hostMgr.ClearWebLinkArchive(); err != nil {
+		return err
+	}
+	a.emit("nc:shares-changed", map[string]string{"action": "archive_cleared"})
 	return nil
 }
 

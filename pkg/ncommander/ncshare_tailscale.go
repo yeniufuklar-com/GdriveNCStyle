@@ -1000,6 +1000,14 @@ func acquireSharedTsnetFunnel(
 
 	targetURL, _ := url.Parse(fmt.Sprintf("%s://127.0.0.1:%d", scheme, localPort))
 	proxy := httputil.NewSingleHostReverseProxy(targetURL)
+	origDirector := proxy.Director
+	proxy.Director = func(req *http.Request) {
+		origDirector(req)
+		req.Header.Set("X-Forwarded-Proto", "https")
+		if clientIP := ExtractClientIP(req.RemoteAddr); clientIP != "" && req.Header.Get("X-Real-IP") == "" {
+			req.Header.Set("X-Real-IP", clientIP)
+		}
+	}
 	proxy.FlushInterval = -1
 	if scheme == "https" {
 		proxy.Transport = &http.Transport{

@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v3.4.1**
+- **Güncel Sürüm:** **v3.4.3**
 - **Sürümleme Kuralı:** SemVer (`MAJOR.MINOR.PATCH`). Hedef sürüm numarası her derleme ve sürüm artırımından önce proje sahibine sorulur (AGENTS.md); derleme, Drive senkronu ve push için ayrıca açık onay gerekir. (Eski `2.0.XX` yazımı v2.4.0 öncesine aittir.)
 - **Çalışma Alanı:** `/media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama`
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,22 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 46. Klasör Web Link 2 Saatlik Oturum Pasaportu, Parçalı Range & Tünel Gerçek IP (v3.4.3)
+- **2 Saatlik Klasör Oturum Pasaportu (`ncshare_models.go`, `ncshare_server.go`, `ncshare_weblink.go`):**
+  - Klasör Web Link'lerinde ilk dosya veya ZIP indirmesinde `ncw_sid_<shareID>` çerezi ile 2 saatlik pasaport (`DefaultWebLinkSessionPassTTL`) tanımlanır; aynı oturumda diğer tekil dosyaları indirmek ek hak tüketmez (`SameSession: true`).
+  - Kota dolduğunda yeni ziyaretçiler anında `410 Gone` alırken aktif pasaport sahipleri süreleri bitene kadar devam eder; süre dolduğunda `SweepExpiredWebLinks` otomatik arşive alır ve `SessionPasses` `nc_shares.json` içinde kalıcı saklanır. Tek dosya linklerinde her yeni indirme 1 hak tüketmeye devam eder.
+- **Parçalı `Range` Sayacı & Tünel Gerçek İstemci IP'si (`ncshare_weblink.go`, `ncshare_tailscale.go`):**
+  - `isCreditableDownloadRequest`: tarayıcıların parçalı `Range: bytes=0-N` indirmelerinde sayacın `0/4` kalması düzeltildi (yalnızca küçük yoklamalar ve `start > 0` devam parçaları hariç tutulur).
+  - `extractWebClientIP` ve `sharedTsnetFunnel` proxy başlıklarıyla (`CF-Connecting-IP`, `X-Forwarded-For`, `X-Real-IP`, `X-Forwarded-Proto`) tünel arkasında `127.0.0.1` yerine gerçek istemci IP'si kaydedilir.
+- **Arayüz & Çoklu Dil (`ncshareDialog.js`, `style.css`, `lang/*.json`):** Geçmiş tablosuna `+1 Hak` / `Oturum` rozetleri ve kota dolumu sırasında `⏳ Aktif oturum` kart rozeti eklendi; 9 dil dosyası `727` anahtarla simetrik güncellendi.
+
+### 45. Tarayıcı Linki (Web Link) Canlı Takip & Arşiv Yöneticisi (v3.4.2)
+- **Üst Çubuk & Ayrı Yönetim Modalı (`frontend/index.html`, `ncshareDialog.js`, `style.css`):**
+  - Magnet pill'inden bağımsız `#nc-weblink-global-pill` düğmesi eklendi (canlı link varken `🔗 X Canlı Link`, canlı yoksa arşivde kayıt varsa pasif `🔗 Link Arşivi (Y)`).
+  - `#nc-weblink-manager-modal` üzerinde **🟢 Canlı Linkler** (kalan hak/süre, kopyala, süre uzat `+1s/+6s/+24s/+7g/Süresiz`, hak artır `+1/+4/+10/Sınırsız`, sonlandır, indirilen dosya/IP/tarih/boyut/tarayıcı geçmişi tablosu) ve **📦 Arşiv** (süresi dolan, limiti dolan veya sonlandırılan en fazla 200 kayıt; tek tıkla aynı link/token ile 24s / 4 hak olarak `🔄 Yeniden Canlıya Al`, tekli silme ve arşivi temizleme) eklendi.
+- **Kalıcılık & Otomatik Arşivleme (`ncshare_models.go`, `ncshare_server.go`, `ncshare_weblink.go`, `app.go`):**
+  - İndirme olayları (`NCWebLinkDownloadEvent`: IP, tarih/saat, yol, boyut, `UserAgent` özeti) `nc_shares.json` ve `nc_weblink_archive.json` içinde kalıcı tutulur; son indirme bittiğinde, süre dolduğunda veya sonlandırıldığında link otomatik arşive taşınır ve ziyaretçiye `410 Gone` bilgi sayfası döner. 9 dil dosyası `724` anahtarla simetrik güncellendi.
 
 ### 44. Tailscale Funnel Ortak `:443` Proxy & Web Link Cloudflare Yedeği (v3.4.1)
 - **Sorun:** İkinci/eşzamanlı paylaşım açıldığında `tsnet.ListenFunnel("tcp", ":443")` zaten dinlenen `:443` yüzünden hata verip Web Link'i özel `100.x.x.x` Tailnet IP'sine düşürüyordu; ayrıca Funnel kapalıyken `100.x.x.x` başarılı tünel sanıldığı için Cloudflare yedeği devreye girmiyordu.

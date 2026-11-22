@@ -70,6 +70,8 @@ export function NCCancelQueueJob(arg1:string):Promise<void>;
 
 export function NCClearUnfinishedJobs():Promise<void>;
 
+export function NCClearWebLinkArchive():Promise<void>;
+
 export function NCCompare(arg1:Array<ncommander.FileEntry>,arg2:Array<ncommander.FileEntry>):Promise<Record<string, Array<ncommander.FileEntry>>>;
 
 export function NCComparePanels(arg1:string,arg2:string,arg3:Array<ncommander.FileEntry>,arg4:string,arg5:string,arg6:Array<ncommander.FileEntry>):Promise<ncommander.NCCompareResult>;
@@ -94,7 +96,11 @@ export function NCDeleteRemoteProfile(arg1:string):Promise<void>;
 
 export function NCDeleteSummary(arg1:string,arg2:Array<string>):Promise<ncommander.DeleteSummary>;
 
+export function NCDeleteWebLinkArchiveEntry(arg1:string):Promise<void>;
+
 export function NCEnableTailscaleFunnel():Promise<string>;
+
+export function NCExtendWebLink(arg1:string,arg2:ncommander.NCWebLinkExtendRequest):Promise<ncommander.NCShareInfo>;
 
 export function NCForgetKnownHost(arg1:string):Promise<void>;
 
@@ -130,6 +136,8 @@ export function NCGetTransferStatus():Promise<ncommander.TransferStatusSummary>;
 
 export function NCGetTunnelCapabilities():Promise<main.NCTunnelCapabilities>;
 
+export function NCGetWebLinkDashboard():Promise<ncommander.NCWebLinkDashboard>;
+
 export function NCInstallCloudflared():Promise<string>;
 
 export function NCKickShareSession(arg1:string,arg2:string):Promise<void>;
@@ -153,6 +161,8 @@ export function NCParseMagnetURI(arg1:string):Promise<ncommander.NCMagnetPreview
 export function NCPauseTransfer():Promise<void>;
 
 export function NCPreflightDriveQuota(arg1:string,arg2:string,arg3:string,arg4:string,arg5:number,arg6:boolean):Promise<gdrive.QuotaPreflightResult>;
+
+export function NCReactivateWebLink(arg1:string):Promise<ncommander.NCShareInfo>;
 
 export function NCRename(arg1:string,arg2:string,arg3:string):Promise<void>;
 

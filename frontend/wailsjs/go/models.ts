@@ -1369,6 +1369,47 @@ export namespace ncommander {
 		    return a;
 		}
 	}
+	export class NCWebLinkDownloadEvent {
+	    // Go type: time
+	    timestamp: any;
+	    remote_ip: string;
+	    path: string;
+	    size?: number;
+	    user_agent?: string;
+	    same_session?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new NCWebLinkDownloadEvent(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.timestamp = this.convertValues(source["timestamp"], null);
+	        this.remote_ip = source["remote_ip"];
+	        this.path = source["path"];
+	        this.size = source["size"];
+	        this.user_agent = source["user_agent"];
+	        this.same_session = source["same_session"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class NCShareInfo {
 	    share_id: string;
 	    local_path: string;
@@ -1389,8 +1430,11 @@ export namespace ncommander {
 	    created_at: any;
 	    // Go type: time
 	    expires_at?: any;
+	    // Go type: time
+	    active_pass_until?: any;
 	    max_downloads?: number;
 	    download_count?: number;
+	    downloads?: NCWebLinkDownloadEvent[];
 	    max_upload_mb?: number;
 	
 	    static createFrom(source: any = {}) {
@@ -1416,8 +1460,10 @@ export namespace ncommander {
 	        this.has_pin = source["has_pin"];
 	        this.created_at = this.convertValues(source["created_at"], null);
 	        this.expires_at = this.convertValues(source["expires_at"], null);
+	        this.active_pass_until = this.convertValues(source["active_pass_until"], null);
 	        this.max_downloads = source["max_downloads"];
 	        this.download_count = source["download_count"];
+	        this.downloads = this.convertValues(source["downloads"], NCWebLinkDownloadEvent);
 	        this.max_upload_mb = source["max_upload_mb"];
 	    }
 	
@@ -1499,6 +1545,122 @@ export namespace ncommander {
 	        this.max_upload_mb = source["max_upload_mb"];
 	        this.max_downloads = source["max_downloads"];
 	        this.expires_in_min = source["expires_in_min"];
+	    }
+	}
+	export class NCWebLinkArchiveEntry {
+	    share_id: string;
+	    token: string;
+	    local_path: string;
+	    name: string;
+	    is_file?: boolean;
+	    web_url?: string;
+	    use_tunnel: boolean;
+	    pin_hash?: string;
+	    pin_salt?: string;
+	    pin_required?: boolean;
+	    // Go type: time
+	    created_at: any;
+	    // Go type: time
+	    expires_at?: any;
+	    // Go type: time
+	    archived_at: any;
+	    archive_reason: string;
+	    max_downloads?: number;
+	    download_count?: number;
+	    downloads?: NCWebLinkDownloadEvent[];
+	
+	    static createFrom(source: any = {}) {
+	        return new NCWebLinkArchiveEntry(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.share_id = source["share_id"];
+	        this.token = source["token"];
+	        this.local_path = source["local_path"];
+	        this.name = source["name"];
+	        this.is_file = source["is_file"];
+	        this.web_url = source["web_url"];
+	        this.use_tunnel = source["use_tunnel"];
+	        this.pin_hash = source["pin_hash"];
+	        this.pin_salt = source["pin_salt"];
+	        this.pin_required = source["pin_required"];
+	        this.created_at = this.convertValues(source["created_at"], null);
+	        this.expires_at = this.convertValues(source["expires_at"], null);
+	        this.archived_at = this.convertValues(source["archived_at"], null);
+	        this.archive_reason = source["archive_reason"];
+	        this.max_downloads = source["max_downloads"];
+	        this.download_count = source["download_count"];
+	        this.downloads = this.convertValues(source["downloads"], NCWebLinkDownloadEvent);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class NCWebLinkDashboard {
+	    live: NCShareInfo[];
+	    archive: NCWebLinkArchiveEntry[];
+	
+	    static createFrom(source: any = {}) {
+	        return new NCWebLinkDashboard(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.live = this.convertValues(source["live"], NCShareInfo);
+	        this.archive = this.convertValues(source["archive"], NCWebLinkArchiveEntry);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class NCWebLinkExtendRequest {
+	    add_minutes?: number;
+	    set_unlimited_expiry?: boolean;
+	    add_downloads?: number;
+	    set_unlimited_downloads?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new NCWebLinkExtendRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.add_minutes = source["add_minutes"];
+	        this.set_unlimited_expiry = source["set_unlimited_expiry"];
+	        this.add_downloads = source["add_downloads"];
+	        this.set_unlimited_downloads = source["set_unlimited_downloads"];
 	    }
 	}
 	export class QueueItemRecord {
