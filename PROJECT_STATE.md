@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v3.3.0**
+- **Güncel Sürüm:** **v3.4.0**
 - **Sürümleme Kuralı:** SemVer (`MAJOR.MINOR.PATCH`). Hedef sürüm numarası her derleme ve sürüm artırımından önce proje sahibine sorulur (AGENTS.md); derleme, Drive senkronu ve push için ayrıca açık onay gerekir. (Eski `2.0.XX` yazımı v2.4.0 öncesine aittir.)
 - **Çalışma Alanı:** `/media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama`
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,15 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 43. NCShare Tarayıcı İndirme Linki (Web Link) Özelliği (v3.4.0)
+- **Backend (`pkg/ncommander/ncshare_models.go`, `ncshare_server.go`, `ncshare_weblink.go`):**
+  - Mevcut `NCShareHostManager` HTTP/TLS ve bulut tünel (`Cloudflare` / `Tailscale` / `UPnP` / `LAN`) altyapısı üzerinden tarayıcıdan indirilebilir `/d/<shareID>?t=<token>` bağlantıları (`ShareKind: "weblink"`) eklendi.
+  - Yerel paneldeki hem tek dosyalar (`IsFile: true`) hem de klasörler desteklenir; varsayılan **24 saat** geçerlilik (`DefaultWebLinkExpiresMin = 1440`) ve **4 indirme** limiti (`DefaultWebLinkMaxDownloads = 4`) uygulanır.
+  - Tek dosyada `/raw` indirmesi, klasörde streaming `archive/zip` (`/zip`) ve alt klasör gezintisi/tekil dosya indirmesi sunulur; `HEAD` ve `Range` devam/probe istekleri ekstra indirme hakkı düşmez (`isCreditableDownloadRequest`).
+  - Opsiyonel PIN koruması (`HttpOnly` HMAC çerezi + oran sınırlaması), `nc_shares.json` kalıcılığı ve aynı klasörde `magnet` paylaşımlarıyla çakışmasız çalışma sağlandı.
+- **Ön Yüz & Çoklu Dil (`frontend/index.html`, `ncshareDialog.js`, `tabNCommander.js`, `lang/lang_*.json`):**
+  - Yerel panel sağ tık menüsüne `#nc-ctx-weblink-create`, oluşturma modalı `#nc-weblink-create-modal` (1s/6s/24s/7g/Süresiz, 1/4/10/Sınırsız, opsiyonel PIN) ve Canlı Paylaşım Monitörü entegrasyonu eklendi; 9 dil dosyası `687` anahtarla simetrik güncellendi.
 
 ### 42. NCommander Dolu Klasör Silme Uyarısı ve Ön Yüz Onay Akışı (Unreleased)
 - **Ön yüz (`frontend/src/modules/tabNCommander.js`):** `performDelete` güncellendi:

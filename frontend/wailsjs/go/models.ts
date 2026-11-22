@@ -1285,11 +1285,13 @@ export namespace ncommander {
 	    local_path: string;
 	    name?: string;
 	    host_name?: string;
+	    share_kind?: string;
 	    permission: string;
 	    enable_tunnel: boolean;
 	    pin?: string;
 	    persistent: boolean;
 	    expires_in_min?: number;
+	    max_downloads?: number;
 	    max_upload_mb?: number;
 	
 	    static createFrom(source: any = {}) {
@@ -1301,11 +1303,13 @@ export namespace ncommander {
 	        this.local_path = source["local_path"];
 	        this.name = source["name"];
 	        this.host_name = source["host_name"];
+	        this.share_kind = source["share_kind"];
 	        this.permission = source["permission"];
 	        this.enable_tunnel = source["enable_tunnel"];
 	        this.pin = source["pin"];
 	        this.persistent = source["persistent"];
 	        this.expires_in_min = source["expires_in_min"];
+	        this.max_downloads = source["max_downloads"];
 	        this.max_upload_mb = source["max_upload_mb"];
 	    }
 	}
@@ -1370,7 +1374,10 @@ export namespace ncommander {
 	    local_path: string;
 	    name: string;
 	    host_name?: string;
+	    share_kind?: string;
+	    is_file?: boolean;
 	    magnet_uri: string;
+	    web_url?: string;
 	    permission: string;
 	    active_guests: number;
 	    tunnel_active: boolean;
@@ -1382,6 +1389,8 @@ export namespace ncommander {
 	    created_at: any;
 	    // Go type: time
 	    expires_at?: any;
+	    max_downloads?: number;
+	    download_count?: number;
 	    max_upload_mb?: number;
 	
 	    static createFrom(source: any = {}) {
@@ -1394,7 +1403,10 @@ export namespace ncommander {
 	        this.local_path = source["local_path"];
 	        this.name = source["name"];
 	        this.host_name = source["host_name"];
+	        this.share_kind = source["share_kind"];
+	        this.is_file = source["is_file"];
 	        this.magnet_uri = source["magnet_uri"];
+	        this.web_url = source["web_url"];
 	        this.permission = source["permission"];
 	        this.active_guests = source["active_guests"];
 	        this.tunnel_active = source["tunnel_active"];
@@ -1404,6 +1416,8 @@ export namespace ncommander {
 	        this.has_pin = source["has_pin"];
 	        this.created_at = this.convertValues(source["created_at"], null);
 	        this.expires_at = this.convertValues(source["expires_at"], null);
+	        this.max_downloads = source["max_downloads"];
+	        this.download_count = source["download_count"];
 	        this.max_upload_mb = source["max_upload_mb"];
 	    }
 	
@@ -1468,6 +1482,7 @@ export namespace ncommander {
 	    enable_tunnel?: boolean;
 	    persistent?: boolean;
 	    max_upload_mb?: number;
+	    max_downloads?: number;
 	    expires_in_min?: number;
 	
 	    static createFrom(source: any = {}) {
@@ -1482,6 +1497,7 @@ export namespace ncommander {
 	        this.enable_tunnel = source["enable_tunnel"];
 	        this.persistent = source["persistent"];
 	        this.max_upload_mb = source["max_upload_mb"];
+	        this.max_downloads = source["max_downloads"];
 	        this.expires_in_min = source["expires_in_min"];
 	    }
 	}

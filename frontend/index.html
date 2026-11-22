@@ -34,7 +34,7 @@
       and look for "Refused to ..." console messages; relax only this tag.
     -->
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; media-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"/>
-    <title>GDrive Araçları v3.3.0</title>
+    <title>GDrive Araçları v3.4.0</title>
     <link rel="stylesheet" href="./src/style.css">
 </head>
 <body>
@@ -42,7 +42,7 @@
         <!-- Top Header -->
         <header class="app-header">
             <div class="header-title">
-                <h1 data-i18n="app_title">GDrive Araçları v3.3.0</h1>
+                <h1 data-i18n="app_title">GDrive Araçları v3.4.0</h1>
                 <div class="header-right-tools">
                     <button id="btn-open-setup-guide" type="button" class="btn btn-sm btn-outline" style="font-size: 12px; padding: 4px 9px; display: flex; align-items: center; gap: 4px; border-color: rgba(255,255,255,0.35); color: #fff; background: rgba(255,255,255,0.1);" data-i18n="btn_setup_guide" title="İlk Kurulum & Başlangıç Rehberi">❓ Kurulum Rehberi</button>
                     <select id="lang-selector" class="lang-selector">
@@ -1255,6 +1255,9 @@
                 <div class="context-menu-item" id="nc-ctx-ncshare-create" style="display: none;">
                     <span data-i18n="nc_ctx_ncshare_create">🧲 Kısayol (Magnet) ile Paylaş…</span>
                 </div>
+                <div class="context-menu-item" id="nc-ctx-weblink-create" style="display: none;">
+                    <span data-i18n="nc_weblink_create_menu">🔗 Tarayıcı İndirme Linki Oluştur…</span>
+                </div>
                 <div class="context-menu-item" id="nc-ctx-ncshare-copy" style="display: none;">
                     <span data-i18n="nc_ctx_ncshare_copy">📋 Magnet Bağlantısını Kopyala</span>
                 </div>
@@ -2072,6 +2075,70 @@
         </div>
     </div>
 
+    <!-- NCommander Web Link (Browser Download Link) Creation Modal -->
+    <div id="nc-weblink-create-modal" class="modal-overlay" style="display: none; z-index: 10010;">
+        <div class="modal-card" style="max-width: 540px; width: 94vw; max-height: 88vh; display: flex; flex-direction: column;">
+            <div class="modal-header" style="flex-shrink: 0;">
+                <h3 id="nc-weblink-create-title" data-i18n="nc_weblink_create_title">🔗 Tarayıcı İndirme Linki Oluştur</h3>
+                <button type="button" id="btn-close-weblink-create" class="btn btn-sm btn-outline">✕</button>
+            </div>
+            <div class="modal-body" style="padding: 16px; overflow-y: auto; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; font-size: 13px;">
+                <div>
+                    <label style="font-size: 12px; font-weight: 600; margin-bottom: 4px; display: block;" data-i18n="nc_weblink_target_path">Paylaşılacak Dosya / Klasör:</label>
+                    <input type="text" id="nc-weblink-create-path" class="form-control" readonly style="width: 100%; padding: 6px 8px; font-size: 12.5px; background: var(--bg-body, #f8fafc);" />
+                </div>
+                <div>
+                    <label for="nc-weblink-create-name" style="font-size: 12px; font-weight: 600; margin-bottom: 4px; display: block;" data-i18n="nc_weblink_name">Paylaşım Adı:</label>
+                    <input type="text" id="nc-weblink-create-name" class="form-control" style="width: 100%; padding: 6px 8px; font-size: 12.5px;" />
+                </div>
+                <div>
+                    <label for="nc-weblink-create-tunnel" style="font-size: 12px; font-weight: 600; margin-bottom: 4px; display: block;" data-i18n="nc_share_tunnel_label">İnternet / Bulut Tüneli (Modem ayarsız dış bağlantı):</label>
+                    <select id="nc-weblink-create-tunnel" class="form-control" style="width: 100%; padding: 6px 8px; font-size: 12.5px;">
+                        <option value="true" data-i18n="nc_share_tunnel_enabled">Bulut Tüneli Aç (Farklı şehirlerden ve internetten erişim)</option>
+                        <option value="false" data-i18n="nc_share_tunnel_lan_only">Yalnızca Yerel Ağ / LAN / VPN (Tünel açma)</option>
+                    </select>
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                    <div>
+                        <label for="nc-weblink-create-expiry" style="font-size: 12px; font-weight: 600; margin-bottom: 4px; display: block;" data-i18n="nc_weblink_expiry_label">Geçerlilik Süresi:</label>
+                        <select id="nc-weblink-create-expiry" class="form-control" style="width: 100%; padding: 6px 8px; font-size: 12.5px;">
+                            <option value="60" data-i18n="nc_weblink_exp_1h">1 Saat</option>
+                            <option value="360" data-i18n="nc_weblink_exp_6h">6 Saat</option>
+                            <option value="1440" selected data-i18n="nc_weblink_exp_24h">24 Saat (Varsayılan)</option>
+                            <option value="10080" data-i18n="nc_weblink_exp_7d">7 Gün</option>
+                            <option value="-1" data-i18n="nc_weblink_exp_unlimited">Süresiz</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="nc-weblink-create-maxdl" style="font-size: 12px; font-weight: 600; margin-bottom: 4px; display: block;" data-i18n="nc_weblink_maxdl_label">İndirme Limiti:</label>
+                        <select id="nc-weblink-create-maxdl" class="form-control" style="width: 100%; padding: 6px 8px; font-size: 12.5px;">
+                            <option value="1" data-i18n="nc_weblink_dl_1">1 İndirme</option>
+                            <option value="4" selected data-i18n="nc_weblink_dl_4">4 İndirme (Varsayılan)</option>
+                            <option value="10" data-i18n="nc_weblink_dl_10">10 İndirme</option>
+                            <option value="-1" data-i18n="nc_weblink_dl_unlimited">Sınırsız</option>
+                        </select>
+                    </div>
+                </div>
+                <div>
+                    <label for="nc-weblink-create-pin" style="font-size: 12px; font-weight: 600; margin-bottom: 4px; display: block;" data-i18n="nc_share_pin_label">Güvenlik PIN / Parola Kodu (Opsiyonel):</label>
+                    <input type="password" id="nc-weblink-create-pin" class="form-control" data-i18n-placeholder="nc_share_pin_placeholder" placeholder="Boş bırakılırsa şifresiz bağlanılır" style="width: 100%; padding: 6px 8px; font-size: 12.5px;" />
+                </div>
+                <div id="nc-weblink-create-result" style="display: none; padding: 10px 12px; background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.35); border-radius: 8px; flex-direction: column; gap: 6px;">
+                    <div style="font-size: 12px; font-weight: 600; color: #059669;" data-i18n="nc_weblink_created_ready">✅ Tarayıcı İndirme Linki Hazır (Panoya Kopyalandı):</div>
+                    <div style="display: flex; gap: 6px; align-items: center;">
+                        <input type="text" id="nc-weblink-create-url" class="form-control" readonly style="flex: 1; padding: 6px 8px; font-size: 12px; font-family: monospace;" />
+                        <button type="button" id="btn-copy-weblink-result" class="btn btn-sm btn-primary" data-i18n="nc_weblink_btn_copy">📋 Kopyala</button>
+                    </div>
+                </div>
+                <div id="nc-weblink-create-error" style="display: none; padding: 8px 12px; background: #fee2e2; border: 1px solid #fca5a5; border-radius: 6px; color: #b91c1c; font-size: 12.5px;"></div>
+            </div>
+            <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 8px; flex-shrink: 0;">
+                <button type="button" id="btn-cancel-weblink-create" class="btn btn-secondary" data-i18n="btn_close">İptal</button>
+                <button type="button" id="btn-submit-weblink-create" class="btn btn-primary" data-i18n="nc_weblink_btn_create">🔗 Link Oluştur ve Kopyala</button>
+            </div>
+        </div>
+    </div>
+
     <!-- NCommander NCShare Live Monitor Modal -->
     <div id="nc-ncshare-monitor-modal" class="modal-overlay" style="display: none; z-index: 10010;">
         <div class="modal-card" style="max-width: 740px; width: 95vw; max-height: 88vh; display: flex; flex-direction: column;">
@@ -2084,8 +2151,11 @@
             </div>
             <div id="nc-ncshare-monitor-switcher" style="display: none; padding: 8px 16px; gap: 6px; flex-wrap: wrap; border-bottom: 1px solid var(--border-color); background: var(--bg-body, #f8fafc);"></div>
             <div style="padding: 10px 16px; background: var(--bg-card-header, #f1f5f9); border-bottom: 1px solid var(--border-color); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
-                <div style="font-size: 12.5px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                    📁 <span id="nc-ncshare-monitor-path">-</span>
+                <div style="display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1;">
+                    <div style="font-size: 12.5px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                        <span id="nc-ncshare-monitor-icon">📁</span> <span id="nc-ncshare-monitor-path">-</span>
+                    </div>
+                    <div id="nc-ncshare-monitor-meta" style="display: none; font-size: 11.5px; color: var(--text-muted); gap: 10px; flex-wrap: wrap; align-items: center;"></div>
                 </div>
                 <div style="display: flex; gap: 6px; flex-shrink: 0;">
                     <button type="button" id="btn-ncshare-monitor-copy-magnet" class="btn btn-sm btn-outline" data-i18n="nc_ctx_ncshare_copy">📋 Magnet Bağlantısını Kopyala</button>

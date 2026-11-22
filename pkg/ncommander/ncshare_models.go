@@ -50,6 +50,18 @@ const (
 
 	// NCShareProtocolVersion is the current magnet schema version integer.
 	NCShareProtocolVersion = 1
+
+	// NCShareKindMagnet identifies NCommander-to-NCommander folder magnet shares.
+	NCShareKindMagnet = "magnet"
+
+	// NCShareKindWebLink identifies browser-accessible file or folder download links.
+	NCShareKindWebLink = "weblink"
+
+	// DefaultWebLinkExpiresMin is the default 24-hour expiration for Web Links.
+	DefaultWebLinkExpiresMin = 24 * 60
+
+	// DefaultWebLinkMaxDownloads is the default 4-download limit for Web Links.
+	DefaultWebLinkMaxDownloads = 4
 )
 
 // ---------------------------------------------------------
@@ -103,6 +115,7 @@ const (
 	NCShareErrConflictExists       = "CONFLICT_EXISTS"
 	NCShareErrDirectoryNotEmpty    = "DIRECTORY_NOT_EMPTY"
 	NCShareErrPayloadTooLarge      = "PAYLOAD_TOO_LARGE"
+	NCShareErrDownloadLimitReached = "DOWNLOAD_LIMIT_REACHED"
 )
 
 // ---------------------------------------------------------
@@ -166,15 +179,19 @@ type NCMagnetPreview struct {
 // ---------------------------------------------------------
 
 // NCShareCreateRequest contains parameters for creating a new local share.
+// For ShareKind == "weblink", ExpiresInMin == 0 defaults to 24h (1440m) and < 0 means unlimited;
+// MaxDownloads == 0 defaults to 4 and < 0 means unlimited.
 type NCShareCreateRequest struct {
 	LocalPath    string `json:"local_path"`
 	Name         string `json:"name,omitempty"`
 	HostName     string `json:"host_name,omitempty"`
-	Permission   string `json:"permission"` // "ro", "drop", "rw"
+	ShareKind    string `json:"share_kind,omitempty"` // "magnet" (default) or "weblink"
+	Permission   string `json:"permission"`           // "ro", "drop", "rw"
 	EnableTunnel bool   `json:"enable_tunnel"`
 	PIN          string `json:"pin,omitempty"`
 	Persistent   bool   `json:"persistent"`
 	ExpiresInMin int    `json:"expires_in_min,omitempty"`
+	MaxDownloads int    `json:"max_downloads,omitempty"`
 	MaxUploadMB  int    `json:"max_upload_mb,omitempty"`
 }
 
@@ -186,6 +203,7 @@ type NCShareUpdateRequest struct {
 	EnableTunnel *bool   `json:"enable_tunnel,omitempty"` // If non-nil, toggles cloud tunnel.
 	Persistent   *bool   `json:"persistent,omitempty"`
 	MaxUploadMB  *int    `json:"max_upload_mb,omitempty"`
+	MaxDownloads *int    `json:"max_downloads,omitempty"`
 	ExpiresInMin *int    `json:"expires_in_min,omitempty"`
 }
 
@@ -195,21 +213,26 @@ type NCShareUpdateRequest struct {
 
 // NCShareInfo represents the authoritative public descriptor of an active or persistent share.
 type NCShareInfo struct {
-	ShareID      string     `json:"share_id"`
-	LocalPath    string     `json:"local_path"`
-	Name         string     `json:"name"`
-	HostName     string     `json:"host_name,omitempty"`
-	MagnetURI    string     `json:"magnet_uri"`
-	Permission   string     `json:"permission"`
-	ActiveGuests int        `json:"active_guests"`
-	TunnelActive bool       `json:"tunnel_active"`
-	TunnelURL    string     `json:"tunnel_url,omitempty"`
-	DirectURL    string     `json:"direct_url,omitempty"`
-	Persistent   bool       `json:"persistent"`
-	HasPIN       bool       `json:"has_pin"`
-	CreatedAt    time.Time  `json:"created_at"`
-	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
-	MaxUploadMB  int        `json:"max_upload_mb,omitempty"`
+	ShareID       string     `json:"share_id"`
+	LocalPath     string     `json:"local_path"`
+	Name          string     `json:"name"`
+	HostName      string     `json:"host_name,omitempty"`
+	ShareKind     string     `json:"share_kind,omitempty"`
+	IsFile        bool       `json:"is_file,omitempty"`
+	MagnetURI     string     `json:"magnet_uri"`
+	WebURL        string     `json:"web_url,omitempty"`
+	Permission    string     `json:"permission"`
+	ActiveGuests  int        `json:"active_guests"`
+	TunnelActive  bool       `json:"tunnel_active"`
+	TunnelURL     string     `json:"tunnel_url,omitempty"`
+	DirectURL     string     `json:"direct_url,omitempty"`
+	Persistent    bool       `json:"persistent"`
+	HasPIN        bool       `json:"has_pin"`
+	CreatedAt     time.Time  `json:"created_at"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
+	MaxDownloads  int        `json:"max_downloads,omitempty"`
+	DownloadCount int        `json:"download_count,omitempty"`
+	MaxUploadMB   int        `json:"max_upload_mb,omitempty"`
 }
 
 // NCShareDetailedStatus provides the complete live state of a share for the Live Monitor modal.
@@ -273,21 +296,25 @@ type NCShareStorageFile struct {
 
 // NCShareState represents the persistent state of a single share on disk.
 type NCShareState struct {
-	ID          string     `json:"id"`
-	LocalPath   string     `json:"local_path"`
-	Name        string     `json:"name"`
-	HostName    string     `json:"host_name,omitempty"`
-	Token       string     `json:"token"`
-	Permission  string     `json:"permission"`
-	PINHash     string     `json:"pin_hash,omitempty"`
-	PINSalt     string     `json:"pin_salt,omitempty"`
-	PINRequired bool       `json:"pin_required"`
-	Port        int        `json:"port"`
-	UseTunnel   bool       `json:"use_tunnel"`
-	Persistent  bool       `json:"persistent"`
-	CreatedAt   time.Time  `json:"created_at"`
-	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
-	MaxUploadMB int        `json:"max_upload_mb,omitempty"`
+	ID            string     `json:"id"`
+	LocalPath     string     `json:"local_path"`
+	Name          string     `json:"name"`
+	HostName      string     `json:"host_name,omitempty"`
+	ShareKind     string     `json:"share_kind,omitempty"`
+	IsFile        bool       `json:"is_file,omitempty"`
+	Token         string     `json:"token"`
+	Permission    string     `json:"permission"`
+	PINHash       string     `json:"pin_hash,omitempty"`
+	PINSalt       string     `json:"pin_salt,omitempty"`
+	PINRequired   bool       `json:"pin_required"`
+	Port          int        `json:"port"`
+	UseTunnel     bool       `json:"use_tunnel"`
+	Persistent    bool       `json:"persistent"`
+	CreatedAt     time.Time  `json:"created_at"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
+	MaxDownloads  int        `json:"max_downloads,omitempty"`
+	DownloadCount int        `json:"download_count,omitempty"`
+	MaxUploadMB   int        `json:"max_upload_mb,omitempty"`
 }
 
 // ---------------------------------------------------------

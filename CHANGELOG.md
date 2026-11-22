@@ -5,6 +5,16 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [3.4.0] - 2026-11-22
+
+### Added
+- **NCommander / NCShare (Browser Download Links / Web Link `/d/<shareID>`):**
+  - Added browser-accessible sharing (`ShareKind: "weblink"`) for single local files and folders over the existing `NCShareHostManager` HTTP/TLS & Cloud Tunnel (`Cloudflare` / `Tailscale` / `UPnP` / `LAN`) infrastructure (`pkg/ncommander/ncshare_weblink.go`).
+  - Defaults to **24 hours** validity (`DefaultWebLinkExpiresMin = 1440`) and **4 downloads** limit (`DefaultWebLinkMaxDownloads = 4`), customizable in the creation modal (`1h / 6h / 24h / 7d / Unlimited`, `1 / 4 / 10 / Unlimited`) with optional PIN protection (`HttpOnly` HMAC cookie session + rate limiting).
+  - Self-contained responsive HTML5 download page (`GET /d/<shareID>`): displays file/folder metadata, remaining time, remaining download count, direct download for single files (`/raw`), and on-the-fly streaming `archive/zip` download (`/zip`) plus subfolder browsing & single-file downloads for folders.
+  - Exempts `HEAD` and `Range` resume/probe requests from double-charging download credits (`isCreditableDownloadRequest`), persists download counts and expiration across restarts in `nc_shares.json`, and coexists with `magnet` shares on the same folder without `sharesByPath` collisions.
+  - Added `#nc-ctx-weblink-create` to the NCommander local context menu, `#nc-weblink-create-modal`, Live Monitor integration (`🔗 Web Link` badge, `count/max` status, copy browser link), and 9-language symmetric i18n keys (687 total keys per language).
+
 ## [3.3.0] - 2026-11-20
 
 ### Added

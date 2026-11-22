@@ -14,6 +14,7 @@ import { formatQuotaTime, formatQuotaBytes, formatPausedJobStatus, quotaPrefligh
 import {
     openNCShareCreateModal,
     closeNCShareCreateModal,
+    openWebLinkCreateModal,
     openNCShareMonitorModal,
     closeNCShareMonitorModal,
     copyNCShareMagnet,
@@ -2821,11 +2822,12 @@ export function showContextMenu(clientX, clientY) {
         }
     });
 
-    // Share submenu: Google Drive panels or Local directory (NCShare)
+    // Share submenu: Google Drive panels or Local directory/file (NCShare / Web Link)
     const shareMenu = document.getElementById('nc-ctx-share-menu');
     const gdriveShareItem = document.getElementById('nc-ctx-share');
     const gdriveCopyLinkItem = document.getElementById('nc-ctx-copy-link');
     const ncshareCreateItem = document.getElementById('nc-ctx-ncshare-create');
+    const weblinkCreateItem = document.getElementById('nc-ctx-weblink-create');
     const ncshareCopyItem = document.getElementById('nc-ctx-ncshare-copy');
     const ncshareMonitorItem = document.getElementById('nc-ctx-ncshare-monitor');
     const ncshareStopItem = document.getElementById('nc-ctx-ncshare-stop');
@@ -2833,6 +2835,7 @@ export function showContextMenu(clientX, clientY) {
     const panel = ncState.panels[ncState.activePanelId];
     const isGDrive = panel && isShareableSource(panel);
     const localDir = getSelectedLocalDirEntry(ncState.activePanelId);
+    const localWebItem = getSelectedLocalWebLinkEntry(ncState.activePanelId);
 
     let targetEntries = [];
     if (panel) {
@@ -2861,25 +2864,35 @@ export function showContextMenu(clientX, clientY) {
         if (gdriveShareItem) gdriveShareItem.style.display = '';
         if (gdriveCopyLinkItem) gdriveCopyLinkItem.style.display = '';
         if (ncshareCreateItem) ncshareCreateItem.style.display = 'none';
+        if (weblinkCreateItem) weblinkCreateItem.style.display = 'none';
         if (ncshareCopyItem) ncshareCopyItem.style.display = 'none';
         if (ncshareMonitorItem) ncshareMonitorItem.style.display = 'none';
         if (ncshareStopItem) ncshareStopItem.style.display = 'none';
-    } else if (localDir) {
+    } else if (localDir || localWebItem) {
         if (shareMenu) shareMenu.style.display = '';
         if (gdriveShareItem) gdriveShareItem.style.display = 'none';
         if (gdriveCopyLinkItem) gdriveCopyLinkItem.style.display = 'none';
-        if (localDir.is_shared) {
-            if (ncshareCreateItem) ncshareCreateItem.style.display = 'none';
-            if (ncshareCopyItem) ncshareCopyItem.style.display = '';
-            if (ncshareMonitorItem) ncshareMonitorItem.style.display = '';
-            if (ncshareStopItem) ncshareStopItem.style.display = '';
+        if (weblinkCreateItem) weblinkCreateItem.style.display = localWebItem ? '' : 'none';
+        if (localDir) {
+            if (localDir.is_shared) {
+                if (ncshareCreateItem) ncshareCreateItem.style.display = 'none';
+                if (ncshareCopyItem) ncshareCopyItem.style.display = '';
+                if (ncshareMonitorItem) ncshareMonitorItem.style.display = '';
+                if (ncshareStopItem) ncshareStopItem.style.display = '';
+            } else {
+                if (ncshareCreateItem) ncshareCreateItem.style.display = '';
+                if (ncshareCopyItem) ncshareCopyItem.style.display = 'none';
+                if (ncshareMonitorItem) ncshareMonitorItem.style.display = 'none';
+                if (ncshareStopItem) ncshareStopItem.style.display = 'none';
+            }
         } else {
-            if (ncshareCreateItem) ncshareCreateItem.style.display = '';
+            if (ncshareCreateItem) ncshareCreateItem.style.display = 'none';
             if (ncshareCopyItem) ncshareCopyItem.style.display = 'none';
             if (ncshareMonitorItem) ncshareMonitorItem.style.display = 'none';
             if (ncshareStopItem) ncshareStopItem.style.display = 'none';
         }
     } else {
+        if (weblinkCreateItem) weblinkCreateItem.style.display = 'none';
         if (shareMenu) shareMenu.style.display = 'none';
     }
 
@@ -2968,6 +2981,25 @@ function getSelectedLocalDirEntry(panelId) {
 
     const cur = panel.filteredEntries[panel.selectedIndex];
     if (cur && cur.is_dir && cur.name !== '..') {
+        return cur;
+    }
+    return null;
+}
+
+function getSelectedLocalWebLinkEntry(panelId) {
+    const panel = ncState.panels[panelId];
+    if (!panel) return null;
+    const src = String(panel.source || '');
+    if (src !== 'local' && !src.startsWith('local')) return null;
+    if (String(panel.currentPath || '').includes('::')) return null;
+
+    if (panel.selectedItems && panel.selectedItems.size > 0) {
+        const selected = panel.filteredEntries.filter((e) => e && e.name !== '..' && panel.selectedItems.has(getEntryKey(e)));
+        return selected.length === 1 ? selected[0] : null;
+    }
+
+    const cur = panel.filteredEntries[panel.selectedIndex];
+    if (cur && cur.name !== '..') {
         return cur;
     }
     return null;
@@ -6435,6 +6467,11 @@ function setupDOMListeners() {
         hideContextMenu();
         const localDir = getSelectedLocalDirEntry(ncState.activePanelId);
         if (localDir) openNCShareCreateModal(localDir.full_path, localDir.name);
+    });
+    document.getElementById('nc-ctx-weblink-create')?.addEventListener('click', () => {
+        hideContextMenu();
+        const entry = getSelectedLocalWebLinkEntry(ncState.activePanelId);
+        if (entry) openWebLinkCreateModal(entry.full_path, entry.name);
     });
     document.getElementById('nc-ctx-ncshare-copy')?.addEventListener('click', () => {
         hideContextMenu();

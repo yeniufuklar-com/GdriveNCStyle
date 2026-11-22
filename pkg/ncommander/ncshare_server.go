@@ -220,33 +220,38 @@ func (b *ActivityRingBuffer) GetRecent(shareID string, limit int) []NCShareActiv
 // NCShare Host Instance
 // ---------------------------------------------------------
 
-// NCShareHostInstance represents a single hosted folder share.
+// NCShareHostInstance represents a single hosted folder or file share.
 type NCShareHostInstance struct {
-	mu           sync.RWMutex
-	ShareID      string     `json:"share_id"`
-	LocalPath    string     `json:"local_path"`
-	Name         string     `json:"name"`
-	HostName     string     `json:"host_name,omitempty"`
-	Token        string     `json:"token"`
-	Permission   string     `json:"permission"`
-	PIN          string     `json:"pin,omitempty"`
-	PINHash      string     `json:"pin_hash,omitempty"`
-	PINSalt      string     `json:"pin_salt,omitempty"`
-	PINRequired  bool       `json:"pin_required"`
-	Port         int        `json:"port"`
-	UseTunnel    bool       `json:"use_tunnel"`
-	Persistent   bool       `json:"persistent"`
-	CreatedAt    time.Time  `json:"created_at"`
-	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
-	MaxUploadMB  int        `json:"max_upload_mb,omitempty"`
-	MagnetURI    string     `json:"magnet_uri"`
-	DirectURL    string     `json:"direct_url,omitempty"`
-	TunnelURL    string     `json:"tunnel_url,omitempty"`
+	mu            sync.RWMutex
+	ShareID       string     `json:"share_id"`
+	LocalPath     string     `json:"local_path"`
+	Name          string     `json:"name"`
+	HostName      string     `json:"host_name,omitempty"`
+	ShareKind     string     `json:"share_kind,omitempty"`
+	IsFile        bool       `json:"is_file,omitempty"`
+	Token         string     `json:"token"`
+	Permission    string     `json:"permission"`
+	PIN           string     `json:"pin,omitempty"`
+	PINHash       string     `json:"pin_hash,omitempty"`
+	PINSalt       string     `json:"pin_salt,omitempty"`
+	PINRequired   bool       `json:"pin_required"`
+	Port          int        `json:"port"`
+	UseTunnel     bool       `json:"use_tunnel"`
+	Persistent    bool       `json:"persistent"`
+	CreatedAt     time.Time  `json:"created_at"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
+	MaxDownloads  int        `json:"max_downloads,omitempty"`
+	DownloadCount int        `json:"download_count,omitempty"`
+	MaxUploadMB   int        `json:"max_upload_mb,omitempty"`
+	MagnetURI     string     `json:"magnet_uri"`
+	WebURL        string     `json:"web_url,omitempty"`
+	DirectURL     string     `json:"direct_url,omitempty"`
+	TunnelURL     string     `json:"tunnel_url,omitempty"`
 
-	TunnelMgr    *TunnelManager               `json:"-"`
-	Sessions     map[string]*NCShareSession   `json:"-"` // session_id -> session
-	ClientSess   map[string]string            `json:"-"` // client_id -> session_id
-	RevokedIDs   map[string]bool              `json:"-"` // client_id -> revoked
+	TunnelMgr    *TunnelManager             `json:"-"`
+	Sessions     map[string]*NCShareSession `json:"-"` // session_id -> session
+	ClientSess   map[string]string          `json:"-"` // client_id -> session_id
+	RevokedIDs   map[string]bool            `json:"-"` // client_id -> revoked
 }
 
 // ToShareInfo converts the instance to the external NCShareInfo DTO.
@@ -261,48 +266,70 @@ func (inst *NCShareHostInstance) ToShareInfo() NCShareInfo {
 		}
 	}
 
+	kind := inst.ShareKind
+	if kind == "" {
+		kind = NCShareKindMagnet
+	}
+
 	return NCShareInfo{
-		ShareID:      inst.ShareID,
-		LocalPath:    inst.LocalPath,
-		Name:         inst.Name,
-		HostName:     inst.HostName,
-		MagnetURI:    inst.MagnetURI,
-		Permission:   inst.Permission,
-		ActiveGuests: activeGuests,
-		TunnelActive: inst.UseTunnel && inst.TunnelURL != "",
-		TunnelURL:    inst.TunnelURL,
-		DirectURL:    inst.DirectURL,
-		Persistent:   inst.Persistent,
-		HasPIN:       inst.PINRequired,
-		CreatedAt:    inst.CreatedAt,
-		ExpiresAt:    inst.ExpiresAt,
-		MaxUploadMB:  inst.MaxUploadMB,
+		ShareID:       inst.ShareID,
+		LocalPath:     inst.LocalPath,
+		Name:          inst.Name,
+		HostName:      inst.HostName,
+		ShareKind:     kind,
+		IsFile:        inst.IsFile,
+		MagnetURI:     inst.MagnetURI,
+		WebURL:        inst.WebURL,
+		Permission:    inst.Permission,
+		ActiveGuests:  activeGuests,
+		TunnelActive:  inst.UseTunnel && inst.TunnelURL != "",
+		TunnelURL:     inst.TunnelURL,
+		DirectURL:     inst.DirectURL,
+		Persistent:    inst.Persistent,
+		HasPIN:        inst.PINRequired,
+		CreatedAt:     inst.CreatedAt,
+		ExpiresAt:     inst.ExpiresAt,
+		MaxDownloads:  inst.MaxDownloads,
+		DownloadCount: inst.DownloadCount,
+		MaxUploadMB:   inst.MaxUploadMB,
 	}
 }
 
 // NCShareSettingsSnapshot holds a point-in-time thread-safe snapshot of mutable share configuration.
 type NCShareSettingsSnapshot struct {
-	Permission  string
-	PINRequired bool
-	PINHash     string
-	PIN         string
-	PINSalt     string
-	MaxUploadMB int
-	ExpiresAt   *time.Time
+	ShareKind     string
+	IsFile        bool
+	Permission    string
+	PINRequired   bool
+	PINHash       string
+	PIN           string
+	PINSalt       string
+	MaxUploadMB   int
+	MaxDownloads  int
+	DownloadCount int
+	ExpiresAt     *time.Time
 }
 
 // GetSettingsSnapshot returns a consistent point-in-time snapshot of mutable share settings under RLock.
 func (inst *NCShareHostInstance) GetSettingsSnapshot() NCShareSettingsSnapshot {
 	inst.mu.RLock()
 	defer inst.mu.RUnlock()
+	kind := inst.ShareKind
+	if kind == "" {
+		kind = NCShareKindMagnet
+	}
 	return NCShareSettingsSnapshot{
-		Permission:  inst.Permission,
-		PINRequired: inst.PINRequired,
-		PINHash:     inst.PINHash,
-		PIN:         inst.PIN,
-		PINSalt:     inst.PINSalt,
-		MaxUploadMB: inst.MaxUploadMB,
-		ExpiresAt:   inst.ExpiresAt,
+		ShareKind:     kind,
+		IsFile:        inst.IsFile,
+		Permission:    inst.Permission,
+		PINRequired:   inst.PINRequired,
+		PINHash:       inst.PINHash,
+		PIN:           inst.PIN,
+		PINSalt:       inst.PINSalt,
+		MaxUploadMB:   inst.MaxUploadMB,
+		MaxDownloads:  inst.MaxDownloads,
+		DownloadCount: inst.DownloadCount,
+		ExpiresAt:     inst.ExpiresAt,
 	}
 }
 
@@ -1125,9 +1152,40 @@ func resolveShareHostName(requested string) string {
 }
 
 // CreateShare starts hosting a local folder and generates its magnet link.
+func buildWebShareURL(tunnelURL, directURL string, endpoints []string, shareID, token string) string {
+	base := strings.TrimRight(strings.TrimSpace(tunnelURL), "/")
+	if base == "" {
+		base = strings.TrimRight(strings.TrimSpace(directURL), "/")
+	}
+	if base == "" && len(endpoints) > 0 {
+		base = strings.TrimRight(strings.TrimSpace(endpoints[0]), "/")
+	}
+	if base == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s/d/%s?t=%s", base, url.PathEscape(shareID), url.QueryEscape(token))
+}
+
+func resolveShareKind(raw string) (string, error) {
+	kind := strings.ToLower(strings.TrimSpace(raw))
+	if kind == "" {
+		return NCShareKindMagnet, nil
+	}
+	if kind != NCShareKindMagnet && kind != NCShareKindWebLink {
+		return "", fmt.Errorf("invalid share kind: %s", raw)
+	}
+	return kind, nil
+}
+
+// CreateShare initializes and launches a new local folder (magnet) or file/folder (weblink) share.
 func (m *NCShareHostManager) CreateShare(req NCShareCreateRequest) (*NCShareInfo, error) {
 	if req.LocalPath == "" {
 		return nil, errors.New("local path cannot be empty")
+	}
+
+	shareKind, err := resolveShareKind(req.ShareKind)
+	if err != nil {
+		return nil, err
 	}
 
 	// Verify local path exists
@@ -1137,16 +1195,29 @@ func (m *NCShareHostManager) CreateShare(req NCShareCreateRequest) (*NCShareInfo
 	}
 	canonicalPath, err := filepath.EvalSymlinks(absPath)
 	if err != nil {
-		return nil, fmt.Errorf("shared directory does not exist: %w", err)
+		return nil, fmt.Errorf("shared path does not exist: %w", err)
 	}
 	fi, err := os.Stat(canonicalPath)
-	if err != nil || !fi.IsDir() {
-		return nil, errors.New("shared path must be an existing directory")
+	if err != nil {
+		return nil, fmt.Errorf("shared path does not exist: %w", err)
+	}
+
+	isFile := !fi.IsDir()
+	if shareKind == NCShareKindMagnet {
+		if !fi.IsDir() {
+			return nil, errors.New("shared path must be an existing directory")
+		}
+	} else {
+		if !fi.IsDir() && !fi.Mode().IsRegular() {
+			return nil, errors.New("shared path must be an existing file or directory")
+		}
 	}
 
 	// Validate permission
 	perm := req.Permission
-	if perm == "" {
+	if shareKind == NCShareKindWebLink {
+		perm = NCSharePermRO
+	} else if perm == "" {
 		perm = NCSharePermRO
 	} else if !IsValidPermission(perm) {
 		return nil, ErrInvalidPermission
@@ -1181,11 +1252,13 @@ func (m *NCShareHostManager) CreateShare(req NCShareCreateRequest) (*NCShareInfo
 	upnpAddFn := m.upnpAddFunc
 	upnpDelFn := m.upnpDeleteFunc
 	parentCtx := m.ctx
-	if existingID, exists := m.sharesByPath[canonicalPath]; exists {
-		if existing, ok := m.shares[existingID]; ok {
-			m.mu.RUnlock()
-			info := existing.ToShareInfo()
-			return &info, nil
+	if shareKind == NCShareKindMagnet {
+		if existingID, exists := m.sharesByPath[canonicalPath]; exists {
+			if existing, ok := m.shares[existingID]; ok {
+				m.mu.RUnlock()
+				info := existing.ToShareInfo()
+				return &info, nil
+			}
 		}
 	}
 	if port <= 0 {
@@ -1213,9 +1286,30 @@ func (m *NCShareHostManager) CreateShare(req NCShareCreateRequest) (*NCShareInfo
 	}
 
 	var expiresAt *time.Time
-	if req.ExpiresInMin > 0 {
+	if shareKind == NCShareKindWebLink {
+		expMin := req.ExpiresInMin
+		if expMin == 0 {
+			expMin = DefaultWebLinkExpiresMin
+		}
+		if expMin > 0 {
+			exp := time.Now().Add(time.Duration(expMin) * time.Minute)
+			expiresAt = &exp
+		}
+	} else if req.ExpiresInMin > 0 {
 		exp := time.Now().Add(time.Duration(req.ExpiresInMin) * time.Minute)
 		expiresAt = &exp
+	}
+
+	maxDownloads := 0
+	if shareKind == NCShareKindWebLink {
+		switch {
+		case req.MaxDownloads == 0:
+			maxDownloads = DefaultWebLinkMaxDownloads
+		case req.MaxDownloads < 0:
+			maxDownloads = 0
+		default:
+			maxDownloads = req.MaxDownloads
+		}
 	}
 
 	scheme := "http"
@@ -1242,52 +1336,62 @@ func (m *NCShareHostManager) CreateShare(req NCShareCreateRequest) (*NCShareInfo
 		expUnix = expiresAt.Unix()
 	}
 
-	payload := NCMagnetPayload{
-		ShareID:     shareID,
-		Token:       token,
-		Fingerprint: fingerprint,
-		Endpoints:   netRes.endpoints,
-		Name:        name,
-		HostName:    hostName,
-		Permission:  perm,
-		PINRequired: hasPIN,
-		ExpiresAt:   expUnix,
-		Version:     NCShareProtocolVersion,
-	}
-
-	magnetURI, err := FormatMagnetURI(payload, name)
-	if err != nil {
-		_ = netRes.tunnelMgr.Stop()
-		if netRes.upnpMappedHere {
-			m.releaseUPnPIfUnused(port, upnpDelFn)
+	var magnetURI string
+	var webURL string
+	if shareKind == NCShareKindWebLink {
+		webURL = buildWebShareURL(netRes.tunnelURL, netRes.directURL, netRes.endpoints, shareID, token)
+	} else {
+		payload := NCMagnetPayload{
+			ShareID:     shareID,
+			Token:       token,
+			Fingerprint: fingerprint,
+			Endpoints:   netRes.endpoints,
+			Name:        name,
+			HostName:    hostName,
+			Permission:  perm,
+			PINRequired: hasPIN,
+			ExpiresAt:   expUnix,
+			Version:     NCShareProtocolVersion,
 		}
-		return nil, fmt.Errorf("failed to format magnet uri: %w", err)
+
+		magnetURI, err = FormatMagnetURI(payload, name)
+		if err != nil {
+			_ = netRes.tunnelMgr.Stop()
+			if netRes.upnpMappedHere {
+				m.releaseUPnPIfUnused(port, upnpDelFn)
+			}
+			return nil, fmt.Errorf("failed to format magnet uri: %w", err)
+		}
 	}
 
 	inst := &NCShareHostInstance{
-		ShareID:     shareID,
-		LocalPath:   canonicalPath,
-		Name:        name,
-		HostName:    hostName,
-		Token:       token,
-		Permission:  perm,
-		PIN:         req.PIN,
-		PINHash:     pinHash,
-		PINSalt:     pinSalt,
-		PINRequired: hasPIN,
-		Port:        port,
-		UseTunnel:   req.EnableTunnel,
-		Persistent:  req.Persistent,
-		CreatedAt:   time.Now(),
-		ExpiresAt:   expiresAt,
-		MaxUploadMB: req.MaxUploadMB,
-		MagnetURI:   magnetURI,
-		DirectURL:   netRes.directURL,
-		TunnelURL:   netRes.tunnelURL,
-		TunnelMgr:   netRes.tunnelMgr,
-		Sessions:    make(map[string]*NCShareSession),
-		ClientSess:  make(map[string]string),
-		RevokedIDs:  make(map[string]bool),
+		ShareID:      shareID,
+		LocalPath:    canonicalPath,
+		Name:         name,
+		HostName:     hostName,
+		ShareKind:    shareKind,
+		IsFile:       isFile,
+		Token:        token,
+		Permission:   perm,
+		PIN:          req.PIN,
+		PINHash:      pinHash,
+		PINSalt:      pinSalt,
+		PINRequired:  hasPIN,
+		Port:         port,
+		UseTunnel:    req.EnableTunnel,
+		Persistent:   req.Persistent,
+		CreatedAt:    time.Now(),
+		ExpiresAt:    expiresAt,
+		MaxDownloads: maxDownloads,
+		MaxUploadMB:  req.MaxUploadMB,
+		MagnetURI:    magnetURI,
+		WebURL:       webURL,
+		DirectURL:    netRes.directURL,
+		TunnelURL:    netRes.tunnelURL,
+		TunnelMgr:    netRes.tunnelMgr,
+		Sessions:     make(map[string]*NCShareSession),
+		ClientSess:   make(map[string]string),
+		RevokedIDs:   make(map[string]bool),
 	}
 
 	m.mu.Lock()
@@ -1300,17 +1404,19 @@ func (m *NCShareHostManager) CreateShare(req NCShareCreateRequest) (*NCShareInfo
 		}
 		return nil, err
 	}
-	// Re-check if another concurrent CreateShare registered the same path while we were starting tunnels
-	if existingID, exists := m.sharesByPath[canonicalPath]; exists {
-		if existing, ok := m.shares[existingID]; ok {
-			m.mu.Unlock()
-			_ = netRes.tunnelMgr.Stop()
-			info := existing.ToShareInfo()
-			return &info, nil
+	// Re-check if another concurrent CreateShare registered the same path while we were starting tunnels (magnet only)
+	if shareKind == NCShareKindMagnet {
+		if existingID, exists := m.sharesByPath[canonicalPath]; exists {
+			if existing, ok := m.shares[existingID]; ok {
+				m.mu.Unlock()
+				_ = netRes.tunnelMgr.Stop()
+				info := existing.ToShareInfo()
+				return &info, nil
+			}
 		}
+		m.sharesByPath[canonicalPath] = shareID
 	}
 	m.shares[shareID] = inst
-	m.sharesByPath[canonicalPath] = shareID
 	m.sharesByToken[token] = shareID
 
 	if req.Persistent {
@@ -1365,6 +1471,21 @@ func (m *NCShareHostManager) UpdateShare(shareID string, req NCShareUpdateReques
 	if req.MaxUploadMB != nil && *req.MaxUploadMB >= 0 {
 		inst.MaxUploadMB = *req.MaxUploadMB
 	}
+	if req.MaxDownloads != nil {
+		if *req.MaxDownloads < 0 {
+			inst.MaxDownloads = 0
+		} else {
+			inst.MaxDownloads = *req.MaxDownloads
+		}
+	}
+	if req.ExpiresInMin != nil {
+		if *req.ExpiresInMin < 0 {
+			inst.ExpiresAt = nil
+		} else if *req.ExpiresInMin > 0 {
+			exp := time.Now().Add(time.Duration(*req.ExpiresInMin) * time.Minute)
+			inst.ExpiresAt = &exp
+		}
+	}
 	if req.Persistent != nil {
 		inst.Persistent = *req.Persistent
 	}
@@ -1404,7 +1525,9 @@ func (m *NCShareHostManager) StopShare(shareID string) error {
 	}
 
 	delete(m.shares, shareID)
-	delete(m.sharesByPath, inst.LocalPath)
+	if m.sharesByPath[inst.LocalPath] == shareID {
+		delete(m.sharesByPath, inst.LocalPath)
+	}
 	delete(m.sharesByToken, inst.Token)
 
 	_ = m.savePersistentSharesLocked()
@@ -1626,22 +1749,30 @@ func (m *NCShareHostManager) savePersistentSharesLocked() error {
 			inst.mu.RUnlock()
 			continue
 		}
+		kind := inst.ShareKind
+		if kind == "" {
+			kind = NCShareKindMagnet
+		}
 		state := NCShareState{
-			ID:          inst.ShareID,
-			LocalPath:   inst.LocalPath,
-			Name:        inst.Name,
-			HostName:    inst.HostName,
-			Token:       inst.Token,
-			Permission:  inst.Permission,
-			PINHash:     inst.PINHash,
-			PINSalt:     inst.PINSalt,
-			PINRequired: inst.PINRequired,
-			Port:        inst.Port,
-			UseTunnel:   inst.UseTunnel,
-			Persistent:  inst.Persistent,
-			CreatedAt:   inst.CreatedAt,
-			ExpiresAt:   inst.ExpiresAt,
-			MaxUploadMB: inst.MaxUploadMB,
+			ID:            inst.ShareID,
+			LocalPath:     inst.LocalPath,
+			Name:          inst.Name,
+			HostName:      inst.HostName,
+			ShareKind:     kind,
+			IsFile:        inst.IsFile,
+			Token:         inst.Token,
+			Permission:    inst.Permission,
+			PINHash:       inst.PINHash,
+			PINSalt:       inst.PINSalt,
+			PINRequired:   inst.PINRequired,
+			Port:          inst.Port,
+			UseTunnel:     inst.UseTunnel,
+			Persistent:    inst.Persistent,
+			CreatedAt:     inst.CreatedAt,
+			ExpiresAt:     inst.ExpiresAt,
+			MaxDownloads:  inst.MaxDownloads,
+			DownloadCount: inst.DownloadCount,
+			MaxUploadMB:   inst.MaxUploadMB,
 		}
 		inst.mu.RUnlock()
 		states = append(states, state)
@@ -1702,8 +1833,17 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 	validEntries := make([]validPersistentEntry, 0, len(storageFile.Shares))
 	now := time.Now()
 	for _, state := range storageFile.Shares {
+		shareKind, err := resolveShareKind(state.ShareKind)
+		if err != nil {
+			continue
+		}
+		state.ShareKind = shareKind
 		// Prune expired
 		if state.ExpiresAt != nil && now.After(*state.ExpiresAt) {
+			continue
+		}
+		// Prune exhausted weblinks
+		if shareKind == NCShareKindWebLink && state.MaxDownloads > 0 && state.DownloadCount >= state.MaxDownloads {
 			continue
 		}
 		// Prune non-existent paths
@@ -1716,8 +1856,17 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 			continue
 		}
 		fi, err := os.Stat(canonicalPath)
-		if err != nil || !fi.IsDir() {
+		if err != nil {
 			continue
+		}
+		if shareKind == NCShareKindMagnet && !fi.IsDir() {
+			continue
+		}
+		if shareKind == NCShareKindWebLink {
+			if !fi.IsDir() && !fi.Mode().IsRegular() {
+				continue
+			}
+			state.IsFile = !fi.IsDir()
 		}
 		validEntries = append(validEntries, validPersistentEntry{
 			state:         state,
@@ -1767,11 +1916,13 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 			loaded = append(loaded, existing)
 			continue
 		}
-		if existingID, exists := m.sharesByPath[canonicalPath]; exists {
-			if existing, ok := m.shares[existingID]; ok {
-				m.mu.RUnlock()
-				loaded = append(loaded, existing)
-				continue
+		if state.ShareKind == NCShareKindMagnet {
+			if existingID, exists := m.sharesByPath[canonicalPath]; exists {
+				if existing, ok := m.shares[existingID]; ok {
+					m.mu.RUnlock()
+					loaded = append(loaded, existing)
+					continue
+				}
 			}
 		}
 		port := m.port
@@ -1830,26 +1981,33 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 			expUnix = state.ExpiresAt.Unix()
 		}
 
-		payload := NCMagnetPayload{
-			ShareID:     shareID,
-			Token:       token,
-			Fingerprint: fingerprint,
-			Endpoints:   netRes.endpoints,
-			Name:        name,
-			HostName:    hostName,
-			Permission:  perm,
-			PINRequired: hasPIN,
-			ExpiresAt:   expUnix,
-			Version:     NCShareProtocolVersion,
-		}
-
-		magnetURI, err := FormatMagnetURI(payload, name)
-		if err != nil {
-			_ = netRes.tunnelMgr.Stop()
-			if netRes.upnpMappedHere {
-				m.releaseUPnPIfUnused(port, upnpDelFn)
+		var magnetURI string
+		var webURL string
+		if state.ShareKind == NCShareKindWebLink {
+			webURL = buildWebShareURL(netRes.tunnelURL, netRes.directURL, netRes.endpoints, shareID, token)
+			perm = NCSharePermRO
+		} else {
+			payload := NCMagnetPayload{
+				ShareID:     shareID,
+				Token:       token,
+				Fingerprint: fingerprint,
+				Endpoints:   netRes.endpoints,
+				Name:        name,
+				HostName:    hostName,
+				Permission:  perm,
+				PINRequired: hasPIN,
+				ExpiresAt:   expUnix,
+				Version:     NCShareProtocolVersion,
 			}
-			continue
+
+			magnetURI, err = FormatMagnetURI(payload, name)
+			if err != nil {
+				_ = netRes.tunnelMgr.Stop()
+				if netRes.upnpMappedHere {
+					m.releaseUPnPIfUnused(port, upnpDelFn)
+				}
+				continue
+			}
 		}
 
 		createdAt := state.CreatedAt
@@ -1858,28 +2016,33 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 		}
 
 		inst := &NCShareHostInstance{
-			ShareID:     shareID,
-			LocalPath:   canonicalPath,
-			Name:        name,
-			HostName:    hostName,
-			Token:       token,
-			Permission:  perm,
-			PINHash:     state.PINHash,
-			PINSalt:     state.PINSalt,
-			PINRequired: hasPIN,
-			Port:        port,
-			UseTunnel:   state.UseTunnel,
-			Persistent:  true,
-			CreatedAt:   createdAt,
-			ExpiresAt:   state.ExpiresAt,
-			MaxUploadMB: state.MaxUploadMB,
-			MagnetURI:   magnetURI,
-			DirectURL:   netRes.directURL,
-			TunnelURL:   netRes.tunnelURL,
-			TunnelMgr:   netRes.tunnelMgr,
-			Sessions:    make(map[string]*NCShareSession),
-			ClientSess:  make(map[string]string),
-			RevokedIDs:  make(map[string]bool),
+			ShareID:       shareID,
+			LocalPath:     canonicalPath,
+			Name:          name,
+			HostName:      hostName,
+			ShareKind:     state.ShareKind,
+			IsFile:        state.IsFile,
+			Token:         token,
+			Permission:    perm,
+			PINHash:       state.PINHash,
+			PINSalt:       state.PINSalt,
+			PINRequired:   hasPIN,
+			Port:          port,
+			UseTunnel:     state.UseTunnel,
+			Persistent:    true,
+			CreatedAt:     createdAt,
+			ExpiresAt:     state.ExpiresAt,
+			MaxDownloads:  state.MaxDownloads,
+			DownloadCount: state.DownloadCount,
+			MaxUploadMB:   state.MaxUploadMB,
+			MagnetURI:     magnetURI,
+			WebURL:        webURL,
+			DirectURL:     netRes.directURL,
+			TunnelURL:     netRes.tunnelURL,
+			TunnelMgr:     netRes.tunnelMgr,
+			Sessions:      make(map[string]*NCShareSession),
+			ClientSess:    make(map[string]string),
+			RevokedIDs:    make(map[string]bool),
 		}
 
 		m.mu.Lock()
@@ -1898,17 +2061,19 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 			loaded = append(loaded, existing)
 			continue
 		}
-		if existingID, exists := m.sharesByPath[canonicalPath]; exists {
-			if existing, ok := m.shares[existingID]; ok {
-				m.mu.Unlock()
-				_ = netRes.tunnelMgr.Stop()
-				loaded = append(loaded, existing)
-				continue
+		if state.ShareKind == NCShareKindMagnet {
+			if existingID, exists := m.sharesByPath[canonicalPath]; exists {
+				if existing, ok := m.shares[existingID]; ok {
+					m.mu.Unlock()
+					_ = netRes.tunnelMgr.Stop()
+					loaded = append(loaded, existing)
+					continue
+				}
 			}
+			m.sharesByPath[canonicalPath] = shareID
 		}
 
 		m.shares[shareID] = inst
-		m.sharesByPath[canonicalPath] = shareID
 		m.sharesByToken[token] = shareID
 		m.mu.Unlock()
 
@@ -1956,6 +2121,11 @@ func (m *NCShareHostManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 1. Identify Target Share
 	var shareID string
 	cleanPath := path.Clean(r.URL.Path)
+
+	if cleanPath == "/d" || strings.HasPrefix(cleanPath, "/d/") {
+		m.handleWebLink(w, r, cleanPath)
+		return
+	}
 
 	if strings.HasPrefix(cleanPath, "/api/v1/share/") {
 		parts := strings.Split(strings.TrimPrefix(cleanPath, "/api/v1/share/"), "/")

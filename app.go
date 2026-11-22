@@ -33,7 +33,7 @@ import (
 //go:embed lang/*.json
 var langFS embed.FS
 
-const AppVersion = "3.3.0"
+const AppVersion = "3.4.0"
 
 func (a *App) GetAppVersion() string {
 	return AppVersion
@@ -3637,7 +3637,11 @@ func (a *App) NCCreateLocalShare(req ncommander.NCShareCreateRequest) (*ncommand
 		}
 	}
 
-	a.LogToUI("INFO", fmt.Sprintf("NCShare: Yeni paylaşım oluşturuldu: '%s' [%s] (%s)", info.Name, info.Permission, info.ShareID))
+	kindLabel := "NCShare"
+	if info.ShareKind == ncommander.NCShareKindWebLink {
+		kindLabel = "NCShare Web Link"
+	}
+	a.LogToUI("INFO", fmt.Sprintf("%s: Yeni paylaşım oluşturuldu: '%s' [%s] (%s)", kindLabel, info.Name, info.Permission, info.ShareID))
 	a.emit("nc:shares-changed", info)
 	return info, nil
 }
