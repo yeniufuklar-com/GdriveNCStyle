@@ -5,6 +5,14 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [3.4.1] - 2026-11-22
+
+### Fixed
+- **NCShare / Tailscale Funnel & Web Link Public URL Resolution:**
+  - Replaced per-share `:443` `tsnet.ListenFunnel` binding with a shared reference-counted `:443` reverse proxy (`sharedTsnetFunnel` in `pkg/ncommander/ncshare_tailscale.go`), preventing second and subsequent concurrent shares from colliding on `:443` and falling back to private `100.x.x.x` Tailnet IPs.
+  - Added `WithRequirePublic(true)` for Web Link shares (`setupShareNetworkingEx` / `buildWebShareURL` in `pkg/ncommander/ncshare_server.go`) so that if Tailscale Funnel is unavailable or disabled, Web Links fall back to Cloudflare / SSH public HTTPS tunnels instead of emitting an unreachable `100.x.x.x` Tailnet IP.
+  - Updated LAN-only Web Link mode (`EnableTunnel: false`) to skip external WAN IP discovery, UPnP mapping, and Tailscale CGNAT (`100.64.0.0/10`) injection, strictly selecting the host's private RFC1918 LAN IP (with `127.0.0.1` fallback if offline).
+
 ## [3.4.0] - 2026-11-22
 
 ### Added

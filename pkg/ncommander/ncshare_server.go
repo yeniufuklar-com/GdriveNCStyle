@@ -976,8 +976,32 @@ func setupShareNetworking(
 	tryUPnPFn func(ctx context.Context) (string, bool),
 	tunnelTimeout time.Duration,
 ) shareNetworkResult {
+	return setupShareNetworkingEx(parentCtx, port, scheme, useTunnel, netCfg, discoverIPFn, tryUPnPFn, tunnelTimeout, false)
+}
+
+func setupShareNetworkingEx(
+	parentCtx context.Context,
+	port int,
+	scheme string,
+	useTunnel bool,
+	netCfg NCShareNetworkConfig,
+	discoverIPFn func(ctx context.Context) (string, error),
+	tryUPnPFn func(ctx context.Context) (string, bool),
+	tunnelTimeout time.Duration,
+	requirePublicTunnel bool,
+) shareNetworkResult {
 	tunnelMgr := NewTunnelManager(port, scheme)
 	var namedProv *CloudflareNamedTunnelProvider
+
+	buildTSProvider := func() TunnelProvider {
+		tsProv := tailscaleProviderFactory(scheme, netCfg.TailscaleAuthKey)
+		if tsProv != nil && requirePublicTunnel {
+			if typedTS, ok := tsProv.(*TailscaleFunnelProvider); ok {
+				typedTS.WithRequirePublic(true)
+			}
+		}
+		return tsProv
+	}
 
 	buildCFProviders := func() []TunnelProvider {
 		if netCfg.CloudflareToken != "" {
@@ -995,7 +1019,7 @@ func setupShareNetworking(
 		mode := normalizeTunnelProviderMode(netCfg.TunnelProvider)
 		switch mode {
 		case "tailscale":
-			if tsProv := tailscaleProviderFactory(scheme, netCfg.TailscaleAuthKey); tsProv != nil {
+			if tsProv := buildTSProvider(); tsProv != nil {
 				tunnelMgr.AddProvider(tsProv)
 			}
 		case "cloudflare":
@@ -1003,7 +1027,7 @@ func setupShareNetworking(
 				tunnelMgr.AddProvider(cfProv)
 			}
 		case "both":
-			tsProv := tailscaleProviderFactory(scheme, netCfg.TailscaleAuthKey)
+			tsProv := buildTSProvider()
 			cfProvs := buildCFProviders()
 			if tsProv != nil {
 				tunnelMgr.AddProvider(tsProv)
@@ -1019,7 +1043,7 @@ func setupShareNetworking(
 			}
 		default: // "auto": Tailscale Funnel -> Cloudflare -> SSH
 			cfProvs := buildCFProviders()
-			tsProv := tailscaleProviderFactory(scheme, netCfg.TailscaleAuthKey)
+			tsProv := buildTSProvider()
 			if tsProv != nil {
 				tunnelMgr.AddProvider(NewPriorityFallbackProvider(scheme, tsProv, cfProvs...))
 			} else {
@@ -1039,8 +1063,10 @@ func setupShareNetworking(
 	var upnpMappedHere bool
 	var namedTunnelActive bool
 
+	isLANOnlyWebLink := requirePublicTunnel && !useTunnel
+
 	// Collect userspace Tailscale IPs (if logged in) concurrently so Tier 4 includes 100.x.x.x even without OS TUN interface.
-	if tailscaleStatusQueryFunc != nil {
+	if !isLANOnlyWebLink && tailscaleStatusQueryFunc != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -1081,7 +1107,7 @@ func setupShareNetworking(
 		}()
 	}
 
-	if netCfg.IncludePublicIP && discoverIPFn != nil {
+	if !isLANOnlyWebLink && netCfg.IncludePublicIP && discoverIPFn != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -1095,7 +1121,7 @@ func setupShareNetworking(
 		}()
 	}
 
-	if netCfg.EnableUPnP && tryUPnPFn != nil && port > 0 {
+	if !isLANOnlyWebLink && netCfg.EnableUPnP && tryUPnPFn != nil && port > 0 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -1113,14 +1139,20 @@ func setupShareNetworking(
 	wg.Wait()
 
 	effectiveWANIP := wanIP
-	if effectiveWANIP == "" && netCfg.IncludePublicIP && upnpExtIP != "" {
+	if effectiveWANIP == "" && !isLANOnlyWebLink && netCfg.IncludePublicIP && upnpExtIP != "" {
 		effectiveWANIP = upnpExtIP
+	}
+
+	endpointNetCfg := netCfg
+	if isLANOnlyWebLink {
+		endpointNetCfg.IncludePublicIP = false
+		endpointNetCfg.PublicHost = ""
 	}
 
 	endpoints, tunnelURL, directURL := buildOrderedEndpointsWithExtraLocalIPs(
 		scheme,
 		port,
-		netCfg,
+		endpointNetCfg,
 		tunnelURLs,
 		namedTunnelActive,
 		effectiveWANIP,
@@ -1152,10 +1184,83 @@ func resolveShareHostName(requested string) string {
 }
 
 // CreateShare starts hosting a local folder and generates its magnet link.
-func buildWebShareURL(tunnelURL, directURL string, endpoints []string, shareID, token string) string {
-	base := strings.TrimRight(strings.TrimSpace(tunnelURL), "/")
-	if base == "" {
+func isPrivateTailnetEndpoint(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	ip := net.ParseIP(u.Hostname())
+	return ip != nil && isTailscaleCGNAT(ip)
+}
+
+func isPublicHTTPSHostnameEndpoint(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" {
+		return false
+	}
+	return net.ParseIP(u.Hostname()) == nil
+}
+
+func isPrivateLANEndpoint(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	ip := net.ParseIP(u.Hostname())
+	return ip != nil && ip.IsPrivate() && !isTailscaleCGNAT(ip)
+}
+
+func isLoopbackEndpoint(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	ip := net.ParseIP(u.Hostname())
+	return ip != nil && ip.IsLoopback()
+}
+
+func buildWebShareURL(useTunnel bool, tunnelURL, directURL string, endpoints []string, shareID, token string) string {
+	var base string
+	if !useTunnel {
+		for _, ep := range endpoints {
+			if isPrivateLANEndpoint(ep) {
+				base = strings.TrimRight(strings.TrimSpace(ep), "/")
+				break
+			}
+		}
+		if base == "" && isPrivateLANEndpoint(directURL) {
+			base = strings.TrimRight(strings.TrimSpace(directURL), "/")
+		}
+		if base == "" {
+			for _, ep := range endpoints {
+				if isLoopbackEndpoint(ep) {
+					base = strings.TrimRight(strings.TrimSpace(ep), "/")
+					break
+				}
+			}
+		}
+	} else {
+		base = strings.TrimRight(strings.TrimSpace(tunnelURL), "/")
+		if base == "" || isPrivateTailnetEndpoint(base) {
+			for _, ep := range endpoints {
+				if isPublicHTTPSHostnameEndpoint(ep) {
+					base = strings.TrimRight(strings.TrimSpace(ep), "/")
+					break
+				}
+			}
+		}
+	}
+
+	if base == "" && !isPrivateTailnetEndpoint(directURL) {
 		base = strings.TrimRight(strings.TrimSpace(directURL), "/")
+	}
+	if base == "" {
+		for _, ep := range endpoints {
+			if !isPrivateTailnetEndpoint(ep) {
+				base = strings.TrimRight(strings.TrimSpace(ep), "/")
+				break
+			}
+		}
 	}
 	if base == "" && len(endpoints) > 0 {
 		base = strings.TrimRight(strings.TrimSpace(endpoints[0]), "/")
@@ -1318,7 +1423,7 @@ func (m *NCShareHostManager) CreateShare(req NCShareCreateRequest) (*NCShareInfo
 	}
 
 	// Run all network I/O (tunnels, public IP, UPnP) concurrently WITHOUT holding m.mu.
-	netRes := setupShareNetworking(
+	netRes := setupShareNetworkingEx(
 		parentCtx,
 		port,
 		scheme,
@@ -1329,6 +1434,7 @@ func (m *NCShareHostManager) CreateShare(req NCShareCreateRequest) (*NCShareInfo
 			return m.tryAddUPnPMapping(uCtx, port, upnpAddFn, upnpDelFn)
 		},
 		6*time.Second,
+		shareKind == NCShareKindWebLink,
 	)
 
 	var expUnix int64
@@ -1339,7 +1445,7 @@ func (m *NCShareHostManager) CreateShare(req NCShareCreateRequest) (*NCShareInfo
 	var magnetURI string
 	var webURL string
 	if shareKind == NCShareKindWebLink {
-		webURL = buildWebShareURL(netRes.tunnelURL, netRes.directURL, netRes.endpoints, shareID, token)
+		webURL = buildWebShareURL(req.EnableTunnel, netRes.tunnelURL, netRes.directURL, netRes.endpoints, shareID, token)
 	} else {
 		payload := NCMagnetPayload{
 			ShareID:     shareID,
@@ -1963,7 +2069,7 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 			scheme = "https"
 		}
 
-		netRes := setupShareNetworking(
+		netRes := setupShareNetworkingEx(
 			parentCtx,
 			port,
 			scheme,
@@ -1974,6 +2080,7 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 				return m.tryAddUPnPMapping(uCtx, port, upnpAddFn, upnpDelFn)
 			},
 			15*time.Second,
+			state.ShareKind == NCShareKindWebLink,
 		)
 
 		var expUnix int64
@@ -1984,7 +2091,7 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 		var magnetURI string
 		var webURL string
 		if state.ShareKind == NCShareKindWebLink {
-			webURL = buildWebShareURL(netRes.tunnelURL, netRes.directURL, netRes.endpoints, shareID, token)
+			webURL = buildWebShareURL(state.UseTunnel, netRes.tunnelURL, netRes.directURL, netRes.endpoints, shareID, token)
 			perm = NCSharePermRO
 		} else {
 			payload := NCMagnetPayload{

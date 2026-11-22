@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v3.4.0**
+- **Güncel Sürüm:** **v3.4.1**
 - **Sürümleme Kuralı:** SemVer (`MAJOR.MINOR.PATCH`). Hedef sürüm numarası her derleme ve sürüm artırımından önce proje sahibine sorulur (AGENTS.md); derleme, Drive senkronu ve push için ayrıca açık onay gerekir. (Eski `2.0.XX` yazımı v2.4.0 öncesine aittir.)
 - **Çalışma Alanı:** `/media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama`
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,13 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 44. Tailscale Funnel Ortak `:443` Proxy & Web Link Cloudflare Yedeği (v3.4.1)
+- **Sorun:** İkinci/eşzamanlı paylaşım açıldığında `tsnet.ListenFunnel("tcp", ":443")` zaten dinlenen `:443` yüzünden hata verip Web Link'i özel `100.x.x.x` Tailnet IP'sine düşürüyordu; ayrıca Funnel kapalıyken `100.x.x.x` başarılı tünel sanıldığı için Cloudflare yedeği devreye girmiyordu.
+- **Çözüm (`pkg/ncommander/ncshare_tailscale.go`, `ncshare_server.go`):**
+  - `:443` Funnel/TLS dinleyicisi referans sayaçlı tek bir ortak `sharedTsnetFunnel` proxy'sine dönüştürüldü; tüm eşzamanlı paylaşımlar `https://<hostname>.tail*.ts.net` adresini paylaşır ve son paylaşım kapanana kadar dinleyici açık kalır.
+  - Web Link paylaşımlarında `TailscaleFunnelProvider.WithRequirePublic(true)` etkinleştirildi; Funnel kapalıysa özel `100.x.x.x` IP yerine hata dönülerek `PriorityFallbackProvider` üzerinden **Cloudflare Tunnel** (`trycloudflare.com`) yedeğine düşülür.
+  - Yalnızca Yerel Ağ / LAN modunda (`EnableTunnel: false`) Web Link oluşturulurken harici WAN IP sorgusu, UPnP ve Tailscale `100.x.x.x` IP enjeksiyonu atlanır; yalnızca gerçek özel LAN IP'si (RFC1918) seçilir.
 
 ### 43. NCShare Tarayıcı İndirme Linki (Web Link) Özelliği (v3.4.0)
 - **Backend (`pkg/ncommander/ncshare_models.go`, `ncshare_server.go`, `ncshare_weblink.go`):**

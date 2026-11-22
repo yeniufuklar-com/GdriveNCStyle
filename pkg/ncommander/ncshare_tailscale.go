@@ -210,12 +210,26 @@ func getOrStartTsnetServerEx(authKey string) (*tsnet.Server, bool, error) {
 		}
 		return tsnetServer, false, nil
 	}
+	var oldSrv *tsnet.Server
 	if tsnetServer != nil {
 		closeAllTailnetForwardersLocked()
 		clearCertWarmCache()
-		_ = tsnetServer.Close()
+		oldSrv = tsnetServer
 		tsnetServer = nil
 		tsnetState = ""
+	}
+	if oldSrv != nil {
+		tsnetMu.Unlock()
+		resetSharedTsnetFunnel()
+		_ = oldSrv.Close()
+		tsnetMu.Lock()
+		// Re-check if another goroutine created tsnetServer while unlocked
+		if tsnetServer != nil && tsnetState == dir {
+			if trimmedKey != "" && tsnetServer.AuthKey == "" {
+				tsnetServer.AuthKey = trimmedKey
+			}
+			return tsnetServer, false, nil
+		}
 	}
 
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -602,6 +616,8 @@ func LoginTailscale(ctx context.Context, authKey string) (string, error) {
 
 // CloseEmbeddedTailscale stops the in-process tsnet server without erasing persisted credentials.
 func CloseEmbeddedTailscale() error {
+	resetSharedTsnetFunnel()
+
 	tsnetMu.Lock()
 	closeAllTailnetForwardersLocked()
 	clearCertWarmCache()
@@ -621,6 +637,8 @@ func LogoutTailscale(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+
+	resetSharedTsnetFunnel()
 
 	tsnetMu.Lock()
 	closeAllTailnetForwardersLocked()
@@ -850,6 +868,170 @@ func dialEmbeddedTailscaleReal(ctx context.Context, network, addr string) (net.C
 }
 
 // ---------------------------------------------------------
+// Shared Ref-Counted :443 Tailscale Funnel/TLS Reverse Proxy
+// ---------------------------------------------------------
+
+type sharedTsnetFunnel struct {
+	ln        net.Listener
+	proxySrv  *http.Server
+	publicURL string
+	isPublic  bool
+	targetKey string
+	refs      int
+	wg        sync.WaitGroup
+}
+
+var (
+	tsnetFunnelMu      sync.Mutex
+	activeSharedFunnel *sharedTsnetFunnel
+)
+
+func shutdownSharedTsnetFunnel(sf *sharedTsnetFunnel) {
+	if sf == nil {
+		return
+	}
+	if sf.proxySrv != nil {
+		sCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = sf.proxySrv.Shutdown(sCtx)
+		cancel()
+	}
+	if sf.ln != nil {
+		_ = sf.ln.Close()
+	}
+	sf.wg.Wait()
+}
+
+func resetSharedTsnetFunnel() {
+	tsnetFunnelMu.Lock()
+	sf := activeSharedFunnel
+	activeSharedFunnel = nil
+	tsnetFunnelMu.Unlock()
+
+	shutdownSharedTsnetFunnel(sf)
+}
+
+func releaseSharedTsnetFunnel(sf *sharedTsnetFunnel) {
+	if sf == nil {
+		return
+	}
+	tsnetFunnelMu.Lock()
+	if sf.refs > 0 {
+		sf.refs--
+	}
+	var toShutdown *sharedTsnetFunnel
+	if sf.refs <= 0 && activeSharedFunnel == sf {
+		activeSharedFunnel = nil
+		toShutdown = sf
+	}
+	tsnetFunnelMu.Unlock()
+
+	shutdownSharedTsnetFunnel(toShutdown)
+}
+
+func acquireSharedTsnetFunnel(
+	targetKey string,
+	scheme string,
+	localPort int,
+	dnsName string,
+	requirePublic bool,
+	listenFunnel func() (net.Listener, error),
+	listenTLS func() (net.Listener, error),
+) (*sharedTsnetFunnel, error) {
+	tsnetFunnelMu.Lock()
+
+	if activeSharedFunnel != nil && activeSharedFunnel.targetKey == targetKey {
+		if requirePublic && !activeSharedFunnel.isPublic {
+			tsnetFunnelMu.Unlock()
+			return nil, errors.New("tailscale genel funnel etkin değil; yalnızca özel tailnet TLS aktif")
+		}
+		activeSharedFunnel.refs++
+		sf := activeSharedFunnel
+		tsnetFunnelMu.Unlock()
+		return sf, nil
+	}
+
+	var stale *sharedTsnetFunnel
+	if activeSharedFunnel != nil && activeSharedFunnel.refs <= 0 {
+		stale = activeSharedFunnel
+		activeSharedFunnel = nil
+	}
+	tsnetFunnelMu.Unlock()
+
+	if stale != nil {
+		shutdownSharedTsnetFunnel(stale)
+	}
+
+	tsnetFunnelMu.Lock()
+	defer tsnetFunnelMu.Unlock()
+
+	// Re-check after potential stale cleanup
+	if activeSharedFunnel != nil && activeSharedFunnel.targetKey == targetKey {
+		if requirePublic && !activeSharedFunnel.isPublic {
+			return nil, errors.New("tailscale genel funnel etkin değil; yalnızca özel tailnet TLS aktif")
+		}
+		activeSharedFunnel.refs++
+		return activeSharedFunnel, nil
+	}
+
+	var ln net.Listener
+	var funnelErr error
+	isPublic := false
+
+	if listenFunnel != nil {
+		ln, funnelErr = listenFunnel()
+		if ln != nil {
+			isPublic = true
+		} else if funnelErr != nil {
+			tailscaleLog("WARN", fmt.Sprintf("NCShare: Tailscale Funnel başlatılamadı (%v), Tailnet TLS deneniyor", funnelErr))
+		}
+	}
+	if ln == nil && !requirePublic && listenTLS != nil {
+		ln, funnelErr = listenTLS()
+		if ln == nil && funnelErr != nil {
+			tailscaleLog("WARN", fmt.Sprintf("NCShare: Tailscale TLS başlatılamadı (%v), Tailnet P2P IP'ye düşülüyor", funnelErr))
+		}
+	}
+	if ln == nil {
+		if funnelErr == nil {
+			funnelErr = errors.New("tailscale funnel dinleyicisi açılamadı")
+		}
+		return nil, funnelErr
+	}
+
+	targetURL, _ := url.Parse(fmt.Sprintf("%s://127.0.0.1:%d", scheme, localPort))
+	proxy := httputil.NewSingleHostReverseProxy(targetURL)
+	proxy.FlushInterval = -1
+	if scheme == "https" {
+		proxy.Transport = &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		}
+	}
+
+	proxySrv := &http.Server{
+		Handler:           proxy,
+		ReadHeaderTimeout: 60 * time.Second,
+	}
+
+	sf := &sharedTsnetFunnel{
+		ln:        ln,
+		proxySrv:  proxySrv,
+		publicURL: "https://" + dnsName,
+		isPublic:  isPublic,
+		targetKey: targetKey,
+		refs:      1,
+	}
+	sf.wg.Add(1)
+	go func(s *sharedTsnetFunnel) {
+		defer s.wg.Done()
+		_ = s.proxySrv.Serve(s.ln)
+	}(sf)
+
+	activeSharedFunnel = sf
+	tailscaleLog("INFO", fmt.Sprintf("NCShare: Tailscale HTTPS/Funnel yayını etkin: %s", sf.publicURL))
+	return sf, nil
+}
+
+// ---------------------------------------------------------
 // Embedded Tailscale Funnel TunnelProvider
 // ---------------------------------------------------------
 
@@ -858,14 +1040,16 @@ type TailscaleFunnelProvider struct {
 	mu              sync.Mutex
 	localScheme     string
 	authKey         string
+	requirePublic   bool
 	publicURL       string
 	running         bool
 	preserveOnClose bool
 
-	funnelLn  net.Listener
-	tailnetLn net.Listener
-	proxySrv  *http.Server
-	wg        sync.WaitGroup
+	sharedFunnel *sharedTsnetFunnel
+	funnelLn     net.Listener
+	tailnetLn    net.Listener
+	proxySrv     *http.Server
+	wg           sync.WaitGroup
 
 	// Test hooks for offline unit verification
 	statusFunc      func(ctx context.Context) NCShareTailscaleStatus
@@ -879,6 +1063,15 @@ func NewTailscaleFunnelProvider(localScheme, authKey string) *TailscaleFunnelPro
 		localScheme: normalizeTunnelScheme(localScheme),
 		authKey:     strings.TrimSpace(authKey),
 	}
+}
+
+// WithRequirePublic configures whether this provider requires a publicly reachable Funnel endpoint
+// (and must NOT fall back to private Tailnet TLS / 100.x.x.x P2P IP).
+func (p *TailscaleFunnelProvider) WithRequirePublic(req bool) *TailscaleFunnelProvider {
+	p.mu.Lock()
+	p.requirePublic = req
+	p.mu.Unlock()
+	return p
 }
 
 func (p *TailscaleFunnelProvider) Name() string {
@@ -979,63 +1172,42 @@ func (p *TailscaleFunnelProvider) serveTailscaleListenerOrFallback(
 	listenFunnel func() (net.Listener, error),
 	listenTLS func() (net.Listener, error),
 ) (string, error) {
-	var funnelLn net.Listener
+	p.mu.Lock()
+	requirePublic := p.requirePublic
+	p.mu.Unlock()
+
 	var funnelErr error
 	dnsName := strings.TrimSuffix(strings.TrimSpace(st.SelfDNSName), ".")
 	if dnsName != "" {
-		if listenFunnel != nil {
-			funnelLn, funnelErr = listenFunnel()
-			if funnelErr != nil {
-				tailscaleLog("WARN", fmt.Sprintf("NCShare: Tailscale Funnel başlatılamadı (%v), Tailnet TLS deneniyor", funnelErr))
-			}
-		}
-		if funnelLn == nil && listenTLS != nil {
-			funnelLn, funnelErr = listenTLS()
-			if funnelErr != nil {
-				tailscaleLog("WARN", fmt.Sprintf("NCShare: Tailscale TLS başlatılamadı (%v), Tailnet P2P IP'ye düşülüyor", funnelErr))
-			}
+		targetKey := fmt.Sprintf("%s|%s://127.0.0.1:%d", dnsName, scheme, localPort)
+		var sf *sharedTsnetFunnel
+		sf, funnelErr = acquireSharedTsnetFunnel(targetKey, scheme, localPort, dnsName, requirePublic, listenFunnel, listenTLS)
+		if funnelErr == nil && sf != nil {
+			p.mu.Lock()
+			p.sharedFunnel = sf
+			p.funnelLn = nil
+			p.tailnetLn = nil
+			p.proxySrv = nil
+			p.publicURL = sf.publicURL
+			p.running = true
+			p.preserveOnClose = false
+			pubURL := p.publicURL
+			p.mu.Unlock()
+			return pubURL, nil
 		}
 	}
 
-	if funnelLn != nil && dnsName != "" {
-		targetURL, _ := url.Parse(fmt.Sprintf("%s://127.0.0.1:%d", scheme, localPort))
-		proxy := httputil.NewSingleHostReverseProxy(targetURL)
-		proxy.FlushInterval = -1
-		if scheme == "https" {
-			proxy.Transport = &http.Transport{
-				TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-			}
+	if requirePublic {
+		if funnelErr != nil {
+			return "", fmt.Errorf("tailscale genel funnel kullanılamıyor (Web Link için genel HTTPS tüneli gerekli): %w", funnelErr)
 		}
-
-		proxySrv := &http.Server{
-			Handler:           proxy,
-			ReadHeaderTimeout: 60 * time.Second,
-		}
-
-		p.mu.Lock()
-		p.funnelLn = funnelLn
-		p.tailnetLn = nil
-		p.proxySrv = proxySrv
-		p.publicURL = "https://" + dnsName
-		p.running = true
-		p.preserveOnClose = false
-		pubURL := p.publicURL
-		p.mu.Unlock()
-
-		tailscaleLog("INFO", fmt.Sprintf("NCShare: Tailscale HTTPS/Funnel yayını etkin: %s", pubURL))
-
-		p.wg.Add(1)
-		go func(ln net.Listener, s *http.Server) {
-			defer p.wg.Done()
-			_ = s.Serve(ln)
-		}(funnelLn, proxySrv)
-
-		return pubURL, nil
+		return "", errors.New("tailscale genel funnel kullanılamıyor (Web Link için MagicDNS/Funnel gerekli)")
 	}
 
 	if fwdErr == nil {
 		if primaryIP := pickPrimaryTailscaleIP(st.TailscaleIPs); primaryIP != "" {
 			p.mu.Lock()
+			p.sharedFunnel = nil
 			p.funnelLn = nil
 			p.tailnetLn = nil
 			p.proxySrv = nil
@@ -1086,9 +1258,11 @@ func (p *TailscaleFunnelProvider) Stop() error {
 	p.mu.Lock()
 	preserve := p.preserveOnClose
 	stopHook := p.stopFunnelFunc
+	shared := p.sharedFunnel
 	funnelLn := p.funnelLn
 	tailnetLn := p.tailnetLn
 	proxySrv := p.proxySrv
+	p.sharedFunnel = nil
 	p.funnelLn = nil
 	p.tailnetLn = nil
 	p.proxySrv = nil
@@ -1098,6 +1272,9 @@ func (p *TailscaleFunnelProvider) Stop() error {
 
 	if preserve {
 		return nil
+	}
+	if shared != nil {
+		releaseSharedTsnetFunnel(shared)
 	}
 	if stopHook != nil {
 		return stopHook()

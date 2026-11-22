@@ -3,6 +3,8 @@ package ncommander
 import (
 	"archive/zip"
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -450,5 +453,142 @@ func TestWebLink_PersistenceAndMagnetCoexistence(t *testing.T) {
 	}
 	if _, ok := mgr2.GetShare(magInfo.ShareID); !ok {
 		t.Fatalf("magnet share was unexpectedly removed when stopping weblink")
+	}
+}
+
+func TestWebLink_FallbackToCloudflareWhenTailscaleFunnelUnavailable(t *testing.T) {
+	origTS := tailscaleProviderFactory
+	origCF := cloudflareTunnelFactory
+	origTSStatus := tailscaleStatusQueryFunc
+	defer func() {
+		tailscaleProviderFactory = origTS
+		cloudflareTunnelFactory = origCF
+		tailscaleStatusQueryFunc = origTSStatus
+	}()
+
+	var sawRequirePublic bool
+	tailscaleProviderFactory = func(scheme, authKey string) TunnelProvider {
+		p := NewTailscaleFunnelProvider(scheme, authKey)
+		p.statusFunc = func(context.Context) NCShareTailscaleStatus {
+			return NCShareTailscaleStatus{Installed: true, Managed: true, LoggedIn: true, TailscaleIPs: []string{"100.101.102.104"}}
+		}
+		p.startFunnelFunc = func(context.Context, int) (string, error) {
+			p.mu.Lock()
+			sawRequirePublic = p.requirePublic
+			p.mu.Unlock()
+			return "", errors.New("tailscale funnel disabled")
+		}
+		return p
+	}
+	cloudflareTunnelFactory = func(scheme string) TunnelProvider {
+		return NewMockTunnelProvider("cloudflare", "https://demo-weblink.trycloudflare.com")
+	}
+	tailscaleStatusQueryFunc = func(context.Context) NCShareTailscaleStatus {
+		return NCShareTailscaleStatus{LoggedIn: true, TailscaleIPs: []string{"100.101.102.104"}}
+	}
+
+	mgr := newTestWebLinkManager(t)
+	dir := t.TempDir()
+	filePath := filepath.Join(dir, "public-doc.pdf")
+	if err := os.WriteFile(filePath, []byte("%PDF-1.4"), 0644); err != nil {
+		t.Fatalf("write failed: %v", err)
+	}
+
+	info, err := mgr.CreateShare(NCShareCreateRequest{
+		LocalPath:    filePath,
+		ShareKind:    NCShareKindWebLink,
+		EnableTunnel: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateShare failed: %v", err)
+	}
+	if !sawRequirePublic {
+		t.Fatalf("expected TailscaleFunnelProvider to have requirePublic=true for Web Link")
+	}
+	if !strings.HasPrefix(info.WebURL, "https://demo-weblink.trycloudflare.com/d/") {
+		t.Fatalf("expected WebURL to fall back to Cloudflare URL, got %q", info.WebURL)
+	}
+}
+
+func TestBuildWebShareURL_LANOnlySkipsWANAndTailscaleIPs(t *testing.T) {
+	endpoints := []string{
+		"https://203.0.113.218:48921",
+		"https://100.101.102.104:48921",
+		"https://192.168.1.45:48921",
+		"https://127.0.0.1:48921",
+	}
+
+	got := buildWebShareURL(false, "", "https://203.0.113.218:48921", endpoints, "nc-123", "tok")
+	if !strings.HasPrefix(got, "https://192.168.1.45:48921/d/nc-123?t=tok") {
+		t.Fatalf("expected LAN IP 192.168.1.45, got %q", got)
+	}
+
+	// If no LAN IP exists, must fall back to loopback (not WAN or Tailscale 100.x)
+	noLAN := []string{
+		"https://203.0.113.218:48921",
+		"https://100.101.102.104:48921",
+		"https://127.0.0.1:48921",
+	}
+	gotLoop := buildWebShareURL(false, "", "https://203.0.113.218:48921", noLAN, "nc-123", "tok")
+	if !strings.HasPrefix(gotLoop, "https://127.0.0.1:48921/d/nc-123?t=tok") {
+		t.Fatalf("expected loopback fallback when no LAN IP exists, got %q", gotLoop)
+	}
+}
+
+func TestWebLink_LANOnlyIgnoresPublicIPAndTailscale(t *testing.T) {
+	origTSStatus := tailscaleStatusQueryFunc
+	defer func() {
+		tailscaleStatusQueryFunc = origTSStatus
+	}()
+
+	var tsStatusCalled atomic.Bool
+	tailscaleStatusQueryFunc = func(context.Context) NCShareTailscaleStatus {
+		tsStatusCalled.Store(true)
+		return NCShareTailscaleStatus{LoggedIn: true, TailscaleIPs: []string{"100.101.102.104"}}
+	}
+
+	mgr := newTestWebLinkManager(t)
+	var discoverCalled atomic.Bool
+	mgr.mu.Lock()
+	mgr.netConfig = NCShareNetworkConfig{
+		IncludePublicIP: true,
+		EnableUPnP:      true,
+		PublicHost:      "myhost.ddns.example",
+	}
+	mgr.discoverPublicIPFunc = func(context.Context) (string, error) {
+		discoverCalled.Store(true)
+		return "203.0.113.218", nil
+	}
+	mgr.upnpAddFunc = func(context.Context, int, int, string, string, int) (string, error) {
+		return "203.0.113.218", nil
+	}
+	mgr.mu.Unlock()
+
+	dir := t.TempDir()
+	filePath := filepath.Join(dir, "lan-file.txt")
+	if err := os.WriteFile(filePath, []byte("lan"), 0644); err != nil {
+		t.Fatalf("write failed: %v", err)
+	}
+
+	info, err := mgr.CreateShare(NCShareCreateRequest{
+		LocalPath:    filePath,
+		ShareKind:    NCShareKindWebLink,
+		EnableTunnel: false,
+	})
+	if err != nil {
+		t.Fatalf("CreateShare failed: %v", err)
+	}
+
+	if discoverCalled.Load() {
+		t.Fatalf("expected discoverPublicIPFunc NOT to be called for LAN-only Web Link")
+	}
+	if tsStatusCalled.Load() {
+		t.Fatalf("expected tailscaleStatusQueryFunc NOT to be called for LAN-only Web Link")
+	}
+	if strings.Contains(info.WebURL, "203.0.113.218") || strings.Contains(info.WebURL, "100.101.102.104") || strings.Contains(info.WebURL, "myhost.ddns.example") {
+		t.Fatalf("LAN-only WebURL leaked WAN/Tailscale/DDNS address: %q", info.WebURL)
+	}
+	if info.WebURL == "" {
+		t.Fatalf("expected non-empty WebURL")
 	}
 }

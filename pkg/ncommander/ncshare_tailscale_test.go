@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -801,5 +802,119 @@ func TestCreateAndReloadShare_PreservesHostNameInMagnet(t *testing.T) {
 	parsedReloaded, _, err := ParseMagnetURI(loaded[0].MagnetURI)
 	if err != nil || parsedReloaded.HostName != "Ofis-Sunucu" {
 		t.Fatalf("reloaded MagnetURI HostName = %v (err=%v), want Ofis-Sunucu", parsedReloaded, err)
+	}
+}
+
+func TestTailscaleFunnelProvider_SharesSingle443ListenerAcrossMultipleShares(t *testing.T) {
+	resetSharedTsnetFunnel()
+	t.Cleanup(resetSharedTsnetFunnel)
+
+	st := NCShareTailscaleStatus{
+		Installed:       true,
+		Managed:         true,
+		LoggedIn:        true,
+		TailscaleIPs:    []string{"100.101.102.104"},
+		SelfDNSName:     "ncommander-laptop.tailnet-demo.ts.net",
+		FunnelAvailable: true,
+	}
+
+	var listenCount atomic.Int32
+	var activeLn net.Listener
+	listenFunnel := func() (net.Listener, error) {
+		if listenCount.Add(1) > 1 {
+			return nil, errors.New("address already in use (:443)")
+		}
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return nil, err
+		}
+		activeLn = ln
+		return ln, nil
+	}
+	listenTLS := func() (net.Listener, error) {
+		return nil, errors.New("should not fall back to private TLS")
+	}
+
+	// Share 1 (e.g., existing Magnet share) binds :443 Funnel
+	p1 := NewTailscaleFunnelProvider("http", "")
+	u1, err := p1.serveTailscaleListenerOrFallback(49821, "http", st, nil, listenFunnel, listenTLS)
+	if err != nil {
+		t.Fatalf("provider #1 failed: %v", err)
+	}
+	if u1 != "https://ncommander-laptop.tailnet-demo.ts.net" {
+		t.Fatalf("provider #1 url = %q, want https://ncommander-laptop.tailnet-demo.ts.net", u1)
+	}
+
+	// Share 2 (e.g., Web Link on the same host/port) reuses the shared :443 Funnel instead of failing to 100.x.x.x
+	p2 := NewTailscaleFunnelProvider("http", "").WithRequirePublic(true)
+	u2, err := p2.serveTailscaleListenerOrFallback(49821, "http", st, nil, listenFunnel, listenTLS)
+	if err != nil {
+		t.Fatalf("provider #2 failed: %v", err)
+	}
+	if u2 != "https://ncommander-laptop.tailnet-demo.ts.net" {
+		t.Fatalf("provider #2 url = %q, want https://ncommander-laptop.tailnet-demo.ts.net", u2)
+	}
+	if got := listenCount.Load(); got != 1 {
+		t.Fatalf("expected :443 listenFunnel to be called exactly once, got %d", got)
+	}
+
+	// Stopping provider #1 keeps the shared listener open while provider #2 still holds a ref
+	if err := p1.Stop(); err != nil {
+		t.Fatalf("p1.Stop failed: %v", err)
+	}
+	// Idempotent second Stop on p1 must NOT double-decrement refs
+	if err := p1.Stop(); err != nil {
+		t.Fatalf("p1.Stop second call failed: %v", err)
+	}
+	tsnetFunnelMu.Lock()
+	stillActive := activeSharedFunnel != nil && activeSharedFunnel.refs == 1
+	tsnetFunnelMu.Unlock()
+	if !stillActive {
+		t.Fatalf("expected shared funnel to remain active with refs=1 after stopping p1")
+	}
+
+	// Stopping provider #2 drops refs to 0 and closes the underlying listener
+	if err := p2.Stop(); err != nil {
+		t.Fatalf("p2.Stop failed: %v", err)
+	}
+	tsnetFunnelMu.Lock()
+	cleared := activeSharedFunnel == nil
+	tsnetFunnelMu.Unlock()
+	if !cleared {
+		t.Fatalf("expected activeSharedFunnel to be nil after stopping all providers")
+	}
+	if activeLn != nil {
+		if _, err := activeLn.Accept(); err == nil {
+			t.Fatalf("expected underlying listener to be closed after last ref released")
+		}
+	}
+}
+
+func TestTailscaleFunnelProvider_RequirePublicRejectsPrivateIPFallback(t *testing.T) {
+	resetSharedTsnetFunnel()
+	t.Cleanup(resetSharedTsnetFunnel)
+
+	p := NewTailscaleFunnelProvider("http", "").WithRequirePublic(true)
+	st := NCShareTailscaleStatus{
+		Installed:    true,
+		Managed:      true,
+		LoggedIn:     true,
+		TailscaleIPs: []string{"100.101.102.104"},
+		SelfDNSName:  "ncommander-laptop.tailnet-demo.ts.net",
+	}
+
+	u, err := p.serveTailscaleListenerOrFallback(
+		49821,
+		"http",
+		st,
+		nil,
+		func() (net.Listener, error) { return nil, errors.New("funnel ACL disabled") },
+		func() (net.Listener, error) { return nil, errors.New("private TLS only") },
+	)
+	if err == nil {
+		t.Fatalf("expected error when requirePublic=true and Funnel fails, got url=%q", u)
+	}
+	if strings.Contains(u, "100.101.102.104") {
+		t.Fatalf("requirePublic=true must never return private Tailnet IP, got %q", u)
 	}
 }
