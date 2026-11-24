@@ -1,4 +1,4 @@
-# Uzman Kullanıcı ve Sistem Yöneticisi Kılavuzu (`v3.4.3`)
+# Uzman Kullanıcı ve Sistem Yöneticisi Kılavuzu (`v3.5.0`)
 
 Bu kılavuz; **GDrive Araçları & NCommander** uygulamasını ileri düzeyde yöneten uzman kullanıcılar (power-user), ağ/sistem yöneticileri ve birden fazla Google Drive hesabı veya uzaktan dosya paylaşımı kullanan ekipler için hazırlanmıştır. Temel başlangıç adımları için [Kullanım Kılavuzu](../KULLANIM_KILAVUZU.md) dosyasına bakabilirsiniz.
 

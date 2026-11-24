@@ -5,6 +5,15 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [3.5.0] - 2026-11-24
+
+### Added
+- **Configurable Tab Visibility in Settings (`pkg/config/config.go`, `settings.js`, `main.js`, `index.html`):**
+  - Added `📑 Görünür Sekmeler (Ana Ekran)` (`#settings-visible-tabs-list`) to the Settings modal allowing users to toggle visibility of **GDrive'dan Lokale** (`show_tab_download`), **Lokalden GDrive'a** (`show_tab_upload`), **🔍 Karşılaştır & Fark Analizi** (`show_tab_compare`), and **📧 Gmail Ek Kaydedici** (`show_tab_gmail`).
+  - All 4 optional tabs default to **OFF** (`false`), hiding the top `<nav id="main-tab-nav">` bar completely until at least one optional tab is enabled; **📁 NCommander** is always visible, is positioned first (leftmost) when the tab bar is shown, and serves as the default startup screen (`active_tab: "ncommander"`). When optional tabs are shown, the duplicate NCommander toolbar badge (`#nc-toolbar-app-badge`) automatically hides.
+  - Toggling any tab checkbox in Settings or right-clicking any visible optional tab header (`🙈 Sekmeyi Gizle` / `#tab-header-context-menu`) applies immediately, syncs the Settings checkboxes, and persists via `SaveConfig`; disabling the currently open tab smoothly returns focus to NCommander while background tasks keep running, and Drive tree loading for `GDrive'dan Lokale` defers lazily until the tab is enabled and opened.
+  - Added symmetric 9-language i18n keys (`settings_visible_tabs_title`, `settings_visible_tabs_desc`, `tab_ctx_hide`, 730 keys per language).
+
 ## [3.4.3] - 2026-11-23
 
 ### Added

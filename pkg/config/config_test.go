@@ -288,3 +288,55 @@ func TestConfig_NCommanderThemeAndUIFields(t *testing.T) {
 	}
 }
 
+func TestConfigVisibleTabsDefaultsAndPersistence(t *testing.T) {
+	tempDir := t.TempDir()
+
+	// 1. Missing config file defaults to ActiveTab="ncommander" and all 4 optional tabs OFF
+	missingPath := filepath.Join(tempDir, "missing_config.json")
+	defCfg, err := LoadConfigFromPath(missingPath)
+	if err != nil {
+		t.Fatalf("LoadConfigFromPath(missing) failed: %v", err)
+	}
+	if defCfg.ActiveTab != "ncommander" {
+		t.Errorf("expected default ActiveTab 'ncommander', got %q", defCfg.ActiveTab)
+	}
+	if defCfg.ShowTabDownload || defCfg.ShowTabUpload || defCfg.ShowTabCompare || defCfg.ShowTabGmail {
+		t.Errorf("expected all 4 optional tabs default false, got %+v", defCfg)
+	}
+
+	// 2. Legacy config without show_tab_* fields leaves all 4 optional tabs false
+	legacyPath := filepath.Join(tempDir, "legacy_config.json")
+	if err := os.WriteFile(legacyPath, []byte(`{"active_tab":"download","selected_language":"tr"}`), 0644); err != nil {
+		t.Fatalf("write legacy failed: %v", err)
+	}
+	legacyCfg, err := LoadConfigFromPath(legacyPath)
+	if err != nil {
+		t.Fatalf("LoadConfigFromPath(legacy) failed: %v", err)
+	}
+	if legacyCfg.ShowTabDownload || legacyCfg.ShowTabUpload || legacyCfg.ShowTabCompare || legacyCfg.ShowTabGmail {
+		t.Errorf("expected legacy config to keep all 4 optional tabs false, got dl=%v up=%v cmp=%v gm=%v",
+			legacyCfg.ShowTabDownload, legacyCfg.ShowTabUpload, legacyCfg.ShowTabCompare, legacyCfg.ShowTabGmail)
+	}
+
+	// 3. Round-trip persistence of mixed visibility flags
+	roundPath := filepath.Join(tempDir, "round_config.json")
+	in := &AppConfig{
+		ActiveTab:       "gmail",
+		ShowTabDownload: true,
+		ShowTabUpload:   false,
+		ShowTabCompare:  false,
+		ShowTabGmail:    true,
+	}
+	if err := SaveConfigToPath(in, roundPath); err != nil {
+		t.Fatalf("SaveConfigToPath failed: %v", err)
+	}
+	out, err := LoadConfigFromPath(roundPath)
+	if err != nil {
+		t.Fatalf("LoadConfigFromPath(round) failed: %v", err)
+	}
+	if !out.ShowTabDownload || out.ShowTabUpload || out.ShowTabCompare || !out.ShowTabGmail {
+		t.Errorf("round-trip tab visibility mismatch: dl=%v up=%v cmp=%v gm=%v",
+			out.ShowTabDownload, out.ShowTabUpload, out.ShowTabCompare, out.ShowTabGmail)
+	}
+}
+

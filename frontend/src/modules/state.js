@@ -1,6 +1,6 @@
 // Global Shared Application State & Utility Functions
 
-export const APP_VERSION = '3.4.3';
+export const APP_VERSION = '3.5.0';
 
 export const state = {
     configuredRootID: 'root',
@@ -17,7 +17,10 @@ export const state = {
     uploadItemCustomDefaults: {}, // rootPath -> boolean
     activeInspectPath: '',
     uploadTargetDriveName: 'Google Drive Kök (root)',
-    activeTab: 'download',
+    activeTab: 'ncommander',
+    visibleTabs: { download: false, upload: false, compare: false, gmail: false },
+    downloadTreeLoaded: false,
+    isAuthenticated: false,
     currentLang: 'tr',
     translations: {},
     totalFilesToProcess: 0,

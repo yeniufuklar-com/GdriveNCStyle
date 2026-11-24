@@ -36,6 +36,71 @@ function startTailscaleLoginPolling(waitForFunnel = false) {
     }, 2000);
 }
 
+export function getVisibleTabsFromUI() {
+    return {
+        download: Boolean(document.getElementById('show-tab-download-checkbox')?.checked),
+        upload: Boolean(document.getElementById('show-tab-upload-checkbox')?.checked),
+        compare: Boolean(document.getElementById('show-tab-compare-checkbox')?.checked),
+        gmail: Boolean(document.getElementById('show-tab-gmail-checkbox')?.checked)
+    };
+}
+
+export function isTabVisible(tabName, visibleTabs = state.visibleTabs) {
+    if (tabName === 'ncommander') return true;
+    if (!visibleTabs || typeof visibleTabs !== 'object') return false;
+    return Boolean(visibleTabs[tabName]);
+}
+
+export function applyVisibleTabs(visibleTabs, switchTabFn = null) {
+    const vt = {
+        download: Boolean(visibleTabs?.download),
+        upload: Boolean(visibleTabs?.upload),
+        compare: Boolean(visibleTabs?.compare),
+        gmail: Boolean(visibleTabs?.gmail)
+    };
+    state.visibleTabs = vt;
+
+    const checkboxes = {
+        download: document.getElementById('show-tab-download-checkbox'),
+        upload: document.getElementById('show-tab-upload-checkbox'),
+        compare: document.getElementById('show-tab-compare-checkbox'),
+        gmail: document.getElementById('show-tab-gmail-checkbox')
+    };
+    Object.entries(checkboxes).forEach(([key, el]) => {
+        if (el) el.checked = vt[key];
+    });
+
+    const buttons = {
+        download: document.getElementById('tab-btn-download'),
+        upload: document.getElementById('tab-btn-upload'),
+        compare: document.getElementById('tab-btn-compare'),
+        gmail: document.getElementById('tab-btn-gmail')
+    };
+    Object.entries(buttons).forEach(([key, btn]) => {
+        if (btn) btn.style.display = vt[key] ? '' : 'none';
+    });
+
+    const navEl = document.getElementById('main-tab-nav') || document.querySelector('.tab-nav');
+    const anyOptionalVisible = vt.download || vt.upload || vt.compare || vt.gmail;
+    if (navEl) {
+        navEl.style.display = anyOptionalVisible ? '' : 'none';
+    }
+    const ncBadgeEl = document.getElementById('nc-toolbar-app-badge') || document.querySelector('.nc-app-badge');
+    if (ncBadgeEl) {
+        ncBadgeEl.style.display = anyOptionalVisible ? 'none' : '';
+    }
+
+    if (state.activeTab && state.activeTab !== 'ncommander' && !vt[state.activeTab]) {
+        if (typeof switchTabFn === 'function') {
+            switchTabFn('ncommander', true);
+        } else {
+            state.activeTab = 'ncommander';
+        }
+    }
+
+    return vt;
+}
+
 export function autoSaveConfig(immediate = false) {
     if (autoSaveTimer) {
         clearTimeout(autoSaveTimer);
@@ -125,6 +190,7 @@ async function executeSaveConfig() {
 
     const groupingRadio = document.querySelector('input[name="gmail-grouping-type"]:checked');
     const groupingType = groupingRadio ? groupingRadio.value : 'subject_grouped';
+    const vt = state.visibleTabs || getVisibleTabsFromUI();
 
     const cfgObj = {
         drive_folder_id: state.configuredRootID || 'root',
@@ -139,7 +205,11 @@ async function executeSaveConfig() {
         upload_local_paths: state.uploadLocalPaths || [],
         upload_item_custom_states: state.uploadItemCustomStates || {},
         upload_path_selections: state.uploadPathSelections || {},
-        active_tab: state.activeTab || 'download',
+        active_tab: state.activeTab || 'ncommander',
+        show_tab_download: Boolean(vt.download),
+        show_tab_upload: Boolean(vt.upload),
+        show_tab_compare: Boolean(vt.compare),
+        show_tab_gmail: Boolean(vt.gmail),
         selected_language: state.currentLang || 'tr',
         download_conflict_mode: downloadConflictModeSelect ? downloadConflictModeSelect.value : 'smart_skip',
         upload_conflict_mode: uploadConflictModeSelect ? uploadConflictModeSelect.value : 'smart_skip',
@@ -251,7 +321,7 @@ export function setupSortControls(onSortChanged) {
     });
 }
 
-export function setupSettingsUI() {
+export function setupSettingsUI(switchTabFn = null) {
     const btnOpenSettings = document.getElementById('btn-open-settings');
     const settingsModal = document.getElementById('settings-modal');
     const btnCloseSettingsModal = document.getElementById('btn-close-settings-modal');
@@ -403,6 +473,80 @@ export function setupSettingsUI() {
             el.addEventListener('change', () => autoSaveConfig());
         }
     });
+
+    ['show-tab-download-checkbox', 'show-tab-upload-checkbox', 'show-tab-compare-checkbox', 'show-tab-gmail-checkbox'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) {
+            el.addEventListener('change', () => {
+                const nextVisible = getVisibleTabsFromUI();
+                applyVisibleTabs(nextVisible, switchTabFn);
+                autoSaveConfig();
+            });
+        }
+    });
+
+    const tabCtxMenu = document.getElementById('tab-header-context-menu');
+    const tabCtxHideItem = document.getElementById('ctx-tab-hide');
+    if (tabCtxMenu && tabCtxHideItem) {
+        let ctxTargetTabKey = null;
+        const hideTabHeaderMenu = () => {
+            tabCtxMenu.style.display = 'none';
+            ctxTargetTabKey = null;
+        };
+
+        const optionalTabButtons = [
+            { key: 'download', id: 'tab-btn-download' },
+            { key: 'upload', id: 'tab-btn-upload' },
+            { key: 'compare', id: 'tab-btn-compare' },
+            { key: 'gmail', id: 'tab-btn-gmail' }
+        ];
+
+        optionalTabButtons.forEach(({ key, id }) => {
+            const btn = document.getElementById(id);
+            if (!btn) return;
+            btn.addEventListener('contextmenu', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                ctxTargetTabKey = key;
+                const maxX = Math.max(8, (window.innerWidth || 800) - 180);
+                const maxY = Math.max(8, (window.innerHeight || 600) - 60);
+                tabCtxMenu.style.left = `${Math.min(e.clientX, maxX)}px`;
+                tabCtxMenu.style.top = `${Math.min(e.clientY, maxY)}px`;
+                tabCtxMenu.style.display = 'block';
+            });
+        });
+
+        tabCtxHideItem.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (!ctxTargetTabKey) {
+                hideTabHeaderMenu();
+                return;
+            }
+            const nextVisible = {
+                ...(state.visibleTabs || getVisibleTabsFromUI()),
+                [ctxTargetTabKey]: false
+            };
+            applyVisibleTabs(nextVisible, switchTabFn);
+            autoSaveConfig();
+            hideTabHeaderMenu();
+        });
+
+        document.addEventListener('click', (e) => {
+            if (tabCtxMenu.style.display !== 'none' && !tabCtxMenu.contains(e.target)) {
+                hideTabHeaderMenu();
+            }
+        });
+        document.addEventListener('contextmenu', (e) => {
+            if (tabCtxMenu.style.display !== 'none' && !optionalTabButtons.some(({ id }) => e.target?.closest?.(`#${id}`))) {
+                hideTabHeaderMenu();
+            }
+        });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && tabCtxMenu.style.display !== 'none') {
+                hideTabHeaderMenu();
+            }
+        });
+    }
 
     const btnAddAcc = document.getElementById('btn-add-gdrive-account');
     if (btnAddAcc) {

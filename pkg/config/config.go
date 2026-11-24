@@ -61,6 +61,10 @@ type AppConfig struct {
 	UploadItemCustomStates     map[string]map[string]bool      `json:"upload_item_custom_states,omitempty"`
 	UploadPathSelections       map[string]PathSelectionSummary `json:"upload_path_selections,omitempty"`
 	ActiveTab                  string                          `json:"active_tab"`
+	ShowTabDownload            bool                            `json:"show_tab_download"`
+	ShowTabUpload              bool                            `json:"show_tab_upload"`
+	ShowTabCompare             bool                            `json:"show_tab_compare"`
+	ShowTabGmail               bool                            `json:"show_tab_gmail"`
 	SelectedLanguage           string                          `json:"selected_language"`
 	GmailTargetDriveFolderID   string                          `json:"gmail_target_drive_folder_id"`
 	GmailTargetDriveFolderName string                          `json:"gmail_target_drive_folder_name"`
@@ -395,7 +399,7 @@ func LoadConfigFromPath(configPath string) (*AppConfig, error) {
 		UploadTargetDriveID:        "root",
 		UploadTargetDriveName:      "Google Drive Kök (root)",
 		UploadLocalPaths:           make([]string, 0),
-		ActiveTab:                  "download",
+		ActiveTab:                  "ncommander",
 		SelectedLanguage:           "tr",
 		DownloadConflictMode:       "smart_skip",
 		UploadConflictMode:         "smart_skip",

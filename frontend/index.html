@@ -34,7 +34,7 @@
       and look for "Refused to ..." console messages; relax only this tag.
     -->
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; media-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"/>
-    <title>GDrive Araçları v3.4.3</title>
+    <title>GDrive Araçları v3.5.0</title>
     <link rel="stylesheet" href="./src/style.css">
 </head>
 <body>
@@ -42,7 +42,7 @@
         <!-- Top Header -->
         <header class="app-header">
             <div class="header-title">
-                <h1 data-i18n="app_title">GDrive Araçları v3.4.3</h1>
+                <h1 data-i18n="app_title">GDrive Araçları v3.5.0</h1>
                 <div class="header-right-tools">
                     <button id="btn-open-setup-guide" type="button" class="btn btn-sm btn-outline" style="font-size: 12px; padding: 4px 9px; display: flex; align-items: center; gap: 4px; border-color: rgba(255,255,255,0.35); color: #fff; background: rgba(255,255,255,0.1);" data-i18n="btn_setup_guide" title="İlk Kurulum & Başlangıç Rehberi">❓ Kurulum Rehberi</button>
                     <select id="lang-selector" class="lang-selector">
@@ -60,19 +60,19 @@
             </div>
 
             <!-- Tab Navigation Bar -->
-            <nav class="tab-nav">
-                <button id="tab-btn-download" class="tab-btn active" data-i18n="tab_download">GDrive'dan Lokale</button>
-                <button id="tab-btn-upload" class="tab-btn" data-i18n="tab_upload">Lokalden GDrive'a</button>
-                <button id="tab-btn-compare" class="tab-btn" data-i18n="tab_compare">🔍 Karşılaştır & Fark Analizi</button>
-                <button id="tab-btn-gmail" class="tab-btn" data-i18n="tab_gmail">📧 Gmail Ek Kaydedici</button>
-                <button id="tab-btn-ncommander" class="tab-btn" data-i18n="tab_ncommander">📁 NCommander</button>
+            <nav id="main-tab-nav" class="tab-nav" style="display: none;">
+                <button id="tab-btn-ncommander" class="tab-btn active" data-i18n="tab_ncommander">📁 NCommander</button>
+                <button id="tab-btn-download" class="tab-btn" data-i18n="tab_download" style="display: none;">GDrive'dan Lokale</button>
+                <button id="tab-btn-upload" class="tab-btn" data-i18n="tab_upload" style="display: none;">Lokalden GDrive'a</button>
+                <button id="tab-btn-compare" class="tab-btn" data-i18n="tab_compare" style="display: none;">🔍 Karşılaştır & Fark Analizi</button>
+                <button id="tab-btn-gmail" class="tab-btn" data-i18n="tab_gmail" style="display: none;">📧 Gmail Ek Kaydedici</button>
             </nav>
         </header>
 
         <!-- Main Content Area -->
         <main class="main-content">
             <!-- TAB 1: GDrive-dan_Lokale (Drive -> Local Download Sync) -->
-            <div id="tab-panel-download" class="tab-panel active">
+            <div id="tab-panel-download" class="tab-panel">
                 <div class="toolbar">
                     <button id="btn-change-root" class="btn btn-secondary" data-i18n="btn_change_root">Drive Kökünü Değiştir...</button>
                     <button id="btn-refresh-tree" class="btn btn-secondary" data-i18n="btn_refresh_tree">Klasörleri Yenile</button>
@@ -451,12 +451,12 @@
             </div>
 
             <!-- TAB 5: NCommander (Dual-Panel File Manager) -->
-            <div id="tab-panel-ncommander" class="tab-panel">
+            <div id="tab-panel-ncommander" class="tab-panel active">
                 <div id="tab-ncommander" style="display: contents;">
                 <!-- NCommander Top Toolbar -->
                 <div class="nc-top-toolbar">
                     <div class="nc-toolbar-left">
-                        <span class="nc-app-badge" data-i18n="tab_ncommander">📁 NCommander</span>
+                        <span id="nc-toolbar-app-badge" class="nc-app-badge" data-i18n="tab_ncommander">📁 NCommander</span>
                         <button id="btn-nc-theme-toggle" class="btn btn-sm btn-outline" data-i18n="nc_theme_btn" data-i18n-title="nc_theme_btn" title="Retro NC Mavi ve Modern Tema Değiştir (F10)">🎨 Tema (F10)</button>
                         <button id="btn-nc-compare" class="btn btn-sm btn-outline" data-i18n="nc_compare_btn" data-i18n-title="nc_compare_btn" title="İki Paneli Karşılaştır ve Farkları Seç (F9)">🔍 Karşılaştır (F9)</button>
                     </div>
@@ -965,6 +965,31 @@
                     </div>
                 </div>
 
+                <div style="border-top: 1px solid var(--border-color); padding-top: 14px; display: flex; flex-direction: column; gap: 10px;">
+                    <div>
+                        <div style="font-size: 13px; font-weight: 600; color: var(--text-color);" data-i18n="settings_visible_tabs_title">📑 Görünür Sekmeler (Ana Ekran)</div>
+                        <div style="font-size: 11.5px; color: var(--text-muted);" data-i18n="settings_visible_tabs_desc">NCommander her zaman görünür. Tüm isteğe bağlı sekmeler kapalıyken üst sekme çubuğu gizlenir.</div>
+                    </div>
+                    <div id="settings-visible-tabs-list" style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;">
+                        <label class="checkbox-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none;">
+                            <input type="checkbox" id="show-tab-download-checkbox" style="width: 16px; height: 16px; cursor: pointer; accent-color: #2563eb;" />
+                            <span data-i18n="tab_download" style="font-size: 12.5px; font-weight: 500; color: var(--text-color);">GDrive'dan Lokale</span>
+                        </label>
+                        <label class="checkbox-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none;">
+                            <input type="checkbox" id="show-tab-upload-checkbox" style="width: 16px; height: 16px; cursor: pointer; accent-color: #2563eb;" />
+                            <span data-i18n="tab_upload" style="font-size: 12.5px; font-weight: 500; color: var(--text-color);">Lokalden GDrive'a</span>
+                        </label>
+                        <label class="checkbox-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none;">
+                            <input type="checkbox" id="show-tab-compare-checkbox" style="width: 16px; height: 16px; cursor: pointer; accent-color: #2563eb;" />
+                            <span data-i18n="tab_compare" style="font-size: 12.5px; font-weight: 500; color: var(--text-color);">🔍 Karşılaştır &amp; Fark Analizi</span>
+                        </label>
+                        <label class="checkbox-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none;">
+                            <input type="checkbox" id="show-tab-gmail-checkbox" style="width: 16px; height: 16px; cursor: pointer; accent-color: #2563eb;" />
+                            <span data-i18n="tab_gmail" style="font-size: 12.5px; font-weight: 500; color: var(--text-color);">📧 Gmail Ek Kaydedici</span>
+                        </label>
+                    </div>
+                </div>
+
                 <div style="border-top: 1px solid var(--border-color); padding-top: 14px; display: flex; flex-direction: column; gap: 6px;">
                     <label for="log-level-select" style="font-size: 13px; font-weight: 600; color: var(--text-color);" data-i18n="settings_log_level_title">Log Kayıt Derinliği (Seviyesi):</label>
                     <select id="log-level-select" class="form-control" style="font-size: 13px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-card); color: var(--text-color);">
@@ -1210,6 +1235,13 @@
         <div class="context-menu-separator"></div>
         <div class="context-menu-item" id="ctx-drive-properties">
             <span data-i18n="ctx_drive_properties">⚙️ Özellikler...</span> <kbd>Alt+Enter</kbd>
+        </div>
+    </div>
+
+    <!-- TAB HEADER CONTEXT MENU (Hide optional tab) -->
+    <div id="tab-header-context-menu" class="context-menu" style="display: none; z-index: 10010;">
+        <div class="context-menu-item" id="ctx-tab-hide">
+            <span data-i18n="tab_ctx_hide">🙈 Sekmeyi Gizle</span>
         </div>
     </div>
 

@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v3.4.3**
+- **Güncel Sürüm:** **v3.5.0**
 - **Sürümleme Kuralı:** SemVer (`MAJOR.MINOR.PATCH`). Hedef sürüm numarası her derleme ve sürüm artırımından önce proje sahibine sorulur (AGENTS.md); derleme, Drive senkronu ve push için ayrıca açık onay gerekir. (Eski `2.0.XX` yazımı v2.4.0 öncesine aittir.)
 - **Çalışma Alanı:** `/media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama`
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,13 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 47. Ayarlarda Seçimli Sekme Görünürlüğü (v3.5.0)
+- **Yapılandırma (`pkg/config/config.go`):** `AppConfig`'e `show_tab_download`, `show_tab_upload`, `show_tab_compare`, `show_tab_gmail` boolean alanları eklendi (varsayılan `false`); varsayılan `ActiveTab` `"ncommander"` olarak güncellendi.
+- **Arayüz & Anlık Uygulama (`frontend/index.html`, `settings.js`, `main.js`, `state.js`):**
+  - Ayarlar modalına `#settings-visible-tabs-list` eklendi (`NCommander` bu listede yer almaz, her zaman görünür).
+  - Tüm isteğe bağlı sekmeler kapalıyken `#main-tab-nav` tamamen gizlenir ve yalnızca NCommander araç çubuğundaki `#nc-toolbar-app-badge` rozeti görünür; en az 1 sekme açıldığında `📁 NCommander` en solda (1. sekme) görünür ve alt rozet gizlenir.
+  - Kutucuk değişiklikleri veya görünür isteğe bağlı sekme başlıklarına sağ tıklayıp **`🙈 Sekmeyi Gizle`** (`#tab-header-context-menu` / `tab_ctx_hide`) seçilmesi anlık uygulanır, Ayarlar kutucuğuyla senkronize edilir ve kaydedilir; açık olan sekme kapatılırsa otomatik `NCommander`'a geçilir (arka plan işleri kesilmez) ve `GDrive'dan Lokale` ağacı yalnızca sekme etkinleştirilip açıldığında yüklenir. 9 dil dosyası `730` anahtarla simetrik güncellendi.
 
 ### 46. Klasör Web Link 2 Saatlik Oturum Pasaportu, Parçalı Range & Tünel Gerçek IP (v3.4.3)
 - **2 Saatlik Klasör Oturum Pasaportu (`ncshare_models.go`, `ncshare_server.go`, `ncshare_weblink.go`):**

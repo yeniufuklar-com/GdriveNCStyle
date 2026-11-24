@@ -28,6 +28,8 @@ import {
     setupSettingsUI,
     setupSortControls,
     autoSaveConfig,
+    applyVisibleTabs,
+    isTabVisible,
     updateConcurrentWorkersDisplay,
     updateMaxSpeedDisplay,
     checkAndShowInitialSetupGuide,
@@ -78,6 +80,9 @@ import {
  * @param {boolean} [skipSave=false]
  */
 export function switchTab(tabName, skipSave = false) {
+    if (!isTabVisible(tabName)) {
+        tabName = 'ncommander';
+    }
     state.activeTab = tabName;
 
     const tabBtnDownload = document.getElementById('tab-btn-download');
@@ -122,6 +127,9 @@ export function switchTab(tabName, skipSave = false) {
 
     if (tabName === 'ncommander') {
         onNCommanderTabActivated();
+    } else if (tabName === 'download' && state.isAuthenticated && !state.downloadTreeLoaded) {
+        state.downloadTreeLoaded = true;
+        Promise.resolve(loadFolderTree(state.configuredRootID || 'root')).catch(() => {});
     }
 
     if (!skipSave) {
@@ -703,9 +711,18 @@ async function loadInitialData() {
                 gmailSaveBodyAsImage.checked = cfg.gmail_save_body_as_image;
             }
 
-            switchTab(cfg.active_tab || 'download', true);
+            applyVisibleTabs({
+                download: Boolean(cfg.show_tab_download),
+                upload: Boolean(cfg.show_tab_upload),
+                compare: Boolean(cfg.show_tab_compare),
+                gmail: Boolean(cfg.show_tab_gmail)
+            }, switchTab);
+
+            const desiredTab = cfg.active_tab || 'ncommander';
+            switchTab(isTabVisible(desiredTab) ? desiredTab : 'ncommander', true);
         } else {
-            switchTab('download', true);
+            applyVisibleTabs({ download: false, upload: false, compare: false, gmail: false }, switchTab);
+            switchTab('ncommander', true);
         }
 
         await loadLanguage(state.currentLang);
@@ -717,8 +734,12 @@ async function loadInitialData() {
         showDataDirMigrationNotice();
 
         const isAuth = await EnsureAuthenticated();
+        state.isAuthenticated = Boolean(isAuth);
         if (isAuth) {
-            await loadFolderTree(state.configuredRootID || 'root');
+            if (isTabVisible('download')) {
+                state.downloadTreeLoaded = true;
+                await loadFolderTree(state.configuredRootID || 'root');
+            }
 
             if (!cfg || !cfg.upload_target_drive_name) {
                 const uploadTargetID = (uploadTargetDriveIDInput && uploadTargetDriveIDInput.value.trim()) || 'root';
@@ -759,7 +780,7 @@ function initApp() {
     setupNCommanderTab(switchTab);
 
     // Setup settings, speed slider controls, and sort controls
-    setupSettingsUI();
+    setupSettingsUI(switchTab);
     setupSpeedSliderControls();
     setupLogPanelResize();
     setupSortControls(() => {

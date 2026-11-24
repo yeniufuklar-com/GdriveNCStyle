@@ -107,6 +107,10 @@ export namespace config {
 	    upload_item_custom_states?: Record<string, any>;
 	    upload_path_selections?: Record<string, PathSelectionSummary>;
 	    active_tab: string;
+	    show_tab_download: boolean;
+	    show_tab_upload: boolean;
+	    show_tab_compare: boolean;
+	    show_tab_gmail: boolean;
 	    selected_language: string;
 	    gmail_target_drive_folder_id: string;
 	    gmail_target_drive_folder_name: string;
@@ -164,6 +168,10 @@ export namespace config {
 	        this.upload_item_custom_states = source["upload_item_custom_states"];
 	        this.upload_path_selections = this.convertValues(source["upload_path_selections"], PathSelectionSummary, true);
 	        this.active_tab = source["active_tab"];
+	        this.show_tab_download = source["show_tab_download"];
+	        this.show_tab_upload = source["show_tab_upload"];
+	        this.show_tab_compare = source["show_tab_compare"];
+	        this.show_tab_gmail = source["show_tab_gmail"];
 	        this.selected_language = source["selected_language"];
 	        this.gmail_target_drive_folder_id = source["gmail_target_drive_folder_id"];
 	        this.gmail_target_drive_folder_name = source["gmail_target_drive_folder_name"];

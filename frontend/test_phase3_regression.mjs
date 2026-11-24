@@ -1610,8 +1610,50 @@ console.log('\n--- Suite 21: Content-Security-Policy Meta Tag & CSP-Safe Sources
 }
 console.log('✅ Suite 21 passed: CSP meta present and strict, no inline scripts/handlers, no eval-like or remote sources in frontend JS.');
 
+// =========================================================================
+// TEST SUITE 22: Configurable Tab Visibility in Settings (v3.5.0)
+// =========================================================================
+console.log('\n--- Suite 22: Configurable Tab Visibility & NCommander Default ---');
+{
+    const indexHtml = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+    const navMatch = indexHtml.match(/<nav\s+id="main-tab-nav"[\s\S]*?<\/nav>/);
+    assert.ok(navMatch, 'index.html must define <nav id="main-tab-nav">');
+    assert.ok(navMatch[0].includes('style="display: none;"'), '#main-tab-nav must default to hidden on startup');
+    const ncPos = navMatch[0].indexOf('id="tab-btn-ncommander"');
+    const dlPos = navMatch[0].indexOf('id="tab-btn-download"');
+    const upPos = navMatch[0].indexOf('id="tab-btn-upload"');
+    const cmpPos = navMatch[0].indexOf('id="tab-btn-compare"');
+    const gmPos = navMatch[0].indexOf('id="tab-btn-gmail"');
+    assert.ok(ncPos > 0 && dlPos > ncPos && upPos > dlPos && cmpPos > upPos && gmPos > cmpPos,
+        'tab-btn-ncommander must appear first (leftmost) before optional tabs');
+
+    const tabsBoxMatch = indexHtml.match(/<div\s+id="settings-visible-tabs-list"[\s\S]*?<\/div>\s*<\/div>/);
+    assert.ok(tabsBoxMatch, 'index.html must define #settings-visible-tabs-list');
+    for (const id of ['show-tab-download-checkbox', 'show-tab-upload-checkbox', 'show-tab-compare-checkbox', 'show-tab-gmail-checkbox']) {
+        assert.ok(tabsBoxMatch[0].includes(`id="${id}"`), `settings visible tabs must include ${id}`);
+        assert.ok(!tabsBoxMatch[0].includes(`id="${id}" checked`), `${id} must be unchecked by default`);
+    }
+    assert.ok(!tabsBoxMatch[0].includes('ncommander'), 'settings visible tabs must NOT include NCommander');
+    assert.ok(indexHtml.includes('id="nc-toolbar-app-badge"'), 'NCommander toolbar badge must have id="nc-toolbar-app-badge"');
+    const settingsJs = fs.readFileSync(path.join(__dirname, 'src', 'modules', 'settings.js'), 'utf8');
+    assert.ok(settingsJs.includes('nc-toolbar-app-badge') && settingsJs.includes("anyOptionalVisible ? 'none' : ''"),
+        'settings.js must hide nc-toolbar-app-badge whenever optional tabs are shown');
+    assert.ok(indexHtml.includes('id="tab-header-context-menu"') && indexHtml.includes('id="ctx-tab-hide"'),
+        'index.html must define tab-header-context-menu and ctx-tab-hide');
+    assert.ok(settingsJs.includes('tab-header-context-menu') && settingsJs.includes('ctx-tab-hide'),
+        'settings.js must wire right-click hide menu for optional tab headers');
+
+    for (const langFile of fs.readdirSync(path.join(rootDir, 'lang')).filter((f) => f.endsWith('.json'))) {
+        const dict = JSON.parse(fs.readFileSync(path.join(rootDir, 'lang', langFile), 'utf8'));
+        assert.ok(dict.settings_visible_tabs_title, `${langFile} missing settings_visible_tabs_title`);
+        assert.ok(dict.settings_visible_tabs_desc, `${langFile} missing settings_visible_tabs_desc`);
+        assert.ok(dict.tab_ctx_hide, `${langFile} missing tab_ctx_hide`);
+    }
+}
+console.log('✅ Suite 22 passed: Configurable tab visibility markup, NCommander leftmost default & 9-language keys verified.');
+
 console.log('\n=======================================================');
-console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED (21/21)!');
+console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED (22/22)!');
 console.log('=======================================================\n');
 
 
