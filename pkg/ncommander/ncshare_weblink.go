@@ -91,6 +91,7 @@ func (m *NCShareHostManager) handleWebLink(w http.ResponseWriter, r *http.Reques
 
 	// Authenticate token from ?t=, ?token=, or session cookie
 	if len(token) == 0 || subtle.ConstantTimeCompare([]byte(token), []byte(inst.Token)) != 1 {
+		m.recordSecurityFailure(extractWebClientIP(r), "unauthorized", inst.ShareID, cleanPath, "invalid or missing weblink token")
 		writeWebErrorPage(w, http.StatusForbidden, "Erişim Reddedildi", "Paylaşım anahtarı geçersiz veya eksik.")
 		return
 	}
@@ -197,13 +198,16 @@ func (m *NCShareHostManager) enforceWebLinkPIN(
 		directPIN = r.URL.Query().Get("pin")
 	}
 	if directPIN != "" {
-		if err := VerifyPIN(extractWebClientIP(r), directPIN, expectedHash, snap.PINSalt, m.limiter); err == nil {
+		clientIP := extractWebClientIP(r)
+		if err := VerifyPIN(clientIP, directPIN, expectedHash, snap.PINSalt, m.limiter); err == nil {
 			setWebLinkCookies(w, r, inst.ShareID, token, expectedProof)
 			return true
 		} else if errors.Is(err, ErrPINLocked) {
+			m.recordSecurityFailure(clientIP, "pin_locked", inst.ShareID, r.URL.Path, "weblink PIN locked")
 			writeWebErrorPage(w, http.StatusTooManyRequests, "Çok Fazla Deneme", "Çok fazla hatalı PIN denemesi yaptınız. Lütfen biraz sonra tekrar deneyin.")
 			return false
 		}
+		m.recordSecurityFailure(clientIP, "invalid_pin", inst.ShareID, r.URL.Path, "invalid weblink PIN")
 		if subRoute != "" {
 			writeWebErrorPage(w, http.StatusUnauthorized, "Hatalı PIN", "Girilen PIN kodu hatalı.")
 			return false
@@ -216,11 +220,14 @@ func (m *NCShareHostManager) enforceWebLinkPIN(
 	if r.Method == http.MethodPost && subRoute == "" {
 		if err := r.ParseForm(); err == nil {
 			formPIN := r.FormValue("pin")
-			if err := VerifyPIN(extractWebClientIP(r), formPIN, expectedHash, snap.PINSalt, m.limiter); err != nil {
+			clientIP := extractWebClientIP(r)
+			if err := VerifyPIN(clientIP, formPIN, expectedHash, snap.PINSalt, m.limiter); err != nil {
 				if errors.Is(err, ErrPINLocked) {
+					m.recordSecurityFailure(clientIP, "pin_locked", inst.ShareID, r.URL.Path, "weblink form PIN locked")
 					writeWebErrorPage(w, http.StatusTooManyRequests, "Çok Fazla Deneme", "Çok fazla hatalı PIN denemesi yaptınız. Lütfen biraz sonra tekrar deneyin.")
 					return false
 				}
+				m.recordSecurityFailure(clientIP, "invalid_pin", inst.ShareID, r.URL.Path, "invalid weblink form PIN")
 				writeWebPINPage(w, http.StatusUnauthorized, inst.ShareID, inst.Name, token, "PIN kodu hatalı. Lütfen tekrar deneyin.")
 				return false
 			}
@@ -737,6 +744,7 @@ func (m *NCShareHostManager) handleWebLinkPage(
 
 		safeDir, err := resolveSafeSharePath(inst.LocalPath, sub)
 		if err != nil {
+			m.recordSecurityFailure(extractWebClientIP(r), "path_traversal", inst.ShareID, sub, err.Error())
 			writeWebErrorPage(w, http.StatusForbidden, "Geçersiz Klasör Yolu", "İstenen alt klasör yolu geçersiz.")
 			return
 		}
@@ -861,6 +869,7 @@ func (m *NCShareHostManager) handleWebLinkRaw(
 		}
 		resolved, err := resolveSafeSharePath(inst.LocalPath, rel)
 		if err != nil {
+			m.recordSecurityFailure(extractWebClientIP(r), "path_traversal", inst.ShareID, rel, err.Error())
 			writeWebErrorPage(w, http.StatusForbidden, "Geçersiz Yol", "İstenen dosya yoluna erişim engellendi.")
 			return
 		}
@@ -1438,6 +1447,7 @@ func (m *NCShareHostManager) archiveAndStopWebLink(shareID, reason string) {
 		return
 	}
 
+	archivedInfo := inst.ToShareInfo()
 	entry := archiveEntryFromInstance(inst, reason, time.Now())
 	m.appendWebLinkArchiveLocked(entry)
 	delete(m.shares, shareID)
@@ -1475,6 +1485,7 @@ func (m *NCShareHostManager) archiveAndStopWebLink(shareID, reason string) {
 		Path:      "/",
 		Timestamp: time.Now(),
 	})
+	m.emitShareLifecycle("archived", archivedInfo, reason)
 }
 
 // SweepExpiredWebLinks moves expired or exhausted inactive Web Links into the persistent archive.

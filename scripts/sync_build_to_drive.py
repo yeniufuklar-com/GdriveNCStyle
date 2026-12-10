@@ -21,7 +21,7 @@ DRIVE_TARGET_FOLDER_NAME = "GDriveTools/build/bin/"
 
 # Senkronize edilecek derleme uzantıları ve ikili dosya adları
 VALID_EXTENSIONS = {".exe", ".msi", ".deb", ".appimage", ".zip", ".pdf"}
-VALID_BINARIES = {"GDriveTools"}
+VALID_BINARIES = {"GDriveTools", "gdrivetools-service"}
 EXCLUDED_PATTERNS = {"~", ".tmp", ".bak", ".gsf-save-"}
 
 

@@ -17,6 +17,22 @@ case "$1" in
         if [ -z "${2:-}" ] && [ -f /usr/share/gdrive-tools/desktop-shortcut.sh ]; then
             sh /usr/share/gdrive-tools/desktop-shortcut.sh add || true
         fi
+
+        # Paket yükseltmesinde ($2 dolu) zaten aktif olan 7/24 paylaşım servisini yeni ikiliyle yeniden başlat.
+        if [ -n "${2:-}" ] && command -v systemctl >/dev/null 2>&1; then
+            if systemctl is-active --quiet gdrivetools-share.service 2>/dev/null; then
+                systemctl restart gdrivetools-share.service 2>/dev/null || true
+            fi
+            if command -v runuser >/dev/null 2>&1; then
+                getent passwd 2>/dev/null | awk -F: '$3 >= 1000 && $3 < 60000 && $6 != "" && $7 !~ /(nologin|false)$/ { print $1 ":" $3 }' | while IFS=: read -r uname uid; do
+                    bus="/run/user/$uid/bus"
+                    [ -S "$bus" ] || continue
+                    if runuser -u "$uname" -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" systemctl --user is-active --quiet gdrivetools-share.service 2>/dev/null; then
+                        runuser -u "$uname" -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" systemctl --user restart gdrivetools-share.service 2>/dev/null || true
+                    fi
+                done || true
+            fi
+        fi
         ;;
 esac
 

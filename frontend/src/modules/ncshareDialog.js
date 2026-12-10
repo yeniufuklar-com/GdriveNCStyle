@@ -275,7 +275,7 @@ async function submitNCShareCreate() {
     const permission = (permSelect && permSelect.value) || 'ro';
     const enableTunnel = tunnelSelect ? tunnelSelect.value === 'true' : true;
     const durVal = durSelect ? parseInt(durSelect.value, 10) : 0;
-    const persistent = durVal === 0;
+    const persistent = durVal >= 0;
     const pin = pinInput ? pinInput.value.trim() : '';
     const maxUploadMB = speedInput ? parseInt(speedInput.value, 10) || 0 : 0;
 

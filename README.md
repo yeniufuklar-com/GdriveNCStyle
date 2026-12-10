@@ -1,12 +1,12 @@
-# GDrive Araçları & NCommander (`v3.5.0`)
+# GDrive Araçları & NCommander (`v3.6.4`)
 
-![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-v3.5.0-2563eb)
+![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-v3.6.4-2563eb)
 ![Go](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)
 ![Wails](https://img.shields.io/badge/Wails-v2.15.0-df0000)
 ![Frontend](https://img.shields.io/badge/Frontend-Vite%205%20%7C%20Vanilla%20JS-646CFF)
 ![Kuyruk](https://img.shields.io/badge/Kuyruk-SQLite%20WAL-003B57?logo=sqlite&logoColor=white)
 ![Tünel](https://img.shields.io/badge/T%C3%BCnel-Tailscale%20tsnet%20%2B%20Cloudflare-4B32C3)
-![Diller](https://img.shields.io/badge/%C3%87oklu%20Dil-9%20Dil%20(730%20Anahtar)-10b981)
+![Diller](https://img.shields.io/badge/%C3%87oklu%20Dil-9%20Dil%20(813%20Anahtar)-10b981)
 ![Platform](https://img.shields.io/badge/Platform-Linux%20%26%20Windows-0f172a)
 
 **GDrive Araçları & NCommander**, Go (`1.27`) ve Wails `v2.15` tabanlı; yerel disk, çoklu Google Drive hesabı, harici Drive paylaşım bağlantıları, FTP/FTPS/SFTP sunucuları, Gmail ekleri ve gömülü P2P/tarayıcı paylaşım sunucusu arasında yüksek hızlı, dayanıklı ve güvenli dosya yönetimi sunan hibrit masaüstü uygulamasıdır.
@@ -18,7 +18,7 @@
 
 ---
 
-## Öne Çıkan Özellikler (`v3.5.0`)
+## Öne Çıkan Özellikler (`v3.6.4`)
 
 ### 1. NCommander Çift Panelli Dosya Yöneticisi & Seçimli Sekme Arayüzü
 - **Sade Varsayılan Arayüz:** Açılışta **📁 NCommander** doğrudan ana ekran olarak gelir; **GDrive'dan Lokale**, **Lokalden GDrive'a**, **Karşılaştır & Fark Analizi** ve **Gmail Ek Kaydedici** sekmeleri varsayılan kapalıdır ve Ayarlar penceresinden isteğe bağlı olarak açılabilir veya sekme başlığına sağ tıklanarak (`🙈 Sekmeyi Gizle`) anında gizlenebilir.
@@ -115,10 +115,10 @@ Tam dağıtım derlemesi [`scripts/build_full_distribution.sh`](scripts/build_fu
 | Platform | Çıktı Dosyası | Açıklama |
 | :--- | :--- | :--- |
 | **Windows (Kurulum)** | `build/bin/GDriveTools-x64-setup.exe` (+ `Uninstall.exe`) | NSIS kurulum sihirbazı (kullanıcı verilerini `%LOCALAPPDATA%\GDriveTools` içinde tutar) |
-| **Windows (Taşınabilir)** | `build/bin/GDriveTools-v3.5.0-portable-windows-amd64.zip` | Kurulum gerektirmeyen taşınabilir klasör ve ZIP arşivi |
-| **Windows (Doğrudan)** | `build/bin/GDriveTools.exe` | Tek başına çalıştırılabilir `windows/amd64` ikili dosyası |
-| **Linux (Debian/Ubuntu/Mint)** | `build/bin/GDriveTools_3.5.0_amd64.deb` | Sistem menüsü ve simge entegrasyonlu `.deb` paketi |
-| **Linux (Taşınabilir)** | `build/bin/GDriveTools_3.5.0_x86_64.AppImage` | Evrensel taşınabilir AppImage paketi |
+| **Windows (Taşınabilir)** | `build/bin/GDriveTools-v3.6.4-portable-windows-amd64.zip` | Kurulum gerektirmeyen taşınabilir klasör ve ZIP arşivi (`GDriveToolsService.exe` dahil) |
+| **Windows (Doğrudan)** | `build/bin/GDriveTools.exe` | Tek başına çalıştırılabilir `windows/amd64` ikili dosyası (+ `GDriveToolsService.exe`) |
+| **Linux (Debian/Ubuntu/Mint)** | `build/bin/GDriveTools_3.6.4_amd64.deb` | Sistem menüsü, simge ve `gdrivetools-service` entegrasyonlu `.deb` paketi |
+| **Linux (Taşınabilir)** | `build/bin/GDriveTools_3.6.4_x86_64.AppImage` | Evrensel taşınabilir AppImage paketi (`gdrivetools-service` dahil) |
 | **Linux (Doğrudan)** | `build/bin/GDriveTools` | Yerel ELF çalıştırılabilir dosyası |
 
 ---
@@ -172,7 +172,7 @@ bash scripts/build_full_distribution.sh
 ## CI / CD (GitHub Actions)
 
 - **[`.github/workflows/ci.yml`](.github/workflows/ci.yml):** `master` / `main` dalına yapılan her `push` ve `pull_request` işleminde `windows-latest` üzerinde `npm ci`, frontend regresyon testleri, `npm run build`, `go test -v -count=1 ./...` ve `wails build` doğrulamasını çalıştırır.
-- **[`.github/workflows/release.yml`](.github/workflows/release.yml):** `v*` etiketlerinde (`git tag v3.5.0`) otomatik üretim derlemesi alıp `GDriveTools.exe` ve `GDriveTools-v*-windows-amd64.zip` paketlerini GitHub Releases sayfasında yayınlar.
+- **[`.github/workflows/release.yml`](.github/workflows/release.yml):** `v*` etiketlerinde (`git tag v3.6.4`) otomatik üretim derlemesi alıp `GDriveTools.exe` ve `GDriveTools-v*-windows-amd64.zip` paketlerini GitHub Releases sayfasında yayınlar.
 
 ---
 

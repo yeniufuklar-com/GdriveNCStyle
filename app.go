@@ -23,6 +23,7 @@ import (
 	"gdrive_mirror_wails/pkg/gmail"
 	"gdrive_mirror_wails/pkg/logger"
 	"gdrive_mirror_wails/pkg/ncommander"
+	"gdrive_mirror_wails/pkg/shareservice"
 	"gdrive_mirror_wails/pkg/tray"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -33,7 +34,7 @@ import (
 //go:embed lang/*.json
 var langFS embed.FS
 
-const AppVersion = "3.5.0"
+const AppVersion = "3.6.5"
 
 func (a *App) GetAppVersion() string {
 	return AppVersion
@@ -128,6 +129,11 @@ type App struct {
 	// Outcome of the startup data directory checks and migration (Windows
 	// installed layout); written once in NewApp, read-only afterwards.
 	dataMigration dataDirStartup
+
+	// IPC client attached to running gdrivetools-service daemon (if active).
+	shareSvcMu        sync.RWMutex
+	shareSvcClient    *shareservice.IPCClient
+	shareSvcSSECancel context.CancelFunc
 
 	// Package-internal seams (nil = production default) so tests never reach
 	// real OAuth, credentials, tokens or the user's config files.
@@ -798,8 +804,26 @@ func (a *App) startup(ctx context.Context) {
 			if cfg, err := config.LoadConfig(); err == nil && cfg != nil {
 				a.applyNCShareNetworkConfig(cfg)
 			}
-			if loaded, err := hostMgr.LoadPersistentShares(); err == nil && len(loaded) > 0 {
-				a.LogToUI("INFO", fmt.Sprintf("NCShare: %d kalıcı paylaşım başarıyla yüklendi", len(loaded)))
+			if a.tryAttachShareService() {
+				a.LogToUI("INFO", "Paylaşım servisi arka planda çalışıyor — yerel IPC üzerinden bağlanıldı.")
+				a.emit("nc:shares-changed", map[string]string{"action": "service_attached"})
+			} else {
+				loadShares := func(hm *ncommander.NCShareHostManager) {
+					loaded, err := hm.LoadPersistentShares()
+					if err != nil {
+						a.LogToUI("ERROR", fmt.Sprintf("NCShare: Kalıcı paylaşımlar yüklenemedi: %v", err))
+						return
+					}
+					if len(loaded) > 0 {
+						a.LogToUI("INFO", fmt.Sprintf("NCShare: %d kalıcı paylaşım başarıyla yüklendi", len(loaded)))
+						a.emit("nc:shares-changed", map[string]interface{}{"action": "loaded", "count": len(loaded)})
+					}
+				}
+				if ctx != nil {
+					go loadShares(hostMgr)
+				} else {
+					loadShares(hostMgr)
+				}
 			}
 		}
 		if m := a.currentAccountManager(); m != nil {
@@ -1038,6 +1062,7 @@ func (a *App) stopTrayWatcher() <-chan struct{} {
 
 // shutdown is called when the app closes
 func (a *App) shutdown(ctx context.Context) {
+	a.detachShareService()
 	a.stopTrayWatcher()
 	a.stopQuotaResumeWatcher()
 	a.StopAllOperations()
@@ -1376,7 +1401,11 @@ func (a *App) SearchLocalPaths(rootPaths []string, query string, maxResults int)
 
 // GetConfig loads settings
 func (a *App) GetConfig() (*config.AppConfig, error) {
-	return config.LoadConfig()
+	cfg, err := config.LoadConfig()
+	if cfg != nil && cfg.ShareService != nil {
+		cfg.ShareService.SanitizeForUI()
+	}
+	return cfg, err
 }
 
 // SaveConfig saves all settings including selectedLanguage, upload target ID/name, local upload paths, active tab, and Gmail settings
@@ -1399,12 +1428,13 @@ func (a *App) SaveConfig(cfg config.AppConfig) error {
 	a.enableNotifications.Store(cfg.EnableNotifications)
 	cfg.RemoteProfiles = nil
 
-	// Settings the UI does not manage arrive absent: keep the stored value.
-	// (concurrency_mode is UI-managed; an older frontend omits it: keep it.)
-	if cfg.CleanupEmptyCreatedDirs == nil || strings.TrimSpace(cfg.ConcurrencyMode) == "" || cfg.DailyUploadSoftLimitGB == nil || cfg.StorageSpaceGuard == nil || cfg.StrictIdempotentCreate == nil || cfg.APIMaxRetries == nil || cfg.APIMaxBackoffSeconds == nil || strings.TrimSpace(cfg.NCShareDomainName) == "" {
-		onDisk, _ := config.LoadConfig()
-		config.KeepBackendOnlySettings(&cfg, onDisk)
+	// Always preserve backend-only settings and encrypted secrets (e.g. ShareService.SMTPPassword).
+	onDisk, _ := config.LoadConfig()
+	prevAutoStart := false
+	if onDisk != nil && onDisk.ShareService != nil {
+		prevAutoStart = onDisk.ShareService.AutoStartOnBoot
 	}
+	config.KeepBackendOnlySettings(&cfg, onDisk)
 	cfg.ConcurrencyMode = config.NormalizeConcurrencyMode(cfg.ConcurrencyMode)
 	if a.quotaTracker != nil {
 		a.quotaTracker.SetSoftLimitBytes(cfg.DailyUploadSoftLimitBytes()) // WP4
@@ -1434,7 +1464,26 @@ func (a *App) SaveConfig(cfg config.AppConfig) error {
 	}
 
 	a.LogToUI("INFO", fmt.Sprintf("Yapılandırma kaydedildi (Dil: '%s', İndirme Klasörü ID: '%s', Yükleme Drive: '%s', Yüklenecek Klasörler: %d adet, Sekme: '%s')", cfg.SelectedLanguage, cfg.DriveFolderID, cfg.UploadTargetDriveName, len(cfg.UploadLocalPaths), cfg.ActiveTab))
-	return config.SaveConfig(&cfg)
+	if err := config.SaveConfig(&cfg); err != nil {
+		return err
+	}
+
+	if client := a.activeShareServiceClient(); client != nil {
+		rCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if _, rerr := client.ReloadConfig(rCtx); rerr != nil {
+			a.LogToUI("WARNING", fmt.Sprintf("Paylaşım servisi ayarları canlı yenilenemedi: %v", rerr))
+		}
+		cancel()
+	}
+	if cfg.ShareService != nil && cfg.ShareService.AutoStartOnBoot != prevAutoStart {
+		osSt := shareservice.QueryOSStatus(appdir.Dir())
+		if osSt.Installed {
+			if serr := shareservice.SetAutoStart(appdir.Dir(), cfg.ShareService.AutoStartOnBoot); serr != nil {
+				a.LogToUI("WARNING", fmt.Sprintf("Servis otomatik başlatma ayarı güncellenemedi: %v", serr))
+			}
+		}
+	}
+	return nil
 }
 
 // GetFavorites loads favorites from favorites.json in the working directory
@@ -2531,7 +2580,21 @@ func (a *App) NCListEntries(sourceKind string, targetPath string) ([]ncommander.
 	if !a.ensureSourceAuthenticated(sourceKind) {
 		return nil, fmt.Errorf("kaynak doğrulanamadı: %s", sourceKind)
 	}
-	return a.ncManager.ListEntries(a.opCtx(), sourceKind, targetPath)
+	entries, err := a.ncManager.ListEntries(a.opCtx(), sourceKind, targetPath)
+	if err != nil {
+		return nil, err
+	}
+	if (sourceKind == string(ncommander.SourceLocal) || strings.HasPrefix(sourceKind, "local")) && len(entries) > 0 {
+		if client := a.activeShareServiceClient(); client != nil {
+			ctx, cancel := context.WithTimeout(a.opCtx(), 2*time.Second)
+			svcShares, sErr := client.GetShares(ctx)
+			cancel()
+			if sErr == nil && len(svcShares) > 0 {
+				entries = ncommander.AnnotateEntriesFromShares(entries, svcShares)
+			}
+		}
+	}
+	return entries, nil
 }
 
 // NCStartCopy starts multi-worker concurrent copy between sources
@@ -3602,6 +3665,25 @@ func (a *App) NCGetDefaultShareDomain() string {
 
 // NCCreateLocalShare creates and starts hosting a local folder with NCShare.
 func (a *App) NCCreateLocalShare(req ncommander.NCShareCreateRequest) (*ncommander.NCShareInfo, error) {
+	if client := a.activeShareServiceClient(); client != nil {
+		req.Persistent = true
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		info, err := client.CreateShare(ctx, req)
+		if err != nil {
+			a.LogToUI("ERROR", fmt.Sprintf("NCShare (Servis): Paylaşım oluşturulamadı (%s): %v", req.LocalPath, err))
+			return nil, err
+		}
+		if trimmedHost := strings.TrimSpace(req.HostName); trimmedHost != "" {
+			if cfg, cerr := config.LoadConfig(); cerr == nil && cfg != nil && cfg.NCShareDomainName != trimmedHost {
+				cfg.NCShareDomainName = trimmedHost
+				_ = config.SaveConfig(cfg)
+			}
+		}
+		a.LogToUI("INFO", fmt.Sprintf("NCShare (Servis): Yeni paylaşım oluşturuldu: '%s' [%s] (%s)", info.Name, info.Permission, info.ShareID))
+		a.emit("nc:shares-changed", info)
+		return info, nil
+	}
 	if a.ncManager == nil {
 		return nil, fmt.Errorf("NCommander başlatılamadı")
 	}
@@ -3648,6 +3730,18 @@ func (a *App) NCCreateLocalShare(req ncommander.NCShareCreateRequest) (*ncommand
 
 // NCUpdateLocalShare updates settings (permission, PIN, speed limit, tunnel) of an active share.
 func (a *App) NCUpdateLocalShare(shareID string, req ncommander.NCShareUpdateRequest) (*ncommander.NCShareInfo, error) {
+	if client := a.activeShareServiceClient(); client != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		info, err := client.UpdateShare(ctx, shareID, req)
+		if err != nil {
+			a.LogToUI("ERROR", fmt.Sprintf("NCShare (Servis): Paylaşım güncellenemedi (%s): %v", shareID, err))
+			return nil, err
+		}
+		a.LogToUI("INFO", fmt.Sprintf("NCShare (Servis): Paylaşım güncellendi: '%s' (%s)", info.Name, shareID))
+		a.emit("nc:shares-changed", info)
+		return info, nil
+	}
 	if a.ncManager == nil {
 		return nil, fmt.Errorf("NCommander başlatılamadı")
 	}
@@ -3669,6 +3763,17 @@ func (a *App) NCUpdateLocalShare(shareID string, req ncommander.NCShareUpdateReq
 
 // NCStopLocalShare stops and removes an active local share by its shareID.
 func (a *App) NCStopLocalShare(shareID string) error {
+	if client := a.activeShareServiceClient(); client != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := client.StopShare(ctx, shareID); err != nil {
+			a.LogToUI("ERROR", fmt.Sprintf("NCShare (Servis): Paylaşım durdurulamadı (%s): %v", shareID, err))
+			return err
+		}
+		a.LogToUI("INFO", fmt.Sprintf("NCShare (Servis): Paylaşım durduruldu (%s)", shareID))
+		a.emit("nc:shares-changed", map[string]string{"share_id": shareID, "action": "stopped"})
+		return nil
+	}
 	if a.ncManager == nil {
 		return fmt.Errorf("NCommander başlatılamadı")
 	}
@@ -3689,6 +3794,17 @@ func (a *App) NCStopLocalShare(shareID string) error {
 
 // NCStopAllLocalShares stops all currently active local shares.
 func (a *App) NCStopAllLocalShares() error {
+	if client := a.activeShareServiceClient(); client != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := client.StopAllShares(ctx); err != nil {
+			a.LogToUI("ERROR", fmt.Sprintf("NCShare (Servis): Tüm paylaşımlar durdurulamadı: %v", err))
+			return err
+		}
+		a.LogToUI("INFO", "NCShare (Servis): Tüm aktif paylaşımlar durduruldu")
+		a.emit("nc:shares-changed", map[string]string{"action": "stopped_all"})
+		return nil
+	}
 	if a.ncManager == nil {
 		return fmt.Errorf("NCommander başlatılamadı")
 	}
@@ -3709,6 +3825,16 @@ func (a *App) NCStopAllLocalShares() error {
 
 // NCGetLocalShares returns a list of all active local shares.
 func (a *App) NCGetLocalShares() ([]ncommander.NCShareInfo, error) {
+	if client := a.activeShareServiceClient(); client != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if shares, err := client.GetShares(ctx); err == nil {
+			if shares == nil {
+				shares = []ncommander.NCShareInfo{}
+			}
+			return shares, nil
+		}
+	}
 	if a.ncManager == nil {
 		return []ncommander.NCShareInfo{}, nil
 	}
@@ -3726,6 +3852,11 @@ func (a *App) NCGetLocalShares() ([]ncommander.NCShareInfo, error) {
 
 // NCGetLocalShareStatus returns detailed live status including connected guests and transfer logs.
 func (a *App) NCGetLocalShareStatus(pathOrShareID string) (*ncommander.NCShareDetailedStatus, error) {
+	if client := a.activeShareServiceClient(); client != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return client.GetShareStatus(ctx, pathOrShareID)
+	}
 	if a.ncManager == nil {
 		return nil, fmt.Errorf("NCommander başlatılamadı")
 	}
@@ -3743,6 +3874,16 @@ func (a *App) NCGetLocalShareStatus(pathOrShareID string) (*ncommander.NCShareDe
 
 // NCKickShareSession immediately disconnects and revokes a guest session.
 func (a *App) NCKickShareSession(shareID string, sessionID string) error {
+	if client := a.activeShareServiceClient(); client != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := client.KickSession(ctx, shareID, sessionID); err != nil {
+			a.LogToUI("ERROR", fmt.Sprintf("NCShare (Servis): Misafir bağlantısı kesilemedi (%s / %s): %v", shareID, sessionID, err))
+			return err
+		}
+		a.LogToUI("INFO", fmt.Sprintf("NCShare (Servis): Misafir bağlantısı kesildi (Oturum: %s, Paylaşım: %s)", sessionID, shareID))
+		return nil
+	}
 	if a.ncManager == nil {
 		return fmt.Errorf("NCommander başlatılamadı")
 	}
@@ -3762,6 +3903,19 @@ func (a *App) NCKickShareSession(shareID string, sessionID string) error {
 
 // NCGetWebLinkDashboard returns active (live) Web Links and historical archived Web Links.
 func (a *App) NCGetWebLinkDashboard() (ncommander.NCWebLinkDashboard, error) {
+	if client := a.activeShareServiceClient(); client != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if dash, err := client.GetWebLinkDashboard(ctx); err == nil {
+			if dash.Live == nil {
+				dash.Live = []ncommander.NCShareInfo{}
+			}
+			if dash.Archive == nil {
+				dash.Archive = []ncommander.NCWebLinkArchiveEntry{}
+			}
+			return dash, nil
+		}
+	}
 	if a.ncManager == nil {
 		return ncommander.NCWebLinkDashboard{Live: []ncommander.NCShareInfo{}, Archive: []ncommander.NCWebLinkArchiveEntry{}}, nil
 	}
@@ -3781,6 +3935,18 @@ func (a *App) NCGetWebLinkDashboard() (ncommander.NCWebLinkDashboard, error) {
 
 // NCExtendWebLink extends expiration time and/or increases max downloads on a live Web Link.
 func (a *App) NCExtendWebLink(shareID string, req ncommander.NCWebLinkExtendRequest) (*ncommander.NCShareInfo, error) {
+	if client := a.activeShareServiceClient(); client != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		info, err := client.ExtendWebLink(ctx, shareID, req)
+		if err != nil {
+			a.LogToUI("ERROR", fmt.Sprintf("NCShare Web Link (Servis): Süre/hak uzatılamadı (%s): %v", shareID, err))
+			return nil, err
+		}
+		a.LogToUI("INFO", fmt.Sprintf("NCShare Web Link (Servis): '%s' güncellendi (%s)", info.Name, shareID))
+		a.emit("nc:shares-changed", info)
+		return info, nil
+	}
 	if a.ncManager == nil {
 		return nil, fmt.Errorf("NCommander başlatılamadı")
 	}
@@ -3800,6 +3966,18 @@ func (a *App) NCExtendWebLink(shareID string, req ncommander.NCWebLinkExtendRequ
 
 // NCReactivateWebLink brings an archived Web Link back online with the same URL/token and fresh 24h / 4-download limits.
 func (a *App) NCReactivateWebLink(shareID string) (*ncommander.NCShareInfo, error) {
+	if client := a.activeShareServiceClient(); client != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		info, err := client.ReactivateWebLink(ctx, shareID)
+		if err != nil {
+			a.LogToUI("ERROR", fmt.Sprintf("NCShare Web Link (Servis): Arşivden yeniden canlıya alınamadı (%s): %v", shareID, err))
+			return nil, err
+		}
+		a.LogToUI("INFO", fmt.Sprintf("NCShare Web Link (Servis): '%s' yeniden canlıya alındı (%s)", info.Name, shareID))
+		a.emit("nc:shares-changed", info)
+		return info, nil
+	}
 	if a.ncManager == nil {
 		return nil, fmt.Errorf("NCommander başlatılamadı")
 	}
@@ -3819,6 +3997,15 @@ func (a *App) NCReactivateWebLink(shareID string) (*ncommander.NCShareInfo, erro
 
 // NCDeleteWebLinkArchiveEntry deletes a single entry from the Web Link archive.
 func (a *App) NCDeleteWebLinkArchiveEntry(shareID string) error {
+	if client := a.activeShareServiceClient(); client != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := client.DeleteWebLinkArchiveEntry(ctx, shareID); err != nil {
+			return err
+		}
+		a.emit("nc:shares-changed", map[string]string{"share_id": shareID, "action": "archive_deleted"})
+		return nil
+	}
 	if a.ncManager == nil {
 		return fmt.Errorf("NCommander başlatılamadı")
 	}
@@ -3835,6 +4022,15 @@ func (a *App) NCDeleteWebLinkArchiveEntry(shareID string) error {
 
 // NCClearWebLinkArchive clears all entries from the Web Link archive.
 func (a *App) NCClearWebLinkArchive() error {
+	if client := a.activeShareServiceClient(); client != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := client.ClearWebLinkArchive(ctx); err != nil {
+			return err
+		}
+		a.emit("nc:shares-changed", map[string]string{"action": "archive_cleared"})
+		return nil
+	}
 	if a.ncManager == nil {
 		return fmt.Errorf("NCommander başlatılamadı")
 	}

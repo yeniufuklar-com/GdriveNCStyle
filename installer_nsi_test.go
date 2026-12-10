@@ -201,13 +201,15 @@ func TestInstallerNSI_NoBroadUsersGrant(t *testing.T) {
 	// Every migrated item is granted (so the app can delete it after the
 	// migration) and every one is cleaned up on uninstall.
 	for _, item := range []string{"config.json", "accounts.json", "credentials.json", "tokens", ".master_key",
-		"favorites.json", "remote_profiles.json", "known_hosts.json", "queue.db", "queue.db-wal", "queue.db-shm"} {
+		"favorites.json", "remote_profiles.json", "known_hosts.json",
+		"nc_shares.json", "nc_weblink_archive.json", "ncshare_cert.pem", "ncshare_key.pem", "tsnet-state",
+		"queue.db", "queue.db-wal", "queue.db-shm"} {
 		if !strings.Contains(joined, `!insertmacro GrantLegacyDataItem "`+item+`"`) {
 			t.Errorf("no narrow grant for legacy item %s", item)
 		}
 		del := `Delete "$INSTDIR\` + item + `"`
-		if item == "tokens" {
-			del = `RMDir /r "$INSTDIR\tokens"`
+		if item == "tokens" || item == "tsnet-state" {
+			del = `RMDir /r "$INSTDIR\` + item + `"`
 		}
 		if !strings.Contains(joined, del) {
 			t.Errorf("uninstall does not remove legacy item %s", item)
@@ -248,6 +250,44 @@ func TestInstallerNSI_NoBroadUsersGrant(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Errorf("root detection lacks %q", want)
 		}
+	}
+}
+
+func TestInstallerNSI_UpgradeStopsAndRestartsRunningService(t *testing.T) {
+	lines := nsiActiveLines(t)
+	joined := strings.Join(lines, "\n")
+
+	for _, want := range []string{
+		"Var ShareServiceWasRunning",
+		`!define SHARE_SERVICE_NAME "GDriveToolsShareService"`,
+		"Function QueryShareServiceState",
+		"advapi32::OpenSCManagerW",
+		"advapi32::OpenServiceW",
+		"advapi32::QueryServiceStatus",
+		"Function StopRunningAppsForUpgrade",
+		`nsExec::ExecToLog '"$SYSDIR\sc.exe" stop ${SHARE_SERVICE_NAME}'`,
+		`nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /IM ${PRODUCT_EXECUTABLE}'`,
+		`Section "-RestartService"`,
+		"${If} $ShareServiceWasRunning == 1",
+		`nsExec::ExecToLog '"$SYSDIR\sc.exe" start ${SHARE_SERVICE_NAME}'`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("NSIS upgrade service lifecycle missing %q", want)
+		}
+	}
+
+	secStart := strings.Index(joined, "Section\n")
+	secEnd := strings.Index(joined[secStart:], "SectionEnd") + secStart
+	installSec := joined[secStart:secEnd]
+	callStopIdx := strings.Index(installSec, "Call StopRunningAppsForUpgrade")
+	filesIdx := strings.Index(installSec, "!insertmacro wails.files")
+	if callStopIdx < 0 || filesIdx < 0 || callStopIdx > filesIdx {
+		t.Errorf("StopRunningAppsForUpgrade must run inside Section before !insertmacro wails.files (callStop=%d files=%d)", callStopIdx, filesIdx)
+	}
+
+	restartIdx := strings.Index(joined, `Section "-RestartService"`)
+	if restartIdx < secEnd {
+		t.Errorf("Section \"-RestartService\" must appear after main install SectionEnd")
 	}
 }
 

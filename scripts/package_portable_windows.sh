@@ -24,6 +24,9 @@ mkdir -p "$PORTABLE_DIR/lang"
 
 # 1. Binary dosyasını kopyala
 cp "build/bin/GDriveTools.exe" "$PORTABLE_DIR/GDriveTools.exe"
+if [ -f "build/bin/GDriveToolsService.exe" ]; then
+    cp "build/bin/GDriveToolsService.exe" "$PORTABLE_DIR/GDriveToolsService.exe"
+fi
 
 # 2. Dil dosyalarını kopyala
 if [ -d "lang" ]; then

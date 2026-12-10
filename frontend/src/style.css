@@ -4710,6 +4710,23 @@ textarea.nc-share-input {
     border-color: #86efac;
 }
 
+.nc-share-badge.nc-share-badge-icon {
+    padding: 1px 4px;
+    font-size: 12px;
+    gap: 0;
+}
+
+.nc-share-badge.weblink {
+    color: #6d28d9;
+    background: #ede9fe;
+    border: 1px solid #c4b5fd;
+}
+
+.nc-share-badge.weblink:hover {
+    background: #ddd6fe;
+    border-color: #a78bfa;
+}
+
 .nc-share-global-pill {
     display: inline-flex;
     align-items: center;
@@ -4952,6 +4969,12 @@ textarea.nc-share-input {
     border: 1px solid #55ff55;
 }
 
+.nc-theme-retro .nc-share-badge.weblink {
+    background: #5500aa;
+    color: #ffff55;
+    border: 1px solid #ff55ff;
+}
+
 .nc-theme-retro .nc-share-global-pill {
     background: #000080;
     color: #ffff55;
@@ -5100,4 +5123,236 @@ textarea.nc-share-input {
 .context-menu-item.nc-ctx-danger:hover {
     background: rgba(239, 68, 68, 0.12);
     color: #b91c1c;
+}
+
+/* =========================================================================
+ * SETTINGS MODAL TABS & 24/7 SHARE SERVICE PANEL
+ * ========================================================================= */
+
+.settings-tabs-bar {
+    display: flex;
+    gap: 6px;
+    padding: 8px 20px 0 20px;
+    background: var(--bg-card);
+    border-bottom: 1px solid var(--border-color);
+    flex-shrink: 0;
+}
+
+.settings-tab-btn {
+    border: 1px solid transparent;
+    border-bottom: none;
+    background: transparent;
+    color: var(--text-muted);
+    padding: 7px 12px;
+    font-size: 12.5px;
+    font-weight: 600;
+    border-radius: 7px 7px 0 0;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.settings-tab-btn:hover {
+    color: var(--text-color);
+    background: rgba(37, 99, 235, 0.06);
+}
+
+.settings-tab-btn.active {
+    color: var(--primary);
+    background: var(--bg-card);
+    border-color: var(--border-color);
+    margin-bottom: -1px;
+    padding-bottom: 8px;
+}
+
+.svc-card {
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    padding: 12px 14px;
+    background: rgba(0, 0, 0, 0.015);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.svc-card-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.svc-section-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text-color);
+}
+
+.svc-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.svc-badge-running {
+    background: rgba(16, 185, 129, 0.14);
+    color: #047857;
+    border: 1px solid rgba(16, 185, 129, 0.4);
+}
+
+.svc-badge-stopped {
+    background: rgba(245, 158, 11, 0.14);
+    color: #b45309;
+    border: 1px solid rgba(245, 158, 11, 0.4);
+}
+
+.svc-badge-uninstalled {
+    background: rgba(100, 116, 139, 0.12);
+    color: var(--text-muted);
+    border: 1px solid var(--border-color);
+}
+
+.svc-meta-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px 10px;
+    font-size: 12px;
+    color: var(--text-color);
+}
+
+.svc-meta-lbl {
+    color: var(--text-muted);
+}
+
+.svc-warn-banner {
+    padding: 7px 10px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    background: rgba(245, 158, 11, 0.12);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    color: #92400e;
+}
+
+.svc-err-banner {
+    background: rgba(239, 68, 68, 0.1);
+    border-color: rgba(239, 68, 68, 0.4);
+    color: #b91c1c;
+}
+
+.svc-actions-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.svc-grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 10px;
+}
+
+.svc-grid-3 {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px 10px;
+}
+
+.svc-grid-4 {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px 10px;
+}
+
+.svc-field-lbl {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-color);
+    margin-bottom: 3px;
+    display: block;
+}
+
+.svc-input, .svc-textarea {
+    width: 100%;
+    padding: 5px 8px;
+    font-size: 12px;
+    border-radius: 6px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-card);
+    color: var(--text-color);
+}
+
+.svc-textarea {
+    resize: vertical;
+    font-family: monospace;
+}
+
+.svc-logs-toolbar {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.svc-logs-viewer {
+    max-height: 170px;
+    overflow-y: auto;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background: #0f172a;
+    color: #e2e8f0;
+    padding: 6px 8px;
+    font-family: monospace;
+    font-size: 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.svc-logs-empty {
+    color: #94a3b8;
+    text-align: center;
+    padding: 12px;
+}
+
+.svc-log-row {
+    display: flex;
+    gap: 6px;
+    line-height: 1.35;
+    word-break: break-word;
+}
+
+.svc-log-ts { color: #94a3b8; flex-shrink: 0; }
+.svc-log-lvl { font-weight: 700; flex-shrink: 0; }
+.svc-log-info .svc-log-lvl { color: #38bdf8; }
+.svc-log-warn .svc-log-lvl { color: #fbbf24; }
+.svc-log-error .svc-log-lvl { color: #f87171; }
+.svc-log-cat { color: #a78bfa; flex-shrink: 0; }
+
+.nc-service-status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 12px;
+    border: 1px solid rgba(16, 185, 129, 0.45);
+    background: rgba(16, 185, 129, 0.12);
+    color: #047857;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.nc-service-status-pill:hover {
+    background: rgba(16, 185, 129, 0.22);
+}
+
+.nc-theme-retro .nc-service-status-pill {
+    background: #000080;
+    border-color: #55ff55;
+    color: #55ff55;
 }

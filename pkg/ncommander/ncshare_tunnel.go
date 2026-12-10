@@ -604,6 +604,13 @@ func (p *SSHTunnelProvider) Stop() error {
 	return nil
 }
 
+// IsRunning reports whether the reverse SSH tunnel is active.
+func (p *SSHTunnelProvider) IsRunning() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.running
+}
+
 // ---------------------------------------------------------
 // Shared cloudflared Process Abstraction (F6)
 // ---------------------------------------------------------
@@ -943,6 +950,13 @@ func (r *cloudflaredRunner) stopProcess() error {
 	return nil
 }
 
+// IsRunning reports whether the cloudflared subprocess is currently active.
+func (r *cloudflaredRunner) IsRunning() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.running && r.proc != nil
+}
+
 // ---------------------------------------------------------
 // Cloudflare Quick Tunnel Provider (cloudflared)
 // ---------------------------------------------------------
@@ -1147,6 +1161,12 @@ func (m *MockTunnelProvider) Stop() error {
 	return nil
 }
 
+func (m *MockTunnelProvider) IsRunning() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.started && !m.stopped
+}
+
 // ---------------------------------------------------------
 // Tunnel Manager
 // ---------------------------------------------------------
@@ -1330,6 +1350,29 @@ func (m *TunnelManager) GetEndpoints() []string {
 	return combined
 }
 
+// IsAnyProviderRunning reports whether at least one registered tunnel provider is currently active.
+func (m *TunnelManager) IsAnyProviderRunning() bool {
+	m.mu.RLock()
+	providers := make([]TunnelProvider, len(m.providers))
+	copy(providers, m.providers)
+	activeCount := len(m.activeURLs)
+	m.mu.RUnlock()
+
+	if activeCount == 0 {
+		return false
+	}
+	for _, p := range providers {
+		if hr, ok := p.(interface{ IsRunning() bool }); ok {
+			if hr.IsRunning() {
+				return true
+			}
+		} else if p != nil && p.IsAvailable() {
+			return true
+		}
+	}
+	return false
+}
+
 // SetPreserveOnClose forwards shutdown preservation to any supporting provider (e.g. TailscaleFunnelProvider).
 func (m *TunnelManager) SetPreserveOnClose(preserve bool) {
 	m.mu.RLock()
@@ -1459,6 +1502,24 @@ func (p *PriorityFallbackProvider) Stop() error {
 		}
 	}
 	return firstErr
+}
+
+func (p *PriorityFallbackProvider) IsRunning() bool {
+	p.mu.Lock()
+	active := p.active
+	child := p.childMgr
+	p.mu.Unlock()
+
+	if active != nil {
+		if hr, ok := active.(interface{ IsRunning() bool }); ok {
+			return hr.IsRunning()
+		}
+		return true
+	}
+	if child != nil {
+		return child.IsAnyProviderRunning()
+	}
+	return false
 }
 
 // Stop shuts down all active tunnel providers outside m.mu and waits for abandoned Start goroutines.

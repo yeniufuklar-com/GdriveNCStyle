@@ -7,6 +7,13 @@ import { state } from './state.js';
 import { t } from './i18n.js';
 import { showAppAlert } from './dialogs.js';
 import { logAction } from './logger.js';
+import {
+    setupServiceSettingsUI,
+    collectShareServiceConfigFromUI,
+    refreshShareServiceStatusUI,
+    refreshServiceLogsUI,
+    stopServiceStatusPolling
+} from './serviceSettings.js';
 
 let autoSaveTimer = null;
 let tailscaleLoginPollTimer = null;
@@ -244,7 +251,8 @@ async function executeSaveConfig() {
         ncshare_enable_upnp: document.getElementById('ncshare-enable-upnp')?.checked ?? true,
         ncshare_tunnel_provider: document.getElementById('ncshare-tunnel-provider')?.value || 'auto',
         ncshare_tailscale_auth_key: (document.getElementById('ncshare-tailscale-auth-key')?.value || '').trim(),
-        ncshare_cloudflare_token: (document.getElementById('ncshare-cloudflare-token')?.value || '').trim()
+        ncshare_cloudflare_token: (document.getElementById('ncshare-cloudflare-token')?.value || '').trim(),
+        share_service: collectShareServiceConfigFromUI()
     };
 
     if (state.config) {
@@ -342,8 +350,11 @@ export function setupSettingsUI(switchTabFn = null) {
             settingsModal.style.display = 'flex';
             loadAndRenderGDriveAccounts();
             refreshNCShareTunnelCapabilities();
+            refreshShareServiceStatusUI();
+            refreshServiceLogsUI();
         });
     }
+    setupServiceSettingsUI(autoSaveConfig);
 
     const btnInstallCf = document.getElementById('btn-install-cloudflared');
     if (btnInstallCf) {
@@ -570,6 +581,7 @@ export function setupSettingsUI(switchTabFn = null) {
     if (btnCloseSettingsModal && settingsModal) {
         btnCloseSettingsModal.addEventListener('click', () => {
             stopTailscaleLoginPolling();
+            stopServiceStatusPolling();
             settingsModal.style.display = 'none';
         });
     }
@@ -577,8 +589,9 @@ export function setupSettingsUI(switchTabFn = null) {
     if (btnSaveAndCloseSettings && settingsModal) {
         btnSaveAndCloseSettings.addEventListener('click', async () => {
             try {
-                await autoSaveConfig();
+                await autoSaveConfig(true);
                 stopTailscaleLoginPolling();
+                stopServiceStatusPolling();
                 settingsModal.style.display = 'none';
                 logAction('INFO', t('msg_config_saved') || 'Ayarlar kaydedildi.');
                 await showAppAlert(t('msg_config_saved') || 'Ayarlar başarıyla kaydedildi!');
@@ -592,6 +605,7 @@ export function setupSettingsUI(switchTabFn = null) {
         settingsModal.addEventListener('click', (e) => {
             if (e.target === settingsModal) {
                 stopTailscaleLoginPolling();
+                stopServiceStatusPolling();
                 settingsModal.style.display = 'none';
             }
         });

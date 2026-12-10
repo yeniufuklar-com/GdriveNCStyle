@@ -1924,6 +1924,11 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 		e.log("WARNING", fmt.Sprintf("NCommander: %s işlemi durduruldu. (%d / %d işlem tamamlandı)", opTitle, completedTasks.Load(), finalTotal))
 	} else if halt != nil {
 		e.log("WARNING", haltFinalLogLine(opTitle, halt, completedTasks.Load(), finalTotal))
+	} else if jobHadErrors {
+		errorsMu.Lock()
+		errCount := len(transferErrors)
+		errorsMu.Unlock()
+		e.log("WARNING", fmt.Sprintf("NCommander: %s işlemi %d hata ile tamamlandı. (%d işlem, %s)", opTitle, errCount, finalProcessed, FormatSizeDisplay(finalBytes, false)))
 	} else {
 		e.log("INFO", fmt.Sprintf("NCommander: %s işlemi başarıyla tamamlandı! (%d işlem, %s)", opTitle, finalProcessed, FormatSizeDisplay(finalBytes, false)))
 	}
@@ -2039,7 +2044,7 @@ func (e *TransferEngine) streamScanAndEnqueue(
 		}
 
 		if matched.IsDir {
-			targetPath := joinPath(tgtFs.Kind(), targetDir, matched.Name)
+			targetPath := joinPath(tgtFs.Kind(), targetDir, targetChildName(tgtFs.Kind(), matched.Name))
 			if isSameFileSystem(srcFs, tgtFs) && isSubPath(srcFs.Kind(), matched.FullPath, targetPath) {
 				return fmt.Errorf("kaynak ve hedef klasör aynı ya da iç içe olamaz: %s -> %s", matched.FullPath, targetPath)
 			}
@@ -2166,7 +2171,7 @@ func (e *TransferEngine) streamScanDirRecursive(
 	}
 
 	for _, child := range validChildren {
-		childTgtPath := joinPath(tgtFs.Kind(), currentTgtDir, child.Name)
+		childTgtPath := joinPath(tgtFs.Kind(), currentTgtDir, targetChildName(tgtFs.Kind(), child.Name))
 
 		if child.IsDir {
 			sourceFoldersMu.Lock()
@@ -2346,7 +2351,7 @@ func (e *TransferEngine) ScanAndPrepareTasks(
 		}
 
 		if matched.IsDir {
-			targetPath := joinPath(tgtFs.Kind(), targetDir, matched.Name)
+			targetPath := joinPath(tgtFs.Kind(), targetDir, targetChildName(tgtFs.Kind(), matched.Name))
 			if isSameFileSystem(srcFs, tgtFs) && isSubPath(srcFs.Kind(), matched.FullPath, targetPath) {
 				return nil, nil, 0, fmt.Errorf("kaynak ve hedef klasör aynı ya da iç içe olamaz: %s -> %s", matched.FullPath, targetPath)
 			}
@@ -2448,7 +2453,7 @@ func (e *TransferEngine) scanDirRecursive(
 	}
 
 	for _, child := range validChildren {
-		childTgtPath := joinPath(tgtFs.Kind(), currentTgtDir, child.Name)
+		childTgtPath := joinPath(tgtFs.Kind(), currentTgtDir, targetChildName(tgtFs.Kind(), child.Name))
 
 		if child.IsDir {
 			*sourceFolders = append(*sourceFolders, child.FullPath)
@@ -2560,7 +2565,7 @@ func ensureTargetDir(ctx context.Context, dirs *jobTargetDirs, fs FileSource, di
 // (nil: no index, CreateDirectory is called for the task).
 func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, task TransferTask, conflict ConflictAction, dirs *jobTargetDirs) error {
 	finalTargetDir := task.TargetDir
-	finalTargetName := task.SourceName
+	finalTargetName := targetChildName(task.TargetFs.Kind(), task.SourceName)
 
 	// 1. Directory task: create lazily on target and return
 	if task.IsDir {
@@ -2583,6 +2588,9 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 	}
 
 	targetPath := joinPath(task.TargetFs.Kind(), finalTargetDir, finalTargetName)
+	if finalTargetName != task.SourceName {
+		e.log("INFO", fmt.Sprintf("NCommander: '%s' adı Windows'ta geçersiz karakter içeriyor, hedefe '%s' olarak yazılıyor.", task.SourceName, finalTargetName))
+	}
 
 	targetEntry, statErr := task.TargetFs.Stat(ctx, targetPath)
 	if statErr != nil {
@@ -2649,7 +2657,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 						return nil
 					} else {
 						// MD5 differs: Same name & size, but different contents! Number/rename to protect target
-						uniqueName, rel := e.generateUniqueName(ctx, task.TargetFs, finalTargetDir, task.SourceName)
+						uniqueName, rel := e.generateUniqueName(ctx, task.TargetFs, finalTargetDir, targetChildName(task.TargetFs.Kind(), task.SourceName))
 						if rel != nil {
 							defer rel()
 						}
@@ -2670,7 +2678,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 				}
 			} else {
 				// Different size: Auto-number to prevent collision and preserve both files on Windows/target
-				uniqueName, rel := e.generateUniqueName(ctx, task.TargetFs, finalTargetDir, task.SourceName)
+				uniqueName, rel := e.generateUniqueName(ctx, task.TargetFs, finalTargetDir, targetChildName(task.TargetFs.Kind(), task.SourceName))
 				if rel != nil {
 					defer rel()
 				}
@@ -2710,7 +2718,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 			}
 
 		case ConflictKeepBoth, ConflictRename:
-			uniqueName, rel := e.generateUniqueName(ctx, task.TargetFs, finalTargetDir, task.SourceName)
+			uniqueName, rel := e.generateUniqueName(ctx, task.TargetFs, finalTargetDir, targetChildName(task.TargetFs.Kind(), task.SourceName))
 			if rel != nil {
 				defer rel()
 			}

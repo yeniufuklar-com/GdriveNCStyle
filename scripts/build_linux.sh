@@ -43,6 +43,10 @@ else
     go build -tags desktop,production,webkit2_41 -ldflags "-extldflags '-Wl,--allow-shlib-undefined'" -o build/bin/GDriveTools .
 fi
 
+echo "2b. Linux 7/24 paylaşım servisi (gdrivetools-service) derleniyor..."
+CGO_ENABLED=0 go build -ldflags "-s -w" -o build/bin/gdrivetools-service ./cmd/gdrivetools-service
+chmod +x build/bin/gdrivetools-service
+
 # Dil dosyalarını ve korunan JSON yapılandırmalarını geri yükle
 echo "3. Yapılandırma ve dil dosyaları güvenceye alınıyor..."
 mkdir -p build/bin/lang

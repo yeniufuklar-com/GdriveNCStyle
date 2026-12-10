@@ -3,6 +3,7 @@
 import {gdrive} from '../models';
 import {config} from '../models';
 import {main} from '../models';
+import {shareservice} from '../models';
 import {ncommander} from '../models';
 import {gmail} from '../models';
 
@@ -42,9 +43,15 @@ export function GetPathMetadata(arg1:string):Promise<main.LocalItem>;
 
 export function GetSetupStatus():Promise<main.SetupStatus>;
 
+export function GetShareServiceLogs(arg1:shareservice.LogQueryFilter):Promise<shareservice.LogQueryResult>;
+
+export function GetShareServiceStatus():Promise<shareservice.StatusInfo>;
+
 export function GetSubfolders(arg1:string):Promise<Array<gdrive.DriveItem>>;
 
 export function GetSyncState():Promise<Record<string, any>>;
+
+export function InstallShareService():Promise<shareservice.StatusInfo>;
 
 export function IsAnyOperationRunning():Promise<boolean>;
 
@@ -212,6 +219,8 @@ export function NCUpdateLocalShare(arg1:string,arg2:ncommander.NCShareUpdateRequ
 
 export function OpenGoogleCloudConsole():Promise<void>;
 
+export function OpenShareServiceLogsFolder():Promise<void>;
+
 export function OpenWorkingFolder(arg1:string):Promise<void>;
 
 export function PauseDedup():Promise<void>;
@@ -229,6 +238,8 @@ export function RefreshGDriveAccountQuota(arg1:string):Promise<gdrive.GDriveAcco
 export function RemoveGDriveAccount(arg1:string):Promise<void>;
 
 export function RenameDriveFolder(arg1:string,arg2:string):Promise<void>;
+
+export function RestartShareService():Promise<shareservice.StatusInfo>;
 
 export function RestoreFromTray():Promise<void>;
 
@@ -256,6 +267,8 @@ export function SelectAndImportCredentialsFile():Promise<boolean>;
 
 export function SelectFolderDialog():Promise<string>;
 
+export function SendShareServiceReportNow():Promise<void>;
+
 export function SetDefaultGDriveAccount(arg1:string):Promise<void>;
 
 export function SetMaxSpeedMBps(arg1:number):Promise<void>;
@@ -265,6 +278,8 @@ export function ShowNotification(arg1:string,arg2:string):Promise<void>;
 export function StartDeduplicateDriveFolders(arg1:string):Promise<string>;
 
 export function StartGmailAttachmentSave(arg1:gmail.GmailAttachmentConfig):Promise<void>;
+
+export function StartShareService():Promise<shareservice.StatusInfo>;
 
 export function StartSync(arg1:Array<gdrive.FolderTarget>,arg2:string):Promise<string>;
 
@@ -278,6 +293,8 @@ export function StopDownload():Promise<void>;
 
 export function StopGmailAttachmentSave():Promise<void>;
 
+export function StopShareService():Promise<shareservice.StatusInfo>;
+
 export function StopSync():Promise<void>;
 
 export function StopUpload():Promise<void>;
@@ -285,3 +302,7 @@ export function StopUpload():Promise<void>;
 export function SyncCompareDownload(arg1:string,arg2:string,arg3:Array<gdrive.CompareItem>):Promise<string>;
 
 export function SyncCompareUpload(arg1:string,arg2:string,arg3:Array<gdrive.CompareItem>):Promise<string>;
+
+export function TestShareServiceMail(arg1:config.ShareServiceConfig):Promise<void>;
+
+export function UninstallShareService(arg1:boolean):Promise<shareservice.StatusInfo>;

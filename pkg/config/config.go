@@ -136,14 +136,228 @@ type AppConfig struct {
 	// KeepBackendOnlySettings.
 	APIMaxBackoffSeconds *int `json:"api_max_backoff_seconds,omitempty"`
 	// NCShare network, DDNS, UPnP, Cloudflare & Tailscale Funnel settings.
-	NCSharePublicHost       string `json:"ncshare_public_host,omitempty"`
-	NCShareFixedPort        *int   `json:"ncshare_fixed_port,omitempty"`
-	NCShareIncludePublicIP  *bool  `json:"ncshare_include_public_ip,omitempty"`
-	NCShareEnableUPnP       *bool  `json:"ncshare_enable_upnp,omitempty"`
-	NCShareCloudflareToken  string `json:"ncshare_cloudflare_token,omitempty"`
-	NCShareTunnelProvider   string `json:"ncshare_tunnel_provider,omitempty"`
-	NCShareTailscaleAuthKey string `json:"ncshare_tailscale_auth_key,omitempty"`
-	NCShareDomainName       string `json:"ncshare_domain_name,omitempty"`
+	NCSharePublicHost       string              `json:"ncshare_public_host,omitempty"`
+	NCShareFixedPort        *int                `json:"ncshare_fixed_port,omitempty"`
+	NCShareIncludePublicIP  *bool               `json:"ncshare_include_public_ip,omitempty"`
+	NCShareEnableUPnP       *bool               `json:"ncshare_enable_upnp,omitempty"`
+	NCShareCloudflareToken  string              `json:"ncshare_cloudflare_token,omitempty"`
+	NCShareTunnelProvider   string              `json:"ncshare_tunnel_provider,omitempty"`
+	NCShareTailscaleAuthKey string              `json:"ncshare_tailscale_auth_key,omitempty"`
+	NCShareDomainName       string              `json:"ncshare_domain_name,omitempty"`
+	ShareService            *ShareServiceConfig `json:"share_service,omitempty"`
+}
+
+// ShareServiceConfig holds settings for the 24/7 background NCShare daemon,
+// dedicated service logging, security hardening, and SMTP reporting.
+type ShareServiceConfig struct {
+	// Lifecycle
+	Enabled            bool `json:"enabled"`
+	AutoStartOnBoot    bool `json:"auto_start_on_boot"`
+	AutoRestartOnCrash bool `json:"auto_restart_on_crash"`
+	RestartDelaySec    int  `json:"restart_delay_sec"`
+	GracefulDrainSec   int  `json:"graceful_drain_sec"`
+	IPCPort            int  `json:"ipc_port,omitempty"`
+
+	// Security & Reliability
+	RateLimitPerMin     int      `json:"rate_limit_per_min"`
+	BruteForceThreshold int      `json:"brute_force_threshold"`
+	BruteForceBanMin    int      `json:"brute_force_ban_min"`
+	IPAllowlist         []string `json:"ip_allowlist,omitempty"`
+	IPBlocklist         []string `json:"ip_blocklist,omitempty"`
+	TunnelWatchdogSec   int      `json:"tunnel_watchdog_sec"`
+
+	// Dedicated Service Logging
+	LogLevel         string `json:"log_level"`
+	LogRetentionDays int    `json:"log_retention_days"`
+	LogMaxSizeMB     int    `json:"log_max_size_mb"`
+
+	// Email Reporting (SMTP)
+	MailEnabled             bool   `json:"mail_enabled"`
+	SMTPHost                string `json:"smtp_host,omitempty"`
+	SMTPPort                int    `json:"smtp_port"`
+	SMTPSecurity            string `json:"smtp_security"` // "starttls", "tls", "none"
+	SMTPUsername            string `json:"smtp_username,omitempty"`
+	SMTPPassword            string `json:"smtp_password,omitempty"`
+	SMTPPasswordSet         bool   `json:"smtp_password_set,omitempty"`
+	ClearSMTPPassword       bool   `json:"clear_smtp_password,omitempty"`
+	MailFrom                string `json:"mail_from,omitempty"`
+	MailRecipients          string `json:"mail_recipients,omitempty"`
+	ReportSchedule          string `json:"report_schedule"` // "off", "daily", "weekly", "interval"
+	ReportTimeHHMM          string `json:"report_time_hhmm"`
+	ReportWeekday           int    `json:"report_weekday"` // 0=Sun..6=Sat
+	ReportIntervalHours     int    `json:"report_interval_hours"`
+	AttachLogFile           bool   `json:"attach_log_file"`
+	AttachLogMaxKB          int    `json:"attach_log_max_kb"`
+	AlertOnSecurity         bool   `json:"alert_on_security"`
+	AlertOnServiceLifecycle bool   `json:"alert_on_service_lifecycle"`
+	AlertOnTunnelDrop       bool   `json:"alert_on_tunnel_drop"`
+	AlertOnShareExhausted   bool   `json:"alert_on_share_exhausted"`
+	AlertCooldownMin        int    `json:"alert_cooldown_min"`
+}
+
+// DefaultShareServiceConfig returns industry-standard defaults for the background share service.
+func DefaultShareServiceConfig() *ShareServiceConfig {
+	return &ShareServiceConfig{
+		AutoRestartOnCrash:      true,
+		RestartDelaySec:         5,
+		GracefulDrainSec:        15,
+		RateLimitPerMin:         120,
+		BruteForceThreshold:     10,
+		BruteForceBanMin:        15,
+		IPAllowlist:             []string{},
+		IPBlocklist:             []string{},
+		TunnelWatchdogSec:       30,
+		LogLevel:                "info",
+		LogRetentionDays:        30,
+		LogMaxSizeMB:            10,
+		SMTPPort:                587,
+		SMTPSecurity:            "starttls",
+		ReportSchedule:          "daily",
+		ReportTimeHHMM:          "09:00",
+		ReportWeekday:           1,
+		ReportIntervalHours:     24,
+		AttachLogMaxKB:          2048,
+		AlertOnSecurity:         true,
+		AlertOnServiceLifecycle: true,
+		AlertOnTunnelDrop:       true,
+		AlertOnShareExhausted:   true,
+		AlertCooldownMin:        15,
+	}
+}
+
+// Clone returns a deep copy of ShareServiceConfig.
+func (s *ShareServiceConfig) Clone() *ShareServiceConfig {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	if s.IPAllowlist != nil {
+		cp.IPAllowlist = append([]string(nil), s.IPAllowlist...)
+	}
+	if s.IPBlocklist != nil {
+		cp.IPBlocklist = append([]string(nil), s.IPBlocklist...)
+	}
+	return &cp
+}
+
+// DecryptSMTPPassword decrypts the stored SMTP password if encrypted.
+func (s *ShareServiceConfig) DecryptSMTPPassword() (string, error) {
+	if s == nil || strings.TrimSpace(s.SMTPPassword) == "" {
+		return "", nil
+	}
+	return DecryptPassword(s.SMTPPassword)
+}
+
+// SanitizeForUI removes the encrypted/plaintext SMTP password before sending config to the frontend.
+func (s *ShareServiceConfig) SanitizeForUI() {
+	if s == nil {
+		return
+	}
+	s.SMTPPasswordSet = strings.TrimSpace(s.SMTPPassword) != ""
+	s.SMTPPassword = ""
+	s.ClearSMTPPassword = false
+}
+
+// ShareServiceConfigValue returns a normalized copy of AppConfig.ShareService.
+func (c *AppConfig) ShareServiceConfigValue() ShareServiceConfig {
+	if c == nil || c.ShareService == nil {
+		return *DefaultShareServiceConfig()
+	}
+	cp := c.ShareService.Clone()
+	NormalizeShareServiceConfig(cp)
+	return *cp
+}
+
+func clampInt(v, minV, maxV, def int) int {
+	if v == 0 {
+		return def
+	}
+	if v < minV {
+		return minV
+	}
+	if v > maxV {
+		return maxV
+	}
+	return v
+}
+
+func cleanStringList(items []string) []string {
+	out := make([]string, 0, len(items))
+	seen := make(map[string]bool)
+	for _, raw := range items {
+		t := strings.TrimSpace(raw)
+		if t == "" || seen[t] {
+			continue
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	return out
+}
+
+// NormalizeShareServiceConfig normalizes and clamps ShareServiceConfig fields in place.
+func NormalizeShareServiceConfig(s *ShareServiceConfig) {
+	if s == nil {
+		return
+	}
+	s.RestartDelaySec = clampInt(s.RestartDelaySec, 1, 300, 5)
+	s.GracefulDrainSec = clampInt(s.GracefulDrainSec, 2, 120, 15)
+	if s.IPCPort < 0 || s.IPCPort > 65535 {
+		s.IPCPort = 0
+	}
+	if s.RateLimitPerMin < 0 {
+		s.RateLimitPerMin = 0
+	} else if s.RateLimitPerMin > 10000 {
+		s.RateLimitPerMin = 10000
+	}
+	s.BruteForceThreshold = clampInt(s.BruteForceThreshold, 3, 100, 10)
+	s.BruteForceBanMin = clampInt(s.BruteForceBanMin, 1, 1440, 15)
+	s.IPAllowlist = cleanStringList(s.IPAllowlist)
+	s.IPBlocklist = cleanStringList(s.IPBlocklist)
+	s.TunnelWatchdogSec = clampInt(s.TunnelWatchdogSec, 10, 600, 30)
+
+	if strings.EqualFold(strings.TrimSpace(s.LogLevel), "debug") {
+		s.LogLevel = "debug"
+	} else {
+		s.LogLevel = "info"
+	}
+	s.LogRetentionDays = clampInt(s.LogRetentionDays, 1, 365, 30)
+	s.LogMaxSizeMB = clampInt(s.LogMaxSizeMB, 1, 200, 10)
+
+	s.SMTPHost = strings.TrimSpace(s.SMTPHost)
+	s.SMTPPort = clampInt(s.SMTPPort, 1, 65535, 587)
+	switch strings.ToLower(strings.TrimSpace(s.SMTPSecurity)) {
+	case "tls":
+		s.SMTPSecurity = "tls"
+	case "none":
+		s.SMTPSecurity = "none"
+	default:
+		s.SMTPSecurity = "starttls"
+	}
+	s.SMTPUsername = strings.TrimSpace(s.SMTPUsername)
+	s.MailFrom = strings.TrimSpace(s.MailFrom)
+	s.MailRecipients = strings.TrimSpace(s.MailRecipients)
+
+	switch strings.ToLower(strings.TrimSpace(s.ReportSchedule)) {
+	case "off":
+		s.ReportSchedule = "off"
+	case "weekly":
+		s.ReportSchedule = "weekly"
+	case "interval":
+		s.ReportSchedule = "interval"
+	default:
+		s.ReportSchedule = "daily"
+	}
+	s.ReportTimeHHMM = strings.TrimSpace(s.ReportTimeHHMM)
+	if len(s.ReportTimeHHMM) != 5 || s.ReportTimeHHMM[2] != ':' {
+		s.ReportTimeHHMM = "09:00"
+	}
+	if s.ReportWeekday < 0 || s.ReportWeekday > 6 {
+		s.ReportWeekday = 1
+	}
+	s.ReportIntervalHours = clampInt(s.ReportIntervalHours, 1, 168, 24)
+	s.AttachLogMaxKB = clampInt(s.AttachLogMaxKB, 64, 10240, 2048)
+	s.AlertCooldownMin = clampInt(s.AlertCooldownMin, 1, 1440, 15)
 }
 
 // Tunnel provider preference modes for NCShare cloud reachability.
@@ -317,6 +531,11 @@ func NormalizeConfig(cfg *AppConfig) {
 	if cfg.NCShareEnableUPnP == nil {
 		cfg.NCShareEnableUPnP = boolPtr(true)
 	}
+	if cfg.ShareService == nil {
+		cfg.ShareService = DefaultShareServiceConfig()
+	} else {
+		NormalizeShareServiceConfig(cfg.ShareService)
+	}
 }
 
 // KeepBackendOnlySettings copies settings that the frontend does not manage
@@ -378,6 +597,20 @@ func KeepBackendOnlySettings(cfg *AppConfig, onDisk *AppConfig) {
 	if strings.TrimSpace(cfg.NCShareDomainName) == "" && onDisk != nil {
 		cfg.NCShareDomainName = onDisk.NCShareDomainName
 	}
+	if cfg.ShareService == nil {
+		if onDisk != nil && onDisk.ShareService != nil {
+			cfg.ShareService = onDisk.ShareService.Clone()
+		}
+	} else if cfg.ShareService.ClearSMTPPassword {
+		cfg.ShareService.SMTPPassword = ""
+		cfg.ShareService.SMTPPasswordSet = false
+		cfg.ShareService.ClearSMTPPassword = false
+	} else {
+		trimmedPwd := strings.TrimSpace(cfg.ShareService.SMTPPassword)
+		if (trimmedPwd == "" || trimmedPwd == "********") && onDisk != nil && onDisk.ShareService != nil {
+			cfg.ShareService.SMTPPassword = onDisk.ShareService.SMTPPassword
+		}
+	}
 	NormalizeConfig(cfg)
 }
 
@@ -420,6 +653,7 @@ func LoadConfigFromPath(configPath string) (*AppConfig, error) {
 		CleanupEmptyCreatedDirs:    boolPtr(true),
 		ConcurrencyMode:            ConcurrencyModeFixed,
 		NCShareIncludePublicIP:     boolPtr(true),
+		ShareService:               DefaultShareServiceConfig(),
 	}
 
 	if _, err := os.Stat(configPath); os.IsNotExist(err) {
@@ -489,6 +723,21 @@ func SaveConfig(cfg *AppConfig) error {
 func SaveConfigToPath(cfg *AppConfig, configPath string) error {
 	if cfg != nil {
 		normalized := *cfg
+		if cfg.ShareService != nil {
+			svcCopy := cfg.ShareService.Clone()
+			if svcCopy.ClearSMTPPassword {
+				svcCopy.SMTPPassword = ""
+			} else if strings.TrimSpace(svcCopy.SMTPPassword) != "" && !strings.HasPrefix(svcCopy.SMTPPassword, EncryptedPrefix) {
+				enc, err := EncryptPassword(svcCopy.SMTPPassword)
+				if err != nil {
+					return err
+				}
+				svcCopy.SMTPPassword = enc
+			}
+			svcCopy.ClearSMTPPassword = false
+			svcCopy.SMTPPasswordSet = false
+			normalized.ShareService = svcCopy
+		}
 		NormalizeConfig(&normalized)
 		cfg = &normalized
 	}

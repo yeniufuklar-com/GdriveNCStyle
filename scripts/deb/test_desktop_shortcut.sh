@@ -100,6 +100,29 @@ PATH="$T/bin:$PATH" sh "$T/postinst" abort-upgrade 2.5.2
 check "configure dışı eylemde çağrılmadı"     '[ ! -s "$T/helper.log" ]'
 check "postinst hata olsa da 0 ile çıkar"     'PATH="$T/bin:$PATH" sh "$T/postinst" configure; [ $? = 0 ]'
 
+cat > "$T/bin/systemctl" <<EOF
+#!/bin/sh
+echo "\$*" >> "$T/systemctl.log"
+if [ "\$1" = "is-active" ]; then
+    [ "\${MOCK_SVC_ACTIVE:-0}" = "1" ] && exit 0
+    exit 3
+fi
+exit 0
+EOF
+chmod +x "$T/bin/systemctl"
+
+: > "$T/systemctl.log"
+MOCK_SVC_ACTIVE=1 PATH="$T/bin:$PATH" sh "$T/postinst" configure
+check "ilk kurulumda servis restart çağrılmaz" '! grep -q "restart gdrivetools-share.service" "$T/systemctl.log"'
+
+: > "$T/systemctl.log"
+MOCK_SVC_ACTIVE=0 PATH="$T/bin:$PATH" sh "$T/postinst" configure 3.6.3
+check "pasif serviste güncelleme restart çağırmaz" '! grep -q "restart gdrivetools-share.service" "$T/systemctl.log"'
+
+: > "$T/systemctl.log"
+MOCK_SVC_ACTIVE=1 PATH="$T/bin:$PATH" sh "$T/postinst" configure 3.6.3
+check "aktif serviste güncelleme restart çağırır" 'grep -qx "restart gdrivetools-share.service" "$T/systemctl.log"'
+
 echo "[6] prerm: yalnızca kaldırmada"
 : > "$T/helper.log"
 sh "$T/prerm" remove

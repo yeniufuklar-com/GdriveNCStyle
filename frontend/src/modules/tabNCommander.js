@@ -15,6 +15,7 @@ import {
     openNCShareCreateModal,
     closeNCShareCreateModal,
     openWebLinkCreateModal,
+    openWebLinkManagerModal,
     openNCShareMonitorModal,
     closeNCShareMonitorModal,
     copyNCShareMagnet,
@@ -2348,15 +2349,17 @@ function renderTable(panelId) {
         let badgeHtml = '';
         if (entry.is_dir && entry.is_shared) {
             const isOnline = (entry.share_active_count || 0) > 0;
-            const badgeCls = isOnline ? 'nc-share-badge online' : 'nc-share-badge idle';
-            const badgeIcon = isOnline ? '🌐' : '📡';
-            const badgeText = isOnline
-                ? `${badgeIcon} ${entry.share_active_count} ${t('nc_share_active_users', 'Canlı')}`
-                : `${badgeIcon} ${t('nc_share_badge_shared', 'Paylaşımda')}`;
+            const badgeCls = isOnline ? 'nc-share-badge nc-share-badge-icon online' : 'nc-share-badge nc-share-badge-icon idle';
             const badgeTitle = isOnline
-                ? t('nc_share_badge_online_hint', 'Aktif bağlı kullanıcı var')
+                ? `${t('nc_share_badge_online_hint', 'Aktif bağlı kullanıcı var')} (${entry.share_active_count} ${t('nc_share_active_users', 'Canlı')})`
                 : t('nc_share_badge_idle_hint', 'Paylaşımda (Bağlantı bekleniyor)');
-            badgeHtml = ` <span class="${badgeCls}" data-share-id="${escapeHtml(entry.share_id || '')}" data-full-path="${escapeHtml(entry.full_path || '')}" title="${escapeHtml(badgeTitle)}">${escapeHtml(badgeText)}</span>`;
+            badgeHtml += ` <span class="${badgeCls}" data-badge-kind="magnet" data-share-id="${escapeHtml(entry.share_id || '')}" data-full-path="${escapeHtml(entry.full_path || '')}" title="${escapeHtml(badgeTitle)}" aria-label="${escapeHtml(badgeTitle)}">🧲</span>`;
+        }
+        if (entry.weblink_shared) {
+            const wlCount = entry.weblink_count || 1;
+            const wlBaseTitle = t('nc_weblink_badge_hint', 'Tarayıcı indirme linki (Web Link) aktif — yönetmek için tıklayın');
+            const wlTitle = wlCount > 1 ? `${wlBaseTitle} (${wlCount})` : wlBaseTitle;
+            badgeHtml += ` <span class="nc-share-badge nc-share-badge-icon weblink" data-badge-kind="weblink" data-share-id="${escapeHtml(entry.weblink_share_id || '')}" data-full-path="${escapeHtml(entry.full_path || '')}" title="${escapeHtml(wlTitle)}" aria-label="${escapeHtml(wlTitle)}">🔗</span>`;
         }
         const ownerEmail = isVirtualSharedRoot ? '' : (entry.shared_by || '');
 
@@ -2372,7 +2375,11 @@ function renderTable(panelId) {
             const badge = e.target.closest('.nc-share-badge');
             if (badge) {
                 e.stopPropagation();
-                openNCShareMonitorModal(badge.dataset.shareId || badge.dataset.fullPath);
+                if (badge.dataset.badgeKind === 'weblink') {
+                    openWebLinkManagerModal('live');
+                } else {
+                    openNCShareMonitorModal(badge.dataset.shareId || badge.dataset.fullPath);
+                }
                 return;
             }
             setActivePanel(panelId);

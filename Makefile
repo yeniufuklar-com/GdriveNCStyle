@@ -1,4 +1,4 @@
-.PHONY: help setup-linux test test-backend test-frontend test-simulation build-frontend build build-linux build-windows build-android build-all bump-auto bump-patch bump-minor bump-major bump-version sync-drive clean
+.PHONY: help setup-linux test test-backend test-frontend test-simulation build-frontend build build-service build-linux build-windows build-android build-all bump-auto bump-patch bump-minor bump-major bump-version sync-drive clean
 
 ifeq ($(OS),Windows_NT)
 	BUMP_CMD = powershell -ExecutionPolicy Bypass -File ./scripts/bump_version.ps1
@@ -51,6 +51,10 @@ build-frontend:
 
 build:
 	wails build
+
+build-service:
+	CGO_ENABLED=0 go build -ldflags "-s -w" -o build/bin/gdrivetools-service ./cmd/gdrivetools-service
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "-s -w" -o build/bin/GDriveToolsService.exe ./cmd/gdrivetools-service
 
 build-linux:
 	bash ./scripts/build_linux.sh

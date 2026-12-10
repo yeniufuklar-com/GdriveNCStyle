@@ -1,5 +1,87 @@
 export namespace config {
 	
+	export class ShareServiceConfig {
+	    enabled: boolean;
+	    auto_start_on_boot: boolean;
+	    auto_restart_on_crash: boolean;
+	    restart_delay_sec: number;
+	    graceful_drain_sec: number;
+	    ipc_port?: number;
+	    rate_limit_per_min: number;
+	    brute_force_threshold: number;
+	    brute_force_ban_min: number;
+	    ip_allowlist?: string[];
+	    ip_blocklist?: string[];
+	    tunnel_watchdog_sec: number;
+	    log_level: string;
+	    log_retention_days: number;
+	    log_max_size_mb: number;
+	    mail_enabled: boolean;
+	    smtp_host?: string;
+	    smtp_port: number;
+	    smtp_security: string;
+	    smtp_username?: string;
+	    smtp_password?: string;
+	    smtp_password_set?: boolean;
+	    clear_smtp_password?: boolean;
+	    mail_from?: string;
+	    mail_recipients?: string;
+	    report_schedule: string;
+	    report_time_hhmm: string;
+	    report_weekday: number;
+	    report_interval_hours: number;
+	    attach_log_file: boolean;
+	    attach_log_max_kb: number;
+	    alert_on_security: boolean;
+	    alert_on_service_lifecycle: boolean;
+	    alert_on_tunnel_drop: boolean;
+	    alert_on_share_exhausted: boolean;
+	    alert_cooldown_min: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ShareServiceConfig(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.auto_start_on_boot = source["auto_start_on_boot"];
+	        this.auto_restart_on_crash = source["auto_restart_on_crash"];
+	        this.restart_delay_sec = source["restart_delay_sec"];
+	        this.graceful_drain_sec = source["graceful_drain_sec"];
+	        this.ipc_port = source["ipc_port"];
+	        this.rate_limit_per_min = source["rate_limit_per_min"];
+	        this.brute_force_threshold = source["brute_force_threshold"];
+	        this.brute_force_ban_min = source["brute_force_ban_min"];
+	        this.ip_allowlist = source["ip_allowlist"];
+	        this.ip_blocklist = source["ip_blocklist"];
+	        this.tunnel_watchdog_sec = source["tunnel_watchdog_sec"];
+	        this.log_level = source["log_level"];
+	        this.log_retention_days = source["log_retention_days"];
+	        this.log_max_size_mb = source["log_max_size_mb"];
+	        this.mail_enabled = source["mail_enabled"];
+	        this.smtp_host = source["smtp_host"];
+	        this.smtp_port = source["smtp_port"];
+	        this.smtp_security = source["smtp_security"];
+	        this.smtp_username = source["smtp_username"];
+	        this.smtp_password = source["smtp_password"];
+	        this.smtp_password_set = source["smtp_password_set"];
+	        this.clear_smtp_password = source["clear_smtp_password"];
+	        this.mail_from = source["mail_from"];
+	        this.mail_recipients = source["mail_recipients"];
+	        this.report_schedule = source["report_schedule"];
+	        this.report_time_hhmm = source["report_time_hhmm"];
+	        this.report_weekday = source["report_weekday"];
+	        this.report_interval_hours = source["report_interval_hours"];
+	        this.attach_log_file = source["attach_log_file"];
+	        this.attach_log_max_kb = source["attach_log_max_kb"];
+	        this.alert_on_security = source["alert_on_security"];
+	        this.alert_on_service_lifecycle = source["alert_on_service_lifecycle"];
+	        this.alert_on_tunnel_drop = source["alert_on_tunnel_drop"];
+	        this.alert_on_share_exhausted = source["alert_on_share_exhausted"];
+	        this.alert_cooldown_min = source["alert_cooldown_min"];
+	    }
+	}
 	export class NCThemeSlot {
 	    name: string;
 	    colors: Record<string, string>;
@@ -151,6 +233,7 @@ export namespace config {
 	    ncshare_tunnel_provider?: string;
 	    ncshare_tailscale_auth_key?: string;
 	    ncshare_domain_name?: string;
+	    share_service?: ShareServiceConfig;
 	
 	    static createFrom(source: any = {}) {
 	        return new AppConfig(source);
@@ -212,6 +295,7 @@ export namespace config {
 	        this.ncshare_tunnel_provider = source["ncshare_tunnel_provider"];
 	        this.ncshare_tailscale_auth_key = source["ncshare_tailscale_auth_key"];
 	        this.ncshare_domain_name = source["ncshare_domain_name"];
+	        this.share_service = this.convertValues(source["share_service"], ShareServiceConfig);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -319,6 +403,7 @@ export namespace config {
 		    return a;
 		}
 	}
+	
 	
 	
 	
@@ -871,6 +956,9 @@ export namespace ncommander {
 	    is_shared?: boolean;
 	    share_id?: string;
 	    share_active_count?: number;
+	    weblink_shared?: boolean;
+	    weblink_share_id?: string;
+	    weblink_count?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new FileEntry(source);
@@ -896,6 +984,9 @@ export namespace ncommander {
 	        this.is_shared = source["is_shared"];
 	        this.share_id = source["share_id"];
 	        this.share_active_count = source["share_active_count"];
+	        this.weblink_shared = source["weblink_shared"];
+	        this.weblink_share_id = source["weblink_share_id"];
+	        this.weblink_count = source["weblink_count"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -2006,6 +2097,202 @@ export namespace ncommander {
 	        this.queued_jobs = source["queued_jobs"];
 	        this.active_job_id = source["active_job_id"];
 	    }
+	}
+
+}
+
+export namespace shareservice {
+	
+	export class AuditEntry {
+	    // Go type: time
+	    ts: any;
+	    level: string;
+	    category: string;
+	    event: string;
+	    share_id?: string;
+	    share_name?: string;
+	    share_kind?: string;
+	    remote_ip?: string;
+	    path?: string;
+	    bytes?: number;
+	    status?: string;
+	    detail?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AuditEntry(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ts = this.convertValues(source["ts"], null);
+	        this.level = source["level"];
+	        this.category = source["category"];
+	        this.event = source["event"];
+	        this.share_id = source["share_id"];
+	        this.share_name = source["share_name"];
+	        this.share_kind = source["share_kind"];
+	        this.remote_ip = source["remote_ip"];
+	        this.path = source["path"];
+	        this.bytes = source["bytes"];
+	        this.status = source["status"];
+	        this.detail = source["detail"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class LogQueryFilter {
+	    level?: string;
+	    category?: string;
+	    share_id?: string;
+	    remote_ip?: string;
+	    query?: string;
+	    limit?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new LogQueryFilter(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.level = source["level"];
+	        this.category = source["category"];
+	        this.share_id = source["share_id"];
+	        this.remote_ip = source["remote_ip"];
+	        this.query = source["query"];
+	        this.limit = source["limit"];
+	    }
+	}
+	export class LogQueryResult {
+	    entries: AuditEntry[];
+	    log_dir: string;
+	    total: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new LogQueryResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.entries = this.convertValues(source["entries"], AuditEntry);
+	        this.log_dir = source["log_dir"];
+	        this.total = source["total"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class StatusInfo {
+	    installed: boolean;
+	    running: boolean;
+	    ipc_connected: boolean;
+	    auto_start_enabled: boolean;
+	    os_service_type: string;
+	    binary_available: boolean;
+	    binary_path?: string;
+	    data_dir: string;
+	    pid?: number;
+	    version?: string;
+	    // Go type: time
+	    started_at?: any;
+	    uptime_sec?: number;
+	    active_shares: number;
+	    active_weblinks: number;
+	    active_magnet_shares: number;
+	    active_guests: number;
+	    active_transfers: number;
+	    listening_port?: number;
+	    quick_tunnel_warning: boolean;
+	    banned_ips_count: number;
+	    // Go type: time
+	    last_report_at?: any;
+	    last_report_status?: string;
+	    last_report_error?: string;
+	    total_reports_sent: number;
+	    total_alerts_sent: number;
+	    last_error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new StatusInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.installed = source["installed"];
+	        this.running = source["running"];
+	        this.ipc_connected = source["ipc_connected"];
+	        this.auto_start_enabled = source["auto_start_enabled"];
+	        this.os_service_type = source["os_service_type"];
+	        this.binary_available = source["binary_available"];
+	        this.binary_path = source["binary_path"];
+	        this.data_dir = source["data_dir"];
+	        this.pid = source["pid"];
+	        this.version = source["version"];
+	        this.started_at = this.convertValues(source["started_at"], null);
+	        this.uptime_sec = source["uptime_sec"];
+	        this.active_shares = source["active_shares"];
+	        this.active_weblinks = source["active_weblinks"];
+	        this.active_magnet_shares = source["active_magnet_shares"];
+	        this.active_guests = source["active_guests"];
+	        this.active_transfers = source["active_transfers"];
+	        this.listening_port = source["listening_port"];
+	        this.quick_tunnel_warning = source["quick_tunnel_warning"];
+	        this.banned_ips_count = source["banned_ips_count"];
+	        this.last_report_at = this.convertValues(source["last_report_at"], null);
+	        this.last_report_status = source["last_report_status"];
+	        this.last_report_error = source["last_report_error"];
+	        this.total_reports_sent = source["total_reports_sent"];
+	        this.total_alerts_sent = source["total_alerts_sent"];
+	        this.last_error = source["last_error"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 
 }

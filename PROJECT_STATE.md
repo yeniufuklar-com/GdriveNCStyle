@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v3.5.0**
+- **Güncel Sürüm:** **v3.6.5**
 - **Sürümleme Kuralı:** SemVer (`MAJOR.MINOR.PATCH`). Hedef sürüm numarası her derleme ve sürüm artırımından önce proje sahibine sorulur (AGENTS.md); derleme, Drive senkronu ve push için ayrıca açık onay gerekir. (Eski `2.0.XX` yazımı v2.4.0 öncesine aittir.)
 - **Çalışma Alanı:** `/media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama`
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,29 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 52. Yeniden Kurulum / Yükseltmede Servisi Otomatik Durdurma & Başlatma (v3.6.4)
+- `build/windows/installer/project.nsi`: Kurulum öncesinde `QueryShareServiceState` (`advapi32`) ve `StopRunningAppsForUpgrade` ile çalışan `GDriveToolsShareService` (önceden aktifse `$ShareServiceWasRunning=1` kaydedilerek) ve açık `GDriveTools.exe` kapatılır; dosya güncellemesi bitince `Section "-RestartService"` önceden aktif servisi otomatik başlatır.
+- `scripts/deb/postinst`: `.deb` yükseltmesinde (`$2` dolu) zaten aktif olan sistem/kullanıcı `gdrivetools-share.service` birimleri otomatik yeniden başlatılır; `installer_nsi_test.go` ve `scripts/deb/test_desktop_shortcut.sh` ile doğrulandı.
+
+### 51. Servis Modu Paylaşım İşaretlemesi, Sade `🧲`/`🔗` İkon Rozetleri & Servis Rozeti Dil Düzeltmesi (v3.6.3)
+- `pkg/ncommander/models.go`, `ncshare_server.go` & `app.go`: `FileEntry` modeline `WebLinkShared`/`WebLinkShareID`/`WebLinkCount` eklendi; `AnnotateEntriesFromShares()` ile hem masaüstü hem 7/24 servis modunda (Windows harf büyüklüğü duyarsız yol eşleştirmesiyle) klasör/dosyalar işaretlendi.
+- `frontend/src/modules/tabNCommander.js`, `style.css` & `lang/*.json`: Klasör ve dosya satırlarına yazısız sade **`🧲`** (aktif misafirde yeşil) ve **`🔗`** rozetleri (Modern + Retro tema, tooltip + tek tıkla Monitör / Web Link Yöneticisi) ile 9 dilde `813` simetrik anahtar eklendi.
+- `frontend/src/main.js`, `serviceSettings.js` & `i18n.js`: `refreshServiceToolbarBadge()` açılışta `loadLanguage()` sonrasına alındı, dil değişiminde yenilenmesi sağlandı ve `t('key', 'yedek')` kullanımıyla `nc_service_pill_active` ham anahtar sızıntısı giderildi.
+
+### 50. Windows Servis Çökme, SCM Zaman Aşımı & IPC Güvenilirlik Düzeltmeleri (v3.6.2)
+- `pkg/shareservice/os_service_windows.go`: `QueryOSStatus()` içindeki `var cfgBuf [4096]byte` + `unsafe.Pointer` `QueryServiceConfig` `0xc0000005` çökmesi `mgr.Service.Query()` + `windows/registry` okumasıyla sıfır `unsafe` olacak şekilde düzeltildi; UAC yardımcısına `--data-dir` ve `service_logs/helper-last-error.txt` hata raporlaması eklendi.
+- `pkg/shareservice/daemon.go` & `app_shareservice.go`: `Daemon.Start()` IPC/workers başladıktan hemen sonra döner, `LoadPersistentShares()` arka planda (`WaitSharesLoaded` + `nc:shares-changed`) çalışır (Windows SCM 30 sn `Error 1053` önlendi); `SetUseTLS(true)` uyumsuzluğu kaldırıldı ve `StartShareService()` öncesi `.service_ipc_token` ön-oluşturma eklendi.
+
+### 49. Kalıcı Paylaşım Yükleme, Tünel Kilidi & Veri Taşıma Düzeltmeleri (v3.6.1)
+- `app.go` açılışında `LoadPersistentShares()` non-blocking çalıştırılıp hata/atlama logları ve `nc:shares-changed` olayı eklendi.
+- `ncshare_server.go` sabit port meşgulse retry + ephemeral fallback ve `nc_shares.json` yazma/atlama diagnostik logları eklendi; `ncshare_tailscale.go` `acquireSharedTsnetFunnelCtx` single-flight başlatmasıyla kilit blokajı giderildi.
+- `pkg/datamigrate/migrate.go` ve `build/windows/installer/project.nsi` listelerine `nc_shares.json`, `nc_weblink_archive.json`, `ncshare_cert.pem`, `ncshare_key.pem`, `tsnet-state` eklendi; süreli Magnet paylaşımları da `persistent: true` yapıldı.
+
+### 48. 7/24 Çapraz Platform Arka Plan Paylaşım Servisi (v3.6.0)
+- **Başsız Servis & OS Yönetimi (`cmd/gdrivetools-service/`, `pkg/shareservice/`):** Wails/GUI bağımlılığı olmayan `gdrivetools-service` (Linux `systemd --user` + `linger` / sistem yedeği) ve `GDriveToolsService.exe` (Windows SCM `GDriveToolsShareService` + UAC `runas`) ile masaüstü uygulaması kapansa dahi NCShare Web Link ve Magnet paylaşımlarının tüm kurallarıyla 7/24 sürmesi sağlandı.
+- **Güvenlik, Devir (Handoff), Loglar ve SMTP Raporlama (`pkg/ncommander/ncshare_guard.go`, `app_shareservice.go`):** CIDR IP allow/blocklist, IP hız sınırı, brute-force geçici IP ban, tünel watchdog, `service_logs/` (`0700`/`0600`) günlük & JSONL denetim izleri (PIN/token maskeleme), AES-256-GCM şifreli SMTP parolası, zamanlanmış özet raporlar/uyarılar ve kimlik doğrulamalı yerel IPC + SSE köprüsü eklendi.
+- **3 Sekmeli Servis Ayarları UI, 9 Dil & Paketleme (`frontend/src/modules/serviceSettings.js`, `lang/*.json`, `scripts/*`):** Ayarlar modalı, `#nc-service-status-pill`, 9 dil × 812 simetrik anahtar ve `.deb`/`.AppImage`/NSIS Setup/Windows Portable paketleme entegrasyonu tamamlandı.
 
 ### 47. Ayarlarda Seçimli Sekme Görünürlüğü (v3.5.0)
 - **Yapılandırma (`pkg/config/config.go`):** `AppConfig`'e `show_tab_download`, `show_tab_upload`, `show_tab_compare`, `show_tab_gmail` boolean alanları eklendi (varsayılan `false`); varsayılan `ActiveTab` `"ncommander"` olarak güncellendi.

@@ -1,0 +1,355 @@
+package shareservice
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net"
+	"net/mail"
+	"net/smtp"
+	"strings"
+	"time"
+)
+
+// SMTPConfig holds resolved SMTP connection settings (with decrypted password).
+type SMTPConfig struct {
+	Host     string
+	Port     int
+	Security string // "starttls", "tls", "none"
+	Username string
+	Password string
+	From     string
+}
+
+// MailMessage represents an outgoing email with plain text, HTML, and an optional attachment.
+type MailMessage struct {
+	To             []string
+	Subject        string
+	TextBody       string
+	HTMLBody       string
+	AttachmentName string
+	AttachmentData []byte
+}
+
+// SMTPMailer sends emails over SMTP with STARTTLS/TLS, header injection protection, and timeouts.
+type SMTPMailer struct {
+	dialTimeout time.Duration
+	dialFunc    func(ctx context.Context, network, addr string) (net.Conn, error)
+}
+
+// NewSMTPMailer creates a new SMTP mailer.
+func NewSMTPMailer() *SMTPMailer {
+	return &SMTPMailer{
+		dialTimeout: 15 * time.Second,
+	}
+}
+
+// ParseRecipients splits a comma/semicolon-separated recipient string into validated email addresses.
+func ParseRecipients(raw string) ([]string, error) {
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';' || r == '\n' || r == '\r'
+	})
+	var out []string
+	seen := make(map[string]bool)
+	for _, p := range parts {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			continue
+		}
+		if hasCRLF(trimmed) {
+			return nil, fmt.Errorf("geçersiz alıcı adresi: %q", trimmed)
+		}
+		addr, err := mail.ParseAddress(trimmed)
+		if err != nil || addr.Address == "" {
+			return nil, fmt.Errorf("geçersiz e-posta adresi: %q", trimmed)
+		}
+		lower := strings.ToLower(addr.Address)
+		if !seen[lower] {
+			seen[lower] = true
+			out = append(out, addr.Address)
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("en az bir geçerli alıcı e-posta adresi gerekli")
+	}
+	return out, nil
+}
+
+func hasCRLF(s string) bool {
+	return strings.ContainsAny(s, "\r\n")
+}
+
+func sanitizeHeaderValue(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' {
+			return ' '
+		}
+		return r
+	}, strings.TrimSpace(s))
+}
+
+// loginAuth implements SMTP AUTH LOGIN for servers that do not advertise PLAIN.
+type loginAuth struct {
+	username string
+	password string
+}
+
+func (a *loginAuth) Start(_ *smtp.ServerInfo) (string, []byte, error) {
+	return "LOGIN", []byte(a.username), nil
+}
+
+func (a *loginAuth) Next(fromServer []byte, more bool) ([]byte, error) {
+	if !more {
+		return nil, nil
+	}
+	prompt := strings.ToLower(strings.TrimSpace(string(fromServer)))
+	if strings.Contains(prompt, "user") {
+		return []byte(a.username), nil
+	}
+	if strings.Contains(prompt, "pass") {
+		return []byte(a.password), nil
+	}
+	return nil, fmt.Errorf("unexpected SMTP AUTH LOGIN prompt: %q", string(fromServer))
+}
+
+// Send transmits msg via cfg.
+func (m *SMTPMailer) Send(ctx context.Context, cfg SMTPConfig, msg MailMessage) error {
+	host := strings.TrimSpace(cfg.Host)
+	if host == "" {
+		return errors.New("SMTP sunucu adresi (host) boş olamaz")
+	}
+	if hasCRLF(host) || hasCRLF(cfg.Username) {
+		return errors.New("geçersiz SMTP yapılandırma karakteri")
+	}
+	port := cfg.Port
+	if port <= 0 || port > 65535 {
+		port = 587
+	}
+	fromRaw := strings.TrimSpace(cfg.From)
+	if fromRaw == "" {
+		fromRaw = strings.TrimSpace(cfg.Username)
+	}
+	fromAddr, err := mail.ParseAddress(fromRaw)
+	if err != nil || fromAddr.Address == "" || hasCRLF(fromRaw) {
+		return errors.New("geçerli bir gönderici (From) e-posta adresi gerekli")
+	}
+	if len(msg.To) == 0 {
+		return errors.New("alıcı listesi boş")
+	}
+	cleanTo := make([]string, 0, len(msg.To))
+	for _, rcpt := range msg.To {
+		if hasCRLF(rcpt) {
+			return errors.New("alıcı adresinde geçersiz satır sonu karakteri")
+		}
+		parsed, err := mail.ParseAddress(rcpt)
+		if err != nil || parsed.Address == "" {
+			return fmt.Errorf("geçersiz alıcı adresi: %q", rcpt)
+		}
+		cleanTo = append(cleanTo, parsed.Address)
+	}
+
+	rawMIME, err := buildMIMEMessage(fromAddr.String(), cleanTo, msg)
+	if err != nil {
+		return err
+	}
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	timeout := m.dialTimeout
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	addr := net.JoinHostPort(host, fmt.Sprintf("%d", port))
+	sec := strings.ToLower(strings.TrimSpace(cfg.Security))
+	if sec == "" {
+		sec = "starttls"
+	}
+
+	dial := m.dialFunc
+	if dial == nil {
+		d := &net.Dialer{Timeout: timeout}
+		dial = d.DialContext
+	}
+
+	tlsCfg := &tls.Config{
+		ServerName: host,
+		MinVersion: tls.VersionTLS12,
+	}
+
+	var conn net.Conn
+	if sec == "tls" {
+		rawConn, derr := dial(dialCtx, "tcp", addr)
+		if derr != nil {
+			return fmt.Errorf("SMTP TLS bağlantısı başarısız (%s): %w", addr, derr)
+		}
+		tConn := tls.Client(rawConn, tlsCfg)
+		if herr := tConn.HandshakeContext(dialCtx); herr != nil {
+			_ = rawConn.Close()
+			return fmt.Errorf("SMTP TLS el sıkışması başarısız: %w", herr)
+		}
+		conn = tConn
+	} else {
+		rawConn, derr := dial(dialCtx, "tcp", addr)
+		if derr != nil {
+			return fmt.Errorf("SMTP bağlantısı başarısız (%s): %w", addr, derr)
+		}
+		conn = rawConn
+	}
+
+	_ = conn.SetDeadline(time.Now().Add(timeout * 2))
+	client, err := smtp.NewClient(conn, host)
+	if err != nil {
+		_ = conn.Close()
+		return fmt.Errorf("SMTP istemcisi başlatılamadı: %w", err)
+	}
+	defer client.Close()
+
+	if sec == "starttls" {
+		if ok, _ := client.Extension("STARTTLS"); ok {
+			if err := client.StartTLS(tlsCfg); err != nil {
+				return fmt.Errorf("SMTP STARTTLS başarısız: %w", err)
+			}
+		} else {
+			return errors.New("SMTP sunucusu STARTTLS desteklemiyor")
+		}
+	}
+
+	if strings.TrimSpace(cfg.Username) != "" {
+		if ok, mechs := client.Extension("AUTH"); ok {
+			var auth smtp.Auth
+			if strings.Contains(strings.ToUpper(mechs), "LOGIN") && !strings.Contains(strings.ToUpper(mechs), "PLAIN") {
+				auth = &loginAuth{username: cfg.Username, password: cfg.Password}
+			} else {
+				auth = smtp.PlainAuth("", cfg.Username, cfg.Password, host)
+			}
+			if err := client.Auth(auth); err != nil {
+				return fmt.Errorf("SMTP kimlik doğrulaması başarısız: %w", err)
+			}
+		}
+	}
+
+	if err := client.Mail(fromAddr.Address); err != nil {
+		return fmt.Errorf("SMTP MAIL FROM hatası: %w", err)
+	}
+	for _, rcpt := range cleanTo {
+		if err := client.Rcpt(rcpt); err != nil {
+			return fmt.Errorf("SMTP RCPT TO (%s) hatası: %w", rcpt, err)
+		}
+	}
+
+	w, err := client.Data()
+	if err != nil {
+		return fmt.Errorf("SMTP DATA hatası: %w", err)
+	}
+	if _, err := w.Write(rawMIME); err != nil {
+		_ = w.Close()
+		return fmt.Errorf("SMTP gövde yazma hatası: %w", err)
+	}
+	if err := w.Close(); err != nil {
+		return fmt.Errorf("SMTP DATA kapatma hatası: %w", err)
+	}
+	return client.Quit()
+}
+
+func randomBoundary() string {
+	b := make([]byte, 12)
+	_, _ = rand.Read(b)
+	return "GDT_" + hex.EncodeToString(b)
+}
+
+func buildMIMEMessage(from string, to []string, msg MailMessage) ([]byte, error) {
+	subject := sanitizeHeaderValue(msg.Subject)
+	if subject == "" {
+		subject = "GDriveTools Share Service"
+	}
+	var buf bytes.Buffer
+
+	writeHeader := func(k, v string) {
+		buf.WriteString(k)
+		buf.WriteString(": ")
+		buf.WriteString(sanitizeHeaderValue(v))
+		buf.WriteString("\r\n")
+	}
+
+	writeHeader("From", from)
+	writeHeader("To", strings.Join(to, ", "))
+	writeHeader("Subject", encodeRFC2047IfNeeded(subject))
+	writeHeader("Date", time.Now().Format(time.RFC1123Z))
+	writeHeader("MIME-Version", "1.0")
+
+	hasAttach := len(msg.AttachmentData) > 0 && strings.TrimSpace(msg.AttachmentName) != ""
+	mixedBoundary := randomBoundary()
+	altBoundary := randomBoundary()
+
+	if hasAttach {
+		writeHeader("Content-Type", fmt.Sprintf(`multipart/mixed; boundary="%s"`, mixedBoundary))
+		buf.WriteString("\r\n")
+		buf.WriteString("--" + mixedBoundary + "\r\n")
+	}
+
+	if strings.TrimSpace(msg.HTMLBody) != "" {
+		buf.WriteString(fmt.Sprintf("Content-Type: multipart/alternative; boundary=\"%s\"\r\n\r\n", altBoundary))
+
+		// Plain text part
+		buf.WriteString("--" + altBoundary + "\r\n")
+		buf.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
+		buf.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
+		writeBase64Wrapped(&buf, []byte(msg.TextBody))
+
+		// HTML part
+		buf.WriteString("--" + altBoundary + "\r\n")
+		buf.WriteString("Content-Type: text/html; charset=UTF-8\r\n")
+		buf.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
+		writeBase64Wrapped(&buf, []byte(msg.HTMLBody))
+
+		buf.WriteString("--" + altBoundary + "--\r\n")
+	} else {
+		buf.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
+		buf.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
+		writeBase64Wrapped(&buf, []byte(msg.TextBody))
+	}
+
+	if hasAttach {
+		attachName := sanitizeHeaderValue(msg.AttachmentName)
+		attachName = strings.ReplaceAll(attachName, `"`, "_")
+		buf.WriteString("--" + mixedBoundary + "\r\n")
+		buf.WriteString(fmt.Sprintf("Content-Type: text/plain; charset=UTF-8; name=\"%s\"\r\n", attachName))
+		buf.WriteString(fmt.Sprintf("Content-Disposition: attachment; filename=\"%s\"\r\n", attachName))
+		buf.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
+		writeBase64Wrapped(&buf, msg.AttachmentData)
+		buf.WriteString("--" + mixedBoundary + "--\r\n")
+	}
+
+	return buf.Bytes(), nil
+}
+
+func encodeRFC2047IfNeeded(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] > 127 {
+			return "=?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte(s)) + "?="
+		}
+	}
+	return s
+}
+
+func writeBase64Wrapped(buf *bytes.Buffer, data []byte) {
+	enc := base64.StdEncoding.EncodeToString(data)
+	for len(enc) > 76 {
+		buf.WriteString(enc[:76])
+		buf.WriteString("\r\n")
+		enc = enc[76:]
+	}
+	if len(enc) > 0 {
+		buf.WriteString(enc)
+		buf.WriteString("\r\n")
+	}
+}

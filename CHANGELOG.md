@@ -5,6 +5,68 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [3.6.5] - 2026-12-11
+
+### Fixed
+- **NCommander: Windows'ta geçersiz karakterli Drive dosya adlarının yerel klasöre kopyalanamaması (`pkg/ncommander/target_name.go`, `operations.go`):**
+  - Google Drive / FTP / SFTP kaynağından Windows yerel hedefe aktarımda adında `: * ? " < > |` vb. bulunan dosya ve klasörler (örn. `[2026-12-11 00:28] E-Posta İçeriği.png`) son `rename` adımında "The filename, directory name, or volume label syntax is incorrect" hatasıyla kopyalanamıyordu. Hedef adlar artık bu karakterler `_` ile değiştirilerek, sondaki nokta/boşluklar kırpılarak ve Windows'a ayrılmış aygıt adları (`CON`, `NUL`, ...) öneklenerek yazılır; çakışma denetimi de temizlenmiş adla yapılır. Linux ve uzak hedeflerde adlar değişmez.
+  - Hata içeren aktarımların özet satırı artık "başarıyla tamamlandı" yerine "X hata ile tamamlandı" uyarısı verir.
+
+## [3.6.4] - 2026-11-29
+
+### Fixed
+- **Windows Kurulum & Linux `.deb` Yükseltmesinde Çalışan Servis Yönetimi (`build/windows/installer/project.nsi`, `scripts/deb/postinst`):**
+  - Windows NSIS kurulum sihirbazı dosya kopyalamaya başlamadan önce (`StopRunningAppsForUpgrade`) Win32 SCM üzerinden çalışan `GDriveToolsShareService` durumunu denetler; çalışıyorsa `$ShareServiceWasRunning = 1` olarak işaretleyip servisi zarifçe durdurur (zaman aşımında kilidi kaldırır) ve açık/tepsideki `GDriveTools.exe` süreçlerini kapatır.
+  - Dosyalar güncellendikten sonra yalnızca kurulumdan önce çalışıyor olan (`$ShareServiceWasRunning == 1`) `GDriveToolsShareService` otomatik yeniden başlatılır (`Section "-RestartService"`).
+  - Linux `.deb` paket yükseltmesinde (`postinst configure <eski-sürüm>`), sistem genelinde veya oturum açmış kullanıcı altında zaten aktif olan `gdrivetools-share.service` yeni ikiliyle otomatik yeniden başlatılır.
+
+## [3.6.3] - 2026-11-29
+
+### Added
+- **7/24 Servis Modu Paylaşım Rozetleri & Sade İkon Görünümü (`models.go`, `ncshare_server.go`, `app.go`, `tabNCommander.js`, `style.css`):**
+  - `AnnotateEntriesFromShares()` (Windows'ta büyük/küçük harf duyarsız yol eşleştirmesiyle) eklendi ve `NCListEntries()` üzerinden 7/24 arka plan servisi aktifken de yerel klasör ve dosyaların servisin canlı paylaşım listesiyle işaretlenmesi sağlandı.
+  - Magnet ile paylaşılan klasörlerin yanında yazısız sade **`🧲`** rozeti (aktif bağlı misafir varsa yeşil vurgulu, detaylar tooltip'te; tıklayınca Canlı Monitör açılır) eklendi.
+  - Web Link (`/d/...`) ile paylaşılan dosya ve klasörlerin yanında yazısız sade **`🔗`** rozeti (tıklayınca Web Link Yöneticisi `Canlı Linkler` açılır) ve Retro/Modern tema stilleri ile 9 dilde (`813` simetrik anahtar) `nc_weblink_badge_hint` çevirisi eklendi.
+
+### Fixed
+- **Açılışta & Dil Değişiminde `nc_service_pill_active` Anahtar Sızıntısı (`main.js`, `serviceSettings.js`, `i18n.js`):**
+  - Başlangıçta `refreshServiceToolbarBadge()` çağrısı `await loadLanguage(state.currentLang)` sonrasına taşındı ve dil seçici değiştiğinde servis rozeti anında yeniden çevrilecek şekilde güncellendi; `serviceSettings.js` içindeki tüm `t('key') || 'yedek'` ifadeleri iki parametreli `t('key', 'yedek')` biçimine çevrilerek ham anahtar metinlerinin görünmesi önlendi.
+
+## [3.6.2] - 2026-11-28
+
+### Fixed
+- **Windows Paylaşım Servisi `0xc0000005` Çökmesi, SCM Başlatma Zaman Aşımı & IPC Güvenilirliği (`pkg/shareservice/os_service_windows.go`, `daemon.go`, `app_shareservice.go`, `cmd/gdrivetools-service/main.go`):**
+  - `QueryOSStatus()` içinde stack tamponu (`var cfgBuf [4096]byte`) üzerinden `unsafe.Pointer` ile `windows.QueryServiceConfig()` çağrılmasının servis kurulduktan hemen sonra ve sonraki her uygulama açılışında yol açtığı `ACCESS_VIOLATION (0xc0000005)` çökmesi giderildi; durum/PID sorgusu standart `mgr.Service.Query()` ile, otomatik başlatma (`AutoStartEnabled`) ise `unsafe` ve yönetici yetkisi gerektirmeyen `golang.org/x/sys/windows/registry` (`HKLM\SYSTEM\CurrentControlSet\Services\GDriveToolsShareService\Start`) okumasıyla değiştirildi.
+  - `Daemon.Start()` içinde IPC sunucusu, watchdog, zamanlayıcı ve süresi dolmuş link temizleyicisi anında başlatılıp `LoadPersistentShares()` takip edilen arka plan goroutine'ine (`WaitSharesLoaded` + SSE `nc:shares-changed`) taşındı; böylece Windows SCM servisi 30 saniyelik başlatma zaman aşımına (`Error 1053`) takılmadan 1 saniyenin altında `Running` durumuna geçer.
+  - Servis modundaki gereksiz `hostMgr.SetUseTLS(true)` zorlaması kaldırılarak masaüstü uygulamasıyla birebir aynı HTTP + harici tünel (Tailscale Funnel / Cloudflare Tunnel) HTTPS sonlandırma davranışı sağlandı.
+  - `StartShareService()` içinde servis başlatılmadan önce `.service_ipc_token` dosyasının kullanıcı izinleriyle ön-oluşturulması eklendi; UAC yardımcısı (`ShellExecuteExW("runas")`) artık `--data-dir` parametresini konum bağımsız tüm alt komutlara iletiyor ve hata durumunda `service_logs/helper-last-error.txt` üzerinden gerçek hata metnini arayüze aktarıyor.
+
+## [3.6.1] - 2026-11-28
+
+### Fixed
+- **NCShare Kalıcı Paylaşım Yükleme, Tünel Kilidi & Veri Taşıma Dayanıklılığı (`app.go`, `ncshare_server.go`, `ncshare_tailscale.go`, `pkg/datamigrate/`, `project.nsi`, `ncshareDialog.js`):**
+  - Açılışta `LoadPersistentShares()` artık Wails UI akışını bloke etmeden çalıştırılıyor (`ctx != nil`), yüklenen/atlanan tüm kayıtlar ve hatalar açıkça loglanıyor ve işlem tamamlandığında ön yüz araç çubuğunu anında güncellemek için `nc:shares-changed` olayı yayınlanıyor.
+  - Yapılandırılmış sabit port yeniden başlatma sırasında geçici olarak meşgulse kısa yeniden denemenin ardından otomatik boş porta (`0.0.0.0:0`) yedek geçiş eklendi ve `savePersistentSharesLocked()` yazma hataları loglanır hale getirildi.
+  - Çoklu paylaşımlarda `acquireSharedTsnetFunnelCtx` single-flight başlatması ile `tsnetFunnelMu` kilidinin uzun süren `ListenFunnel` çağrıları sırasında diğer paylaşımları veya zaman aşımını kilitlemesi giderildi.
+  - Windows `pkg/datamigrate.Items` ve NSIS `GrantLegacyDataItems` / `DeleteLegacyDataItems` listelerine `nc_shares.json`, `nc_weblink_archive.json`, `ncshare_cert.pem`, `ncshare_key.pem` ve `tsnet-state` eklendi.
+  - Süreli Magnet klasör paylaşımları (`1 Saat`, `24 Saat`) da artık `persistent: true` olarak kaydediliyor (yalnızca açıkça `Geçici` seçilenler geçici kalır).
+
+## [3.6.0] - 2026-11-28
+
+### Added
+- **7/24 Çapraz Platform Arka Plan Paylaşım Servisi (`pkg/shareservice/`, `cmd/gdrivetools-service/`):**
+  - Masaüstü uygulaması kapatılsa dahi NCShare Web Link ve Magnet klasör/dosya paylaşımlarının tüm kurallarıyla (süre, indirme limiti, 2 saatlik klasör oturum pasaportu, PIN, `ro`/`drop`/`rw` yetkileri) kesintisiz devam etmesini sağlayan saf Go başsız servis ikilisi (`gdrivetools-service` / `GDriveToolsService.exe`).
+  - Linux (`systemd --user` + `loginctl enable-linger` ve `/etc/systemd/system` + `pkexec` yedeği) ve Windows SCM (`GDriveToolsShareService` + `ShellExecuteExW("runas")` UAC yükseltmesi) kurulum, kaldırma, başlatma, durdurma, yeniden başlatma ve açılışta otomatik başlatma desteği; servis kaldırılırken paylaşım yapılandırmaları ve `service_logs/` korunur.
+  - Başlatma sırasında masaüstü uygulamasındaki aktif paylaşımları `nc_shares.json` ile devralan seamless handoff, port çakışması önleme (`ResetHostManager`) ve kimlik doğrulamalı yerel IPC + SSE olay akışı (`service.sock` / `127.0.0.1` + `service_ipc.json`, `.service_ipc_token`, `Origin`/`Host` DNS-rebinding koruması).
+- **Güvenlik Duvarı & Dayanıklılık (`pkg/ncommander/ncshare_guard.go`, `pkg/shareservice/watchdog.go`):**
+  - CIDR IP izin/engel listeleri (`allow_cidrs`/`block_cidrs`), IP başına hız sınırlama (rate limit), brute-force otomatik geçici IP engelleme, yalnızca loopback reverse-proxy başlıklarına güvenen istemci IP çıkarımı (`ExtractTrustedClientIP`), tünel sağlık watchdog'u ve zarif HTTP kapatma (`CloseWithTimeout`).
+- **Ayrılmış Servis Günlükleri & SMTP E-posta Raporlama (`pkg/shareservice/logger.go`, `mailer.go`, `reporter.go`):**
+  - `<data_dir>/service_logs/` (`0700`/`0600`) altında günlük rotasyonlu `service-YYYY-MM-DD.log` ve `audit-YYYY-MM-DD.jsonl` denetim izleri; token/PIN/parola maskelemesi (`RedactSensitive`) ve saklama temizliği.
+  - `.master_key` ile AES-256-GCM şifreli SMTP parolası, zamanlanmış özet raporlar (`off`/`daily`/`weekly`/`interval`), spam önleyici bekleme süreli kritik güvenlik uyarıları ve Test Mail / Şimdi Rapor Gönder işlemleri.
+- **3 Sekmeli Servis Ayarları Arayüzü, 9 Dil & Paketleme:**
+  - Ayarlar penceresine Servis Kontrolü, Güvenlik/Log Politikası + canlı filtrelenebilir log görüntüleyici ve SMTP E-posta Raporlama sekmeleri ile araç çubuğu `#nc-service-status-pill` eklendi; 9 dil dosyası `812` simetrik anahtar ile güncellendi.
+  - `scripts/build_linux.sh`, `scripts/build_windows.sh`, `scripts/package_deb.sh`, `scripts/package_appimage.sh`, `scripts/package_portable_windows.sh` ve `build/windows/installer/project.nsi` servis ikililerini paketleyip kaldırma sırasında SCM kaydını temizleyecek şekilde güncellendi.
+
 ## [3.5.0] - 2026-11-24
 
 ### Added

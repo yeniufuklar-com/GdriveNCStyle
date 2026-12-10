@@ -47,10 +47,15 @@ func NewManager(driveSrv *drive.Service, logger func(string, string), eventEmitt
 		eventEmitter:   eventEmitter,
 		hostManager:    NewNCShareHostManager(),
 	}
-	if eventEmitter != nil && m.hostManager != nil {
-		m.hostManager.SetOnActivity(func(ev NCShareActivityEvent) {
-			eventEmitter("nc:share-activity", ev)
-		})
+	if m.hostManager != nil {
+		if logger != nil {
+			m.hostManager.SetLogger(logger)
+		}
+		if eventEmitter != nil {
+			m.hostManager.SetOnActivity(func(ev NCShareActivityEvent) {
+				eventEmitter("nc:share-activity", ev)
+			})
+		}
 	}
 	m.transferEngine.SourceResolver = m.GetSource
 	// WP7 review: a trashed orphan folder may be cached by another Drive
@@ -109,10 +114,15 @@ func (m *Manager) SetCallbacks(logger func(string, string), eventEmitter func(st
 	m.eventEmitter = eventEmitter
 	m.transferEngine.Logger = logger
 	m.transferEngine.EventEmitter = eventEmitter
-	if m.hostManager != nil && eventEmitter != nil {
-		m.hostManager.SetOnActivity(func(ev NCShareActivityEvent) {
-			eventEmitter("nc:share-activity", ev)
-		})
+	if m.hostManager != nil {
+		if logger != nil {
+			m.hostManager.SetLogger(logger)
+		}
+		if eventEmitter != nil {
+			m.hostManager.SetOnActivity(func(ev NCShareActivityEvent) {
+				eventEmitter("nc:share-activity", ev)
+			})
+		}
 	}
 }
 
@@ -137,6 +147,32 @@ func (m *Manager) SetHostManager(hm *NCShareHostManager) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.hostManager = hm
+}
+
+// ResetHostManager closes the current in-process NCShareHostManager (releasing ports and tunnels)
+// and installs a fresh idle instance.
+func (m *Manager) ResetHostManager() {
+	m.mu.Lock()
+	old := m.hostManager
+	logger := m.logger
+	emitter := m.eventEmitter
+	fresh := NewNCShareHostManager()
+	if fresh != nil {
+		if logger != nil {
+			fresh.SetLogger(logger)
+		}
+		if emitter != nil {
+			fresh.SetOnActivity(func(ev NCShareActivityEvent) {
+				emitter("nc:share-activity", ev)
+			})
+		}
+	}
+	m.hostManager = fresh
+	m.mu.Unlock()
+
+	if old != nil {
+		_ = old.Close()
+	}
 }
 
 func (m *Manager) resolveGDriveAccountService(accountID string) (*drive.Service, string, string) {

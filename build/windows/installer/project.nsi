@@ -118,6 +118,8 @@ Var InstDirOurs
 # folder, GDriveTools.exe present): only then are generic names (logs,
 # backup, lang, tokens, config.json ...) deleted from $INSTDIR.
 Var UninstDirOurs
+# 1 = kurulum/güncelleme başlangıcında paylaşım servisi çalışıyordu (bitişte yeniden başlatılır).
+Var ShareServiceWasRunning
 
 # Directory page: the "Next" button stays disabled for a forbidden folder
 # (drive/volume root, Program Files itself, Windows/system/user folders).
@@ -245,6 +247,11 @@ FunctionEnd
     !insertmacro GrantLegacyDataItem "favorites.json"
     !insertmacro GrantLegacyDataItem "remote_profiles.json"
     !insertmacro GrantLegacyDataItem "known_hosts.json"
+    !insertmacro GrantLegacyDataItem "nc_shares.json"
+    !insertmacro GrantLegacyDataItem "nc_weblink_archive.json"
+    !insertmacro GrantLegacyDataItem "ncshare_cert.pem"
+    !insertmacro GrantLegacyDataItem "ncshare_key.pem"
+    !insertmacro GrantLegacyDataItem "tsnet-state"
     !insertmacro GrantLegacyDataItem "queue.db"
     !insertmacro GrantLegacyDataItem "queue.db-wal"
     !insertmacro GrantLegacyDataItem "queue.db-shm"
@@ -259,11 +266,16 @@ FunctionEnd
     Delete "$INSTDIR\remote_profiles.json"
     Delete "$INSTDIR\favorites.json"
     Delete "$INSTDIR\known_hosts.json"
+    Delete "$INSTDIR\nc_shares.json"
+    Delete "$INSTDIR\nc_weblink_archive.json"
+    Delete "$INSTDIR\ncshare_cert.pem"
+    Delete "$INSTDIR\ncshare_key.pem"
     Delete "$INSTDIR\.master_key"
     Delete "$INSTDIR\queue.db"
     Delete "$INSTDIR\queue.db-wal"
     Delete "$INSTDIR\queue.db-shm"
     RMDir /r "$INSTDIR\tokens"
+    RMDir /r "$INSTDIR\tsnet-state"
     RMDir /r "$INSTDIR\logs"
     RMDir /r "$INSTDIR\backup"
 !macroend
@@ -288,6 +300,74 @@ FunctionEnd
     !insertmacro DeleteLegacyShortcuts
     !insertmacro wails.setShellContext
 !macroend
+
+!define SHARE_SERVICE_NAME "GDriveToolsShareService"
+
+# QueryShareServiceState: $R0 = dwCurrentState (0=yok/hata, 1=STOPPED, 2=START_PENDING, 3=STOP_PENDING, 4=RUNNING)
+Function QueryShareServiceState
+    StrCpy $R0 0
+    System::Call 'advapi32::OpenSCManagerW(p 0, p 0, i 0x0001) p .r1'
+    ${If} $1 != 0
+        System::Call 'advapi32::OpenServiceW(p r1, w "${SHARE_SERVICE_NAME}", i 0x0004) p .r2'
+        ${If} $2 != 0
+            System::Call '*(i 0, i 0, i 0, i 0, i 0, i 0, i 0) p .r3'
+            ${If} $3 != 0
+                System::Call 'advapi32::QueryServiceStatus(p r2, p r3) i .r4'
+                ${If} $4 != 0
+                    System::Call '*$3(i, i .r5)'
+                    StrCpy $R0 $5
+                ${EndIf}
+                System::Free $3
+            ${EndIf}
+            System::Call 'advapi32::CloseServiceHandle(p r2)'
+        ${EndIf}
+        System::Call 'advapi32::CloseServiceHandle(p r1)'
+    ${EndIf}
+FunctionEnd
+
+# Kurulum / yeniden kurulum sırasında çalışan servisi ve açık masaüstü uygulamasını kapatır.
+# Servis önceden çalışıyorsa kurulum bitiminde tekrar başlatılmak üzere $ShareServiceWasRunning = 1 işaretlenir.
+Function StopRunningAppsForUpgrade
+    StrCpy $ShareServiceWasRunning 0
+    Call QueryShareServiceState
+    ${If} $R0 == 4
+    ${OrIf} $R0 == 2
+        StrCpy $ShareServiceWasRunning 1
+        DetailPrint "Çalışan paylaşım servisi (${SHARE_SERVICE_NAME}) güncelleme için durduruluyor..."
+        nsExec::ExecToLog '"$SYSDIR\sc.exe" stop ${SHARE_SERVICE_NAME}'
+        Pop $R7
+    ${EndIf}
+
+    ${If} $R0 == 4
+    ${OrIf} $R0 == 2
+    ${OrIf} $R0 == 3
+        StrCpy $R8 0
+        ${Do}
+            Call QueryShareServiceState
+            ${If} $R0 == 1
+            ${OrIf} $R0 == 0
+                ${ExitDo}
+            ${EndIf}
+            IntOp $R8 $R8 + 1
+            ${If} $R8 >= 30
+                DetailPrint "Paylaşım servisi durdurma süresi doldu, işlem zorla sonlandırılıyor..."
+                nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM GDriveToolsService.exe'
+                Pop $R7
+                Sleep 500
+                ${ExitDo}
+            ${EndIf}
+            Sleep 500
+        ${Loop}
+    ${EndIf}
+
+    # Açık veya sistem tepsisinde çalışan masaüstü uygulamasını kapat (dosya kilidini kaldır)
+    nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /IM ${PRODUCT_EXECUTABLE}'
+    Pop $R7
+    Sleep 800
+    nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM ${PRODUCT_EXECUTABLE}'
+    Pop $R7
+    Sleep 500
+FunctionEnd
 
 Section
     # Kurulum klasörü denetimi (sessiz kurulum /D=... dahil): sürücü/birim
@@ -323,10 +403,14 @@ Section
 
     !insertmacro wails.webview2runtime
 
+    # Dosyalar yazılmadan önce çalışan servisi durdur ve açık uygulamayı kapat
+    Call StopRunningAppsForUpgrade
+
     SetOutPath $INSTDIR
 
     # Program binary dosyası (.exe)
     !insertmacro wails.files
+    File /nonfatal "..\..\bin\GDriveToolsService.exe"
 
     # Dil dosyaları (lang/*.json)
     SetOutPath "$INSTDIR\lang"
@@ -423,6 +507,28 @@ Section
     ${EndIf}
 SectionEnd
 
+Section "-RestartService"
+    ${If} $ShareServiceWasRunning == 1
+        DetailPrint "Paylaşım servisi (${SHARE_SERVICE_NAME}) yeniden başlatılıyor..."
+        nsExec::ExecToLog '"$SYSDIR\sc.exe" start ${SHARE_SERVICE_NAME}'
+        Pop $R7
+        StrCpy $R8 0
+        ${Do}
+            Call QueryShareServiceState
+            ${If} $R0 == 4
+                DetailPrint "Paylaşım servisi başarıyla yeniden başlatıldı."
+                ${ExitDo}
+            ${EndIf}
+            IntOp $R8 $R8 + 1
+            ${If} $R8 >= 20
+                DetailPrint "Uyarı: Paylaşım servisi başlatma zaman aşımına uğradı (arka planda açılmaya devam edebilir)."
+                ${ExitDo}
+            ${EndIf}
+            Sleep 500
+        ${Loop}
+    ${EndIf}
+SectionEnd
+
 Section "uninstall"
     # Genel adlı öğeler (logs, backup, lang, tokens, config.json ...) yalnızca
     # bu uygulamanın kendi klasöründe silinir: kök/sistem klasörü değilse ve
@@ -474,6 +580,12 @@ Section "uninstall"
         Goto remove_core_files
 
     remove_core_files:
+        # Kurulu arka plan paylaşım servisi varsa durdur ve SCM kaydını kaldır
+        ${If} ${FileExists} "$INSTDIR\GDriveToolsService.exe"
+            nsExec::ExecToLog '"$INSTDIR\GDriveToolsService.exe" uninstall'
+            Delete "$INSTDIR\GDriveToolsService.exe"
+        ${EndIf}
+
         # Temel program dosyalarını ve dilleri sil
         Delete "$INSTDIR\${PRODUCT_EXECUTABLE}"
         Delete "$INSTDIR\uninstall.exe"

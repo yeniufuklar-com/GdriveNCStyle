@@ -48,6 +48,10 @@ fi
 
 export PATH="$HOME/go/bin:$PATH"
 
+echo "2a. Windows 7/24 paylaşım servisi (GDriveToolsService.exe) derleniyor..."
+mkdir -p build/bin
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "-s -w" -o build/bin/GDriveToolsService.exe ./cmd/gdrivetools-service
+
 if command -v wails >/dev/null 2>&1; then
     wails build -platform windows/amd64 ${NSIS_FLAG}
 elif [ -f "$HOME/go/bin/wails" ]; then

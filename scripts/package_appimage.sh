@@ -28,6 +28,10 @@ mkdir -p "$APPDIR/usr/share/icons/hicolor/512x512/apps"
 # 2. Binary kopyala
 cp "$BIN_SRC" "$APPDIR/usr/bin/GDriveTools"
 chmod 755 "$APPDIR/usr/bin/GDriveTools"
+if [ -f "build/bin/gdrivetools-service" ]; then
+    cp "build/bin/gdrivetools-service" "$APPDIR/usr/bin/gdrivetools-service"
+    chmod 755 "$APPDIR/usr/bin/gdrivetools-service"
+fi
 
 # 3. İkon ve Desktop Dosyaları
 cp "build/appicon.png" "$APPDIR/gdrive-tools.png"

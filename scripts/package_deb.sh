@@ -31,6 +31,10 @@ mkdir -p "$DEB_DIR/usr/share/gdrive-tools/lang"
 # 1. Binary kopyala
 cp "$BIN_SRC" "$DEB_DIR/usr/bin/GDriveTools"
 chmod 755 "$DEB_DIR/usr/bin/GDriveTools"
+if [ -f "build/bin/gdrivetools-service" ]; then
+    cp "build/bin/gdrivetools-service" "$DEB_DIR/usr/bin/gdrivetools-service"
+    chmod 755 "$DEB_DIR/usr/bin/gdrivetools-service"
+fi
 
 # 2. Desktop kısayolunu kopyala
 cp "build/linux/GDriveTools.desktop" "$DEB_DIR/usr/share/applications/GDriveTools.desktop"

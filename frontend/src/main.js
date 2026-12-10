@@ -40,6 +40,11 @@ import {
     normalizeConcurrencyMode,
     formatConcurrencyStatus
 } from './modules/settings.js';
+import {
+    applyShareServiceConfigToUI,
+    refreshServiceToolbarBadge,
+    renderServiceStatusInfo
+} from './modules/serviceSettings.js';
 
 import {
     setupDownloadTab,
@@ -516,6 +521,14 @@ function setupWailsEvents() {
             }
         });
     }
+
+    EventsOn('service:status-changed', (st) => {
+        if (st && typeof st === 'object') {
+            renderServiceStatusInfo(st);
+        } else {
+            refreshServiceToolbarBadge();
+        }
+    });
 }
 
 export function checkAndHideProgressCard() {
@@ -621,6 +634,7 @@ async function loadInitialData() {
             if (ncTsAuthKeyInp) ncTsAuthKeyInp.value = cfg.ncshare_tailscale_auth_key || '';
             const ncCfTokenInp = document.getElementById('ncshare-cloudflare-token');
             if (ncCfTokenInp) ncCfTokenInp.value = cfg.ncshare_cloudflare_token || '';
+            applyShareServiceConfigToUI(cfg.share_service);
             const concurrencyModeSelect = document.getElementById('concurrency-mode-select');
             if (concurrencyModeSelect) {
                 // WP3: absent in an old config.json -> "fixed"
@@ -726,6 +740,7 @@ async function loadInitialData() {
         }
 
         await loadLanguage(state.currentLang);
+        refreshServiceToolbarBadge();
         const workersSliderAfterLang = document.getElementById('concurrent-workers-slider');
         if (workersSliderAfterLang) updateConcurrentWorkersDisplay(workersSliderAfterLang.value);
         const speedSliderAfterLang = document.getElementById('max-speed-slider');
@@ -799,6 +814,7 @@ function initApp() {
         const speedSlider = document.getElementById('max-speed-slider');
         if (speedSlider) updateMaxSpeedDisplay(getEffectiveMaxSpeedMBps());
         onNCommanderLanguageChanged();
+        refreshServiceToolbarBadge();
     });
 
     // Setup Wails backend push events

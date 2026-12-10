@@ -100,9 +100,14 @@ echo -e "\e[32mHesaplanan Yeni Sürüm: v$NEW_VERSION [$BUMP_TYPE]\e[0m"
 TR_TITLE="GDrive Araçları v$NEW_VERSION"
 
 # 3. Dosyaları Güncelle
-# A) app.go
+# A) app.go & cmd/gdrivetools-service/main.go
 sed -i -E "s/const AppVersion = \"[^\"]+\"/const AppVersion = \"$NEW_VERSION\"/" "$APP_GO"
 echo -e "  \e[32m[OK] app.go -> const AppVersion = \"$NEW_VERSION\"\e[0m"
+SVC_MAIN_GO="$ROOT_DIR/cmd/gdrivetools-service/main.go"
+if [ -f "$SVC_MAIN_GO" ]; then
+    sed -i -E "s/const ServiceVersion = \"[^\"]+\"/const ServiceVersion = \"$NEW_VERSION\"/" "$SVC_MAIN_GO"
+    echo -e "  \e[32m[OK] cmd/gdrivetools-service/main.go -> const ServiceVersion = \"$NEW_VERSION\"\e[0m"
+fi
 
 # B) wails.json
 WAILS_JSON="$ROOT_DIR/wails.json"

@@ -54,10 +54,13 @@ type FileEntry struct {
 	SharedBy    string     `json:"shared_by,omitempty"`    // Only for Google Drive shared items
 	IsVirtual   bool       `json:"is_virtual,omitempty"`   // Virtual folder marker (e.g. __shared_with_me__)
 
-	// NCShare folder badge and sharing status fields
+	// NCShare folder/file badge and sharing status fields
 	IsShared         bool   `json:"is_shared,omitempty"`
 	ShareID          string `json:"share_id,omitempty"`
 	ShareActiveCount int    `json:"share_active_count,omitempty"`
+	WebLinkShared    bool   `json:"weblink_shared,omitempty"`
+	WebLinkShareID   string `json:"weblink_share_id,omitempty"`
+	WebLinkCount     int    `json:"weblink_count,omitempty"`
 }
 
 var sizeUnits = []string{"B", "KB", "MB", "GB", "TB"}

@@ -401,6 +401,8 @@ export const fallbackTranslations = {
         nc_share_badge_idle_hint: "Paylaşımda (Bağlantı bekleniyor)",
         nc_share_badge_online_hint: "Aktif bağlı kullanıcı var",
         nc_share_active_users: "Canlı",
+        nc_weblink_badge_hint: "Tarayıcı indirme linki (Web Link) aktif — yönetmek için tıklayın",
+        nc_service_pill_active: "Servis 7/24 Aktif",
         nc_ctx_ncshare_create: "🧲 Kısayol (Magnet) ile Paylaş…",
         nc_ctx_ncshare_copy: "📋 Magnet Bağlantısını Kopyala",
         nc_ctx_ncshare_monitor: "📡 Paylaşım Özellikleri & Canlı İzleme…",

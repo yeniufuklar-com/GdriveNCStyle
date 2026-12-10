@@ -74,12 +74,24 @@ export function GetSetupStatus() {
   return window['go']['main']['App']['GetSetupStatus']();
 }
 
+export function GetShareServiceLogs(arg1) {
+  return window['go']['main']['App']['GetShareServiceLogs'](arg1);
+}
+
+export function GetShareServiceStatus() {
+  return window['go']['main']['App']['GetShareServiceStatus']();
+}
+
 export function GetSubfolders(arg1) {
   return window['go']['main']['App']['GetSubfolders'](arg1);
 }
 
 export function GetSyncState() {
   return window['go']['main']['App']['GetSyncState']();
+}
+
+export function InstallShareService() {
+  return window['go']['main']['App']['InstallShareService']();
 }
 
 export function IsAnyOperationRunning() {
@@ -414,6 +426,10 @@ export function OpenGoogleCloudConsole() {
   return window['go']['main']['App']['OpenGoogleCloudConsole']();
 }
 
+export function OpenShareServiceLogsFolder() {
+  return window['go']['main']['App']['OpenShareServiceLogsFolder']();
+}
+
 export function OpenWorkingFolder(arg1) {
   return window['go']['main']['App']['OpenWorkingFolder'](arg1);
 }
@@ -448,6 +464,10 @@ export function RemoveGDriveAccount(arg1) {
 
 export function RenameDriveFolder(arg1, arg2) {
   return window['go']['main']['App']['RenameDriveFolder'](arg1, arg2);
+}
+
+export function RestartShareService() {
+  return window['go']['main']['App']['RestartShareService']();
 }
 
 export function RestoreFromTray() {
@@ -502,6 +522,10 @@ export function SelectFolderDialog() {
   return window['go']['main']['App']['SelectFolderDialog']();
 }
 
+export function SendShareServiceReportNow() {
+  return window['go']['main']['App']['SendShareServiceReportNow']();
+}
+
 export function SetDefaultGDriveAccount(arg1) {
   return window['go']['main']['App']['SetDefaultGDriveAccount'](arg1);
 }
@@ -520,6 +544,10 @@ export function StartDeduplicateDriveFolders(arg1) {
 
 export function StartGmailAttachmentSave(arg1) {
   return window['go']['main']['App']['StartGmailAttachmentSave'](arg1);
+}
+
+export function StartShareService() {
+  return window['go']['main']['App']['StartShareService']();
 }
 
 export function StartSync(arg1, arg2) {
@@ -546,6 +574,10 @@ export function StopGmailAttachmentSave() {
   return window['go']['main']['App']['StopGmailAttachmentSave']();
 }
 
+export function StopShareService() {
+  return window['go']['main']['App']['StopShareService']();
+}
+
 export function StopSync() {
   return window['go']['main']['App']['StopSync']();
 }
@@ -560,4 +592,12 @@ export function SyncCompareDownload(arg1, arg2, arg3) {
 
 export function SyncCompareUpload(arg1, arg2, arg3) {
   return window['go']['main']['App']['SyncCompareUpload'](arg1, arg2, arg3);
+}
+
+export function TestShareServiceMail(arg1) {
+  return window['go']['main']['App']['TestShareServiceMail'](arg1);
+}
+
+export function UninstallShareService(arg1) {
+  return window['go']['main']['App']['UninstallShareService'](arg1);
 }

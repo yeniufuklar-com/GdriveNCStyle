@@ -21,9 +21,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gdrive_mirror_wails/pkg/appdir"
@@ -434,6 +436,12 @@ type NCShareHostManager struct {
 	weblinkArchive       []NCWebLinkArchiveEntry
 	archiveLoaded        bool
 	onActivity           func(event NCShareActivityEvent)
+	logger               func(level, msg string)
+	accessGuard          *NCShareAccessGuard
+	onSecurityEvent      func(event NCShareSecurityEvent)
+	onShareLifecycle     func(event string, info NCShareInfo, reason string)
+	forcePersistent      bool
+	activeHTTPTransfers  atomic.Int64
 	ctx                  context.Context
 	cancel               context.CancelFunc
 	closed               bool
@@ -554,6 +562,280 @@ func (m *NCShareHostManager) SetOnActivity(cb func(event NCShareActivityEvent)) 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.onActivity = cb
+}
+
+// SetLogger sets an optional logging callback for persistence and startup diagnostics.
+func (m *NCShareHostManager) SetLogger(cb func(level, msg string)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.logger = cb
+}
+
+func (m *NCShareHostManager) logMsg(level, msg string) {
+	m.mu.RLock()
+	cb := m.logger
+	m.mu.RUnlock()
+	if cb != nil {
+		cb(level, msg)
+	}
+}
+
+// SetAccessGuard configures external access filtering, rate limiting, and brute-force IP bans.
+func (m *NCShareHostManager) SetAccessGuard(g *NCShareAccessGuard) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.accessGuard = g
+}
+
+// SetOnSecurityEvent sets a callback for security-relevant server events.
+func (m *NCShareHostManager) SetOnSecurityEvent(cb func(event NCShareSecurityEvent)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onSecurityEvent = cb
+}
+
+// SetOnShareLifecycle sets a callback for share lifecycle transitions (created, stopped, archived).
+func (m *NCShareHostManager) SetOnShareLifecycle(cb func(event string, info NCShareInfo, reason string)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onShareLifecycle = cb
+}
+
+// SetForcePersistent forces all newly created shares to be persistent (used in 24/7 service mode).
+func (m *NCShareHostManager) SetForcePersistent(force bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.forcePersistent = force
+}
+
+// ActiveTransferCount returns the number of currently active HTTP share requests.
+func (m *NCShareHostManager) ActiveTransferCount() int {
+	return int(m.activeHTTPTransfers.Load())
+}
+
+func (m *NCShareHostManager) recordSecurityFailure(remoteIP, kind, shareID, reqPath, detail string) {
+	m.mu.RLock()
+	guard := m.accessGuard
+	cb := m.onSecurityEvent
+	m.mu.RUnlock()
+
+	if guard != nil {
+		// guard emits to its own onSecurityEvent if configured; if not, emit via manager hook
+		guard.RecordSecurityFailure(remoteIP, kind, shareID, reqPath, detail)
+		return
+	}
+	if cb != nil {
+		go cb(NCShareSecurityEvent{
+			Timestamp: time.Now(),
+			Kind:      kind,
+			RemoteIP:  ExtractClientIP(remoteIP),
+			ShareID:   shareID,
+			Path:      reqPath,
+			Detail:    detail,
+		})
+	}
+}
+
+func (m *NCShareHostManager) emitShareLifecycle(event string, info NCShareInfo, reason string) {
+	m.mu.RLock()
+	cb := m.onShareLifecycle
+	m.mu.RUnlock()
+	if cb != nil {
+		go cb(event, info, reason)
+	}
+}
+
+// PersistAllSharesForHandoff marks all currently active shares persistent and writes nc_shares.json
+// so a starting background service can seamlessly inherit them.
+func (m *NCShareHostManager) PersistAllSharesForHandoff() (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	count := 0
+	for _, inst := range m.shares {
+		inst.mu.Lock()
+		inst.Persistent = true
+		inst.mu.Unlock()
+		count++
+	}
+	if count == 0 {
+		return 0, nil
+	}
+	if err := m.savePersistentSharesLocked(); err != nil {
+		return count, err
+	}
+	return count, nil
+}
+
+// TunnelHealthItem describes the tunnel state of an active share.
+type TunnelHealthItem struct {
+	ShareID        string `json:"share_id"`
+	Name           string `json:"name"`
+	ShareKind      string `json:"share_kind"`
+	UseTunnel      bool   `json:"use_tunnel"`
+	TunnelURL      string `json:"tunnel_url,omitempty"`
+	IsQuickTunnel  bool   `json:"is_quick_tunnel"`
+	ProviderActive bool   `json:"provider_active"`
+}
+
+// TunnelHealthSnapshot returns tunnel health across all active shares.
+func (m *NCShareHostManager) TunnelHealthSnapshot() []TunnelHealthItem {
+	m.mu.RLock()
+	shares := make([]*NCShareHostInstance, 0, len(m.shares))
+	for _, inst := range m.shares {
+		shares = append(shares, inst)
+	}
+	m.mu.RUnlock()
+
+	out := make([]TunnelHealthItem, 0, len(shares))
+	for _, inst := range shares {
+		inst.mu.RLock()
+		shareID := inst.ShareID
+		name := inst.Name
+		kind := inst.ShareKind
+		useTunnel := inst.UseTunnel
+		tURL := inst.TunnelURL
+		tm := inst.TunnelMgr
+		inst.mu.RUnlock()
+
+		if kind == "" {
+			kind = NCShareKindMagnet
+		}
+		active := false
+		if useTunnel && tm != nil {
+			active = tm.IsAnyProviderRunning()
+		}
+		isQuick := strings.Contains(strings.ToLower(tURL), ".trycloudflare.com") ||
+			strings.Contains(strings.ToLower(tURL), ".localhost.run") ||
+			strings.Contains(strings.ToLower(tURL), ".lhr.life")
+		out = append(out, TunnelHealthItem{
+			ShareID:        shareID,
+			Name:           name,
+			ShareKind:      kind,
+			UseTunnel:      useTunnel,
+			TunnelURL:      tURL,
+			IsQuickTunnel:  isQuick,
+			ProviderActive: active,
+		})
+	}
+	return out
+}
+
+// ReconnectShareTunnel tears down and re-establishes tunnel networking for a share.
+func (m *NCShareHostManager) ReconnectShareTunnel(ctx context.Context, shareID string) error {
+	m.mu.RLock()
+	if m.closed || m.ctx.Err() != nil {
+		err := m.closedErr()
+		m.mu.RUnlock()
+		return err
+	}
+	inst, ok := m.shares[shareID]
+	if !ok {
+		m.mu.RUnlock()
+		return ErrMissingShareID
+	}
+	port := m.port
+	useTLS := m.useTLS
+	fingerprint := m.fingerprint
+	netCfg := m.netConfig
+	discoverIPFn := m.discoverPublicIPFunc
+	upnpAddFn := m.upnpAddFunc
+	upnpDelFn := m.upnpDeleteFunc
+	m.inFlight.Add(1)
+	defer m.inFlight.Done()
+	m.mu.RUnlock()
+
+	if port <= 0 {
+		return errors.New("server listener not active")
+	}
+	inst.mu.RLock()
+	useTunnel := inst.UseTunnel
+	shareKind := inst.ShareKind
+	oldTM := inst.TunnelMgr
+	token := inst.Token
+	name := inst.Name
+	hostName := inst.HostName
+	perm := inst.Permission
+	hasPIN := inst.PINRequired
+	expiresAt := inst.ExpiresAt
+	inst.mu.RUnlock()
+
+	if !useTunnel {
+		return nil
+	}
+	if oldTM != nil {
+		_ = oldTM.Stop()
+	}
+
+	scheme := "http"
+	if useTLS {
+		scheme = "https"
+	}
+	if ctx == nil {
+		ctx = m.ctx
+	}
+
+	netRes := setupShareNetworkingEx(
+		ctx,
+		port,
+		scheme,
+		true,
+		netCfg,
+		discoverIPFn,
+		func(uCtx context.Context) (string, bool) {
+			return m.tryAddUPnPMapping(uCtx, port, upnpAddFn, upnpDelFn)
+		},
+		8*time.Second,
+		shareKind == NCShareKindWebLink,
+	)
+
+	var expUnix int64
+	if expiresAt != nil {
+		expUnix = expiresAt.Unix()
+	}
+	var newMagnet, newWebURL string
+	if shareKind == NCShareKindWebLink {
+		newWebURL = buildWebShareURL(true, netRes.tunnelURL, netRes.directURL, netRes.endpoints, shareID, token)
+	} else {
+		payload := NCMagnetPayload{
+			ShareID:     shareID,
+			Token:       token,
+			Fingerprint: fingerprint,
+			Endpoints:   netRes.endpoints,
+			Name:        name,
+			HostName:    hostName,
+			Permission:  perm,
+			PINRequired: hasPIN,
+			ExpiresAt:   expUnix,
+			Version:     NCShareProtocolVersion,
+		}
+		if formatted, err := FormatMagnetURI(payload, name); err == nil {
+			newMagnet = formatted
+		}
+	}
+
+	inst.mu.Lock()
+	inst.TunnelMgr = netRes.tunnelMgr
+	inst.TunnelURL = netRes.tunnelURL
+	inst.DirectURL = netRes.directURL
+	if newWebURL != "" {
+		inst.WebURL = newWebURL
+	}
+	if newMagnet != "" {
+		inst.MagnetURI = newMagnet
+	}
+	isPersistent := inst.Persistent
+	inst.mu.Unlock()
+
+	if isPersistent {
+		m.mu.Lock()
+		_ = m.savePersistentSharesLocked()
+		m.mu.Unlock()
+	}
+	if netRes.tunnelURL == "" {
+		return errors.New("tunnel reconnect succeeded locally without public tunnel URL")
+	}
+	return nil
 }
 
 func (m *NCShareHostManager) closedErr() error {
@@ -774,6 +1056,14 @@ func (m *NCShareHostManager) BaseURL() string {
 
 // Close gracefully stops the HTTP server, tunnel managers, and UPnP port mappings outside m.mu.
 func (m *NCShareHostManager) Close() error {
+	return m.CloseWithTimeout(2 * time.Second)
+}
+
+// CloseWithTimeout gracefully drains active HTTP requests up to drainTimeout before closing tunnels and UPnP.
+func (m *NCShareHostManager) CloseWithTimeout(drainTimeout time.Duration) error {
+	if drainTimeout <= 0 {
+		drainTimeout = 2 * time.Second
+	}
 	m.closeMu.Lock()
 	defer m.closeMu.Unlock()
 
@@ -815,7 +1105,7 @@ func (m *NCShareHostManager) Close() error {
 	m.mu.Unlock()
 
 	if srv != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), drainTimeout)
 		_ = srv.Shutdown(ctx)
 		cancel()
 	}
@@ -1350,6 +1640,9 @@ func (m *NCShareHostManager) CreateShare(req NCShareCreateRequest) (*NCShareInfo
 		m.mu.Unlock()
 		return nil, err
 	}
+	if m.forcePersistent {
+		req.Persistent = true
+	}
 	m.inFlight.Add(1)
 	defer m.inFlight.Done()
 	m.mu.Unlock()
@@ -1556,6 +1849,7 @@ func (m *NCShareHostManager) CreateShare(req NCShareCreateRequest) (*NCShareInfo
 	})
 
 	info := inst.ToShareInfo()
+	m.emitShareLifecycle("created", info, "")
 	return &info, nil
 }
 
@@ -1647,6 +1941,7 @@ func (m *NCShareHostManager) StopShare(shareID string) error {
 		return nil
 	}
 
+	stoppedInfo := inst.ToShareInfo()
 	delete(m.shares, shareID)
 	if m.sharesByPath[inst.LocalPath] == shareID {
 		delete(m.sharesByPath, inst.LocalPath)
@@ -1692,6 +1987,7 @@ func (m *NCShareHostManager) StopShare(shareID string) error {
 		Path:      "/",
 		Timestamp: time.Now(),
 	})
+	m.emitShareLifecycle("stopped", stoppedInfo, "stopped")
 
 	return nil
 }
@@ -1792,40 +2088,88 @@ func (m *NCShareHostManager) GetShareStatus(pathOrShareID string) (*NCShareDetai
 	}, nil
 }
 
-// AnnotateEntries annotates directory entries with their active NCShare status.
-func (m *NCShareHostManager) AnnotateEntries(entries []FileEntry) []FileEntry {
-	if len(entries) == 0 {
+// GetRecentActivity returns up to limit recent activity events, optionally filtered by shareID.
+func (m *NCShareHostManager) GetRecentActivity(shareID string, limit int) []NCShareActivityEvent {
+	if m == nil || m.activityBuffer == nil {
+		return nil
+	}
+	return m.activityBuffer.GetRecent(shareID, limit)
+}
+
+func normalizeShareMatchPath(p string) string {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return ""
+	}
+	clean := filepath.Clean(trimmed)
+	if abs, err := filepath.Abs(clean); err == nil {
+		clean = abs
+	}
+	if canon, err := filepath.EvalSymlinks(clean); err == nil {
+		clean = canon
+	}
+	if runtime.GOOS == "windows" {
+		clean = strings.ToLower(clean)
+	}
+	return clean
+}
+
+// AnnotateEntriesFromShares annotates directory/file entries using a caller-supplied share list
+// (from either the in-process NCShareHostManager or the 24/7 background service over IPC).
+func AnnotateEntriesFromShares(entries []FileEntry, shares []NCShareInfo) []FileEntry {
+	if len(entries) == 0 || len(shares) == 0 {
 		return entries
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
 
-	if len(m.sharesByPath) == 0 {
+	magnetByPath := make(map[string]NCShareInfo)
+	webLinksByPath := make(map[string][]NCShareInfo)
+	for _, s := range shares {
+		key := normalizeShareMatchPath(s.LocalPath)
+		if key == "" {
+			continue
+		}
+		kind := s.ShareKind
+		if kind == "" {
+			kind = NCShareKindMagnet
+		}
+		if kind == NCShareKindWebLink {
+			webLinksByPath[key] = append(webLinksByPath[key], s)
+		} else if _, exists := magnetByPath[key]; !exists {
+			magnetByPath[key] = s
+		}
+	}
+
+	if len(magnetByPath) == 0 && len(webLinksByPath) == 0 {
 		return entries
 	}
 
 	for i := range entries {
-		if !entries[i].IsDir {
+		key := normalizeShareMatchPath(entries[i].FullPath)
+		if key == "" {
 			continue
 		}
-		pathToCheck := entries[i].FullPath
-		if abs, err := filepath.Abs(pathToCheck); err == nil {
-			if canon, err := filepath.EvalSymlinks(abs); err == nil {
-				pathToCheck = canon
-			} else {
-				pathToCheck = abs
-			}
-		}
-		if shareID, ok := m.sharesByPath[pathToCheck]; ok {
-			if inst, ok := m.shares[shareID]; ok {
-				info := inst.ToShareInfo()
+		if entries[i].IsDir {
+			if info, ok := magnetByPath[key]; ok {
 				entries[i].IsShared = true
 				entries[i].ShareID = info.ShareID
 				entries[i].ShareActiveCount = info.ActiveGuests
 			}
 		}
+		if list := webLinksByPath[key]; len(list) > 0 {
+			entries[i].WebLinkShared = true
+			entries[i].WebLinkShareID = list[0].ShareID
+			entries[i].WebLinkCount = len(list)
+		}
 	}
 	return entries
+}
+
+// AnnotateEntries annotates directory entries with their active NCShare status.
+func (m *NCShareHostManager) AnnotateEntries(entries []FileEntry) []FileEntry {
+	if len(entries) == 0 {
+		return entries
+	}
+	return AnnotateEntriesFromShares(entries, m.GetShares())
 }
 
 
@@ -1932,7 +2276,14 @@ func (m *NCShareHostManager) savePersistentSharesLocked() error {
 		targetFile = appdir.Path("nc_shares.json")
 	}
 
-	return fsutil.WriteFileAtomic(targetFile, data, 0600)
+	cb := m.logger
+	if err := fsutil.WriteFileAtomic(targetFile, data, 0600); err != nil {
+		if cb != nil {
+			cb("ERROR", fmt.Sprintf("NCShare: nc_shares.json kaydedilemedi (%s): %v", targetFile, err))
+		}
+		return err
+	}
+	return nil
 }
 
 // LoadPersistentShares loads persistent shares from disk and re-establishes them.
@@ -1957,11 +2308,13 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
+		m.logMsg("ERROR", fmt.Sprintf("NCShare: nc_shares.json okunamadı (%s): %v", targetFile, err))
 		return nil, err
 	}
 
 	var storageFile NCShareStorageFile
 	if err := json.Unmarshal(data, &storageFile); err != nil {
+		m.logMsg("ERROR", fmt.Sprintf("NCShare: nc_shares.json ayrıştırılamadı (%s): %v", targetFile, err))
 		return nil, err
 	}
 
@@ -1975,6 +2328,7 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 	for _, state := range storageFile.Shares {
 		shareKind, err := resolveShareKind(state.ShareKind)
 		if err != nil {
+			m.logMsg("WARNING", fmt.Sprintf("NCShare: Geçersiz paylaşım türü atlandı (%s / %s): %v", state.Name, state.ID, err))
 			continue
 		}
 		state.ShareKind = shareKind
@@ -1983,31 +2337,38 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 			if shareKind == NCShareKindWebLink {
 				prunedWebLinks = append(prunedWebLinks, archiveEntryFromState(state, NCWebLinkArchiveReasonExpired, now))
 			}
+			m.logMsg("INFO", fmt.Sprintf("NCShare: Süresi dolmuş kalıcı paylaşım atlandı/arşivlendi: '%s' (%s)", state.Name, state.ID))
 			continue
 		}
 		// Prune exhausted weblinks (unless an active folder session pass still grants access)
 		if shareKind == NCShareKindWebLink && state.MaxDownloads > 0 && state.DownloadCount >= state.MaxDownloads && latestActiveSessionPass(state.SessionPasses, now) == nil {
 			prunedWebLinks = append(prunedWebLinks, archiveEntryFromState(state, NCWebLinkArchiveReasonLimitReached, now))
+			m.logMsg("INFO", fmt.Sprintf("NCShare: İndirme limiti dolmuş Web Link arşivlendi: '%s' (%s)", state.Name, state.ID))
 			continue
 		}
 		// Prune non-existent paths
 		absPath, err := filepath.Abs(state.LocalPath)
 		if err != nil {
+			m.logMsg("WARNING", fmt.Sprintf("NCShare: Paylaşım yerel yolu çözümlenemedi (%s -> %s): %v", state.Name, state.LocalPath, err))
 			continue
 		}
 		canonicalPath, err := filepath.EvalSymlinks(absPath)
 		if err != nil {
+			m.logMsg("WARNING", fmt.Sprintf("NCShare: Paylaşılan yerel yol bulunamadı veya erişilemiyor (%s -> %s): %v", state.Name, state.LocalPath, err))
 			continue
 		}
 		fi, err := os.Stat(canonicalPath)
 		if err != nil {
+			m.logMsg("WARNING", fmt.Sprintf("NCShare: Paylaşılan yerel yol okunamadı (%s -> %s): %v", state.Name, canonicalPath, err))
 			continue
 		}
 		if shareKind == NCShareKindMagnet && !fi.IsDir() {
+			m.logMsg("WARNING", fmt.Sprintf("NCShare: Klasör paylaşımı artık bir dizin değil, atlandı (%s -> %s)", state.Name, canonicalPath))
 			continue
 		}
 		if shareKind == NCShareKindWebLink {
 			if !fi.IsDir() && !fi.Mode().IsRegular() {
+				m.logMsg("WARNING", fmt.Sprintf("NCShare: Web Link dosya türü geçersiz, atlandı (%s -> %s)", state.Name, canonicalPath))
 				continue
 			}
 			state.IsFile = !fi.IsDir()
@@ -2046,12 +2407,32 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 			}
 		}
 		if startErr != nil || m.Port() == 0 {
+			if startErr != nil {
+				m.logMsg("WARNING", fmt.Sprintf("NCShare: Önceki kayıtlı port açılamadı (%v); yedek porta geçiliyor...", startErr))
+			}
 			startErr = m.StartServer("")
 		}
 	} else {
-		startErr = m.StartServer("")
+		for attempt := 0; attempt < 4; attempt++ {
+			startErr = m.StartServer("")
+			if startErr == nil {
+				break
+			}
+			if attempt < 3 {
+				select {
+				case <-m.ctx.Done():
+					return nil, m.closedErr()
+				case <-time.After(400 * time.Millisecond):
+				}
+			}
+		}
+		if startErr != nil && m.Port() == 0 {
+			m.logMsg("WARNING", fmt.Sprintf("NCShare: Sabit port açılamadı (%v); geçici boş porta geçiliyor...", startErr))
+			startErr = m.StartServer("0.0.0.0:0")
+		}
 	}
 	if startErr != nil {
+		m.logMsg("ERROR", fmt.Sprintf("NCShare: Kalıcı paylaşımlar için yerel sunucu başlatılamadı: %v", startErr))
 		return nil, startErr
 	}
 
@@ -2158,6 +2539,7 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 
 			magnetURI, err = FormatMagnetURI(payload, name)
 			if err != nil {
+				m.logMsg("WARNING", fmt.Sprintf("NCShare: Magnet URI oluşturulamadı (%s / %s): %v", name, shareID, err))
 				_ = netRes.tunnelMgr.Stop()
 				if netRes.upnpMappedHere {
 					m.releaseUPnPIfUnused(port, upnpDelFn)
@@ -2283,6 +2665,9 @@ func writeNCShareJSON(w http.ResponseWriter, status int, data interface{}) {
 }
 
 func (m *NCShareHostManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	m.activeHTTPTransfers.Add(1)
+	defer m.activeHTTPTransfers.Add(-1)
+
 	// Set standard security and identification headers
 	w.Header().Set(HeaderNCShareServer, "NCommander/2.x")
 	w.Header().Set(HeaderNCShareServerTime, strconv.FormatInt(time.Now().Unix(), 10))
@@ -2290,6 +2675,24 @@ func (m *NCShareHostManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 1. Identify Target Share
 	var shareID string
 	cleanPath := path.Clean(r.URL.Path)
+
+	m.mu.RLock()
+	guard := m.accessGuard
+	m.mu.RUnlock()
+	if guard != nil {
+		clientIP := extractWebClientIP(r)
+		if allowed, status, code, retryAfter := guard.CheckRequest(clientIP); !allowed {
+			if retryAfter > 0 {
+				w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			}
+			if cleanPath == "/d" || strings.HasPrefix(cleanPath, "/d/") {
+				writeWebErrorPage(w, status, "Erişim Engellendi", "İstek güvenlik kuralları tarafından engellendi ("+code+").")
+			} else {
+				writeNCShareError(w, status, code, "request blocked by access guard")
+			}
+			return
+		}
+	}
 
 	if cleanPath == "/d" || strings.HasPrefix(cleanPath, "/d/") {
 		m.handleWebLink(w, r, cleanPath)
@@ -2330,13 +2733,17 @@ func (m *NCShareHostManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	m.mu.RUnlock()
 
+	clientIP := extractWebClientIP(r)
+
 	if inst == nil {
+		m.recordSecurityFailure(clientIP, "unauthorized", shareID, cleanPath, "invalid or missing share identifier")
 		writeNCShareError(w, http.StatusUnauthorized, NCShareErrUnauthorized, "unauthorized: invalid or missing share identifier")
 		return
 	}
 
 	// 2. Authenticate Token
 	if token == "" || token != inst.Token {
+		m.recordSecurityFailure(clientIP, "unauthorized", inst.ShareID, cleanPath, "invalid bearer token")
 		writeNCShareError(w, http.StatusUnauthorized, NCShareErrUnauthorized, "unauthorized: invalid bearer token")
 		return
 	}
@@ -2374,11 +2781,13 @@ func (m *NCShareHostManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if expected == "" {
 			expected = snap.PIN
 		}
-		if err := VerifyPIN(r.RemoteAddr, pin, expected, snap.PINSalt, m.limiter); err != nil {
+		if err := VerifyPIN(clientIP, pin, expected, snap.PINSalt, m.limiter); err != nil {
 			if errors.Is(err, ErrPINLocked) {
+				m.recordSecurityFailure(clientIP, "pin_locked", inst.ShareID, cleanPath, "PIN locked after repeated failed attempts")
 				writeNCShareError(w, http.StatusTooManyRequests, NCShareErrPINLocked, "too many failed PIN attempts")
 				return
 			}
+			m.recordSecurityFailure(clientIP, "invalid_pin", inst.ShareID, cleanPath, "invalid or missing access PIN")
 			writeNCShareError(w, http.StatusUnauthorized, NCShareErrInvalidPIN, "invalid or missing access PIN")
 			return
 		}
@@ -2467,6 +2876,7 @@ func (m *NCShareHostManager) handleFiles(w http.ResponseWriter, r *http.Request,
 	relPath := r.URL.Query().Get("path")
 	safePath, err := resolveSafeSharePath(inst.LocalPath, relPath)
 	if err != nil {
+		m.recordSecurityFailure(extractWebClientIP(r), "path_traversal", inst.ShareID, relPath, err.Error())
 		writeNCShareError(w, http.StatusForbidden, NCShareErrPathTraversalDetected, err.Error())
 		return
 	}
@@ -2544,6 +2954,7 @@ func (m *NCShareHostManager) handleStat(w http.ResponseWriter, r *http.Request, 
 	relPath := r.URL.Query().Get("path")
 	safePath, err := resolveSafeSharePath(inst.LocalPath, relPath)
 	if err != nil {
+		m.recordSecurityFailure(extractWebClientIP(r), "path_traversal", inst.ShareID, relPath, err.Error())
 		writeNCShareError(w, http.StatusForbidden, NCShareErrPathTraversalDetected, err.Error())
 		return
 	}
@@ -2607,6 +3018,7 @@ func (m *NCShareHostManager) handleDownload(w http.ResponseWriter, r *http.Reque
 	relPath := r.URL.Query().Get("path")
 	safePath, err := resolveSafeSharePath(inst.LocalPath, relPath)
 	if err != nil {
+		m.recordSecurityFailure(extractWebClientIP(r), "path_traversal", inst.ShareID, relPath, err.Error())
 		writeNCShareError(w, http.StatusForbidden, NCShareErrPathTraversalDetected, err.Error())
 		return
 	}
@@ -2691,6 +3103,7 @@ func (m *NCShareHostManager) handleUpload(w http.ResponseWriter, r *http.Request
 	relPath := r.URL.Query().Get("path")
 	safePath, err := resolveSafeSharePath(inst.LocalPath, relPath)
 	if err != nil {
+		m.recordSecurityFailure(extractWebClientIP(r), "path_traversal", inst.ShareID, relPath, err.Error())
 		writeNCShareError(w, http.StatusForbidden, NCShareErrPathTraversalDetected, err.Error())
 		return
 	}
@@ -2872,6 +3285,7 @@ func (m *NCShareHostManager) handleRmdir(w http.ResponseWriter, r *http.Request,
 	relPath := r.URL.Query().Get("path")
 	safePath, err := resolveSafeSharePath(inst.LocalPath, relPath)
 	if err != nil {
+		m.recordSecurityFailure(extractWebClientIP(r), "path_traversal", inst.ShareID, relPath, err.Error())
 		writeNCShareError(w, http.StatusForbidden, NCShareErrPathTraversalDetected, err.Error())
 		return
 	}
@@ -2916,6 +3330,7 @@ func (m *NCShareHostManager) handleDelete(w http.ResponseWriter, r *http.Request
 	relPath := r.URL.Query().Get("path")
 	safePath, err := resolveSafeSharePath(inst.LocalPath, relPath)
 	if err != nil {
+		m.recordSecurityFailure(extractWebClientIP(r), "path_traversal", inst.ShareID, relPath, err.Error())
 		writeNCShareError(w, http.StatusForbidden, NCShareErrPathTraversalDetected, err.Error())
 		return
 	}

@@ -89,7 +89,7 @@ fi
 rm -rf "$BACKUP_DIR"
 
 # 9. Samba / Ağ Paylaşımı İzinleri (Windows üzerinden çalıştırabilmek için +x yetkisi)
-chmod a+rx build/bin/*.exe build/bin/GDriveTools build/bin/*.AppImage 2>/dev/null || true
+chmod a+rx build/bin/*.exe build/bin/GDriveTools build/bin/gdrivetools-service build/bin/*.AppImage 2>/dev/null || true
 chmod a+r build/bin/*.deb build/bin/*.zip 2>/dev/null || true
 
 # 10. Derleme Çıktılarını Google Drive'a Kopyala / Senkronize Et
@@ -109,8 +109,9 @@ echo ""
 echo "2. Windows Setup Programı (EXE):"
 echo "   - NSIS Setup EXE: build/bin/GDriveTools-x64-setup.exe ($(du -h build/bin/GDriveTools-x64-setup.exe 2>/dev/null | cut -f1))"
 echo ""
-echo "3. Windows Derleme Dizininde Klasik EXE:"
+echo "3. Windows Derleme Dizininde Klasik EXE & 7/24 Servis:"
 echo "   - build/bin/GDriveTools.exe ($(du -h build/bin/GDriveTools.exe 2>/dev/null | cut -f1))"
+echo "   - build/bin/GDriveToolsService.exe ($(du -h build/bin/GDriveToolsService.exe 2>/dev/null | cut -f1))"
 echo ""
 echo "4. Linux Debian/Ubuntu Paketi:"
 echo "   - build/bin/GDriveTools_${VERSION}_amd64.deb ($(du -h build/bin/GDriveTools_${VERSION}_amd64.deb 2>/dev/null | cut -f1))"
@@ -118,6 +119,7 @@ echo ""
 echo "5. Linux Portable AppImage Paketi:"
 echo "   - build/bin/GDriveTools_${VERSION}_x86_64.AppImage ($(du -h build/bin/GDriveTools_${VERSION}_x86_64.AppImage 2>/dev/null | cut -f1))"
 echo ""
-echo "6. Linux Çalıştırılabilir Dosyası (ELF Binary):"
+echo "6. Linux Çalıştırılabilir Dosyası (ELF Binary) & 7/24 Servis:"
 echo "   - build/bin/GDriveTools ($(du -h build/bin/GDriveTools 2>/dev/null | cut -f1))"
+echo "   - build/bin/gdrivetools-service ($(du -h build/bin/gdrivetools-service 2>/dev/null | cut -f1))"
 echo "====================================================================="
