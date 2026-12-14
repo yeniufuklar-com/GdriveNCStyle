@@ -35,16 +35,16 @@ if [ -d "/home/antigravity/local_root/usr/lib/x86_64-linux-gnu/pkgconfig" ]; the
 fi
 
 if command -v wails >/dev/null 2>&1; then
-    wails build -platform linux/amd64 -tags webkit2_41 -ldflags "-extldflags '-Wl,--allow-shlib-undefined'"
+    wails build -trimpath -platform linux/amd64 -tags webkit2_41 -ldflags "-extldflags '-Wl,--allow-shlib-undefined'"
 elif [ -f "$HOME/go/bin/wails" ]; then
-    "$HOME/go/bin/wails" build -platform linux/amd64 -tags webkit2_41 -ldflags "-extldflags '-Wl,--allow-shlib-undefined'"
+    "$HOME/go/bin/wails" build -trimpath -platform linux/amd64 -tags webkit2_41 -ldflags "-extldflags '-Wl,--allow-shlib-undefined'"
 else
     echo "Wails CLI doğrudan bulunamadı, standart Go derleyicisi deneniyor..."
-    go build -tags desktop,production,webkit2_41 -ldflags "-extldflags '-Wl,--allow-shlib-undefined'" -o build/bin/GDriveTools .
+    go build -trimpath -tags desktop,production,webkit2_41 -ldflags "-extldflags '-Wl,--allow-shlib-undefined'" -o build/bin/GDriveTools .
 fi
 
 echo "2b. Linux 7/24 paylaşım servisi (gdrivetools-service) derleniyor..."
-CGO_ENABLED=0 go build -ldflags "-s -w" -o build/bin/gdrivetools-service ./cmd/gdrivetools-service
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o build/bin/gdrivetools-service ./cmd/gdrivetools-service
 chmod +x build/bin/gdrivetools-service
 
 # Dil dosyalarını ve korunan JSON yapılandırmalarını geri yükle

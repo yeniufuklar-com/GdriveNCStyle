@@ -50,11 +50,11 @@ build-frontend:
 	cd frontend && npm run build
 
 build:
-	wails build
+	wails build -trimpath
 
 build-service:
-	CGO_ENABLED=0 go build -ldflags "-s -w" -o build/bin/gdrivetools-service ./cmd/gdrivetools-service
-	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "-s -w" -o build/bin/GDriveToolsService.exe ./cmd/gdrivetools-service
+	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o build/bin/gdrivetools-service ./cmd/gdrivetools-service
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o build/bin/GDriveToolsService.exe ./cmd/gdrivetools-service
 
 build-linux:
 	bash ./scripts/build_linux.sh
