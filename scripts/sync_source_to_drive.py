@@ -9,7 +9,25 @@ import json
 import subprocess
 from pathlib import Path
 
-ROOT_FOLDER_ID = "<DRIVE_SOURCE_FOLDER_ID>"
+
+def _load_local_drive_id(key):
+    """Drive klasör kimliğini ortam değişkeninden ya da git'e girmeyen
+    scripts/drive_ids.local.env dosyasından okur (bkz. drive_ids.local.env.example)."""
+    val = os.environ.get(key, "").strip()
+    if val:
+        return val
+    local = Path(__file__).resolve().parent / "drive_ids.local.env"
+    if local.exists():
+        for line in local.read_text(encoding="utf-8").splitlines():
+            k, sep, v = line.strip().partition("=")
+            if sep and k.strip() == key and v.strip():
+                return v.strip().strip('"').strip("'")
+    print(f"[HATA] {key} tanımlı değil: ortam değişkeni olarak verin ya da "
+          f"scripts/drive_ids.local.env dosyasına ekleyin (örnek: scripts/drive_ids.local.env.example).",
+          file=sys.stderr)
+    sys.exit(2)
+
+ROOT_FOLDER_ID = _load_local_drive_id("GDT_DRIVE_SOURCE_FOLDER_ID")
 
 def log(msg, prefix="[SYNC-SRC]"):
     print(f"{prefix} {msg}", flush=True)

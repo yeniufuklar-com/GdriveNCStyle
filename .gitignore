@@ -31,6 +31,7 @@ remote_profiles.json
 favorites.json
 .master_key
 known_hosts.json
+scripts/drive_ids.local.env
 known_hosts.json.tmp-*
 
 # Temporary files & editors

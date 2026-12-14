@@ -6,7 +6,7 @@ Bu betik, yerel 'build/bin/' dizininde üretilen ikili dosyaları (binary) ve ku
 paketlerini (.exe, .deb, .msi, .AppImage, .zip vb.) Google Drive üzerindeki
 karşılık gelen 'GDriveTools/build/bin/' klasörüne senkronize eder.
 
-Hedef Drive Klasörü: GDriveTools/build/bin/ (ID: <DRIVE_BUILD_FOLDER_ID>)
+Hedef Drive Klasörü: GDriveTools/build/bin/ (ID: GDT_DRIVE_BUILD_FOLDER_ID, bkz. scripts/drive_ids.local.env.example)
 """
 
 import os
@@ -16,7 +16,25 @@ import argparse
 import subprocess
 from pathlib import Path
 
-DRIVE_TARGET_FOLDER_ID = "<DRIVE_BUILD_FOLDER_ID>"
+
+def _load_local_drive_id(key):
+    """Drive klasör kimliğini ortam değişkeninden ya da git'e girmeyen
+    scripts/drive_ids.local.env dosyasından okur (bkz. drive_ids.local.env.example)."""
+    val = os.environ.get(key, "").strip()
+    if val:
+        return val
+    local = Path(__file__).resolve().parent / "drive_ids.local.env"
+    if local.exists():
+        for line in local.read_text(encoding="utf-8").splitlines():
+            k, sep, v = line.strip().partition("=")
+            if sep and k.strip() == key and v.strip():
+                return v.strip().strip('"').strip("'")
+    print(f"[HATA] {key} tanımlı değil: ortam değişkeni olarak verin ya da "
+          f"scripts/drive_ids.local.env dosyasına ekleyin (örnek: scripts/drive_ids.local.env.example).",
+          file=sys.stderr)
+    sys.exit(2)
+
+DRIVE_TARGET_FOLDER_ID = _load_local_drive_id("GDT_DRIVE_BUILD_FOLDER_ID")
 DRIVE_TARGET_FOLDER_NAME = "GDriveTools/build/bin/"
 
 # Senkronize edilecek derleme uzantıları ve ikili dosya adları

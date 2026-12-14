@@ -3,7 +3,7 @@ set -e
 
 # ==============================================================================
 # GDrive Araçları - Derlenen Programları Google Drive'a Kopyalama / Senkronize Etme
-# Hedef Klasör: GDriveTools/build/bin/ (ID: <DRIVE_BUILD_FOLDER_ID>)
+# Hedef Klasör: GDriveTools/build/bin/ (ID: scripts/drive_ids.local.env içindeki GDT_DRIVE_BUILD_FOLDER_ID)
 # ==============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

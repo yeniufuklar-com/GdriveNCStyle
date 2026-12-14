@@ -13,7 +13,7 @@
 - **Her derleme sonrasında derlenen programları Google Drive'a kopyala:**
   - Derleme tamamlandığında `build/bin/` altındaki tüm ikili dosyalar ve dağıtım paketleri, Google Drive üzerindeki karşılık gelen klasöre senkronize edilmelidir:
     - **Drive Klasör Yolu:** `GDriveTools/build/bin/`
-    - **Drive Klasör ID:** `<DRIVE_BUILD_FOLDER_ID>`
+    - **Drive Klasör ID:** `scripts/drive_ids.local.env` dosyasındaki `GDT_DRIVE_BUILD_FOLDER_ID` (git'e girmez; şablon: `scripts/drive_ids.local.env.example`)
   - Bu işlem için `scripts/sync_build_to_drive.sh` (veya `make sync-drive`) kullanılmalıdır.
 
 ## 📌 Full Derleme ve Kaynak Kod Drive Senkronizasyon Onayı Kuralı (Zorunlu / Kalıcı)

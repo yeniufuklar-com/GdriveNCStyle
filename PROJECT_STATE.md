@@ -197,7 +197,7 @@
   - `MergeDuplicateFolders` ve `DeduplicateFilesInDirectory` meşguliyet kontrolleri `CompareAndSwap` atomik korumasına alındı.
   - MD5 hesaplama hatasında dosya silme kusuru giderildi; dosya korunarak işlem atlandı.
   - Aktif işlem varken Google Drive varsayılan hesap değişimine karşı atomik koruma (`IsAnyOperationRunning`) eklendi.
-- **Google Drive Derleme Aynalama Entegrasyonu:** Derleme sonrasında `build/bin/` içeriklerinin otomatik Google Drive (`GDriveTools/build/bin/` ID: `<DRIVE_BUILD_FOLDER_ID>`) klasörüne senkronize edilmesi için `scripts/sync_build_to_drive.py` geliştirildi ve derleme betiklerine bağlandı.
+- **Google Drive Derleme Aynalama Entegrasyonu:** Derleme sonrasında `build/bin/` içeriklerinin otomatik Google Drive (`GDriveTools/build/bin/` ID: `scripts/drive_ids.local.env`) klasörüne senkronize edilmesi için `scripts/sync_build_to_drive.py` geliştirildi ve derleme betiklerine bağlandı.
 
 ### 27. 10 Gbps Hız Desteği, Dinamik Bellek Havuzları ve 32 Worker Ölçekleme (v2.2.2)
 - **Kilit-Serbest (Lock-Free) Sınırsız Hız:** `pkg/gdrive/ratelimit.go` içerisinde `MaxSpeedMBps == 0` durumunda mutex ve atomic sayıcıları devre dışı bırakan sıfır ek yüklü doğrudan akış.
