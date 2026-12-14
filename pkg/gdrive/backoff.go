@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"gdrive_mirror_wails/pkg/i18n"
 )
 
 // BackoffTransport wraps an http.RoundTripper and adds exponential backoff with full jitter
@@ -263,7 +265,7 @@ func (t *BackoffTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		if retries > 0 && req.GetBody != nil {
 			body, err := req.GetBody()
 			if err != nil {
-				t.log("ERROR", fmt.Sprintf("Yeniden deneme sırasında request body okunamadı: %v", err))
+				t.log("ERROR", i18n.Tf("log_backoff_001", "Yeniden deneme sırasında request body okunamadı: %v", err))
 				return nil, err
 			}
 			req.Body = body
@@ -363,7 +365,7 @@ func (t *BackoffTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			if th != nil {
 				th.Release(ticket)
 			}
-			t.log("WARNING", fmt.Sprintf("⚠️ Google API isteğinin sonucu belirsiz [%s] (İstek: %s %s); yinelenen öğe oluşmaması için yeniden gönderilmiyor, doğrulanacak.", reason, req.Method, req.URL.Path))
+			t.log("WARNING", i18n.Tf("log_backoff_002", "⚠️ Google API isteğinin sonucu belirsiz [%s] (İstek: %s %s); yinelenen öğe oluşmaması için yeniden gönderilmiyor, doğrulanacak.", reason, req.Method, req.URL.Path))
 			return nil, &OutcomeUnknownError{Method: req.Method, Path: req.URL.Path, Status: status, Cause: err}
 		}
 
@@ -381,7 +383,7 @@ func (t *BackoffTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			if rateLimited {
 				applied := th.Pause(delay, resp.StatusCode, info.Reason, retryAfterDuration)
 				if applied >= time.Second || attempt == 1 {
-					t.log("WARNING", fmt.Sprintf("⏸️ Google hesabı hız sınırında (%s): bu hesabın tüm istekleri %v bekletiliyor.", reasonOr(info.Reason, http.StatusText(resp.StatusCode)), applied.Round(time.Millisecond)))
+					t.log("WARNING", i18n.Tf("log_backoff_003", "⏸️ Google hesabı hız sınırında (%s): bu hesabın tüm istekleri %v bekletiliyor.", reasonOr(info.Reason, http.StatusText(resp.StatusCode)), applied.Round(time.Millisecond)))
 				}
 			}
 			th.Release(ticket)
@@ -416,7 +418,7 @@ func (t *BackoffTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			_ = resp.Body.Close()
 		}
 
-		t.log("WARNING", fmt.Sprintf("⚠️ Google API Geçici Hata [%s] (İstek: %s %s). %v sonra yeniden denenecek (Deneme: %d/%d)...",
+		t.log("WARNING", i18n.Tf("log_backoff_004", "⚠️ Google API Geçici Hata [%s] (İstek: %s %s). %v sonra yeniden denenecek (Deneme: %d/%d)...",
 			reason, req.Method, req.URL.Path, delay.Round(time.Millisecond), attempt, maxRetries))
 
 		if rateLimited && th != nil {
@@ -543,7 +545,7 @@ func RetryWithBackoff(ctx context.Context, maxAttempts int, initialInterval time
 		delay := time.Duration(baseDelay + jitter)
 
 		if logger != nil {
-			logger("WARNING", fmt.Sprintf("⚠️ İşlem hatası: %v. %v sonra yeniden denenecek (%d/%d)...",
+			logger("WARNING", i18n.Tf("log_backoff_005", "⚠️ İşlem hatası: %v. %v sonra yeniden denenecek (%d/%d)...",
 				err, delay.Round(time.Millisecond), attempt, maxAttempts))
 		}
 

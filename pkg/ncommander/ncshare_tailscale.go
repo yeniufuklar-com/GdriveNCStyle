@@ -25,6 +25,7 @@ import (
 	"tailscale.com/tsnet"
 
 	"gdrive_mirror_wails/pkg/appdir"
+	"gdrive_mirror_wails/pkg/i18n"
 )
 
 // ---------------------------------------------------------
@@ -119,10 +120,10 @@ func prewarmTailscaleCert(srv *tsnet.Server, domain string) {
 			tsnetCertWarmedMu.Lock()
 			delete(tsnetCertWarmed, d)
 			tsnetCertWarmedMu.Unlock()
-			tailscaleLog("WARN", fmt.Sprintf("NCShare: Tailscale HTTPS sertifikası (%s) hazırlanamadı: %v", d, err))
+			tailscaleLog("WARN", i18n.Tf("log_ncshare_tailscale_001", "NCShare: Tailscale HTTPS sertifikası (%s) hazırlanamadı: %v", d, err))
 			return
 		}
-		tailscaleLog("INFO", fmt.Sprintf("NCShare: Tailscale HTTPS sertifikası (%s) hazır ve önbelleğe alındı", d))
+		tailscaleLog("INFO", i18n.Tf("log_ncshare_tailscale_002", "NCShare: Tailscale HTTPS sertifikası (%s) hazır ve önbelleğe alındı", d))
 	}(srv, domain)
 }
 
@@ -1025,13 +1026,13 @@ func acquireSharedTsnetFunnelCtx(
 				if ln != nil {
 					isPublic = true
 				} else if funnelErr != nil {
-					tailscaleLog("WARN", fmt.Sprintf("NCShare: Tailscale Funnel başlatılamadı (%v), Tailnet TLS deneniyor", funnelErr))
+					tailscaleLog("WARN", i18n.Tf("log_ncshare_tailscale_003", "NCShare: Tailscale Funnel başlatılamadı (%v), Tailnet TLS deneniyor", funnelErr))
 				}
 			}
 			if ln == nil && !requirePublic && listenTLS != nil {
 				ln, funnelErr = listenTLS()
 				if ln == nil && funnelErr != nil {
-					tailscaleLog("WARN", fmt.Sprintf("NCShare: Tailscale TLS başlatılamadı (%v), Tailnet P2P IP'ye düşülüyor", funnelErr))
+					tailscaleLog("WARN", i18n.Tf("log_ncshare_tailscale_004", "NCShare: Tailscale TLS başlatılamadı (%v), Tailnet P2P IP'ye düşülüyor", funnelErr))
 				}
 			}
 			if ln == nil {
@@ -1086,7 +1087,7 @@ func acquireSharedTsnetFunnelCtx(
 				_ = s.proxySrv.Serve(s.ln)
 			}(sf)
 			activeSharedFunnel = sf
-			tailscaleLog("INFO", fmt.Sprintf("NCShare: Tailscale HTTPS/Funnel yayını etkin: %s", sf.publicURL))
+			tailscaleLog("INFO", i18n.Tf("log_ncshare_tailscale_005", "NCShare: Tailscale HTTPS/Funnel yayını etkin: %s", sf.publicURL))
 			resCh <- startRes{sf: sf}
 			tsnetFunnelMu.Unlock()
 		}()
@@ -1230,7 +1231,7 @@ func (p *TailscaleFunnelProvider) Start(ctx context.Context, localPort int) (str
 	if st.FunnelAvailable && st.SelfDNSName != "" {
 		prewarmTailscaleCert(srv, st.SelfDNSName)
 	} else if st.FunnelReason != "" {
-		tailscaleLog("WARN", fmt.Sprintf("NCShare: Tailscale Funnel henüz hazır değil (%s); yerel Tailnet P2P dinleyici yedek olarak etkin", st.FunnelReason))
+		tailscaleLog("WARN", i18n.Tf("log_ncshare_tailscale_006", "NCShare: Tailscale Funnel henüz hazır değil (%s); yerel Tailnet P2P dinleyici yedek olarak etkin", st.FunnelReason))
 	}
 
 	return p.serveTailscaleListenerOrFallbackCtx(
@@ -1308,7 +1309,7 @@ func (p *TailscaleFunnelProvider) serveTailscaleListenerOrFallbackCtx(
 			p.preserveOnClose = false
 			pubURL := p.publicURL
 			p.mu.Unlock()
-			tailscaleLog("WARN", fmt.Sprintf("NCShare: Tailscale genel Funnel kapalı; özel Tailnet P2P adresi kullanılıyor: %s", pubURL))
+			tailscaleLog("WARN", i18n.Tf("log_ncshare_tailscale_007", "NCShare: Tailscale genel Funnel kapalı; özel Tailnet P2P adresi kullanılıyor: %s", pubURL))
 			return pubURL, nil
 		}
 	}

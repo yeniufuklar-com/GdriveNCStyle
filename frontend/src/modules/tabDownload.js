@@ -112,7 +112,7 @@ export async function loadFolderTree(rootID) {
         }
     } catch (err) {
         if (treeStatus) treeStatus.textContent = t('status_folder_list_failed');
-        logAction('ERROR', `Klasör ağacı hatası: ${err}`);
+        logAction('ERROR', tf('log_ui_tabdownload_01', 'Klasör ağacı hatası: {p0}', { p0: err }));
         treeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">${escapeHtml(t('title_error', 'Hata'))}: ${escapeHtml(err)}</div>`;
     }
 }
@@ -374,7 +374,7 @@ export async function expandFolderNode(nodeElement, parentID) {
         });
     } catch (err) {
         togglerText(nodeElement, '▶');
-        logAction('ERROR', `Drive öğeleri alınamadı (${parentID}): ${err}`);
+        logAction('ERROR', tf('log_ui_tabdownload_02', 'Drive öğeleri alınamadı ({p0}): {p1}', { p0: parentID, p1: err }));
     }
 }
 
@@ -588,7 +588,7 @@ export function setupDownloadTab(switchTabCallback) {
             if (path) {
                 const input = document.getElementById('local-path-input');
                 if (input) input.value = path;
-                logAction('INFO', `Yerel hedef yol seçildi: ${path}`);
+                logAction('INFO', tf('log_ui_tabdownload_03', 'Yerel hedef yol seçildi: {p0}', { p0: path }));
                 autoSaveConfig();
             }
         });
@@ -643,7 +643,7 @@ export function setupDownloadTab(switchTabCallback) {
                 setDescendantsChecked(currentTree, false);
             }
             syncDownloadTargetsFromTree();
-            logAction('INFO', 'İndirilecekler listesi temizlendi.');
+            logAction('INFO', t('log_ui_tabdownload_04', 'İndirilecekler listesi temizlendi.'));
         });
     }
 
@@ -680,11 +680,11 @@ export function setupDownloadTab(switchTabCallback) {
             state.isDownloadPausedLocally = !state.isDownloadPausedLocally;
             updateDownloadButtonStates(true, state.isDownloadPausedLocally);
             if (state.isDownloadPausedLocally) {
-                logAction('INFO', 'GDrive İndirme işlemi duraklatıldı.');
-                PauseDownload().catch(err => logAction('ERROR', `İndirme duraklatılamadı: ${err}`));
+                logAction('INFO', t('log_ui_tabdownload_05', 'GDrive İndirme işlemi duraklatıldı.'));
+                PauseDownload().catch(err => logAction('ERROR', tf('log_ui_tabdownload_06', 'İndirme duraklatılamadı: {p0}', { p0: err })));
             } else {
-                logAction('INFO', 'GDrive İndirme işlemi devam ettiriliyor.');
-                ResumeDownload().catch(err => logAction('ERROR', `İndirme devam ettirilemedi: ${err}`));
+                logAction('INFO', t('log_ui_tabdownload_07', 'GDrive İndirme işlemi devam ettiriliyor.'));
+                ResumeDownload().catch(err => logAction('ERROR', tf('log_ui_tabdownload_08', 'İndirme devam ettirilemedi: {p0}', { p0: err })));
             }
         });
     }
@@ -696,11 +696,11 @@ export function setupDownloadTab(switchTabCallback) {
                 btnStopDownload.disabled = true;
                 const pauseBtn = document.getElementById('btn-pause-download');
                 if (pauseBtn) pauseBtn.disabled = true;
-                logAction('WARNING', 'GDrive İndirme işlemi durduruluyor...');
+                logAction('WARNING', t('log_ui_tabdownload_09', 'GDrive İndirme işlemi durduruluyor...'));
                 StopDownload().then(() => {
                     updateDownloadButtonStates(false, false);
                 }).catch(err => {
-                    logAction('ERROR', `İndirme durdurulamadı: ${err}`);
+                    logAction('ERROR', tf('log_ui_tabdownload_10', 'İndirme durdurulamadı: {p0}', { p0: err }));
                     updateDownloadButtonStates(false, false);
                 });
             }

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"gdrive_mirror_wails/pkg/fsutil"
+	"gdrive_mirror_wails/pkg/i18n"
 	"google.golang.org/api/drive/v3"
 )
 
@@ -118,7 +119,7 @@ func (m *AccountManager) loadOrMigrate() {
 		// I/O...). Falling through to the migration could overwrite it, so
 		// start empty and skip the legacy migration for this session.
 		m.profiles = nil
-		m.log("ERROR", fmt.Sprintf("accounts.json okunamadı (%v). Hesap listesi boş başlatıldı; dosyaya dokunulmadı, eski token migrasyonu bu oturumda atlandı.", err))
+		m.log("ERROR", i18n.Tf("log_account_manager_001", "accounts.json okunamadı (%v). Hesap listesi boş başlatıldı; dosyaya dokunulmadı, eski token migrasyonu bu oturumda atlandı.", err))
 		return
 	}
 	if err == nil && len(data) > 0 {
@@ -159,7 +160,7 @@ func (m *AccountManager) loadOrMigrate() {
 						if err := os.Rename(source, newTokenPath); err != nil {
 							// Leave the token and this profile exactly as they are
 							// (still pointing at the old, valid location).
-							m.log("ERROR", fmt.Sprintf("Eski token %s, %s olarak taşınamadı (%v); dosyaya ve profile dokunulmadı.", source, newTokenFile, err))
+							m.log("ERROR", i18n.Tf("log_account_manager_002", "Eski token %s, %s olarak taşınamadı (%v); dosyaya ve profile dokunulmadı.", source, newTokenFile, err))
 							if profs[i].IsDefault {
 								hasDefault = true
 							}
@@ -194,7 +195,7 @@ func (m *AccountManager) loadOrMigrate() {
 			if needsSave {
 				_ = m.saveProfilesLocked()
 			}
-			m.log("INFO", fmt.Sprintf("Google Drive hesapları yüklendi: %d hesap kayıtlı.", len(profs)))
+			m.log("INFO", i18n.Tf("log_account_manager_003", "Google Drive hesapları yüklendi: %d hesap kayıtlı.", len(profs)))
 			return
 		}
 	}
@@ -212,11 +213,11 @@ func (m *AccountManager) loadOrMigrate() {
 		newTokenFile := fmt.Sprintf("token_%s.json", newID)
 		newTokenPath := filepath.Join(tokensDir, newTokenFile)
 		if err := os.Rename(sourceLegacyToken, newTokenPath); err != nil {
-			m.log("ERROR", fmt.Sprintf("Eski token %s, %s olarak taşınamadı (%v); dosyaya dokunulmadı, hesap profili oluşturulmadı.", sourceLegacyToken, newTokenFile, err))
+			m.log("ERROR", i18n.Tf("log_account_manager_004", "Eski token %s, %s olarak taşınamadı (%v); dosyaya dokunulmadı, hesap profili oluşturulmadı.", sourceLegacyToken, newTokenFile, err))
 			return
 		}
 
-		m.log("INFO", fmt.Sprintf("Eski token %s olarak tokens/ altına alındı, ana hesap profili oluşturuluyor...", newTokenFile))
+		m.log("INFO", i18n.Tf("log_account_manager_005", "Eski token %s olarak tokens/ altına alındı, ana hesap profili oluşturuluyor...", newTokenFile))
 		defaultProfile := GDriveAccountProfile{
 			ID:           newID,
 			Email:        "Ana Hesap",
@@ -265,9 +266,9 @@ func (m *AccountManager) applyMigratedAbout(accID string, about *drive.About) {
 	}
 	m.mu.Unlock()
 	if about.User != nil {
-		m.log("INFO", fmt.Sprintf("Mevcut Google Drive hesabı güncellendi: %s (%s)", about.User.EmailAddress, about.User.DisplayName))
+		m.log("INFO", i18n.Tf("log_account_manager_006", "Mevcut Google Drive hesabı güncellendi: %s (%s)", about.User.EmailAddress, about.User.DisplayName))
 	} else {
-		m.log("INFO", fmt.Sprintf("Mevcut Google Drive hesabı güncellendi (kullanıcı bilgisi alınamadı): %s", accID))
+		m.log("INFO", i18n.Tf("log_account_manager_007", "Mevcut Google Drive hesabı güncellendi (kullanıcı bilgisi alınamadı): %s", accID))
 	}
 }
 
@@ -290,11 +291,11 @@ func (m *AccountManager) handleCorruptAccountsFileLocked(data []byte, parseErr e
 
 	if err := os.Rename(m.filePath, backup); err != nil {
 		if cErr := fsutil.WriteFileAtomic(backup, data, 0600); cErr != nil {
-			m.log("ERROR", fmt.Sprintf("accounts.json bozuk (%v) ve yedeklenemedi (taşıma: %v, kopya: %v). Hesap listesi boş başlatıldı; eski token migrasyonu bu oturumda atlandı.", parseErr, err, cErr))
+			m.log("ERROR", i18n.Tf("log_account_manager_008", "accounts.json bozuk (%v) ve yedeklenemedi (taşıma: %v, kopya: %v). Hesap listesi boş başlatıldı; eski token migrasyonu bu oturumda atlandı.", parseErr, err, cErr))
 			return
 		}
 	}
-	m.log("ERROR", fmt.Sprintf("accounts.json bozuk (%v). Dosya %s olarak yedeklendi; hesap listesi boş başlatıldı, eski token migrasyonu bu oturumda atlandı.", parseErr, filepath.Base(backup)))
+	m.log("ERROR", i18n.Tf("log_account_manager_009", "accounts.json bozuk (%v). Dosya %s olarak yedeklendi; hesap listesi boş başlatıldı, eski token migrasyonu bu oturumda atlandı.", parseErr, filepath.Base(backup)))
 }
 
 func (m *AccountManager) saveProfilesLocked() error {
@@ -409,7 +410,7 @@ func (m *AccountManager) RemoveAccount(id string) error {
 		_ = os.Remove(ResolveTokenPath(tokenPath))
 	}
 
-	m.log("INFO", fmt.Sprintf("Google Drive hesabı kaldırıldı: ID=%s", id))
+	m.log("INFO", i18n.Tf("log_account_manager_010", "Google Drive hesabı kaldırıldı: ID=%s", id))
 	return m.saveProfilesLocked()
 }
 
@@ -420,7 +421,7 @@ func (m *AccountManager) AddNewAccount(ctx context.Context) (*GDriveAccountProfi
 	tokensDir := GetTokensDirPath()
 	destTokenPath := filepath.Join(tokensDir, tokenFileName)
 
-	m.log("INFO", fmt.Sprintf("Yeni Google Drive hesabı için yetkilendirme başlatılıyor (ID: %s)...", accountID))
+	m.log("INFO", i18n.Tf("log_account_manager_011", "Yeni Google Drive hesabı için yetkilendirme başlatılıyor (ID: %s)...", accountID))
 
 	srv, err := AuthorizeNewAccount(ctx, destTokenPath, m.logger)
 	if err != nil {
@@ -429,7 +430,7 @@ func (m *AccountManager) AddNewAccount(ctx context.Context) (*GDriveAccountProfi
 
 	about, err := srv.About.Get().Fields("user(displayName, emailAddress, photoLink), storageQuota(limit, usage)").Do()
 	if err != nil {
-		m.log("WARNING", fmt.Sprintf("Hesap profil detayları alınamadı: %v", err))
+		m.log("WARNING", i18n.Tf("log_account_manager_012", "Hesap profil detayları alınamadı: %v", err))
 	}
 
 	email := "Bilinmeyen Hesap"
@@ -468,7 +469,7 @@ func (m *AccountManager) AddNewAccount(ctx context.Context) (*GDriveAccountProfi
 				th.SetAccountID(p.ID)
 			}
 			_ = m.saveProfilesLocked()
-			m.log("INFO", fmt.Sprintf("Mevcut Google hesabı yetkisi yenilendi: %s", email))
+			m.log("INFO", i18n.Tf("log_account_manager_013", "Mevcut Google hesabı yetkisi yenilendi: %s", email))
 			cp := m.profiles[i]
 			return &cp, nil
 		}
@@ -493,7 +494,7 @@ func (m *AccountManager) AddNewAccount(ctx context.Context) (*GDriveAccountProfi
 	}
 	_ = m.saveProfilesLocked()
 
-	m.log("INFO", fmt.Sprintf("Yeni Google Drive hesabı başarıyla eklendi: %s (%s)", email, displayName))
+	m.log("INFO", i18n.Tf("log_account_manager_014", "Yeni Google Drive hesabı başarıyla eklendi: %s (%s)", email, displayName))
 	return &newProfile, nil
 }
 

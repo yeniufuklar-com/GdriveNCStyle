@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"time"
+
+	"gdrive_mirror_wails/pkg/i18n"
 )
 
 // WP7 (docs/PLAN_TRANSFER_QUOTA_AND_FOLDER_OPTIMIZATION.md §4, F4, §8-D3):
@@ -156,7 +158,7 @@ func (e *TransferEngine) cleanupOrphanTargetDirs(ctx context.Context, fs FileSou
 	if kind == SourceGDrive && !hasCleaner {
 		// Never delete Drive folders permanently: without a trash-based cleaner
 		// the orphans are left alone.
-		e.log("WARNING", fmt.Sprintf("NCommander: İşin oluşturduğu %d boş hedef klasör temizlenmedi (çöp kutusu desteği yok).", len(cands)))
+		e.log("WARNING", i18n.Tf("log_dir_cleanup_001", "NCommander: İşin oluşturduğu %d boş hedef klasör temizlenmedi (çöp kutusu desteği yok).", len(cands)))
 		return
 	}
 	rootKey := targetDirKey(kind, targetRoot)
@@ -165,11 +167,11 @@ func (e *TransferEngine) cleanupOrphanTargetDirs(ctx context.Context, fs FileSou
 	for _, cd := range cands {
 		if failedInRow >= maxOrphanCleanupFailuresInRow {
 			// e.g. revoked token / lost connection: every call would fail.
-			e.log("WARNING", fmt.Sprintf("NCommander: Yetim klasör temizliği art arda hatalar nedeniyle bırakıldı; kalan klasörler korunuyor (%d kaldırıldı).", removed))
+			e.log("WARNING", i18n.Tf("log_dir_cleanup_002", "NCommander: Yetim klasör temizliği art arda hatalar nedeniyle bırakıldı; kalan klasörler korunuyor (%d kaldırıldı).", removed))
 			break
 		}
 		if ctx.Err() != nil {
-			e.log("WARNING", fmt.Sprintf("NCommander: Yetim klasör temizliği zaman aşımı/iptal nedeniyle yarıda kaldı (%d kaldırıldı).", removed))
+			e.log("WARNING", i18n.Tf("log_dir_cleanup_003", "NCommander: Yetim klasör temizliği zaman aşımı/iptal nedeniyle yarıda kaldı (%d kaldırıldı).", removed))
 			break
 		}
 		key := targetDirKey(kind, cd.Path)
@@ -192,9 +194,9 @@ func (e *TransferEngine) cleanupOrphanTargetDirs(ctx context.Context, fs FileSou
 		case err == nil:
 			removed++
 			if kind == SourceGDrive {
-				e.log("INFO", fmt.Sprintf("NCommander: İşin oluşturduğu boş hedef klasör çöp kutusuna taşındı -> '%s'", cd.Path))
+				e.log("INFO", i18n.Tf("log_dir_cleanup_004", "NCommander: İşin oluşturduğu boş hedef klasör çöp kutusuna taşındı -> '%s'", cd.Path))
 			} else {
-				e.log("INFO", fmt.Sprintf("NCommander: İşin oluşturduğu boş hedef klasör kaldırıldı -> '%s'", cd.Path))
+				e.log("INFO", i18n.Tf("log_dir_cleanup_005", "NCommander: İşin oluşturduğu boş hedef klasör kaldırıldı -> '%s'", cd.Path))
 			}
 		case errors.Is(err, errDirGone):
 			// already gone: nothing to do
@@ -202,14 +204,14 @@ func (e *TransferEngine) cleanupOrphanTargetDirs(ctx context.Context, fs FileSou
 			kept++
 		default:
 			kept++
-			e.log("WARNING", fmt.Sprintf("NCommander: Boş hedef klasör kaldırılamadı, korunuyor ('%s'): %v", cd.Path, err))
+			e.log("WARNING", i18n.Tf("log_dir_cleanup_006", "NCommander: Boş hedef klasör kaldırılamadı, korunuyor ('%s'): %v", cd.Path, err))
 		}
 	}
 	if removed > 0 && kind == SourceGDrive && e.afterDriveTrash != nil {
 		e.afterDriveTrash()
 	}
 	if removed > 0 {
-		e.log("INFO", fmt.Sprintf("NCommander: Tamamlanmayan işin oluşturduğu %d boş hedef klasör temizlendi (%d klasör korundu).", removed, kept))
+		e.log("INFO", i18n.Tf("log_dir_cleanup_007", "NCommander: Tamamlanmayan işin oluşturduğu %d boş hedef klasör temizlendi (%d klasör korundu).", removed, kept))
 	}
 }
 

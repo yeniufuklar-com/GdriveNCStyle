@@ -1,4 +1,4 @@
-import { GetLanguageFile } from '../../wailsjs/go/main/App.js';
+import { GetLanguageFile, SetLogLanguage } from '../../wailsjs/go/main/App.js';
 import { WindowSetTitle } from '../../wailsjs/runtime/runtime.js';
 import { state, APP_VERSION } from './state.js';
 
@@ -556,6 +556,11 @@ export async function loadLanguage(langCode, onLangApplied) {
     } catch (err) {
         state.translations = fallbackTranslations[state.currentLang] || fallbackTranslations['tr'];
     }
+
+    try {
+        // Backend log and status messages follow the UI language too.
+        await SetLogLanguage(state.currentLang);
+    } catch (err) { /* older backend or no Wails runtime: logs stay Turkish */ }
 
     applyTranslations();
     if (typeof onLangApplied === 'function') {

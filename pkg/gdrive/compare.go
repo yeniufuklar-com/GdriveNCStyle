@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"google.golang.org/api/drive/v3"
+
+	"gdrive_mirror_wails/pkg/i18n"
 )
 
 type CompareStatus string
@@ -94,7 +96,7 @@ func (c *CompareEngine) CompareFolders(ctx context.Context, localRootPath string
 		driveFolderID = "root"
 	}
 
-	c.log("INFO", fmt.Sprintf("Karşılaştırma başlatılıyor -> Yerel: '%s' ↔ Drive (ID: %s)...", localRootPath, driveFolderID))
+	c.log("INFO", i18n.Tf("log_compare_001", "Karşılaştırma başlatılıyor -> Yerel: '%s' ↔ Drive (ID: %s)...", localRootPath, driveFolderID))
 
 	localMap := make(map[string]localMapEntry)
 	driveMap := make(map[string]driveMapEntry)
@@ -120,15 +122,15 @@ func (c *CompareEngine) CompareFolders(ctx context.Context, localRootPath string
 	wg.Wait()
 
 	if localErr != nil {
-		c.log("ERROR", fmt.Sprintf("Yerel klasör taranırken hata: %v", localErr))
+		c.log("ERROR", i18n.Tf("log_compare_002", "Yerel klasör taranırken hata: %v", localErr))
 		return nil, localErr
 	}
 	if driveErr != nil {
-		c.log("ERROR", fmt.Sprintf("Drive klasörü taranırken hata: %v", driveErr))
+		c.log("ERROR", i18n.Tf("log_compare_003", "Drive klasörü taranırken hata: %v", driveErr))
 		return nil, driveErr
 	}
 
-	c.log("INFO", fmt.Sprintf("Tarama tamamlandı (%d yerel, %d drive öğesi). Karşılaştırma yapılıyor...", len(localMap), len(driveMap)))
+	c.log("INFO", i18n.Tf("log_compare_004", "Tarama tamamlandı (%d yerel, %d drive öğesi). Karşılaştırma yapılıyor...", len(localMap), len(driveMap)))
 
 	// 3. Union all relative paths and determine statuses
 	allRelPaths := make(map[string]bool)
@@ -221,7 +223,7 @@ func (c *CompareEngine) CompareFolders(ctx context.Context, localRootPath string
 		result.Items = append(result.Items, item)
 	}
 
-	c.log("INFO", fmt.Sprintf("Karşılaştırma tamamlandı: %d Eşleşen, %d Değişen, %d Sadece Lokalde, %d Sadece Drive'da, %d Çakışan.",
+	c.log("INFO", i18n.Tf("log_compare_005", "Karşılaştırma tamamlandı: %d Eşleşen, %d Değişen, %d Sadece Lokalde, %d Sadece Drive'da, %d Çakışan.",
 		result.Summary.SyncedCount, result.Summary.ModifiedCount, result.Summary.LocalOnlyCount, result.Summary.DriveOnlyCount, result.Summary.ConflictCount))
 
 	return &result, nil

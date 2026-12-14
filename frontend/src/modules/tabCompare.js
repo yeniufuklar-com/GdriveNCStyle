@@ -71,7 +71,7 @@ export function setupCompareTabLogic(switchTabCallback) {
             if (path) {
                 const input = document.getElementById('compare-local-path-input');
                 if (input) input.value = path;
-                logAction('INFO', `Karşılaştırma için yerel klasör seçildi: ${path}`);
+                logAction('INFO', tf('log_ui_tabcompare_01', 'Karşılaştırma için yerel klasör seçildi: {p0}', { p0: path }));
             }
         });
     }
@@ -164,7 +164,7 @@ export function setupCompareTabLogic(switchTabCallback) {
             if (ok) {
                 saveCompareFavorites([]);
                 renderCompareFavoritesList();
-                logAction('INFO', 'Tüm favori karşılaştırma çiftleri temizlendi.');
+                logAction('INFO', t('log_ui_tabcompare_02', 'Tüm favori karşılaştırma çiftleri temizlendi.'));
             }
         });
     }
@@ -174,7 +174,7 @@ export function setupCompareTabLogic(switchTabCallback) {
             const hadData = compareRawData !== null;
             clearCompareScreen();
             if (hadData) {
-                logAction('INFO', 'Karşılaştırma ekranı ve analiz sonuçları temizlendi.');
+                logAction('INFO', t('log_ui_tabcompare_03', 'Karşılaştırma ekranı ve analiz sonuçları temizlendi.'));
             }
         });
     }
@@ -202,15 +202,15 @@ export function setupCompareTabLogic(switchTabCallback) {
 
             btnRunCompare.disabled = true;
             btnRunCompare.textContent = t('cmp_running', '⏳ Karşılaştırılıyor...');
-            logAction('INFO', `Karşılaştırma başlatılıyor: '${localPath}' ↔ Drive ('${driveName}')`);
+            logAction('INFO', tf('log_ui_tabcompare_04', 'Karşılaştırma başlatılıyor: \'{p0}\' ↔ Drive (\'{p1}\')', { p0: localPath, p1: driveName }));
 
             try {
                 const res = await CompareFolders(localPath, driveID);
                 compareRawData = res;
                 renderCompareResults(res);
-                logAction('INFO', `Karşılaştırma tamamlandı. Toplam ${res.summary.total_items} öğe analiz edildi.`);
+                logAction('INFO', tf('log_ui_tabcompare_05', 'Karşılaştırma tamamlandı. Toplam {p0} öğe analiz edildi.', { p0: res.summary.total_items }));
             } catch (err) {
-                logAction('ERROR', `Karşılaştırma hatası: ${err}`);
+                logAction('ERROR', tf('log_ui_tabcompare_06', 'Karşılaştırma hatası: {p0}', { p0: err }));
                 await showAppAlert(`${t('cmp_error', 'Karşılaştırma hatası')}: ${err}`);
             } finally {
                 btnRunCompare.disabled = false;
@@ -273,7 +273,7 @@ export function setupCompareTabLogic(switchTabCallback) {
             if (ok) {
                 resetUploadProgressBar();
                 updateUploadButtonStates(true, false);
-                logAction('INFO', `Karşılaştırma sonucundaki ${uploadItems.length} öğe için doğrudan Drive yüklemesi başlatılıyor... Hedef ID: '${targetDriveID}'`);
+                logAction('INFO', tf('log_ui_tabcompare_07', 'Karşılaştırma sonucundaki {p0} öğe için doğrudan Drive yüklemesi başlatılıyor... Hedef ID: \'{p1}\'', { p0: uploadItems.length, p1: targetDriveID }));
                 const res = await SyncCompareUpload(localRoot, targetDriveID, uploadItems);
                 if (res !== 'OK') {
                     updateUploadButtonStates(false, false);
@@ -306,7 +306,7 @@ export function setupCompareTabLogic(switchTabCallback) {
             if (ok) {
                 resetDownloadProgressBar();
                 updateDownloadButtonStates(true, false);
-                logAction('INFO', `Karşılaştırma sonucundaki ${downloadItems.length} öğe için doğrudan Drive'dan indirme başlatılıyor... Hedef: '${localRoot}'`);
+                logAction('INFO', tf('log_ui_tabcompare_08', 'Karşılaştırma sonucundaki {p0} öğe için doğrudan Drive\'dan indirme başlatılıyor... Hedef: \'{p1}\'', { p0: downloadItems.length, p1: localRoot }));
                 const res = await SyncCompareDownload(localRoot, targetDriveID, downloadItems);
                 if (res !== 'OK') {
                     updateDownloadButtonStates(false, false);
@@ -343,7 +343,7 @@ export function setupCompareTabLogic(switchTabCallback) {
                 if (uploadItems.length > 0) {
                     resetUploadProgressBar();
                     updateUploadButtonStates(true, false);
-                    logAction('INFO', `[İki Yönlü Eşitleme] 1/2: ${uploadItems.length} öğe Drive'a yükleniyor...`);
+                    logAction('INFO', tf('log_ui_tabcompare_09', '[İki Yönlü Eşitleme] 1/2: {p0} öğe Drive\'a yükleniyor...', { p0: uploadItems.length }));
                     const res = await SyncCompareUpload(localRoot, targetDriveID, uploadItems);
                     if (res !== 'OK') {
                         updateUploadButtonStates(false, false);
@@ -354,7 +354,7 @@ export function setupCompareTabLogic(switchTabCallback) {
                 if (downloadItems.length > 0) {
                     resetDownloadProgressBar();
                     updateDownloadButtonStates(true, false);
-                    logAction('INFO', `[İki Yönlü Eşitleme] 2/2: ${downloadItems.length} öğe Drive'dan indiriliyor...`);
+                    logAction('INFO', tf('log_ui_tabcompare_10', '[İki Yönlü Eşitleme] 2/2: {p0} öğe Drive\'dan indiriliyor...', { p0: downloadItems.length }));
                     const res = await SyncCompareDownload(localRoot, targetDriveID, downloadItems);
                     if (res !== 'OK') {
                         updateDownloadButtonStates(false, false);
@@ -372,7 +372,7 @@ export function setupCompareTabLogic(switchTabCallback) {
             const driveIdInput = document.getElementById('compare-drive-folder-id');
             const targetDriveID = (driveIdInput && driveIdInput.value.trim()) || 'root';
 
-            logAction('INFO', `Hedef Drive klasöründe ('${targetDriveID}') mükerrer klasörler taranıyor...`);
+            logAction('INFO', tf('log_ui_tabcompare_11', 'Hedef Drive klasöründe (\'{p0}\') mükerrer klasörler taranıyor...', { p0: targetDriveID }));
             btnCompareDedupDrive.disabled = true;
             btnCompareDedupDrive.textContent = t('scanning_hourglass', '⏳ Taranıyor...');
 
@@ -398,13 +398,13 @@ export function setupCompareTabLogic(switchTabCallback) {
                 const ok = await showAppConfirm(confirmText, t('cmp_dedup_confirm_title', 'Mükerrer Klasörleri Birleştir'));
                 if (!ok) return;
 
-                logAction('INFO', `Drive mükerrer klasör birleştirmesi arka planda başlatılıyor...`);
+                logAction('INFO', t('log_ui_tabcompare_12', 'Drive mükerrer klasör birleştirmesi arka planda başlatılıyor...'));
                 const res = await StartDeduplicateDriveFolders(targetDriveID);
                 if (res !== 'OK') {
                     await showAppAlert(`${t('err_start_failed', 'Başlatılamadı')}: ${res}`, t('title_error', 'Hata'));
                 }
             } catch (err) {
-                logAction('ERROR', `Mükerrer klasör birleştirme hatası: ${err.message || String(err)}`);
+                logAction('ERROR', tf('log_ui_tabcompare_13', 'Mükerrer klasör birleştirme hatası: {p0}', { p0: err.message || String(err) }));
                 await showAppAlert(`${t('err_occurred', 'Hata oluştu')}: ${err.message || String(err)}`, t('title_error', 'Hata'));
             } finally {
                 btnCompareDedupDrive.disabled = false;
@@ -608,7 +608,7 @@ export function createCompareTargetTreeNode(id, name, isExpanded = false, shared
         const fullDrivePath = getTargetTreeNodeFullPath(node);
         if (compareDrivePathInput) compareDrivePathInput.value = fullDrivePath;
         if (compareDriveTreePanel) compareDriveTreePanel.style.display = 'none';
-        logAction('INFO', `Karşılaştırma için Drive klasörü seçildi: ${fullDrivePath}`);
+        logAction('INFO', tf('log_ui_tabcompare_14', 'Karşılaştırma için Drive klasörü seçildi: {p0}', { p0: fullDrivePath }));
     });
 
     content.addEventListener('contextmenu', (e) => {
@@ -666,7 +666,7 @@ export async function expandCompareTargetFolderNode(nodeElement, parentID) {
         }
     } catch (err) {
         togglerText(nodeElement, '▶');
-        logAction('ERROR', `Alt klasörler alınamadı (${parentID}): ${err}`);
+        logAction('ERROR', tf('log_ui_tabgmail_10', 'Alt klasörler alınamadı ({p0}): {p1}', { p0: parentID, p1: err }));
     }
 }
 
@@ -799,7 +799,7 @@ export function renderCompareHistoryDropdown() {
             if (driveIdInput) driveIdInput.value = item.driveID || 'root';
 
             toggleCompareHistoryDropdown(false);
-            logAction('INFO', `Geçmişten klasör çifti yüklendi: ${item.localPath} ↔ ${item.drivePath}`);
+            logAction('INFO', tf('log_ui_tabcompare_15', 'Geçmişten klasör çifti yüklendi: {p0} ↔ {p1}', { p0: item.localPath, p1: item.drivePath }));
         });
 
         list.appendChild(row);
@@ -861,7 +861,7 @@ export function renderCompareFavoritesList() {
             if (driveIdInput) driveIdInput.value = fav.driveID || 'root';
 
             closeCompareFavoritesModal();
-            logAction('INFO', `Favorilerden klasör çifti yüklendi: ${fav.localPath} ↔ ${fav.drivePath}`);
+            logAction('INFO', tf('log_ui_tabcompare_16', 'Favorilerden klasör çifti yüklendi: {p0} ↔ {p1}', { p0: fav.localPath, p1: fav.drivePath }));
         });
 
         // Right click to delete from favorites
@@ -895,7 +895,7 @@ export function removeCompareFavorite(favId) {
     favs = favs.filter(f => f.id !== favId);
     saveCompareFavorites(favs);
     renderCompareFavoritesList();
-    logAction('INFO', 'Favori karşılaştırma çifti silindi.');
+    logAction('INFO', t('log_ui_tabcompare_17', 'Favori karşılaştırma çifti silindi.'));
 }
 
 export async function addCurrentToFavorites() {
@@ -928,6 +928,6 @@ export async function addCurrentToFavorites() {
     });
 
     saveCompareFavorites(favs);
-    logAction('INFO', `Klasör çifti favorilere eklendi: ${localPath} ↔ ${drivePath}`);
+    logAction('INFO', tf('log_ui_tabcompare_18', 'Klasör çifti favorilere eklendi: {p0} ↔ {p1}', { p0: localPath, p1: drivePath }));
     await showAppAlert(t('compare_fav_added_success', '⭐ Klasör çifti favorilere eklendi.'));
 }

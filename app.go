@@ -21,6 +21,7 @@ import (
 	"gdrive_mirror_wails/pkg/config"
 	"gdrive_mirror_wails/pkg/gdrive"
 	"gdrive_mirror_wails/pkg/gmail"
+	"gdrive_mirror_wails/pkg/i18n"
 	"gdrive_mirror_wails/pkg/logger"
 	"gdrive_mirror_wails/pkg/ncommander"
 	"gdrive_mirror_wails/pkg/shareservice"
@@ -498,7 +499,7 @@ func (a *App) BootstrapEnvironment() {
 
 	// 3. Write initial startup bootstrap log
 	if a.fileLogger != nil {
-		a.fileLogger.Log("INFO", fmt.Sprintf("GDrive Araçları v%s başlatıldı. %s", AppVersion, dataDirLogLine(dirInfo)))
+		a.fileLogger.Log("INFO", i18n.Tf("log_app_001", "GDrive Araçları v%s başlatıldı. %s", AppVersion, dataDirLogLine(dirInfo)))
 	}
 }
 
@@ -535,7 +536,7 @@ func (a *App) tightenTokensDir(dir string) {
 		return
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
-		a.LogToUI("WARNING", fmt.Sprintf("tokens klasörünün izinleri 0700 yapılamadı (%s): %v", dir, err))
+		a.LogToUI("WARNING", i18n.Tf("log_app_002", "tokens klasörünün izinleri 0700 yapılamadı (%s): %v", dir, err))
 	}
 }
 
@@ -623,17 +624,17 @@ func (a *App) SelectAndImportCredentialsFile() (bool, error) {
 
 	data, err := os.ReadFile(selectedFile)
 	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("credentials dosyası okunamadı: %v", err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_003", "credentials dosyası okunamadı: %v", err))
 		return false, fmt.Errorf("seçilen dosya okunamadı: %w", err)
 	}
 
 	targetPath, err := gdrive.ValidateAndSaveCredentials(data)
 	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("Geçersiz credentials.json formatı: %v", err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_004", "Geçersiz credentials.json formatı: %v", err))
 		return false, err
 	}
 
-	a.LogToUI("INFO", fmt.Sprintf("✅ Google OAuth credentials.json başarıyla içe aktarıldı: %s", targetPath))
+	a.LogToUI("INFO", i18n.Tf("log_app_005", "✅ Google OAuth credentials.json başarıyla içe aktarıldı: %s", targetPath))
 	return true, nil
 }
 
@@ -792,6 +793,9 @@ func (a *App) startup(ctx context.Context) {
 		}
 		return
 	}
+	if cfg, err := config.LoadConfig(); err == nil && cfg != nil {
+		a.SetLogLanguage(cfg.SelectedLanguage)
+	}
 	if a.ncManager != nil {
 		a.ncManager.SetCallbacks(a.LogToUI, a.emit)
 		ncommander.SetTailscaleLogFunc(a.LogToUI)
@@ -805,17 +809,17 @@ func (a *App) startup(ctx context.Context) {
 				a.applyNCShareNetworkConfig(cfg)
 			}
 			if a.tryAttachShareService() {
-				a.LogToUI("INFO", "Paylaşım servisi arka planda çalışıyor — yerel IPC üzerinden bağlanıldı.")
+				a.LogToUI("INFO", i18n.T("log_app_006", "Paylaşım servisi arka planda çalışıyor — yerel IPC üzerinden bağlanıldı."))
 				a.emit("nc:shares-changed", map[string]string{"action": "service_attached"})
 			} else {
 				loadShares := func(hm *ncommander.NCShareHostManager) {
 					loaded, err := hm.LoadPersistentShares()
 					if err != nil {
-						a.LogToUI("ERROR", fmt.Sprintf("NCShare: Kalıcı paylaşımlar yüklenemedi: %v", err))
+						a.LogToUI("ERROR", i18n.Tf("log_app_007", "NCShare: Kalıcı paylaşımlar yüklenemedi: %v", err))
 						return
 					}
 					if len(loaded) > 0 {
-						a.LogToUI("INFO", fmt.Sprintf("NCShare: %d kalıcı paylaşım başarıyla yüklendi", len(loaded)))
+						a.LogToUI("INFO", i18n.Tf("log_app_008", "NCShare: %d kalıcı paylaşım başarıyla yüklendi", len(loaded)))
 						a.emit("nc:shares-changed", map[string]interface{}{"action": "loaded", "count": len(loaded)})
 					}
 				}
@@ -844,7 +848,7 @@ func (a *App) startup(ctx context.Context) {
 		// close because another instance blocks the data migration: it must
 		// not create queue.db in the not yet migrated data directory).
 		if a.dataMigration.OtherInstance {
-			a.LogToUI("WARNING", "Kuyruk veritabanı açılmadı: başka bir GDrive Araçları penceresi açık ve veri taşıma bekliyor.")
+			a.LogToUI("WARNING", i18n.T("log_app_009", "Kuyruk veritabanı açılmadı: başka bir GDrive Araçları penceresi açık ve veri taşıma bekliyor."))
 		} else if a.initQueueDB(queueDBPath()) {
 			a.startQuotaResumeWatcher(quotaResumeCheckInterval)
 		}
@@ -897,7 +901,7 @@ func queueDBPath() string { return appdir.Path("queue.db") }
 // without the persistent queue. Returns whether the queue is available.
 func (a *App) initQueueDB(dbPath string) bool {
 	if initErr := a.ncManager.InitQueueDB(dbPath); initErr != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("NCommander SQLite veritabanı başlatılamadı (kuyruk kaydı bu oturumda kullanılamayacak): %v", initErr))
+		a.LogToUI("ERROR", i18n.Tf("log_app_010", "NCommander SQLite veritabanı başlatılamadı (kuyruk kaydı bu oturumda kullanılamayacak): %v", initErr))
 		return false
 	}
 	if a.quotaTracker != nil {
@@ -911,7 +915,7 @@ func (a *App) initQueueDB(dbPath string) bool {
 	// previous sessions.
 	if unrecovered, qErr := a.ncManager.GetRecoverableJobs(); qErr == nil && len(unrecovered) > 0 {
 		watcher.MarkNotified(unrecovered)
-		a.LogToUI("WARNING", fmt.Sprintf("NCommander: Önceki oturumdan kalan %d tamamlanmamış aktarım işi tespit edildi.", len(unrecovered)))
+		a.LogToUI("WARNING", i18n.Tf("log_app_011", "NCommander: Önceki oturumdan kalan %d tamamlanmamış aktarım işi tespit edildi.", len(unrecovered)))
 		a.emit("nc:unrecovered_jobs", unrecovered)
 	}
 	return true
@@ -928,7 +932,7 @@ func (a *App) checkQuotaResumeDue(now time.Time) {
 		return
 	}
 	if due := w.Due(now); len(due) > 0 {
-		a.LogToUI("INFO", fmt.Sprintf("NCommander: Kota nedeniyle duraklatılan %d işin bekleme süresi doldu; devam ettirme onayı isteniyor.", len(due)))
+		a.LogToUI("INFO", i18n.Tf("log_app_012", "NCommander: Kota nedeniyle duraklatılan %d işin bekleme süresi doldu; devam ettirme onayı isteniyor.", len(due)))
 		a.emit("nc:quota_resume_due", due)
 	}
 }
@@ -1004,7 +1008,7 @@ func (a *App) adoptStartupDefaultService(accountID string, srv *drive.Service) {
 	}
 	a.setServices(srv, nil, false)
 	if err := a.ensureEngines(); err != nil {
-		a.LogToUI("WARNING", fmt.Sprintf("Başlangıç hesabı motorlara aktarılamadı: %v", err))
+		a.LogToUI("WARNING", i18n.Tf("log_app_013", "Başlangıç hesabı motorlara aktarılamadı: %v", err))
 	}
 }
 
@@ -1252,14 +1256,14 @@ func (a *App) LogFromUI(level string, message string) {
 func (a *App) SelectFolderDialog() string {
 	rctx := a.runtimeCtx()
 	if rctx == nil {
-		a.LogToUI("ERROR", "Klasör seçimi hatası: uygulama henüz hazır değil")
+		a.LogToUI("ERROR", i18n.T("log_app_014", "Klasör seçimi hatası: uygulama henüz hazır değil"))
 		return ""
 	}
 	selection, err := runtime.OpenDirectoryDialog(rctx, runtime.OpenDialogOptions{
 		Title: "Yerel Senkronizasyon Klasörünü Seçin",
 	})
 	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("Klasör seçimi hatası: %v", err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_015", "Klasör seçimi hatası: %v", err))
 		return ""
 	}
 	return selection
@@ -1388,7 +1392,7 @@ func (a *App) SearchLocalPaths(rootPaths []string, query string, maxResults int)
 			return nil
 		})
 		if err != nil && err != filepath.SkipAll {
-			a.LogToUI("WARNING", fmt.Sprintf("Yerel arama sırasında hata (%s): %v", rootPath, err))
+			a.LogToUI("WARNING", i18n.Tf("log_app_016", "Yerel arama sırasında hata (%s): %v", rootPath, err))
 		}
 
 		if len(results) >= maxResults {
@@ -1463,7 +1467,7 @@ func (a *App) SaveConfig(cfg config.AppConfig) error {
 		}
 	}
 
-	a.LogToUI("INFO", fmt.Sprintf("Yapılandırma kaydedildi (Dil: '%s', İndirme Klasörü ID: '%s', Yükleme Drive: '%s', Yüklenecek Klasörler: %d adet, Sekme: '%s')", cfg.SelectedLanguage, cfg.DriveFolderID, cfg.UploadTargetDriveName, len(cfg.UploadLocalPaths), cfg.ActiveTab))
+	a.LogToUI("INFO", i18n.Tf("log_app_017", "Yapılandırma kaydedildi (Dil: '%s', İndirme Klasörü ID: '%s', Yükleme Drive: '%s', Yüklenecek Klasörler: %d adet, Sekme: '%s')", cfg.SelectedLanguage, cfg.DriveFolderID, cfg.UploadTargetDriveName, len(cfg.UploadLocalPaths), cfg.ActiveTab))
 	if err := config.SaveConfig(&cfg); err != nil {
 		return err
 	}
@@ -1471,7 +1475,7 @@ func (a *App) SaveConfig(cfg config.AppConfig) error {
 	if client := a.activeShareServiceClient(); client != nil {
 		rCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		if _, rerr := client.ReloadConfig(rCtx); rerr != nil {
-			a.LogToUI("WARNING", fmt.Sprintf("Paylaşım servisi ayarları canlı yenilenemedi: %v", rerr))
+			a.LogToUI("WARNING", i18n.Tf("log_app_018", "Paylaşım servisi ayarları canlı yenilenemedi: %v", rerr))
 		}
 		cancel()
 	}
@@ -1479,7 +1483,7 @@ func (a *App) SaveConfig(cfg config.AppConfig) error {
 		osSt := shareservice.QueryOSStatus(appdir.Dir())
 		if osSt.Installed {
 			if serr := shareservice.SetAutoStart(appdir.Dir(), cfg.ShareService.AutoStartOnBoot); serr != nil {
-				a.LogToUI("WARNING", fmt.Sprintf("Servis otomatik başlatma ayarı güncellenemedi: %v", serr))
+				a.LogToUI("WARNING", i18n.Tf("log_app_019", "Servis otomatik başlatma ayarı güncellenemedi: %v", serr))
 			}
 		}
 	}
@@ -1543,6 +1547,21 @@ func (a *App) GetLanguageFile(langCode string) (string, error) {
 	return "", err
 }
 
+// SetLogLanguage switches the language of backend log and status messages
+// to the one selected in the UI. Turkish or an unknown code keeps Turkish.
+func (a *App) SetLogLanguage(langCode string) {
+	if langCode == "" || langCode == "tr" {
+		_ = i18n.Load("tr", "")
+		return
+	}
+	text, err := a.GetLanguageFile(langCode)
+	if err != nil {
+		_ = i18n.Load("tr", "")
+		return
+	}
+	_ = i18n.Load(langCode, text)
+}
+
 // EnsureDriveAuthenticated initializes the primary Google Drive service and engines if not already initialized, without waiting for Gmail.
 func (a *App) EnsureDriveAuthenticated() bool {
 	if a.getDriveService() != nil {
@@ -1557,16 +1576,16 @@ func (a *App) EnsureDriveAuthenticated() bool {
 		return true
 	}
 
-	a.LogToUI("INFO", "Google Drive servisi doğrulanıyor...")
+	a.LogToUI("INFO", i18n.T("log_app_020", "Google Drive servisi doğrulanıyor..."))
 	srv, err := a.newDriveService(a.opCtx(), a.defaultTokenFile())
 	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("Drive kimlik doğrulama başarısız: %v", err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_021", "Drive kimlik doğrulama başarısız: %v", err))
 		return false
 	}
 
 	a.setServices(srv, nil, false)
 	if err := a.ensureEngines(); err != nil {
-		a.LogToUI("WARNING", fmt.Sprintf("Çalışan motor(lar) yeni Drive oturumuna işlem bitince geçecek: %v", err))
+		a.LogToUI("WARNING", i18n.Tf("log_app_022", "Çalışan motor(lar) yeni Drive oturumuna işlem bitince geçecek: %v", err))
 	}
 	return true
 }
@@ -1586,25 +1605,25 @@ func (a *App) EnsureAuthenticated() bool {
 		return true
 	}
 
-	a.LogToUI("INFO", "Google Drive & Gmail servisleri doğrulanıyor...")
+	a.LogToUI("INFO", i18n.T("log_app_023", "Google Drive & Gmail servisleri doğrulanıyor..."))
 	tokenFile := a.defaultTokenFile()
 	ctx := a.opCtx()
 
 	srv, err := a.newDriveService(ctx, tokenFile)
 	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("Drive kimlik doğrulama başarısız: %v", err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_021", "Drive kimlik doğrulama başarısız: %v", err))
 		return false
 	}
 
 	gmailSrv, err := a.newGmailService(ctx, tokenFile)
 	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("Gmail kimlik doğrulama başarısız: %v", err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_024", "Gmail kimlik doğrulama başarısız: %v", err))
 		return false
 	}
 
 	a.setServices(srv, gmailSrv, true)
 	if err := a.ensureEngines(); err != nil {
-		a.LogToUI("WARNING", fmt.Sprintf("Çalışan motor(lar) yeni oturuma işlem bitince geçecek: %v", err))
+		a.LogToUI("WARNING", i18n.Tf("log_app_025", "Çalışan motor(lar) yeni oturuma işlem bitince geçecek: %v", err))
 	}
 	return true
 }
@@ -1670,7 +1689,7 @@ func (a *App) SyncCompareUpload(localRootPath string, driveFolderID string, diff
 				driveID := ue.EnsureDriveFolder(driveFolderID, relDir)
 				if driveID != "" {
 					dirCount++
-					a.LogToUI("INFO", fmt.Sprintf("Drive üzerinde klasör oluşturuldu/doğrulandı: '%s'", relDir))
+					a.LogToUI("INFO", i18n.Tf("log_app_026", "Drive üzerinde klasör oluşturuldu/doğrulandı: '%s'", relDir))
 				}
 			}
 			continue
@@ -1683,7 +1702,7 @@ func (a *App) SyncCompareUpload(localRootPath string, driveFolderID string, diff
 
 		fi, err := os.Stat(filePath)
 		if err != nil {
-			a.LogToUI("WARNING", fmt.Sprintf("Fark dosyası yerelde bulunamadı, atlanıyor: '%s'", filePath))
+			a.LogToUI("WARNING", i18n.Tf("log_app_027", "Fark dosyası yerelde bulunamadı, atlanıyor: '%s'", filePath))
 			continue
 		}
 
@@ -1703,7 +1722,7 @@ func (a *App) SyncCompareUpload(localRootPath string, driveFolderID string, diff
 
 	if len(tasks) == 0 {
 		if dirCount > 0 {
-			a.LogToUI("INFO", fmt.Sprintf("Toplam %d adet klasör Drive üzerinde başarıyla oluşturuldu.", dirCount))
+			a.LogToUI("INFO", i18n.Tf("log_app_028", "Toplam %d adet klasör Drive üzerinde başarıyla oluşturuldu.", dirCount))
 			ue.EmitFinish(int64(dirCount), int64(dirCount))
 			return "OK"
 		}
@@ -1715,7 +1734,7 @@ func (a *App) SyncCompareUpload(localRootPath string, driveFolderID string, diff
 	if ue.IsRunning() {
 		return "Yükleme işlemi zaten çalışıyor."
 	}
-	a.LogToUI("INFO", fmt.Sprintf("Karşılaştırma Fark Yüklemesi başlatılıyor: %d dosya (Hedef Drive ID: %s, Worker: %d)...", len(tasks), driveFolderID, workerCount))
+	a.LogToUI("INFO", i18n.Tf("log_app_029", "Karşılaştırma Fark Yüklemesi başlatılıyor: %d dosya (Hedef Drive ID: %s, Worker: %d)...", len(tasks), driveFolderID, workerCount))
 	ue.SetConcurrencyMode(concurrencyModeOf(cfg, err)) // WP3
 	ue.SetStorageSpaceGuard(!a.spaceGuardOff.Load())   // WP4 review
 	ue.StartUploadExplicitTasks(a.opCtx(), tasks, driveFolderID, conflictMode, workerCount, maxSpeedMBps)
@@ -1789,19 +1808,19 @@ func (a *App) SyncCompareDownload(localRootPath string, driveFolderID string, di
 		if item.IsDir {
 			targetDirPath, pathErr := resolveUnderRoot(localRootPath, item.RelativePath, true)
 			if pathErr != nil {
-				a.LogToUI("WARNING", fmt.Sprintf("Güvensiz klasör yolu atlandı: %v", pathErr))
+				a.LogToUI("WARNING", i18n.Tf("log_app_030", "Güvensiz klasör yolu atlandı: %v", pathErr))
 				continue
 			}
 			if err := os.MkdirAll(targetDirPath, 0755); err == nil {
 				dirCount++
-				a.LogToUI("INFO", fmt.Sprintf("Yerel klasör oluşturuldu: '%s'", targetDirPath))
+				a.LogToUI("INFO", i18n.Tf("log_app_031", "Yerel klasör oluşturuldu: '%s'", targetDirPath))
 			}
 			continue
 		}
 
 		targetLocalPath, pathErr := resolveUnderRoot(localRootPath, item.RelativePath, false)
 		if pathErr != nil {
-			a.LogToUI("WARNING", fmt.Sprintf("Güvensiz dosya yolu atlandı ('%s'): %v", item.FileName, pathErr))
+			a.LogToUI("WARNING", i18n.Tf("log_app_032", "Güvensiz dosya yolu atlandı ('%s'): %v", item.FileName, pathErr))
 			continue
 		}
 		// cleanName is only the display name used in logs; the file is written
@@ -1828,7 +1847,7 @@ func (a *App) SyncCompareDownload(localRootPath string, driveFolderID string, di
 
 	if len(tasks) == 0 {
 		if dirCount > 0 {
-			a.LogToUI("INFO", fmt.Sprintf("Toplam %d adet klasör bilgisayarınızda başarıyla oluşturuldu.", dirCount))
+			a.LogToUI("INFO", i18n.Tf("log_app_033", "Toplam %d adet klasör bilgisayarınızda başarıyla oluşturuldu.", dirCount))
 			se.EmitFinish(int64(dirCount), int64(dirCount))
 			return "OK"
 		}
@@ -1841,7 +1860,7 @@ func (a *App) SyncCompareDownload(localRootPath string, driveFolderID string, di
 		return "İndirme işlemi zaten çalışıyor."
 	}
 	se.ConflictMode = conflictMode
-	a.LogToUI("INFO", fmt.Sprintf("Karşılaştırma Fark İndirmesi başlatılıyor: %d dosya (Yerel Hedef: '%s', Worker: %d)...", len(tasks), localRootPath, workerCount))
+	a.LogToUI("INFO", i18n.Tf("log_app_034", "Karşılaştırma Fark İndirmesi başlatılıyor: %d dosya (Yerel Hedef: '%s', Worker: %d)...", len(tasks), localRootPath, workerCount))
 	se.SetConcurrencyMode(concurrencyModeOf(cfg, err)) // WP3
 	se.StartDownloadExplicitTasks(a.opCtx(), tasks, localRootPath, workerCount, maxSpeedMBps)
 	return "OK"
@@ -1885,7 +1904,7 @@ func (a *App) StartDeduplicateDriveFolders(driveFolderID string) string {
 		driveFolderID = "root"
 	}
 
-	a.LogToUI("INFO", fmt.Sprintf("Mükerrer Klasör Birleştirme Motoru başlatılıyor (Hedef ID: %s)...", driveFolderID))
+	a.LogToUI("INFO", i18n.Tf("log_app_035", "Mükerrer Klasör Birleştirme Motoru başlatılıyor (Hedef ID: %s)...", driveFolderID))
 	de.StartDeduplicate(a.opCtx(), driveFolderID)
 	return "OK"
 }
@@ -1928,7 +1947,7 @@ func executeWithAuthRecovery[T any](a *App, debugMsg string, op func(srv *drive.
 	// Only a real token-endpoint rejection counts; a substring match would
 	// also fire on API error bodies or on a query text inside a network error.
 	if err != nil && gdrive.IsDefinitiveTokenRejection(err) {
-		a.LogToUI("WARNING", "OAuth token süresi dolmuş veya iptal edilmiş (invalid_grant). Oturum sıfırlanıp yeniden giriş isteniyor...")
+		a.LogToUI("WARNING", i18n.T("log_app_036", "OAuth token süresi dolmuş veya iptal edilmiş (invalid_grant). Oturum sıfırlanıp yeniden giriş isteniyor..."))
 		a.resetAuthAfterInvalidGrant(srv)
 		if a.EnsureAuthenticated() {
 			if newSrv := a.getDriveService(); newSrv != nil {
@@ -1968,7 +1987,7 @@ func (a *App) resetAuthAfterInvalidGrant(failed *drive.Service) {
 
 	tokenPath := gdrive.ResolveTokenPath(a.defaultTokenFile())
 	if err := os.Remove(tokenPath); err != nil && !os.IsNotExist(err) {
-		a.LogToUI("WARNING", fmt.Sprintf("Geçersiz token dosyası silinemedi (%s): %v", filepath.Base(tokenPath), err))
+		a.LogToUI("WARNING", i18n.Tf("log_app_037", "Geçersiz token dosyası silinemedi (%s): %v", filepath.Base(tokenPath), err))
 	}
 }
 
@@ -2076,7 +2095,7 @@ func (a *App) StartSync(targets []gdrive.FolderTarget, localBasePath string) str
 	if maxSpeedMBps > 0 {
 		speedLog = fmt.Sprintf("%d MB/s", maxSpeedMBps)
 	}
-	a.LogToUI("INFO", fmt.Sprintf("GDrive -> Lokal Senkronizasyon başlatılıyor... Seçilen Klasör Sayısı: %d, Yerel Yol: '%s' (Worker: %d, Hız: %s)", len(targets), localBasePath, workerCount, speedLog))
+	a.LogToUI("INFO", i18n.Tf("log_app_038", "GDrive -> Lokal Senkronizasyon başlatılıyor... Seçilen Klasör Sayısı: %d, Yerel Yol: '%s' (Worker: %d, Hız: %s)", len(targets), localBasePath, workerCount, speedLog))
 	se.SetConcurrencyMode(concurrencyModeOf(cfg, err)) // WP3
 	se.StartSync(a.opCtx(), targets, localBasePath, workerCount, maxSpeedMBps)
 	return "OK"
@@ -2124,7 +2143,7 @@ func (a *App) StartUpload(localPaths []string, rootTargetDriveFolderID string, c
 	if ue.IsRunning() {
 		return "Yükleme işlemi zaten çalışıyor."
 	}
-	a.LogToUI("INFO", fmt.Sprintf("Lokal -> GDrive Yükleme başlatılıyor... Seçilen Yol Sayısı: %d (Hedef ID: %s, Çakışma Modu: %s, Worker: %d, Hız: %s)", len(localPaths), rootTargetDriveFolderID, conflictMode, workerCount, speedLog))
+	a.LogToUI("INFO", i18n.Tf("log_app_039", "Lokal -> GDrive Yükleme başlatılıyor... Seçilen Yol Sayısı: %d (Hedef ID: %s, Çakışma Modu: %s, Worker: %d, Hız: %s)", len(localPaths), rootTargetDriveFolderID, conflictMode, workerCount, speedLog))
 	ue.SetConcurrencyMode(concurrencyModeOf(cfg, err)) // WP3
 	ue.SetStorageSpaceGuard(!a.spaceGuardOff.Load())   // WP4 review
 	ue.StartUpload(a.opCtx(), localPaths, rootTargetDriveFolderID, customSelections, conflictMode, workerCount, maxSpeedMBps)
@@ -2350,7 +2369,7 @@ func (a *App) CreateDriveFolder(parentID string, folderName string) (*gdrive.Dri
 	if !a.EnsureAuthenticated() {
 		return nil, fmt.Errorf("Drive servisine bağlanılamadı")
 	}
-	a.LogToUI("INFO", fmt.Sprintf("Yeni Drive Klasörü Oluşturuluyor: '%s' (Hedef ID: %s)", folderName, parentID))
+	a.LogToUI("INFO", i18n.Tf("log_app_040", "Yeni Drive Klasörü Oluşturuluyor: '%s' (Hedef ID: %s)", folderName, parentID))
 	// The service may have been dropped concurrently (invalid_grant reset).
 	srv := a.getDriveService()
 	if srv == nil {
@@ -2358,10 +2377,10 @@ func (a *App) CreateDriveFolder(parentID string, folderName string) (*gdrive.Dri
 	}
 	item, err := gdrive.CreateDriveFolder(srv, parentID, folderName)
 	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("Klasör oluşturulurken hata: %v", err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_041", "Klasör oluşturulurken hata: %v", err))
 		return nil, err
 	}
-	a.LogToUI("INFO", fmt.Sprintf("Yeni Drive Klasörü Oluşturuldu: '%s' (ID: %s)", item.Name, item.ID))
+	a.LogToUI("INFO", i18n.Tf("log_app_042", "Yeni Drive Klasörü Oluşturuldu: '%s' (ID: %s)", item.Name, item.ID))
 	return item, nil
 }
 
@@ -2370,17 +2389,17 @@ func (a *App) RenameDriveFolder(folderID string, newName string) error {
 	if !a.EnsureAuthenticated() {
 		return fmt.Errorf("Drive servisine bağlanılamadı")
 	}
-	a.LogToUI("INFO", fmt.Sprintf("Drive Klasörü Yeniden Adlandırılıyor (ID: %s) -> '%s'", folderID, newName))
+	a.LogToUI("INFO", i18n.Tf("log_app_043", "Drive Klasörü Yeniden Adlandırılıyor (ID: %s) -> '%s'", folderID, newName))
 	srv := a.getDriveService()
 	if srv == nil {
 		return fmt.Errorf("Drive servisine bağlanılamadı")
 	}
 	item, err := gdrive.RenameDriveFolder(srv, folderID, newName)
 	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("Klasör yeniden adlandırılırken hata: %v", err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_044", "Klasör yeniden adlandırılırken hata: %v", err))
 		return err
 	}
-	a.LogToUI("INFO", fmt.Sprintf("Drive Klasörü Başarıyla Yeniden Adlandırıldı: '%s' (ID: %s)", item.Name, item.ID))
+	a.LogToUI("INFO", i18n.Tf("log_app_045", "Drive Klasörü Başarıyla Yeniden Adlandırıldı: '%s' (ID: %s)", item.Name, item.ID))
 	return nil
 }
 
@@ -2407,7 +2426,7 @@ func (a *App) ensureSourceAuthenticated(sourceKind string) bool {
 			}
 			srv, prof, err := a.accountService(a.opCtx(), accID)
 			if err != nil || srv == nil {
-				a.LogToUI("ERROR", fmt.Sprintf("Google Drive hesabı doğrulanamadı (%s): %v", accID, err))
+				a.LogToUI("ERROR", i18n.Tf("log_app_046", "Google Drive hesabı doğrulanamadı (%s): %v", accID, err))
 				return false
 			}
 			if a.ncManager != nil && prof != nil {
@@ -2460,7 +2479,7 @@ func (a *App) AddNewGDriveAccount() (*gdrive.GDriveAccountProfile, error) {
 	}
 	prof, err := addAccount(a.opCtx())
 	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("Yeni Google Drive hesabı eklenemedi: %v", err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_047", "Yeni Google Drive hesabı eklenemedi: %v", err))
 		return nil, err
 	}
 	srv, _, srvErr := a.accountService(a.opCtx(), prof.ID)
@@ -2544,7 +2563,7 @@ func (a *App) SetDefaultGDriveAccount(accountID string) error {
 // the next operation authenticates with the default account's token.
 func (a *App) installDefaultAccountServices(ctx context.Context, accountID string, tokenPath string, srv *drive.Service, srvErr error) {
 	if srvErr != nil || srv == nil {
-		a.LogToUI("ERROR", fmt.Sprintf("Varsayılan Google Drive hesabının servisi başlatılamadı (%s): %v", accountID, srvErr))
+		a.LogToUI("ERROR", i18n.Tf("log_app_048", "Varsayılan Google Drive hesabının servisi başlatılamadı (%s): %v", accountID, srvErr))
 		a.setServices(nil, nil, true)
 		return
 	}
@@ -2556,13 +2575,13 @@ func (a *App) installDefaultAccountServices(ctx context.Context, accountID strin
 		} else {
 			// A Gmail service of another account/token must not be combined
 			// with this Drive service; it is re-authenticated on demand.
-			a.LogToUI("WARNING", fmt.Sprintf("Varsayılan hesabın Gmail servisi başlatılamadı; Gmail işlemlerinde yeniden doğrulanacak: %v", gmErr))
+			a.LogToUI("WARNING", i18n.Tf("log_app_049", "Varsayılan hesabın Gmail servisi başlatılamadı; Gmail işlemlerinde yeniden doğrulanacak: %v", gmErr))
 		}
 	}
 
 	a.setServices(srv, gm, true)
 	if err := a.ensureEngines(); err != nil {
-		a.LogToUI("WARNING", fmt.Sprintf("Varsayılan hesap servisleri değişti ancak çalışan motor(lar) işlem bitene kadar önceki oturumla devam ediyor: %v", err))
+		a.LogToUI("WARNING", i18n.Tf("log_app_050", "Varsayılan hesap servisleri değişti ancak çalışan motor(lar) işlem bitene kadar önceki oturumla devam ediyor: %v", err))
 	}
 }
 
@@ -2947,7 +2966,7 @@ func (a *App) NCCancelDelete() {
 	cancel := a.deleteCancel
 	a.deleteMu.Unlock()
 	if cancel != nil {
-		a.LogToUI("WARNING", "NCommander: Kullanıcı isteğiyle silme işlemi durduruluyor...")
+		a.LogToUI("WARNING", i18n.T("log_app_051", "NCommander: Kullanıcı isteğiyle silme işlemi durduruluyor..."))
 		cancel()
 	}
 }
@@ -2964,20 +2983,20 @@ func (a *App) NCDelete(sourceKind string, items []string) error {
 	defer cleanup()
 
 	if strings.EqualFold(strings.TrimSpace(sourceKind), "local") {
-		a.LogToUI("INFO", fmt.Sprintf("NCommander: Çöp kutusuna taşınıyor (%s, %d öğe)...", sourceKind, len(items)))
+		a.LogToUI("INFO", i18n.Tf("log_app_052", "NCommander: Çöp kutusuna taşınıyor (%s, %d öğe)...", sourceKind, len(items)))
 	} else {
-		a.LogToUI("INFO", fmt.Sprintf("NCommander: Siliniyor (%s, %d öğe)...", sourceKind, len(items)))
+		a.LogToUI("INFO", i18n.Tf("log_app_053", "NCommander: Siliniyor (%s, %d öğe)...", sourceKind, len(items)))
 	}
 	err := a.ncManager.DeleteWithOptions(ctx, sourceKind, items, false)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
-			a.LogToUI("WARNING", "NCommander: Silme işlemi kullanıcı tarafından iptal edildi.")
+			a.LogToUI("WARNING", i18n.T("log_app_054", "NCommander: Silme işlemi kullanıcı tarafından iptal edildi."))
 		} else {
-			a.LogToUI("ERROR", fmt.Sprintf("NCommander silme hatası: %v", err))
+			a.LogToUI("ERROR", i18n.Tf("log_app_055", "NCommander silme hatası: %v", err))
 		}
 		return err
 	}
-	a.LogToUI("INFO", fmt.Sprintf("NCommander: Silme işlemi tamamlandı (%d öğe)", len(items)))
+	a.LogToUI("INFO", i18n.Tf("log_app_056", "NCommander: Silme işlemi tamamlandı (%d öğe)", len(items)))
 	return nil
 }
 
@@ -2993,17 +3012,17 @@ func (a *App) NCDeletePermanent(sourceKind string, items []string) error {
 	ctx, cleanup := a.startDeleteCtx(a.opCtx(), 0)
 	defer cleanup()
 
-	a.LogToUI("INFO", fmt.Sprintf("NCommander: Kalıcı olarak siliniyor (%s, %d öğe)...", sourceKind, len(items)))
+	a.LogToUI("INFO", i18n.Tf("log_app_057", "NCommander: Kalıcı olarak siliniyor (%s, %d öğe)...", sourceKind, len(items)))
 	err := a.ncManager.DeleteWithOptions(ctx, sourceKind, items, true)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
-			a.LogToUI("WARNING", "NCommander: Kalıcı silme işlemi kullanıcı tarafından iptal edildi.")
+			a.LogToUI("WARNING", i18n.T("log_app_058", "NCommander: Kalıcı silme işlemi kullanıcı tarafından iptal edildi."))
 		} else {
-			a.LogToUI("ERROR", fmt.Sprintf("NCommander kalıcı silme hatası: %v", err))
+			a.LogToUI("ERROR", i18n.Tf("log_app_059", "NCommander kalıcı silme hatası: %v", err))
 		}
 		return err
 	}
-	a.LogToUI("INFO", fmt.Sprintf("NCommander: Kalıcı silme tamamlandı (%d öğe)", len(items)))
+	a.LogToUI("INFO", i18n.Tf("log_app_060", "NCommander: Kalıcı silme tamamlandı (%d öğe)", len(items)))
 	return nil
 }
 
@@ -3028,13 +3047,13 @@ func (a *App) NCCreateFolder(sourceKind string, parentPath string, name string) 
 	if !a.ensureSourceAuthenticated(sourceKind) {
 		return fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
 	}
-	a.LogToUI("INFO", fmt.Sprintf("NCommander: Klasör oluşturuluyor: '%s' (%s, %s)...", name, sourceKind, parentPath))
+	a.LogToUI("INFO", i18n.Tf("log_app_061", "NCommander: Klasör oluşturuluyor: '%s' (%s, %s)...", name, sourceKind, parentPath))
 	err := a.ncManager.CreateFolder(a.opCtx(), sourceKind, parentPath, name)
 	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("NCommander klasör oluşturma hatası: %v", err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_062", "NCommander klasör oluşturma hatası: %v", err))
 		return err
 	}
-	a.LogToUI("INFO", fmt.Sprintf("NCommander: Klasör oluşturuldu: '%s'", name))
+	a.LogToUI("INFO", i18n.Tf("log_app_063", "NCommander: Klasör oluşturuldu: '%s'", name))
 	return nil
 }
 
@@ -3093,13 +3112,13 @@ func (a *App) NCMergeDuplicateFolders(sourceKind string, currentPath string, sel
 	if !a.ensureSourceAuthenticated(sourceKind) {
 		return nil, fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
 	}
-	a.LogToUI("INFO", fmt.Sprintf("NCommander: Klasörleri Birleştir başlatılıyor (%s)...", sourceKind))
+	a.LogToUI("INFO", i18n.Tf("log_app_064", "NCommander: Klasörleri Birleştir başlatılıyor (%s)...", sourceKind))
 	res, err := a.ncManager.MergeDuplicateFolders(a.opCtx(), sourceKind, currentPath, selectedPaths)
 	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("NCommander Klasörleri Birleştir hatası: %v", err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_065", "NCommander Klasörleri Birleştir hatası: %v", err))
 		return nil, err
 	}
-	a.LogToUI("INFO", fmt.Sprintf("NCommander: Klasörleri Birleştir tamamlandı. (Birleştirilen: %d, Taşınan: %d, Silinen Klasör: %d)",
+	a.LogToUI("INFO", i18n.Tf("log_app_066", "NCommander: Klasörleri Birleştir tamamlandı. (Birleştirilen: %d, Taşınan: %d, Silinen Klasör: %d)",
 		res.MergedFoldersCount, res.MovedFilesCount, len(res.DeletedFolders)))
 	return res, nil
 }
@@ -3112,13 +3131,13 @@ func (a *App) NCDeduplicateFiles(sourceKind string, currentPath string, selected
 	if !a.ensureSourceAuthenticated(sourceKind) {
 		return nil, fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
 	}
-	a.LogToUI("INFO", fmt.Sprintf("NCommander: Mükerrer Dosyaları Birleştir/Temizle başlatılıyor (%s)...", sourceKind))
+	a.LogToUI("INFO", i18n.Tf("log_app_067", "NCommander: Mükerrer Dosyaları Birleştir/Temizle başlatılıyor (%s)...", sourceKind))
 	res, err := a.ncManager.DeduplicateFiles(a.opCtx(), sourceKind, currentPath, selectedPaths)
 	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("NCommander Mükerrer Dosya Temizleme hatası: %v", err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_068", "NCommander Mükerrer Dosya Temizleme hatası: %v", err))
 		return nil, err
 	}
-	a.LogToUI("INFO", fmt.Sprintf("NCommander: Mükerrer Dosyaları Birleştir tamamlandı. (Taranan: %d, Silinen: %d, Numaralandırılan: %d)",
+	a.LogToUI("INFO", i18n.Tf("log_app_069", "NCommander: Mükerrer Dosyaları Birleştir tamamlandı. (Taranan: %d, Silinen: %d, Numaralandırılan: %d)",
 		res.TotalScannedCount, res.DeletedFilesCount, res.RenamedFilesCount))
 	return res, nil
 }
@@ -3338,7 +3357,7 @@ func (a *App) NCComparePanels(
 			driveFolderID = "root"
 		}
 
-		a.LogToUI("INFO", fmt.Sprintf("NCommander Karşılaştırma: Yerel '%s' ↔ Drive '%s' (ID: %s) derin analizi başlatılıyor...", localPath, gdrivePath, driveFolderID))
+		a.LogToUI("INFO", i18n.Tf("log_app_070", "NCommander Karşılaştırma: Yerel '%s' ↔ Drive '%s' (ID: %s) derin analizi başlatılıyor...", localPath, gdrivePath, driveFolderID))
 
 		res, err := ce.CompareFolders(a.opCtx(), localPath, driveFolderID)
 		if err != nil {
@@ -3370,7 +3389,7 @@ func (a *App) NCComparePanels(
 			return nil, fmt.Errorf("lütfen her iki panelde de geçerli bir yerel klasör açın")
 		}
 
-		a.LogToUI("INFO", fmt.Sprintf("NCommander Karşılaştırma: Yerel '%s' ↔ Yerel '%s' derin analizi başlatılıyor...", leftPath, rightPath))
+		a.LogToUI("INFO", i18n.Tf("log_app_071", "NCommander Karşılaştırma: Yerel '%s' ↔ Yerel '%s' derin analizi başlatılıyor...", leftPath, rightPath))
 
 		res, leftDiff, rightDiff, err := ncommander.CompareLocalDirectoriesRecursive(leftPath, rightPath, leftItems, rightItems)
 		if err != nil {
@@ -3413,16 +3432,16 @@ func (a *App) NCTestRemoteConnection(profile config.RemoteServerProfile) (bool, 
 		return false, fmt.Errorf("NCommander başlatılamadı")
 	}
 	if strings.EqualFold(strings.TrimSpace(profile.Protocol), "gdrive_link") {
-		a.LogToUI("INFO", fmt.Sprintf("NCommander: Google Drive paylaşım bağlantısı test ediliyor (%s)...", profile.Name))
+		a.LogToUI("INFO", i18n.Tf("log_app_072", "NCommander: Google Drive paylaşım bağlantısı test ediliyor (%s)...", profile.Name))
 	} else {
-		a.LogToUI("INFO", fmt.Sprintf("NCommander: Uzak sunucu bağlantısı test ediliyor (%s: %s@%s:%d)...", strings.ToUpper(profile.Protocol), profile.Username, profile.Host, profile.Port))
+		a.LogToUI("INFO", i18n.Tf("log_app_073", "NCommander: Uzak sunucu bağlantısı test ediliyor (%s: %s@%s:%d)...", strings.ToUpper(profile.Protocol), profile.Username, profile.Host, profile.Port))
 	}
 	ok, err := a.ncManager.TestConnection(a.opCtx(), profile)
 	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("NCommander uzak bağlantı hatası: %v", err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_074", "NCommander uzak bağlantı hatası: %v", err))
 		return false, err
 	}
-	a.LogToUI("INFO", "NCommander: Uzak bağlantı testi başarılı!")
+	a.LogToUI("INFO", i18n.T("log_app_075", "NCommander: Uzak bağlantı testi başarılı!"))
 	return ok, nil
 }
 
@@ -3434,7 +3453,7 @@ func (a *App) NCSaveRemoteProfile(profile config.RemoteServerProfile) error {
 	profiles, err := a.loadProfiles()
 	if err != nil {
 		// Saving an empty/partial list here would wipe every stored profile.
-		a.LogToUI("ERROR", fmt.Sprintf("NCommander: Uzak sunucu profilleri okunamadı, kayıt yapılmadı (mevcut profiller korunuyor): %v", err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_076", "NCommander: Uzak sunucu profilleri okunamadı, kayıt yapılmadı (mevcut profiller korunuyor): %v", err))
 		return fmt.Errorf("uzak sunucu profilleri okunamadı, kayıt iptal edildi: %w", err)
 	}
 	if profiles == nil {
@@ -3494,9 +3513,9 @@ func (a *App) NCSaveRemoteProfile(profile config.RemoteServerProfile) error {
 	}
 
 	if strings.EqualFold(strings.TrimSpace(profile.Protocol), "gdrive_link") {
-		a.LogToUI("INFO", fmt.Sprintf("NCommander: Google Drive paylaşım bağlantısı kaydedildi: '%s'", profile.Name))
+		a.LogToUI("INFO", i18n.Tf("log_app_077", "NCommander: Google Drive paylaşım bağlantısı kaydedildi: '%s'", profile.Name))
 	} else {
-		a.LogToUI("INFO", fmt.Sprintf("NCommander: Uzak sunucu profili kaydedildi: '%s' (%s)", profile.Name, profile.Host))
+		a.LogToUI("INFO", i18n.Tf("log_app_078", "NCommander: Uzak sunucu profili kaydedildi: '%s' (%s)", profile.Name, profile.Host))
 	}
 	return a.saveProfiles(profiles)
 }
@@ -3531,7 +3550,7 @@ func (a *App) NCDeleteRemoteProfile(profileID string) error {
 		a.ncManager.RemoveRemoteProfile(profileID)
 	}
 
-	a.LogToUI("INFO", fmt.Sprintf("NCommander: Uzak sunucu profili silindi (%s)", profileID))
+	a.LogToUI("INFO", i18n.Tf("log_app_079", "NCommander: Uzak sunucu profili silindi (%s)", profileID))
 	return a.saveProfiles(updated)
 }
 
@@ -3562,9 +3581,9 @@ func (a *App) NCConnectRemote(profile config.RemoteServerProfile) (string, error
 		root = "/"
 	}
 	if strings.EqualFold(strings.TrimSpace(profile.Protocol), "gdrive_link") {
-		a.LogToUI("INFO", fmt.Sprintf("NCommander: Google Drive paylaşım bağlantısına bağlanıldı: '%s'", profile.Name))
+		a.LogToUI("INFO", i18n.Tf("log_app_080", "NCommander: Google Drive paylaşım bağlantısına bağlanıldı: '%s'", profile.Name))
 	} else {
-		a.LogToUI("INFO", fmt.Sprintf("NCommander: Uzak sunucuya bağlanıldı: '%s' (%s:%d)", profile.Name, profile.Host, profile.Port))
+		a.LogToUI("INFO", i18n.Tf("log_app_081", "NCommander: Uzak sunucuya bağlanıldı: '%s' (%s:%d)", profile.Name, profile.Host, profile.Port))
 	}
 	return root, nil
 }
@@ -3605,12 +3624,12 @@ func (a *App) NCForgetKnownHost(profileID string) error {
 	}
 	removed, err := ncommander.ForgetKnownHostForProfile(profile)
 	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("NCommander: Kayıtlı sunucu anahtarı silinemedi (%s): %v", profile.Host, err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_082", "NCommander: Kayıtlı sunucu anahtarı silinemedi (%s): %v", profile.Host, err))
 		return err
 	}
 	a.resetRemoteSourceConnections(profileID)
 	if removed {
-		a.LogToUI("WARNING", fmt.Sprintf("NCommander: '%s' (%s:%d) için kayıtlı sunucu anahtarı kullanıcı onayıyla silindi.", profile.Name, profile.Host, profile.Port))
+		a.LogToUI("WARNING", i18n.Tf("log_app_083", "NCommander: '%s' (%s:%d) için kayıtlı sunucu anahtarı kullanıcı onayıyla silindi.", profile.Name, profile.Host, profile.Port))
 	}
 	return nil
 }
@@ -3625,11 +3644,11 @@ func (a *App) NCTrustKnownHost(profileID string, algorithm string, fingerprint s
 		return err
 	}
 	if err := ncommander.TrustKnownHostForProfile(profile, algorithm, fingerprint); err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("NCommander: Sunucu anahtarı güvenilir olarak kaydedilemedi (%s): %v", profile.Host, err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_084", "NCommander: Sunucu anahtarı güvenilir olarak kaydedilemedi (%s): %v", profile.Host, err))
 		return err
 	}
 	a.resetRemoteSourceConnections(profileID)
-	a.LogToUI("WARNING", fmt.Sprintf("NCommander: '%s' (%s:%d) için yeni sunucu anahtarı kullanıcı onayıyla kaydedildi: %s %s", profile.Name, profile.Host, profile.Port, algorithm, fingerprint))
+	a.LogToUI("WARNING", i18n.Tf("log_app_085", "NCommander: '%s' (%s:%d) için yeni sunucu anahtarı kullanıcı onayıyla kaydedildi: %s %s", profile.Name, profile.Host, profile.Port, algorithm, fingerprint))
 	return nil
 }
 
@@ -3671,7 +3690,7 @@ func (a *App) NCCreateLocalShare(req ncommander.NCShareCreateRequest) (*ncommand
 		defer cancel()
 		info, err := client.CreateShare(ctx, req)
 		if err != nil {
-			a.LogToUI("ERROR", fmt.Sprintf("NCShare (Servis): Paylaşım oluşturulamadı (%s): %v", req.LocalPath, err))
+			a.LogToUI("ERROR", i18n.Tf("log_app_086", "NCShare (Servis): Paylaşım oluşturulamadı (%s): %v", req.LocalPath, err))
 			return nil, err
 		}
 		if trimmedHost := strings.TrimSpace(req.HostName); trimmedHost != "" {
@@ -3680,7 +3699,7 @@ func (a *App) NCCreateLocalShare(req ncommander.NCShareCreateRequest) (*ncommand
 				_ = config.SaveConfig(cfg)
 			}
 		}
-		a.LogToUI("INFO", fmt.Sprintf("NCShare (Servis): Yeni paylaşım oluşturuldu: '%s' [%s] (%s)", info.Name, info.Permission, info.ShareID))
+		a.LogToUI("INFO", i18n.Tf("log_app_087", "NCShare (Servis): Yeni paylaşım oluşturuldu: '%s' [%s] (%s)", info.Name, info.Permission, info.ShareID))
 		a.emit("nc:shares-changed", info)
 		return info, nil
 	}
@@ -3702,13 +3721,13 @@ func (a *App) NCCreateLocalShare(req ncommander.NCShareCreateRequest) (*ncommand
 				cfg.NCShareFixedPort = &defPort
 				_ = config.SaveConfig(cfg)
 			}
-			a.LogToUI("INFO", fmt.Sprintf("NCShare: Kalıcı paylaşım için sabit port otomatik %d olarak ayarlandı", config.DefaultNCShareFixedPort))
+			a.LogToUI("INFO", i18n.Tf("log_app_088", "NCShare: Kalıcı paylaşım için sabit port otomatik %d olarak ayarlandı", config.DefaultNCShareFixedPort))
 		}
 	}
 
 	info, err := hostMgr.CreateShare(req)
 	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("NCShare: Paylaşım oluşturulamadı (%s): %v", req.LocalPath, err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_089", "NCShare: Paylaşım oluşturulamadı (%s): %v", req.LocalPath, err))
 		return nil, err
 	}
 
@@ -3723,7 +3742,7 @@ func (a *App) NCCreateLocalShare(req ncommander.NCShareCreateRequest) (*ncommand
 	if info.ShareKind == ncommander.NCShareKindWebLink {
 		kindLabel = "NCShare Web Link"
 	}
-	a.LogToUI("INFO", fmt.Sprintf("%s: Yeni paylaşım oluşturuldu: '%s' [%s] (%s)", kindLabel, info.Name, info.Permission, info.ShareID))
+	a.LogToUI("INFO", i18n.Tf("log_app_090", "%s: Yeni paylaşım oluşturuldu: '%s' [%s] (%s)", kindLabel, info.Name, info.Permission, info.ShareID))
 	a.emit("nc:shares-changed", info)
 	return info, nil
 }
@@ -3735,10 +3754,10 @@ func (a *App) NCUpdateLocalShare(shareID string, req ncommander.NCShareUpdateReq
 		defer cancel()
 		info, err := client.UpdateShare(ctx, shareID, req)
 		if err != nil {
-			a.LogToUI("ERROR", fmt.Sprintf("NCShare (Servis): Paylaşım güncellenemedi (%s): %v", shareID, err))
+			a.LogToUI("ERROR", i18n.Tf("log_app_091", "NCShare (Servis): Paylaşım güncellenemedi (%s): %v", shareID, err))
 			return nil, err
 		}
-		a.LogToUI("INFO", fmt.Sprintf("NCShare (Servis): Paylaşım güncellendi: '%s' (%s)", info.Name, shareID))
+		a.LogToUI("INFO", i18n.Tf("log_app_092", "NCShare (Servis): Paylaşım güncellendi: '%s' (%s)", info.Name, shareID))
 		a.emit("nc:shares-changed", info)
 		return info, nil
 	}
@@ -3752,11 +3771,11 @@ func (a *App) NCUpdateLocalShare(shareID string, req ncommander.NCShareUpdateReq
 
 	info, err := hostMgr.UpdateShare(shareID, req)
 	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("NCShare: Paylaşım güncellenemedi (%s): %v", shareID, err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_093", "NCShare: Paylaşım güncellenemedi (%s): %v", shareID, err))
 		return nil, err
 	}
 
-	a.LogToUI("INFO", fmt.Sprintf("NCShare: Paylaşım güncellendi: '%s' (%s)", info.Name, shareID))
+	a.LogToUI("INFO", i18n.Tf("log_app_094", "NCShare: Paylaşım güncellendi: '%s' (%s)", info.Name, shareID))
 	a.emit("nc:shares-changed", info)
 	return info, nil
 }
@@ -3767,10 +3786,10 @@ func (a *App) NCStopLocalShare(shareID string) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		if err := client.StopShare(ctx, shareID); err != nil {
-			a.LogToUI("ERROR", fmt.Sprintf("NCShare (Servis): Paylaşım durdurulamadı (%s): %v", shareID, err))
+			a.LogToUI("ERROR", i18n.Tf("log_app_095", "NCShare (Servis): Paylaşım durdurulamadı (%s): %v", shareID, err))
 			return err
 		}
-		a.LogToUI("INFO", fmt.Sprintf("NCShare (Servis): Paylaşım durduruldu (%s)", shareID))
+		a.LogToUI("INFO", i18n.Tf("log_app_096", "NCShare (Servis): Paylaşım durduruldu (%s)", shareID))
 		a.emit("nc:shares-changed", map[string]string{"share_id": shareID, "action": "stopped"})
 		return nil
 	}
@@ -3783,11 +3802,11 @@ func (a *App) NCStopLocalShare(shareID string) error {
 	}
 
 	if err := hostMgr.StopShare(shareID); err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("NCShare: Paylaşım durdurulamadı (%s): %v", shareID, err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_097", "NCShare: Paylaşım durdurulamadı (%s): %v", shareID, err))
 		return err
 	}
 
-	a.LogToUI("INFO", fmt.Sprintf("NCShare: Paylaşım durduruldu (%s)", shareID))
+	a.LogToUI("INFO", i18n.Tf("log_app_098", "NCShare: Paylaşım durduruldu (%s)", shareID))
 	a.emit("nc:shares-changed", map[string]string{"share_id": shareID, "action": "stopped"})
 	return nil
 }
@@ -3798,10 +3817,10 @@ func (a *App) NCStopAllLocalShares() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		if err := client.StopAllShares(ctx); err != nil {
-			a.LogToUI("ERROR", fmt.Sprintf("NCShare (Servis): Tüm paylaşımlar durdurulamadı: %v", err))
+			a.LogToUI("ERROR", i18n.Tf("log_app_099", "NCShare (Servis): Tüm paylaşımlar durdurulamadı: %v", err))
 			return err
 		}
-		a.LogToUI("INFO", "NCShare (Servis): Tüm aktif paylaşımlar durduruldu")
+		a.LogToUI("INFO", i18n.T("log_app_100", "NCShare (Servis): Tüm aktif paylaşımlar durduruldu"))
 		a.emit("nc:shares-changed", map[string]string{"action": "stopped_all"})
 		return nil
 	}
@@ -3814,11 +3833,11 @@ func (a *App) NCStopAllLocalShares() error {
 	}
 
 	if err := hostMgr.StopAllShares(); err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("NCShare: Tüm paylaşımlar durdurulamadı: %v", err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_101", "NCShare: Tüm paylaşımlar durdurulamadı: %v", err))
 		return err
 	}
 
-	a.LogToUI("INFO", "NCShare: Tüm aktif paylaşımlar durduruldu")
+	a.LogToUI("INFO", i18n.T("log_app_102", "NCShare: Tüm aktif paylaşımlar durduruldu"))
 	a.emit("nc:shares-changed", map[string]string{"action": "stopped_all"})
 	return nil
 }
@@ -3878,10 +3897,10 @@ func (a *App) NCKickShareSession(shareID string, sessionID string) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := client.KickSession(ctx, shareID, sessionID); err != nil {
-			a.LogToUI("ERROR", fmt.Sprintf("NCShare (Servis): Misafir bağlantısı kesilemedi (%s / %s): %v", shareID, sessionID, err))
+			a.LogToUI("ERROR", i18n.Tf("log_app_103", "NCShare (Servis): Misafir bağlantısı kesilemedi (%s / %s): %v", shareID, sessionID, err))
 			return err
 		}
-		a.LogToUI("INFO", fmt.Sprintf("NCShare (Servis): Misafir bağlantısı kesildi (Oturum: %s, Paylaşım: %s)", sessionID, shareID))
+		a.LogToUI("INFO", i18n.Tf("log_app_104", "NCShare (Servis): Misafir bağlantısı kesildi (Oturum: %s, Paylaşım: %s)", sessionID, shareID))
 		return nil
 	}
 	if a.ncManager == nil {
@@ -3893,11 +3912,11 @@ func (a *App) NCKickShareSession(shareID string, sessionID string) error {
 	}
 
 	if err := hostMgr.KickSession(shareID, sessionID); err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("NCShare: Misafir bağlantısı kesilemedi (%s / %s): %v", shareID, sessionID, err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_105", "NCShare: Misafir bağlantısı kesilemedi (%s / %s): %v", shareID, sessionID, err))
 		return err
 	}
 
-	a.LogToUI("INFO", fmt.Sprintf("NCShare: Misafir bağlantısı kesildi (Oturum: %s, Paylaşım: %s)", sessionID, shareID))
+	a.LogToUI("INFO", i18n.Tf("log_app_106", "NCShare: Misafir bağlantısı kesildi (Oturum: %s, Paylaşım: %s)", sessionID, shareID))
 	return nil
 }
 
@@ -3940,10 +3959,10 @@ func (a *App) NCExtendWebLink(shareID string, req ncommander.NCWebLinkExtendRequ
 		defer cancel()
 		info, err := client.ExtendWebLink(ctx, shareID, req)
 		if err != nil {
-			a.LogToUI("ERROR", fmt.Sprintf("NCShare Web Link (Servis): Süre/hak uzatılamadı (%s): %v", shareID, err))
+			a.LogToUI("ERROR", i18n.Tf("log_app_107", "NCShare Web Link (Servis): Süre/hak uzatılamadı (%s): %v", shareID, err))
 			return nil, err
 		}
-		a.LogToUI("INFO", fmt.Sprintf("NCShare Web Link (Servis): '%s' güncellendi (%s)", info.Name, shareID))
+		a.LogToUI("INFO", i18n.Tf("log_app_108", "NCShare Web Link (Servis): '%s' güncellendi (%s)", info.Name, shareID))
 		a.emit("nc:shares-changed", info)
 		return info, nil
 	}
@@ -3956,10 +3975,10 @@ func (a *App) NCExtendWebLink(shareID string, req ncommander.NCWebLinkExtendRequ
 	}
 	info, err := hostMgr.ExtendWebLink(shareID, req)
 	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("NCShare Web Link: Süre/hak uzatılamadı (%s): %v", shareID, err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_109", "NCShare Web Link: Süre/hak uzatılamadı (%s): %v", shareID, err))
 		return nil, err
 	}
-	a.LogToUI("INFO", fmt.Sprintf("NCShare Web Link: '%s' güncellendi (%s)", info.Name, shareID))
+	a.LogToUI("INFO", i18n.Tf("log_app_110", "NCShare Web Link: '%s' güncellendi (%s)", info.Name, shareID))
 	a.emit("nc:shares-changed", info)
 	return info, nil
 }
@@ -3971,10 +3990,10 @@ func (a *App) NCReactivateWebLink(shareID string) (*ncommander.NCShareInfo, erro
 		defer cancel()
 		info, err := client.ReactivateWebLink(ctx, shareID)
 		if err != nil {
-			a.LogToUI("ERROR", fmt.Sprintf("NCShare Web Link (Servis): Arşivden yeniden canlıya alınamadı (%s): %v", shareID, err))
+			a.LogToUI("ERROR", i18n.Tf("log_app_111", "NCShare Web Link (Servis): Arşivden yeniden canlıya alınamadı (%s): %v", shareID, err))
 			return nil, err
 		}
-		a.LogToUI("INFO", fmt.Sprintf("NCShare Web Link (Servis): '%s' yeniden canlıya alındı (%s)", info.Name, shareID))
+		a.LogToUI("INFO", i18n.Tf("log_app_112", "NCShare Web Link (Servis): '%s' yeniden canlıya alındı (%s)", info.Name, shareID))
 		a.emit("nc:shares-changed", info)
 		return info, nil
 	}
@@ -3987,10 +4006,10 @@ func (a *App) NCReactivateWebLink(shareID string) (*ncommander.NCShareInfo, erro
 	}
 	info, err := hostMgr.ReactivateWebLink(shareID)
 	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("NCShare Web Link: Arşivden yeniden canlıya alınamadı (%s): %v", shareID, err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_113", "NCShare Web Link: Arşivden yeniden canlıya alınamadı (%s): %v", shareID, err))
 		return nil, err
 	}
-	a.LogToUI("INFO", fmt.Sprintf("NCShare Web Link: '%s' yeniden canlıya alındı (%s)", info.Name, shareID))
+	a.LogToUI("INFO", i18n.Tf("log_app_114", "NCShare Web Link: '%s' yeniden canlıya alındı (%s)", info.Name, shareID))
 	a.emit("nc:shares-changed", info)
 	return info, nil
 }
@@ -4135,23 +4154,23 @@ func (a *App) NCGetTunnelCapabilities() NCTunnelCapabilities {
 
 // NCEnableTailscaleFunnel opens Tailscale's Funnel/HTTPS activation flow in the user's browser.
 func (a *App) NCEnableTailscaleFunnel() (string, error) {
-	a.LogToUI("INFO", "NCShare: Tailscale Funnel etkinleştirme sayfası açılıyor...")
+	a.LogToUI("INFO", i18n.T("log_app_115", "NCShare: Tailscale Funnel etkinleştirme sayfası açılıyor..."))
 	res, err := ncommander.EnableTailscaleFunnel(a.opCtx())
 	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("NCShare: Tailscale Funnel etkinleştirilemedi: %v", err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_116", "NCShare: Tailscale Funnel etkinleştirilemedi: %v", err))
 		return "", err
 	}
-	a.LogToUI("INFO", fmt.Sprintf("NCShare: Tailscale Funnel etkinleştirme sonucu: %s", res))
+	a.LogToUI("INFO", i18n.Tf("log_app_117", "NCShare: Tailscale Funnel etkinleştirme sonucu: %s", res))
 	return res, nil
 }
 
 // NCLogoutTailscale logs out embedded Tailscale Funnel, stops tsnet, and clears saved credentials.
 func (a *App) NCLogoutTailscale() error {
 	if err := ncommander.LogoutTailscale(a.opCtx()); err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("NCShare: Gömülü Tailscale oturumu kapatılamadı: %v", err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_118", "NCShare: Gömülü Tailscale oturumu kapatılamadı: %v", err))
 		return err
 	}
-	a.LogToUI("INFO", "NCShare: Gömülü Tailscale oturumu kapatıldı ve Funnel devre dışı bırakıldı")
+	a.LogToUI("INFO", i18n.T("log_app_119", "NCShare: Gömülü Tailscale oturumu kapatıldı ve Funnel devre dışı bırakıldı"))
 	return nil
 }
 
@@ -4162,22 +4181,22 @@ func (a *App) NCUninstallTailscale() error {
 
 // NCLoginTailscale signs in to embedded Tailscale silently via AuthKey or opens the interactive browser login URL.
 func (a *App) NCLoginTailscale(authKey string) (string, error) {
-	a.LogToUI("INFO", "NCShare: Tailscale oturum işlemi başlatılıyor...")
+	a.LogToUI("INFO", i18n.T("log_app_120", "NCShare: Tailscale oturum işlemi başlatılıyor..."))
 	res, err := ncommander.LoginTailscale(a.opCtx(), authKey)
 	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("NCShare: Tailscale oturumu açılamadı: %v", err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_121", "NCShare: Tailscale oturumu açılamadı: %v", err))
 		return "", err
 	}
-	a.LogToUI("INFO", fmt.Sprintf("NCShare: Tailscale oturum sonucu: %s", res))
+	a.LogToUI("INFO", i18n.Tf("log_app_122", "NCShare: Tailscale oturum sonucu: %s", res))
 	return res, nil
 }
 
 // NCInstallCloudflared downloads and installs the official cloudflared binary into appdir/bin.
 func (a *App) NCInstallCloudflared() (string, error) {
-	a.LogToUI("INFO", "NCShare: cloudflared indiriliyor ve kuruluyor...")
+	a.LogToUI("INFO", i18n.T("log_app_123", "NCShare: cloudflared indiriliyor ve kuruluyor..."))
 	path, err := ncommander.InstallCloudflared(a.opCtx())
 	if err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("NCShare: cloudflared kurulamadı: %v", err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_124", "NCShare: cloudflared kurulamadı: %v", err))
 		return "", err
 	}
 	a.LogToUI("INFO", fmt.Sprintf("NCShare: cloudflared kuruldu: %s", path))
@@ -4187,10 +4206,10 @@ func (a *App) NCInstallCloudflared() (string, error) {
 // NCUninstallCloudflared removes the managed cloudflared binary from appdir/bin.
 func (a *App) NCUninstallCloudflared() error {
 	if err := ncommander.RemoveCloudflared(); err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("NCShare: cloudflared kaldırılamadı: %v", err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_125", "NCShare: cloudflared kaldırılamadı: %v", err))
 		return err
 	}
-	a.LogToUI("INFO", "NCShare: cloudflared başarıyla kaldırıldı")
+	a.LogToUI("INFO", i18n.T("log_app_126", "NCShare: cloudflared başarıyla kaldırıldı"))
 	return nil
 }
 

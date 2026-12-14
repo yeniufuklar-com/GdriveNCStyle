@@ -176,7 +176,7 @@ export async function addLocalPathToUpload(path) {
     if (!cleanPath) return false;
 
     if (state.uploadLocalPaths.includes(cleanPath)) {
-        logAction('WARNING', `Bu yol zaten yükleme listesinde mevcut: ${cleanPath}`);
+        logAction('WARNING', tf('log_ui_tabupload_01', 'Bu yol zaten yükleme listesinde mevcut: {p0}', { p0: cleanPath }));
         return false;
     }
 
@@ -274,7 +274,7 @@ export async function openFolderInspectorModal(rootPath) {
         if (modalTreeContainer) {
             modalTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">${escapeHtml(t('modal_read_failed', 'İçerik okunamadı'))}: ${escapeHtml(err)}</div>`;
         }
-        logAction('ERROR', `Klasör taranırken hata (${rootPath}): ${err}`);
+        logAction('ERROR', tf('log_ui_tabupload_02', 'Klasör taranırken hata ({p0}): {p1}', { p0: rootPath, p1: err }));
     }
 }
 
@@ -384,7 +384,7 @@ export function createLocalInspectorNode(item, rootPath) {
                         }
                     } catch (err) {
                         togglerText(node, '▶');
-                        logAction('ERROR', `Alt dizin okunamadı (${item.path}): ${err}`);
+                        logAction('ERROR', tf('log_ui_tabupload_03', 'Alt dizin okunamadı ({p0}): {p1}', { p0: item.path, p1: err }));
                     }
                 }
             }
@@ -488,7 +488,7 @@ export function calculateAndApplyModalSelections() {
     };
 
     renderUploadPathsList();
-    logAction('INFO', `Klasör içerik seçimi güncellendi (${state.modalCurrentRootPath}): ${selectedFiles} dosya, ${selectedFolders} alt klasör seçildi.`);
+    logAction('INFO', tf('log_ui_tabupload_04', 'Klasör içerik seçimi güncellendi ({p0}): {p1} dosya, {p2} alt klasör seçildi.', { p0: state.modalCurrentRootPath, p1: selectedFiles, p2: selectedFolders }));
     autoSaveConfig();
 }
 
@@ -677,7 +677,7 @@ export async function expandTargetFolderNode(nodeElement, parentID) {
         });
     } catch (err) {
         togglerText(nodeElement, '▶');
-        logAction('ERROR', `Hedef alt klasörler alınamadı (${parentID}): ${err}`);
+        logAction('ERROR', tf('log_ui_tabupload_05', 'Hedef alt klasörler alınamadı ({p0}): {p1}', { p0: parentID, p1: err }));
     }
 }
 
@@ -1254,11 +1254,11 @@ export function setupUploadTab(switchTabFunc) {
             state.isUploadPausedLocally = !state.isUploadPausedLocally;
             updateUploadButtonStates(true, state.isUploadPausedLocally);
             if (state.isUploadPausedLocally) {
-                logAction('INFO', 'Lokal Yükleme işlemi duraklatıldı.');
-                PauseUpload().catch(err => logAction('ERROR', `Yükleme duraklatılamadı: ${err}`));
+                logAction('INFO', t('log_ui_tabupload_06', 'Lokal Yükleme işlemi duraklatıldı.'));
+                PauseUpload().catch(err => logAction('ERROR', tf('log_ui_tabupload_07', 'Yükleme duraklatılamadı: {p0}', { p0: err })));
             } else {
-                logAction('INFO', 'Lokal Yükleme işlemi devam ettiriliyor.');
-                ResumeUpload().catch(err => logAction('ERROR', `Yükleme devam ettirilemedi: ${err}`));
+                logAction('INFO', t('log_ui_tabupload_08', 'Lokal Yükleme işlemi devam ettiriliyor.'));
+                ResumeUpload().catch(err => logAction('ERROR', tf('log_ui_tabupload_09', 'Yükleme devam ettirilemedi: {p0}', { p0: err })));
             }
         });
     }
@@ -1270,11 +1270,11 @@ export function setupUploadTab(switchTabFunc) {
                 btnStopUpload.disabled = true;
                 const pauseBtn = document.getElementById('btn-pause-upload');
                 if (pauseBtn) pauseBtn.disabled = true;
-                logAction('WARNING', 'Lokal Yükleme işlemi durduruluyor...');
+                logAction('WARNING', t('log_ui_tabupload_10', 'Lokal Yükleme işlemi durduruluyor...'));
                 StopUpload().then(() => {
                     updateUploadButtonStates(false, false);
                 }).catch(err => {
-                    logAction('ERROR', `Yükleme durdurulamadı: ${err}`);
+                    logAction('ERROR', tf('log_ui_tabupload_11', 'Yükleme durdurulamadı: {p0}', { p0: err }));
                     updateUploadButtonStates(false, false);
                 });
             }

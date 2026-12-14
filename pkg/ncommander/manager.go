@@ -14,6 +14,7 @@ import (
 
 	"gdrive_mirror_wails/pkg/config"
 	"gdrive_mirror_wails/pkg/gdrive"
+	"gdrive_mirror_wails/pkg/i18n"
 	"google.golang.org/api/drive/v3"
 )
 
@@ -318,13 +319,13 @@ func (m *Manager) RegisterRemoteProfile(profile config.RemoteServerProfile) File
 	} else if isNCShare {
 		ncSrc, err := NewNCShareFileSource(profile)
 		if err != nil && m.logger != nil {
-			m.logger("WARN", fmt.Sprintf("NCShare FileSource oluşturulamadı: %v", err))
+			m.logger("WARN", i18n.Tf("log_manager_001", "NCShare FileSource oluşturulamadı: %v", err))
 		}
 		src = ncSrc
 	} else if isGDriveLink {
 		gdSrc, err := m.newGDriveLinkSource(profile)
 		if err != nil && m.logger != nil {
-			m.logger("WARN", fmt.Sprintf("Google Drive paylaşım bağlantısı kaynağı oluşturulamadı: %v", err))
+			m.logger("WARN", i18n.Tf("log_manager_002", "Google Drive paylaşım bağlantısı kaynağı oluşturulamadı: %v", err))
 		}
 		src = gdSrc
 	} else {
@@ -789,7 +790,7 @@ func (m *Manager) ResumeUnfinishedJobs(ctx context.Context) error {
 			continue
 		}
 		if err := m.resumeRecord(ctx, qdb, j, []string{JobStatusPending, JobStatusRunning, JobStatusPausedQuota}); err != nil && m.logger != nil {
-			m.logger("ERROR", fmt.Sprintf("NCommander: Kurtarılan iş başlatılamadı (İş ID: %s): %v", j.ID, err))
+			m.logger("ERROR", i18n.Tf("log_manager_003", "NCommander: Kurtarılan iş başlatılamadı (İş ID: %s): %v", j.ID, err))
 		}
 	}
 	return nil
@@ -886,7 +887,7 @@ func (m *Manager) DeleteWithOptions(ctx context.Context, sourceKind string, item
 		if isLocal && localSrc != nil {
 			if !permanent {
 				if logger != nil {
-					logger("INFO", fmt.Sprintf("NCommander: 🗑️ Çöp kutusuna taşınıyor -> '%s' (%s)", p, sourceKind))
+					logger("INFO", i18n.Tf("log_manager_004", "NCommander: 🗑️ Çöp kutusuna taşınıyor -> '%s' (%s)", p, sourceKind))
 				}
 				m.emitEvent("nc:delete-progress", DeleteProgressEvent{
 					Phase:        "trashing",
@@ -898,7 +899,7 @@ func (m *Manager) DeleteWithOptions(ctx context.Context, sourceKind string, item
 				})
 				if err := localSrc.Trash(ctx, p); err != nil {
 					if logger != nil {
-						logger("ERROR", fmt.Sprintf("NCommander: ❌ Çöp kutusuna taşınamadı ('%s'): %v", p, err))
+						logger("ERROR", i18n.Tf("log_manager_005", "NCommander: ❌ Çöp kutusuna taşınamadı ('%s'): %v", p, err))
 					}
 					phase := "error"
 					if ctx.Err() != nil {
@@ -924,11 +925,11 @@ func (m *Manager) DeleteWithOptions(ctx context.Context, sourceKind string, item
 					SourceKind:   sourceKind,
 				})
 				if logger != nil {
-					logger("INFO", fmt.Sprintf("NCommander: ✅ Çöp kutusuna taşındı -> '%s'", p))
+					logger("INFO", i18n.Tf("log_manager_006", "NCommander: ✅ Çöp kutusuna taşındı -> '%s'", p))
 				}
 			} else {
 				if logger != nil {
-					logger("INFO", fmt.Sprintf("NCommander: 🔥 Kalıcı silme başladı -> '%s' (%s)", p, sourceKind))
+					logger("INFO", i18n.Tf("log_manager_007", "NCommander: 🔥 Kalıcı silme başladı -> '%s' (%s)", p, sourceKind))
 				}
 				m.emitEvent("nc:delete-progress", DeleteProgressEvent{
 					Phase:        "deleting",
@@ -974,7 +975,7 @@ func (m *Manager) DeleteWithOptions(ctx context.Context, sourceKind string, item
 				})
 				if err != nil {
 					if logger != nil {
-						logger("ERROR", fmt.Sprintf("NCommander: ❌ Kalıcı silinemedi ('%s'): %v", p, err))
+						logger("ERROR", i18n.Tf("log_manager_008", "NCommander: ❌ Kalıcı silinemedi ('%s'): %v", p, err))
 					}
 					phase := "error"
 					if ctx.Err() != nil {
@@ -994,14 +995,14 @@ func (m *Manager) DeleteWithOptions(ctx context.Context, sourceKind string, item
 					deletedTotal.Add(1)
 				}
 				if logger != nil {
-					logger("INFO", fmt.Sprintf("NCommander: ✅ Kalıcı silme tamamlandı -> '%s'", p))
+					logger("INFO", i18n.Tf("log_manager_009", "NCommander: ✅ Kalıcı silme tamamlandı -> '%s'", p))
 				}
 			}
 			continue
 		}
 
 		if logger != nil {
-			logger("INFO", fmt.Sprintf("NCommander: 🗑️ Silme başladı -> '%s' (%s)", p, sourceKind))
+			logger("INFO", i18n.Tf("log_manager_010", "NCommander: 🗑️ Silme başladı -> '%s' (%s)", p, sourceKind))
 		}
 		m.emitEvent("nc:delete-progress", DeleteProgressEvent{
 			Phase:        "deleting",
@@ -1014,7 +1015,7 @@ func (m *Manager) DeleteWithOptions(ctx context.Context, sourceKind string, item
 
 		if err := src.Delete(ctx, p); err != nil {
 			if logger != nil {
-				logger("ERROR", fmt.Sprintf("NCommander: ❌ Silinemedi ('%s'): %v", p, err))
+				logger("ERROR", i18n.Tf("log_manager_011", "NCommander: ❌ Silinemedi ('%s'): %v", p, err))
 			}
 			phase := "error"
 			if ctx.Err() != nil {
@@ -1033,7 +1034,7 @@ func (m *Manager) DeleteWithOptions(ctx context.Context, sourceKind string, item
 
 		deletedTotal.Add(1)
 		if logger != nil {
-			logger("INFO", fmt.Sprintf("NCommander: ✅ Silme tamamlandı -> '%s'", p))
+			logger("INFO", i18n.Tf("log_manager_012", "NCommander: ✅ Silme tamamlandı -> '%s'", p))
 		}
 	}
 
@@ -1077,19 +1078,19 @@ func (m *Manager) CreateFolder(ctx context.Context, sourceKind string, parentPat
 	}
 
 	if m.logger != nil {
-		m.logger("INFO", fmt.Sprintf("NCommander: Klasör oluşturuluyor -> '%s' (%s)", full, sourceKind))
+		m.logger("INFO", i18n.Tf("log_manager_013", "NCommander: Klasör oluşturuluyor -> '%s' (%s)", full, sourceKind))
 	}
 
 	err = src.CreateDirectory(ctx, full)
 	if err != nil {
 		if m.logger != nil {
-			m.logger("ERROR", fmt.Sprintf("NCommander: Klasör oluşturulamadı ('%s'): %v", full, err))
+			m.logger("ERROR", i18n.Tf("log_manager_014", "NCommander: Klasör oluşturulamadı ('%s'): %v", full, err))
 		}
 		return err
 	}
 
 	if m.logger != nil {
-		m.logger("INFO", fmt.Sprintf("NCommander: Klasör başarıyla oluşturuldu -> '%s'", full))
+		m.logger("INFO", i18n.Tf("log_manager_015", "NCommander: Klasör başarıyla oluşturuldu -> '%s'", full))
 	}
 	return nil
 }
@@ -1106,19 +1107,19 @@ func (m *Manager) Rename(ctx context.Context, sourceKind string, oldPath string,
 	}
 
 	if m.logger != nil {
-		m.logger("INFO", fmt.Sprintf("NCommander: İsim değiştiriliyor -> '%s' ➔ '%s' (%s)", oldPath, trimmedName, sourceKind))
+		m.logger("INFO", i18n.Tf("log_manager_016", "NCommander: İsim değiştiriliyor -> '%s' ➔ '%s' (%s)", oldPath, trimmedName, sourceKind))
 	}
 
 	err = src.Rename(ctx, oldPath, trimmedName)
 	if err != nil {
 		if m.logger != nil {
-			m.logger("ERROR", fmt.Sprintf("NCommander: İsim değiştirilemedi ('%s'): %v", oldPath, err))
+			m.logger("ERROR", i18n.Tf("log_manager_017", "NCommander: İsim değiştirilemedi ('%s'): %v", oldPath, err))
 		}
 		return err
 	}
 
 	if m.logger != nil {
-		m.logger("INFO", fmt.Sprintf("NCommander: İsim başarıyla değiştirildi -> '%s' ➔ '%s'", oldPath, trimmedName))
+		m.logger("INFO", i18n.Tf("log_manager_018", "NCommander: İsim başarıyla değiştirildi -> '%s' ➔ '%s'", oldPath, trimmedName))
 	}
 	return nil
 }

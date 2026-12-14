@@ -96,7 +96,7 @@ export function setupDriveContextMenuListeners(getTargetTreeNodeFullPath) {
 
             if (newName && newName.trim()) {
                 try {
-                    logAction('INFO', `Yeni Drive Klasörü oluşturuluyor: "${newName}"...`);
+                    logAction('INFO', tf('log_ui_drivetreecontextmenu_01', 'Yeni Drive Klasörü oluşturuluyor: "{p0}"...', { p0: newName }));
                     const created = await CreateDriveFolder(targetID, newName.trim());
                     showAppAlert(tf('drv_folder_created', '"{name}" klasörü başarıyla oluşturuldu!', { name: created.name }), t('title_success', 'Başarılı'));
 
@@ -113,7 +113,7 @@ export function setupDriveContextMenuListeners(getTargetTreeNodeFullPath) {
                     }
                 } catch (err) {
                     showAppAlert(`${t('drv_folder_create_failed', 'Klasör oluşturulurken hata oluştu')}: ${err}`, t('title_error', 'Hata'));
-                    logAction('ERROR', `Yeni klasör oluşturulamadı: ${err}`);
+                    logAction('ERROR', tf('log_ui_drivetreecontextmenu_02', 'Yeni klasör oluşturulamadı: {p0}', { p0: err }));
                 }
             }
         });
@@ -145,7 +145,7 @@ export function setupDriveContextMenuListeners(getTargetTreeNodeFullPath) {
 
             if (newName && newName.trim() && newName.trim() !== currentName) {
                 try {
-                    logAction('INFO', `Drive Klasörü yeniden adlandırılıyor: "${currentName}" -> "${newName.trim()}"...`);
+                    logAction('INFO', tf('log_ui_drivetreecontextmenu_03', 'Drive Klasörü yeniden adlandırılıyor: "{p0}" -> "{p1}"...', { p0: currentName, p1: newName.trim() }));
                     await RenameDriveFolder(folderID, newName.trim());
                     showAppAlert(tf('drv_folder_renamed', 'Klasör başarıyla "{name}" olarak yeniden adlandırıldı!', { name: newName.trim() }), t('title_success', 'Başarılı'));
 
@@ -168,7 +168,7 @@ export function setupDriveContextMenuListeners(getTargetTreeNodeFullPath) {
                     }
                 } catch (err) {
                     showAppAlert(`${t('drv_folder_rename_failed', 'Klasör yeniden adlandırılırken hata oluştu')}: ${err}`, t('title_error', 'Hata'));
-                    logAction('ERROR', `Klasör yeniden adlandırılamadı: ${err}`);
+                    logAction('ERROR', tf('log_ui_drivetreecontextmenu_04', 'Klasör yeniden adlandırılamadı: {p0}', { p0: err }));
                 }
             }
         });

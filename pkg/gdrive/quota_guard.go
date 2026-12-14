@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"google.golang.org/api/drive/v3"
+
+	"gdrive_mirror_wails/pkg/i18n"
 )
 
 const (
@@ -214,7 +216,7 @@ func (t *DailyUploadTracker) bucketsLocked(key string, now time.Time) map[int64]
 		if t.store != nil {
 			rows, err := t.store.LoadUploadUsage(key, now.Add(-UsageWindow-UsageBucketSize))
 			if err != nil {
-				t.log("WARNING", fmt.Sprintf("Günlük yükleme sayacı okunamadı (%s): %v", key, err))
+				t.log("WARNING", i18n.Tf("log_quota_guard_001", "Günlük yükleme sayacı okunamadı (%s): %v", key, err))
 			}
 			for _, r := range rows {
 				b[r.Start.Unix()] += r.Bytes
@@ -264,7 +266,7 @@ func (t *DailyUploadTracker) persist(key string, start time.Time, n int64) {
 	}
 	if err := store.AddUploadUsage(key, start.UTC(), n); err != nil {
 		t.mu.Lock()
-		t.log("WARNING", fmt.Sprintf("Günlük yükleme sayacı kaydedilemedi (%s): %v", key, err))
+		t.log("WARNING", i18n.Tf("log_quota_guard_002", "Günlük yükleme sayacı kaydedilemedi (%s): %v", key, err))
 		t.mu.Unlock()
 	}
 }
@@ -424,12 +426,12 @@ func SharedDriveAwareQuota(inShared func(ctx context.Context) (bool, error), que
 			case err != nil:
 				skip = true
 				if logf != nil {
-					logf("WARNING", fmt.Sprintf("Hedef klasörün paylaşılan sürücüde olup olmadığı okunamadı; boş alan denetimi bu iş için kapalı: %v", err))
+					logf("WARNING", i18n.Tf("log_quota_guard_003", "Hedef klasörün paylaşılan sürücüde olup olmadığı okunamadı; boş alan denetimi bu iş için kapalı: %v", err))
 				}
 			case shared:
 				skip = true
 				if logf != nil {
-					logf("INFO", "Hedef bir paylaşılan sürücüde: kişisel Drive kotası denetlenmiyor.")
+					logf("INFO", i18n.T("log_quota_guard_004", "Hedef bir paylaşılan sürücüde: kişisel Drive kotası denetlenmiyor."))
 				}
 			}
 		})
@@ -511,7 +513,7 @@ func (g *StorageSpaceGuard) refreshUnlocking(ctx context.Context) {
 	if err != nil {
 		// Keep the previous answer (if any); never block on a failed read.
 		if g.logf != nil {
-			g.logf("WARNING", fmt.Sprintf("Drive boş alanı okunamadı (iş durdurulmuyor): %v", err))
+			g.logf("WARNING", i18n.Tf("log_quota_guard_005", "Drive boş alanı okunamadı (iş durdurulmuyor): %v", err))
 		}
 		return
 	}

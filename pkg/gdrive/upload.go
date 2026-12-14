@@ -14,6 +14,8 @@ import (
 
 	"google.golang.org/api/drive/v3"
 	"google.golang.org/api/googleapi"
+
+	"gdrive_mirror_wails/pkg/i18n"
 )
 
 type UploadEngine struct {
@@ -160,14 +162,14 @@ func (u *UploadEngine) IsPaused() bool {
 func (u *UploadEngine) Pause() {
 	if u.isRunning.Load() {
 		u.isPaused.Store(true)
-		u.log("INFO", "Yükleme işlemi duraklatıldı.")
+		u.log("INFO", i18n.T("log_upload_001", "Yükleme işlemi duraklatıldı."))
 	}
 }
 
 func (u *UploadEngine) Resume() {
 	if u.isRunning.Load() {
 		u.isPaused.Store(false)
-		u.log("INFO", "Yükleme işlemi devam ettiriliyor.")
+		u.log("INFO", i18n.T("log_upload_002", "Yükleme işlemi devam ettiriliyor."))
 	}
 }
 
@@ -191,9 +193,9 @@ func (u *UploadEngine) Stop() {
 		})
 
 		if len(activeList) > 0 {
-			u.log("WARNING", fmt.Sprintf("Durdurma isteği: Kalan aktif iş parçacıkları sonlandırılıyor: %s", strings.Join(activeList, ", ")))
+			u.log("WARNING", i18n.Tf("log_sync_004", "Durdurma isteği: Kalan aktif iş parçacıkları sonlandırılıyor: %s", strings.Join(activeList, ", ")))
 		} else {
-			u.log("INFO", "Durdurma isteği gönderildi. Yükleme iş parçacıkları sonlandırılıyor...")
+			u.log("INFO", i18n.T("log_upload_003", "Durdurma isteği gönderildi. Yükleme iş parçacıkları sonlandırılıyor..."))
 		}
 	}
 }
@@ -212,7 +214,7 @@ func (u *UploadEngine) checkPauseAndStop() bool {
 func (u *UploadEngine) observeFailure(err error) {
 	u.noteFailure(err) // WP3
 	if info, halt := observeRunFailure(&u.halter, &u.halted, err); halt {
-		u.log("ERROR", fmt.Sprintf("Yükleme işlemi kalıcı bir hata nedeniyle durduruldu [%s/%s]: %v. Kalan dosyalar başlatılmayacak (başarısız sayılmaz).", info.Class, info.Reason, err))
+		u.log("ERROR", i18n.Tf("log_upload_004", "Yükleme işlemi kalıcı bir hata nedeniyle durduruldu [%s/%s]: %v. Kalan dosyalar başlatılmayacak (başarısız sayılmaz).", info.Class, info.Reason, err))
 	}
 }
 
@@ -246,7 +248,7 @@ func (u *UploadEngine) emit(event string, data interface{}) {
 
 func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, rootTargetDriveFolderID string, customSelections map[string]map[string]bool, conflictMode string, workerCount int, maxSpeedMBps int) {
 	if u.isRunning.Swap(true) {
-		u.log("WARNING", "Yükleme işlemi zaten çalışıyor.")
+		u.log("WARNING", i18n.T("log_upload_005", "Yükleme işlemi zaten çalışıyor."))
 		return
 	}
 	beginRunHalter(&u.halter, &u.halted)
@@ -309,7 +311,7 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 		if maxSpeedMBps > 0 {
 			speedLog = fmt.Sprintf("%d MB/s", maxSpeedMBps)
 		}
-		u.log("INFO", fmt.Sprintf("Yükleme işlemi başlatılıyor (Paralel Worker: %d, Hız Limiti: %s, Hedef Drive ID: %s)...", workerCount, speedLog, rootTargetDriveFolderID))
+		u.log("INFO", i18n.Tf("log_upload_006", "Yükleme işlemi başlatılıyor (Paralel Worker: %d, Hız Limiti: %s, Hedef Drive ID: %s)...", workerCount, speedLog, rootTargetDriveFolderID))
 		u.emit("upload:start", map[string]interface{}{
 			"total":       0,
 			"total_bytes": 0,
@@ -323,7 +325,7 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 			wg.Add(1)
 			go func(workerID int) {
 				defer wg.Done()
-				u.log("DEBUG", fmt.Sprintf("[Upload Worker #%d] Yükleme iş parçacığı başlatıldı.", workerID))
+				u.log("DEBUG", i18n.Tf("log_upload_007", "[Upload Worker #%d] Yükleme iş parçacığı başlatıldı.", workerID))
 				for task := range taskChan {
 					if u.halted.Load() {
 						continue // halted: drain without processing so the scanner never blocks
@@ -344,7 +346,7 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 					u.processUploadTask(cancelCtx, workerID, task)
 					gate.Release()
 				}
-				u.log("DEBUG", fmt.Sprintf("[Upload Worker #%d] Yükleme iş parçacığı tamamlandı.", workerID))
+				u.log("DEBUG", i18n.Tf("log_upload_008", "[Upload Worker #%d] Yükleme iş parçacığı tamamlandı.", workerID))
 			}(i)
 		}
 
@@ -353,10 +355,10 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 		// Traverse local paths fast in parallel with worker pool
 		for i, localPath := range localPaths {
 			if u.checkPauseAndStop() || cancelCtx.Err() != nil {
-				u.log("WARNING", "Durdurma isteği üzerine yerel dosya taraması sonlandırıldı.")
+				u.log("WARNING", i18n.T("log_upload_009", "Durdurma isteği üzerine yerel dosya taraması sonlandırıldı."))
 				break
 			}
-			u.log("INFO", fmt.Sprintf("Yerel klasör/dosya [%d/%d] taranıyor -> '%s'", i+1, len(localPaths), localPath))
+			u.log("INFO", i18n.Tf("log_upload_010", "Yerel klasör/dosya [%d/%d] taranıyor -> '%s'", i+1, len(localPaths), localPath))
 			u.traverseLocalPath(cancelCtx, localPath, customSelections, visitedPaths, taskChan)
 		}
 
@@ -366,11 +368,11 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 		totalCount := u.totalTasks.Load()
 
 		if code, _ := runHaltFields(&u.halter); code != "" && !u.stopRequested.Load() {
-			u.log("WARNING", fmt.Sprintf("Yükleme işlemi kalıcı hata (%s) nedeniyle durdu. Toplam %d / %d dosya işlendi; kalanlar başlatılmadı.", code, u.processedCount.Load(), totalCount))
+			u.log("WARNING", i18n.Tf("log_upload_011", "Yükleme işlemi kalıcı hata (%s) nedeniyle durdu. Toplam %d / %d dosya işlendi; kalanlar başlatılmadı.", code, u.processedCount.Load(), totalCount))
 		} else if u.stopRequested.Load() || cancelCtx.Err() != nil {
-			u.log("INFO", fmt.Sprintf("Yükleme işlemi kullanıcı tarafından durduruldu. Toplam %d / %d dosya işlendi.", u.processedCount.Load(), totalCount))
+			u.log("INFO", i18n.Tf("log_upload_012", "Yükleme işlemi kullanıcı tarafından durduruldu. Toplam %d / %d dosya işlendi.", u.processedCount.Load(), totalCount))
 		} else {
-			u.log("INFO", fmt.Sprintf("Yükleme işlemi tüm detaylarıyla tamamlandı. Toplam %d / %d dosya işlendi.", u.processedCount.Load(), totalCount))
+			u.log("INFO", i18n.Tf("log_upload_013", "Yükleme işlemi tüm detaylarıyla tamamlandı. Toplam %d / %d dosya işlendi.", u.processedCount.Load(), totalCount))
 		}
 	}()
 }
@@ -379,7 +381,7 @@ func (u *UploadEngine) StartUpload(ctx context.Context, localPaths []string, roo
 // This is used for precise synchronization from Compare & Diff results or explicit batch queues.
 func (u *UploadEngine) StartUploadExplicitTasks(ctx context.Context, tasks []UploadTask, rootTargetDriveFolderID string, conflictMode string, workerCount int, maxSpeedMBps int) {
 	if u.isRunning.Swap(true) {
-		u.log("WARNING", "Yükleme işlemi zaten çalışıyor.")
+		u.log("WARNING", i18n.T("log_upload_005", "Yükleme işlemi zaten çalışıyor."))
 		return
 	}
 	beginRunHalter(&u.halter, &u.halted)
@@ -447,7 +449,7 @@ func (u *UploadEngine) StartUploadExplicitTasks(ctx context.Context, tasks []Upl
 		if maxSpeedMBps > 0 {
 			speedLog = fmt.Sprintf("%d MB/s", maxSpeedMBps)
 		}
-		u.log("INFO", fmt.Sprintf("Doğrudan fark yükleme işlemi başlatılıyor (%d dosya, Paralel Worker: %d, Hız Limiti: %s, Hedef Drive ID: %s)...", len(tasks), workerCount, speedLog, rootTargetDriveFolderID))
+		u.log("INFO", i18n.Tf("log_upload_014", "Doğrudan fark yükleme işlemi başlatılıyor (%d dosya, Paralel Worker: %d, Hız Limiti: %s, Hedef Drive ID: %s)...", len(tasks), workerCount, speedLog, rootTargetDriveFolderID))
 		u.emit("upload:start", map[string]interface{}{
 			"total":       len(tasks),
 			"total_bytes": totalBytes,
@@ -460,7 +462,7 @@ func (u *UploadEngine) StartUploadExplicitTasks(ctx context.Context, tasks []Upl
 			wg.Add(1)
 			go func(workerID int) {
 				defer wg.Done()
-				u.log("DEBUG", fmt.Sprintf("[Upload Worker #%d] Yükleme iş parçacığı başlatıldı.", workerID))
+				u.log("DEBUG", i18n.Tf("log_upload_007", "[Upload Worker #%d] Yükleme iş parçacığı başlatıldı.", workerID))
 				for task := range taskChan {
 					if u.halted.Load() {
 						continue // halted: drain without processing so the scanner never blocks
@@ -481,14 +483,14 @@ func (u *UploadEngine) StartUploadExplicitTasks(ctx context.Context, tasks []Upl
 					u.processUploadTask(cancelCtx, workerID, task)
 					gate.Release()
 				}
-				u.log("DEBUG", fmt.Sprintf("[Upload Worker #%d] Yükleme iş parçacığı tamamlandı.", workerID))
+				u.log("DEBUG", i18n.Tf("log_upload_008", "[Upload Worker #%d] Yükleme iş parçacığı tamamlandı.", workerID))
 			}(i)
 		}
 
 		// Enqueue explicit tasks directly
 		for _, task := range tasks {
 			if u.checkPauseAndStop() || cancelCtx.Err() != nil {
-				u.log("WARNING", "Durdurma isteği üzerine görev kuyruğa alımı sonlandırıldı.")
+				u.log("WARNING", i18n.T("log_upload_015", "Durdurma isteği üzerine görev kuyruğa alımı sonlandırıldı."))
 				break
 			}
 			taskChan <- task
@@ -499,11 +501,11 @@ func (u *UploadEngine) StartUploadExplicitTasks(ctx context.Context, tasks []Upl
 
 		totalCount := u.totalTasks.Load()
 		if code, _ := runHaltFields(&u.halter); code != "" && !u.stopRequested.Load() {
-			u.log("WARNING", fmt.Sprintf("Yükleme işlemi kalıcı hata (%s) nedeniyle durdu. Toplam %d / %d dosya işlendi; kalanlar başlatılmadı.", code, u.processedCount.Load(), totalCount))
+			u.log("WARNING", i18n.Tf("log_upload_011", "Yükleme işlemi kalıcı hata (%s) nedeniyle durdu. Toplam %d / %d dosya işlendi; kalanlar başlatılmadı.", code, u.processedCount.Load(), totalCount))
 		} else if u.stopRequested.Load() || cancelCtx.Err() != nil {
-			u.log("INFO", fmt.Sprintf("Yükleme işlemi kullanıcı tarafından durduruldu. Toplam %d / %d dosya işlendi.", u.processedCount.Load(), totalCount))
+			u.log("INFO", i18n.Tf("log_upload_012", "Yükleme işlemi kullanıcı tarafından durduruldu. Toplam %d / %d dosya işlendi.", u.processedCount.Load(), totalCount))
 		} else {
-			u.log("INFO", fmt.Sprintf("Fark yükleme işlemi başarıyla tamamlandı. Toplam %d / %d dosya işlendi.", u.processedCount.Load(), totalCount))
+			u.log("INFO", i18n.Tf("log_upload_016", "Fark yükleme işlemi başarıyla tamamlandı. Toplam %d / %d dosya işlendi.", u.processedCount.Load(), totalCount))
 		}
 	}()
 }
@@ -588,7 +590,7 @@ func (u *UploadEngine) traverseLocalPath(ctx context.Context, localPath string, 
 
 	info, err := os.Lstat(localPath)
 	if err != nil {
-		u.log("ERROR", fmt.Sprintf("Yerel yol okunamadı ('%s'): %v", localPath, err))
+		u.log("ERROR", i18n.Tf("log_upload_017", "Yerel yol okunamadı ('%s'): %v", localPath, err))
 		return
 	}
 
@@ -600,7 +602,7 @@ func (u *UploadEngine) traverseLocalPath(ctx context.Context, localPath string, 
 	if !info.IsDir() {
 		shouldProcess, _ := u.isPathSelected(localPath, false, selectionMap, localPath)
 		if !shouldProcess {
-			u.log("INFO", fmt.Sprintf("Seçim dışı bırakıldığı için atlandı: '%s'", localPath))
+			u.log("INFO", i18n.Tf("log_upload_018", "Seçim dışı bırakıldığı için atlandı: '%s'", localPath))
 			return
 		}
 		u.totalBytes.Add(info.Size())
@@ -631,7 +633,7 @@ func (u *UploadEngine) scanDirectoryResilient(ctx context.Context, currentDir st
 
 	normDir := strings.ToLower(filepath.Clean(currentDir))
 	if visitedPaths[normDir] {
-		u.log("WARNING", fmt.Sprintf("Döngüsel klasör bağı/Junction tespit edildi, atlanıyor -> '%s'", currentDir))
+		u.log("WARNING", i18n.Tf("log_upload_019", "Döngüsel klasör bağı/Junction tespit edildi, atlanıyor -> '%s'", currentDir))
 		return
 	}
 	visitedPaths[normDir] = true
@@ -639,7 +641,7 @@ func (u *UploadEngine) scanDirectoryResilient(ctx context.Context, currentDir st
 	// Timeout-guarded os.ReadDir to prevent OS kernel locks from freezing the engine or Stop button
 	entries, err := readDirWithTimeout(currentDir, 1500*time.Millisecond)
 	if err != nil {
-		u.log("WARNING", fmt.Sprintf("Dizin okunamadı veya kilitli, atlanıyor -> '%s': %v", currentDir, err))
+		u.log("WARNING", i18n.Tf("log_upload_020", "Dizin okunamadı veya kilitli, atlanıyor -> '%s': %v", currentDir, err))
 		return
 	}
 
@@ -648,7 +650,7 @@ func (u *UploadEngine) scanDirectoryResilient(ctx context.Context, currentDir st
 		if relErr == nil {
 			relClean := strings.ReplaceAll(relPath, "\\", "/")
 			if _, folderErr := u.getOrCreateDriveFolderID(ctx, u.rootDriveFolderID, relClean); folderErr == nil {
-				u.log("INFO", fmt.Sprintf("Boş yerel klasör Drive üzerinde oluşturuldu -> '%s'", relClean))
+				u.log("INFO", i18n.Tf("log_upload_021", "Boş yerel klasör Drive üzerinde oluşturuldu -> '%s'", relClean))
 			}
 		}
 		return
@@ -664,14 +666,14 @@ func (u *UploadEngine) scanDirectoryResilient(ctx context.Context, currentDir st
 		// Use os.Lstat to strictly inspect Reparse Points (Windows Junctions / Symlinks) without following target!
 		lInfo, lErr := os.Lstat(fullPath)
 		if lErr != nil {
-			u.log("WARNING", fmt.Sprintf("Dosya bilgisi okunamadı, atlanıyor -> '%s': %v", fullPath, lErr))
+			u.log("WARNING", i18n.Tf("log_upload_022", "Dosya bilgisi okunamadı, atlanıyor -> '%s': %v", fullPath, lErr))
 			continue
 		}
 
 		lMode := lInfo.Mode()
 		// Instantly skip Symlinks, Junctions, Reparse Points, NamedPipes, Devices
 		if lMode&os.ModeSymlink != 0 || lMode&os.ModeDevice != 0 || lMode&os.ModeNamedPipe != 0 || lMode&os.ModeSocket != 0 || lMode&os.ModeIrregular != 0 {
-			u.log("INFO", fmt.Sprintf("Sembolik bağ veya Junction (Reparse Point) atlanıyor -> '%s'", fullPath))
+			u.log("INFO", i18n.Tf("log_upload_023", "Sembolik bağ veya Junction (Reparse Point) atlanıyor -> '%s'", fullPath))
 			continue
 		}
 
@@ -682,16 +684,16 @@ func (u *UploadEngine) scanDirectoryResilient(ctx context.Context, currentDir st
 		if !shouldProcess {
 			if isDir {
 				if shouldSkipDir {
-					u.log("INFO", fmt.Sprintf("Seçim dışı alt klasör atlanıyor -> '%s'", fullPath))
+					u.log("INFO", i18n.Tf("log_upload_024", "Seçim dışı alt klasör atlanıyor -> '%s'", fullPath))
 				}
 				continue
 			}
-			u.log("INFO", fmt.Sprintf("Seçim dışı dosya atlanıyor -> '%s'", fullPath))
+			u.log("INFO", i18n.Tf("log_upload_025", "Seçim dışı dosya atlanıyor -> '%s'", fullPath))
 			continue
 		}
 
 		if isDir {
-			u.log("INFO", fmt.Sprintf("Yerel klasör taranıyor -> '%s'", fullPath))
+			u.log("INFO", i18n.Tf("log_upload_026", "Yerel klasör taranıyor -> '%s'", fullPath))
 			u.emit("upload:scan_progress", map[string]interface{}{
 				"current_file":  fullPath,
 				"scanned_count": u.totalTasks.Load(),
@@ -729,7 +731,7 @@ func (u *UploadEngine) scanDirectoryResilient(ctx context.Context, currentDir st
 
 		if now.Sub(u.lastLogTime) > 1200*time.Millisecond {
 			u.lastLogTime = now
-			u.log("INFO", fmt.Sprintf("Tarama sürdürülüyor... [%d dosya saptandı] -> '%s'", newCount, fullPath))
+			u.log("INFO", i18n.Tf("log_upload_027", "Tarama sürdürülüyor... [%d dosya saptandı] -> '%s'", newCount, fullPath))
 		}
 		u.mu.Unlock()
 
@@ -819,14 +821,14 @@ func (u *UploadEngine) getOrCreateDriveFolderID(ctx context.Context, rootDriveFo
 		}
 		if err != nil {
 			if authMsg, ok := describeAuthError(err, currentPath); ok {
-				u.log("ERROR", fmt.Sprintf("Drive üzerinde klasör oluşturulamadı: %s: %v", authMsg, err))
+				u.log("ERROR", i18n.Tf("log_upload_028", "Drive üzerinde klasör oluşturulamadı: %s: %v", authMsg, err))
 			} else {
-				u.log("ERROR", fmt.Sprintf("Drive üzerinde klasör oluşturulamadı ('%s'): %v", part, err))
+				u.log("ERROR", i18n.Tf("log_upload_029", "Drive üzerinde klasör oluşturulamadı ('%s'): %v", part, err))
 			}
 			return "", fmt.Errorf("Drive klasörü oluşturulamadı ('%s'): %w", currentPath, err)
 		}
 
-		u.log("DEBUG", fmt.Sprintf("Drive klasörü hazır -> '%s' (ID: %s)", currentPath, driveID))
+		u.log("DEBUG", i18n.Tf("log_upload_030", "Drive klasörü hazır -> '%s' (ID: %s)", currentPath, driveID))
 		u.folderCache[currentPath] = driveID
 		currentParentID = driveID
 	}
@@ -865,7 +867,7 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 	targetDriveFolderID, folderErr := u.getOrCreateDriveFolderID(ctx, rootID, task.RelativeFolderPath)
 	if folderErr != nil {
 		// Never fall back to the parent folder: the file would land in the wrong place.
-		u.log("ERROR", fmt.Sprintf("[Upload Worker #%d] ❌ '%s' yüklenemedi, hedef klasör hazırlanamadı: %v", workerID, task.LocalPath, folderErr))
+		u.log("ERROR", i18n.Tf("log_upload_031", "[Upload Worker #%d] ❌ '%s' yüklenemedi, hedef klasör hazırlanamadı: %v", workerID, task.LocalPath, folderErr))
 		if ctx == nil || ctx.Err() == nil {
 			u.observeFailure(folderErr)
 		}
@@ -894,7 +896,7 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 					if driveTime, parseErr := time.Parse(time.RFC3339, existingFile.ModifiedTime); parseErr == nil {
 						diffSeconds := task.LocalMtime.Sub(driveTime).Seconds()
 						if diffSeconds <= 2 && diffSeconds >= -2 {
-							u.log("INFO", fmt.Sprintf("[Upload Worker #%d] '%s' Drive'da birebir güncel (Boyut & Tarih aynı), yükleme atlandı.", workerID, task.LocalPath))
+							u.log("INFO", i18n.Tf("log_upload_032", "[Upload Worker #%d] '%s' Drive'da birebir güncel (Boyut & Tarih aynı), yükleme atlandı.", workerID, task.LocalPath))
 							u.skipTask(task)
 							return
 						}
@@ -905,14 +907,14 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 				if existingFile.Md5Checksum != "" {
 					if localMD5, md5Err := CalculateFileMD5(task.LocalPath); md5Err == nil {
 						if strings.EqualFold(localMD5, existingFile.Md5Checksum) {
-							u.log("INFO", fmt.Sprintf("[Upload Worker #%d] '%s' Drive'da mevcut (MD5 hash doğrulandı), yükleme atlandı.", workerID, task.LocalPath))
+							u.log("INFO", i18n.Tf("log_upload_033", "[Upload Worker #%d] '%s' Drive'da mevcut (MD5 hash doğrulandı), yükleme atlandı.", workerID, task.LocalPath))
 							u.skipTask(task)
 							return
 						} else {
 							// MD5 differs: Auto-number to prevent overwriting existing file
 							uploadFileName = generateKeepBothUploadName(task.FileName)
 							existingFile = nil
-							u.log("WARNING", fmt.Sprintf("[Upload Worker #%d] '%s' Drive'da mevcut ancak MD5 hash farklı! Numaralandırılarak yükleniyor -> '%s'", workerID, task.LocalPath, uploadFileName))
+							u.log("WARNING", i18n.Tf("log_upload_034", "[Upload Worker #%d] '%s' Drive'da mevcut ancak MD5 hash farklı! Numaralandırılarak yükleniyor -> '%s'", workerID, task.LocalPath, uploadFileName))
 						}
 					}
 				}
@@ -922,7 +924,7 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 			if existingFile.ModifiedTime != "" {
 				if driveTime, parseErr := time.Parse(time.RFC3339, existingFile.ModifiedTime); parseErr == nil {
 					if !task.LocalMtime.After(driveTime) {
-						u.log("INFO", fmt.Sprintf("[Upload Worker #%d] '%s' Drive'daki sürüm daha yeni veya aynı tarihte, yükleme atlandı.", workerID, task.LocalPath))
+						u.log("INFO", i18n.Tf("log_upload_035", "[Upload Worker #%d] '%s' Drive'daki sürüm daha yeni veya aynı tarihte, yükleme atlandı.", workerID, task.LocalPath))
 						u.skipTask(task)
 						return
 					}
@@ -940,7 +942,7 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 			if existingFile.Size == task.LocalSize && existingFile.Md5Checksum != "" {
 				if localMD5, md5Err := CalculateFileMD5(task.LocalPath); md5Err == nil {
 					if strings.EqualFold(localMD5, existingFile.Md5Checksum) {
-						u.log("INFO", fmt.Sprintf("[Upload Worker #%d] '%s' MD5 dijital parmak izi eşleşti, yükleme atlandı.", workerID, task.LocalPath))
+						u.log("INFO", i18n.Tf("log_upload_036", "[Upload Worker #%d] '%s' MD5 dijital parmak izi eşleşti, yükleme atlandı.", workerID, task.LocalPath))
 						u.skipTask(task)
 						return
 					}
@@ -958,7 +960,7 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 	rq := u.runQuota.Load()
 	if qerr := rq.Before(ctx, task.LocalSize); qerr != nil {
 		if info, halt := observeRunFailure(&u.halter, &u.halted, qerr); halt {
-			u.log("WARNING", fmt.Sprintf("Yükleme işlemi duraklatıldı [%s/%s]: %v. Kalan dosyalar başlatılmadı (başarısız sayılmaz).", info.Class, info.Reason, qerr))
+			u.log("WARNING", i18n.Tf("log_upload_037", "Yükleme işlemi duraklatıldı [%s/%s]: %v. Kalan dosyalar başlatılmadı (başarısız sayılmaz).", info.Class, info.Reason, qerr))
 		}
 		return
 	}
@@ -968,15 +970,15 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 	// 3. Open local file handle for 0-RAM Streaming Upload
 	chunkSize := CalculateOptimalChunkSize(task.LocalSize)
 	if chunkSize > 0 {
-		u.log("INFO", fmt.Sprintf("[Upload Worker #%d] 🚀 Yükleme başladı (Parçalı): '%s' (%s, Parça: %s) -> Drive",
+		u.log("INFO", i18n.Tf("log_upload_038", "[Upload Worker #%d] 🚀 Yükleme başladı (Parçalı): '%s' (%s, Parça: %s) -> Drive",
 			workerID, task.LocalPath, sizeStr, formatBytes(int64(chunkSize))))
 	} else {
-		u.log("INFO", fmt.Sprintf("[Upload Worker #%d] 🚀 Yükleme başladı: '%s' (%s) -> Drive", workerID, task.LocalPath, sizeStr))
+		u.log("INFO", i18n.Tf("log_upload_039", "[Upload Worker #%d] 🚀 Yükleme başladı: '%s' (%s) -> Drive", workerID, task.LocalPath, sizeStr))
 	}
 
 	file, err := os.Open(task.LocalPath)
 	if err != nil {
-		u.log("ERROR", fmt.Sprintf("[Upload Worker #%d] ❌ Yerel dosya açılamadı ('%s'): %v", workerID, task.LocalPath, err))
+		u.log("ERROR", i18n.Tf("log_upload_040", "[Upload Worker #%d] ❌ Yerel dosya açılamadı ('%s'): %v", workerID, task.LocalPath, err))
 		return
 	}
 	defer file.Close()
@@ -1081,20 +1083,20 @@ func (u *UploadEngine) processUploadTask(ctx context.Context, workerID int, task
 
 	if err != nil {
 		if (ctx != nil && ctx.Err() != nil) || u.stopRequested.Load() {
-			u.log("WARNING", fmt.Sprintf("[Upload Worker #%d] 🛑 Yükleme durduruldu: '%s'", workerID, task.LocalPath))
+			u.log("WARNING", i18n.Tf("log_upload_041", "[Upload Worker #%d] 🛑 Yükleme durduruldu: '%s'", workerID, task.LocalPath))
 			return
 		}
 		defer u.observeFailure(err)
 		if authMsg, ok := describeAuthError(err, task.FileName); ok {
-			u.log("ERROR", fmt.Sprintf("[Upload Worker #%d] ❌ Yükleme başarısız: %s ('%s'): %v", workerID, authMsg, task.LocalPath, err))
+			u.log("ERROR", i18n.Tf("log_upload_042", "[Upload Worker #%d] ❌ Yükleme başarısız: %s ('%s'): %v", workerID, authMsg, task.LocalPath, err))
 			return
 		}
-		u.log("ERROR", fmt.Sprintf("[Upload Worker #%d] ❌ '%s' Drive'a yüklenirken API hatası: %v", workerID, task.LocalPath, err))
+		u.log("ERROR", i18n.Tf("log_upload_043", "[Upload Worker #%d] ❌ '%s' Drive'a yüklenirken API hatası: %v", workerID, task.LocalPath, err))
 		return
 	}
 
 	duration := time.Since(startTime).Round(time.Millisecond)
-	u.log("INFO", fmt.Sprintf("[Upload Worker #%d] ✅ Yükleme tamamlandı: '%s' (Süre: %v, ID: %s)", workerID, task.LocalPath, duration, resFile.Id))
+	u.log("INFO", i18n.Tf("log_upload_044", "[Upload Worker #%d] ✅ Yükleme tamamlandı: '%s' (Süre: %v, ID: %s)", workerID, task.LocalPath, duration, resFile.Id))
 	written = true // WP4: counted for the daily limit
 	observeRunSuccess(&u.halter)
 	u.noteSuccess() // WP3

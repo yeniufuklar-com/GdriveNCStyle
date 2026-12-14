@@ -1,12 +1,12 @@
 package main
 
 import (
-	"fmt"
 	"os"
 	"strings"
 
 	"gdrive_mirror_wails/pkg/appdir"
 	"gdrive_mirror_wails/pkg/datamigrate"
+	"gdrive_mirror_wails/pkg/i18n"
 )
 
 // Data directory states reported to the UI through SetupStatus.MigrationStatus.
@@ -144,22 +144,22 @@ func (a *App) logDataMigration(s dataDirStartup) {
 	}
 	info := appdir.Info()
 	if info.UserDirFallback {
-		a.fileLogger.Log("WARNING", fmt.Sprintf("%%LOCALAPPDATA%% kullanılamadı ya da veriler zaten dolaşan profilde; veri klasörü olarak dolaşan profil klasörü kullanılıyor: '%s'.", info.Dir))
+		a.fileLogger.Log("WARNING", i18n.Tf("log_app_datadir_migration_001", "%%LOCALAPPDATA%% kullanılamadı ya da veriler zaten dolaşan profilde; veri klasörü olarak dolaşan profil klasörü kullanılıyor: '%s'.", info.Dir))
 	}
 	if s.NoUserDir {
-		a.fileLogger.Log("ERROR", fmt.Sprintf("Kullanıcıya özel veri klasörü (%%LOCALAPPDATA%%\\GDriveTools veya %%APPDATA%%\\GDriveTools) kullanılamıyor. Program klasörü '%s' yazılabilir değil; ayarlar ve hesaplar kaydedilemez.", info.ExeDir))
+		a.fileLogger.Log("ERROR", i18n.Tf("log_app_datadir_migration_002", "Kullanıcıya özel veri klasörü (%%LOCALAPPDATA%%\\GDriveTools veya %%APPDATA%%\\GDriveTools) kullanılamıyor. Program klasörü '%s' yazılabilir değil; ayarlar ve hesaplar kaydedilemez.", info.ExeDir))
 		return
 	}
 	if s.OtherInstance {
-		a.fileLogger.Log("WARNING", "Veri taşıma gerekiyor ama başka bir GDrive Araçları penceresi açık; bu pencere taşıma yapmadan kapanacak. Tüm pencereleri kapatıp uygulamayı yeniden açın.")
+		a.fileLogger.Log("WARNING", i18n.T("log_app_datadir_migration_003", "Veri taşıma gerekiyor ama başka bir GDrive Araçları penceresi açık; bu pencere taşıma yapmadan kapanacak. Tüm pencereleri kapatıp uygulamayı yeniden açın."))
 		return
 	}
 	if s.GuardUnknown {
-		a.fileLogger.Log("WARNING", "Başka bir GDrive Araçları örneğinin açık olup olmadığı belirlenemedi (oturum kilidi oluşturulamadı); veri taşıma yalnızca kendi kilidiyle korunuyor.")
+		a.fileLogger.Log("WARNING", i18n.T("log_app_datadir_migration_004", "Başka bir GDrive Araçları örneğinin açık olup olmadığı belirlenemedi (oturum kilidi oluşturulamadı); veri taşıma yalnızca kendi kilidiyle korunuyor."))
 	}
 	if s.Elevated {
 		if s.PendingSource != "" {
-			a.fileLogger.Log("WARNING", fmt.Sprintf("Uygulama yönetici olarak (yükseltilmiş) çalışıyor; veri taşıma ve eski veri silme yapılmadı. Eski veriler '%s' içinde duruyor; uygulama normal kullanıcı olarak açıldığında taşınacak.", s.PendingSource))
+			a.fileLogger.Log("WARNING", i18n.Tf("log_app_datadir_migration_005", "Uygulama yönetici olarak (yükseltilmiş) çalışıyor; veri taşıma ve eski veri silme yapılmadı. Eski veriler '%s' içinde duruyor; uygulama normal kullanıcı olarak açıldığında taşınacak.", s.PendingSource))
 		}
 		return
 	}
@@ -170,21 +170,21 @@ func (a *App) logDataMigration(s dataDirStartup) {
 		if r.RolledForward {
 			how = " (yarıda kalan önceki taşıma tamamlandı)"
 		}
-		a.fileLogger.Log("INFO", fmt.Sprintf("Kurulu düzen: veriler eski konumdan kullanıcıya özel veri klasörüne taşındı%s: '%s' → '%s' (%d dosya, boyut ve SHA-256 doğrulandı).", how, r.Source, r.Target, len(r.Files)))
+		a.fileLogger.Log("INFO", i18n.Tf("log_app_datadir_migration_006", "Kurulu düzen: veriler eski konumdan kullanıcıya özel veri klasörüne taşındı%s: '%s' → '%s' (%d dosya, boyut ve SHA-256 doğrulandı).", how, r.Source, r.Target, len(r.Files)))
 	case datamigrate.StatusFailed:
-		a.fileLogger.Log("ERROR", fmt.Sprintf("Veri taşıma başarısız: '%s' → '%s': %v. Eski veriler silinmedi; bir sonraki açılışta yeniden denenecek.", r.Source, r.Target, r.Err))
+		a.fileLogger.Log("ERROR", i18n.Tf("log_app_datadir_migration_007", "Veri taşıma başarısız: '%s' → '%s': %v. Eski veriler silinmedi; bir sonraki açılışta yeniden denenecek.", r.Source, r.Target, r.Err))
 	}
 	if r.RolledBack {
-		a.fileLogger.Log("WARNING", "Yarıda kalan önceki veri taşıma geri alındı; taşıma baştan yapıldı.")
+		a.fileLogger.Log("WARNING", i18n.T("log_app_datadir_migration_008", "Yarıda kalan önceki veri taşıma geri alındı; taşıma baştan yapıldı."))
 	}
 	for _, p := range r.Shelved {
-		a.fileLogger.Log("WARNING", fmt.Sprintf("Veri klasöründe önceden bulunan öğe (önceki başarısız denemeden kalan oturum verisi) kenara alındı: '%s'. 14 gün sonra silinir; gerekirse elle geri alabilirsiniz.", p))
+		a.fileLogger.Log("WARNING", i18n.Tf("log_app_datadir_migration_009", "Veri klasöründe önceden bulunan öğe (önceki başarısız denemeden kalan oturum verisi) kenara alındı: '%s'. 14 gün sonra silinir; gerekirse elle geri alabilirsiniz.", p))
 	}
 	for _, e := range r.CleanupErrors {
-		a.fileLogger.Log("WARNING", fmt.Sprintf("Taşıma sonrası temizlik: %s", e))
+		a.fileLogger.Log("WARNING", i18n.Tf("log_app_datadir_migration_010", "Taşıma sonrası temizlik: %s", e))
 	}
 	if len(r.CleanupErrors) > 0 && r.Source != "" {
-		a.fileLogger.Log("WARNING", fmt.Sprintf("Eski veri kopyaları '%s' içinde kaldı; doğrulanınca bir sonraki açılışta ya da program kaldırılırken silinir.", r.Source))
+		a.fileLogger.Log("WARNING", i18n.Tf("log_app_datadir_migration_011", "Eski veri kopyaları '%s' içinde kaldı; doğrulanınca bir sonraki açılışta ya da program kaldırılırken silinir.", r.Source))
 	}
 }
 

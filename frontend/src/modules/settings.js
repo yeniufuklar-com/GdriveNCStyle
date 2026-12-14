@@ -596,7 +596,7 @@ export function setupSettingsUI(switchTabFn = null) {
                 logAction('INFO', t('msg_config_saved') || 'Ayarlar kaydedildi.');
                 await showAppAlert(t('msg_config_saved') || 'Ayarlar başarıyla kaydedildi!');
             } catch (err) {
-                logAction('ERROR', `Ayarlar kaydedilemedi: ${err}`);
+                logAction('ERROR', tf('log_ui_settings_01', 'Ayarlar kaydedilemedi: {p0}', { p0: err }));
             }
         });
     }
@@ -618,7 +618,7 @@ export function setupSettingsUI(switchTabFn = null) {
                 logAction('INFO', t('msg_config_saved') || 'Ayarlar kaydedildi.');
                 await showAppAlert(t('msg_config_saved') || 'Ayarlar başarıyla kaydedildi!');
             } catch (err) {
-                logAction('ERROR', `Ayarlar kaydedilemedi: ${err}`);
+                logAction('ERROR', tf('log_ui_settings_01', 'Ayarlar kaydedilemedi: {p0}', { p0: err }));
             }
         });
     }

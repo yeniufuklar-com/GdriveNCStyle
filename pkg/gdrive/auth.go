@@ -21,6 +21,7 @@ import (
 
 	"gdrive_mirror_wails/pkg/appdir"
 	"gdrive_mirror_wails/pkg/fsutil"
+	"gdrive_mirror_wails/pkg/i18n"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 	"google.golang.org/api/drive/v3"
@@ -239,13 +240,13 @@ func GetDriveServiceWithTokenFile(ctx context.Context, tokenFile string, logger 
 	tokenFile = ResolveTokenPath(tokenFile)
 	credFile := GetCredentialsFilePath()
 	if logger != nil {
-		logger("DEBUG", fmt.Sprintf("Kimlik doğrulama başlatıldı. İstemci dosyası okunuyor: %s (Token: %s)", credFile, tokenFile))
+		logger("DEBUG", i18n.Tf("log_auth_001", "Kimlik doğrulama başlatıldı. İstemci dosyası okunuyor: %s (Token: %s)", credFile, tokenFile))
 	}
 
 	credBytes, err := os.ReadFile(credFile)
 	if err != nil {
 		if logger != nil {
-			logger("ERROR", fmt.Sprintf("credentials.json okunurken hata: %v", err))
+			logger("ERROR", i18n.Tf("log_auth_002", "credentials.json okunurken hata: %v", err))
 		}
 		return nil, fmt.Errorf("credentials.json bulunamadı veya okunamadı (%s): %w", credFile, err)
 	}
@@ -268,7 +269,7 @@ func GetDriveServiceWithTokenFile(ctx context.Context, tokenFile string, logger 
 	BindServiceThrottle(srv, clientThrottle(client))
 
 	if logger != nil {
-		logger("INFO", fmt.Sprintf("Google Drive servisi başarıyla doğrulandı ve başlatıldı (%s).", filepath.Base(tokenFile)))
+		logger("INFO", i18n.Tf("log_auth_003", "Google Drive servisi başarıyla doğrulandı ve başlatıldı (%s).", filepath.Base(tokenFile)))
 	}
 
 	return srv, nil
@@ -302,7 +303,7 @@ func AuthorizeNewAccount(ctx context.Context, destTokenFile string, logger func(
 	}
 
 	if logger != nil {
-		logger("INFO", "Yeni Google Hesabı yetkilendirmesi için tarayıcı açılıyor...")
+		logger("INFO", i18n.T("log_auth_004", "Yeni Google Hesabı yetkilendirmesi için tarayıcı açılıyor..."))
 	}
 
 	tok, err := tokenFromWebFunc(config, logger)
@@ -364,7 +365,7 @@ func GetGmailServiceWithTokenFile(ctx context.Context, tokenFile string, logger 
 	}
 
 	if logger != nil {
-		logger("INFO", fmt.Sprintf("Gmail servisi başarıyla doğrulandı ve başlatıldı (%s).", filepath.Base(tokenFile)))
+		logger("INFO", i18n.Tf("log_auth_005", "Gmail servisi başarıyla doğrulandı ve başlatıldı (%s).", filepath.Base(tokenFile)))
 	}
 
 	return srv, nil
@@ -414,12 +415,12 @@ func getClientForTokenFile(ctx context.Context, config *oauth2.Config, tokenFile
 				// Transient failure (offline, timeout, 5xx...): keep the token
 				// untouched and do not start an interactive browser flow.
 				if logger != nil {
-					logger("WARNING", fmt.Sprintf("OAuth token yenilenemedi (ağ, sunucu veya istemci yapılandırma hatası); token korunuyor (%s): %v", filepath.Base(tokenFile), refreshErr))
+					logger("WARNING", i18n.Tf("log_auth_006", "OAuth token yenilenemedi (ağ, sunucu veya istemci yapılandırma hatası); token korunuyor (%s): %v", filepath.Base(tokenFile), refreshErr))
 				}
 				return nil, fmt.Errorf("OAuth token yenilenemedi (ağ, sunucu veya istemci yapılandırma hatası; token korundu): %w", refreshErr)
 			}
 			if logger != nil {
-				logger("WARNING", fmt.Sprintf("Mevcut OAuth token geçersiz veya iptal edilmiş (%v). Yenileniyor...", refreshErr))
+				logger("WARNING", i18n.Tf("log_auth_007", "Mevcut OAuth token geçersiz veya iptal edilmiş (%v). Yenileniyor...", refreshErr))
 			}
 			_ = os.Remove(tokenFile)
 			tok = nil
@@ -427,7 +428,7 @@ func getClientForTokenFile(ctx context.Context, config *oauth2.Config, tokenFile
 			if refreshedTok.AccessToken != tok.AccessToken {
 				_ = saveToken(tokenFile, refreshedTok)
 				if logger != nil {
-					logger("DEBUG", fmt.Sprintf("Yenilenen OAuth erişim token'ı kaydedildi: %s", tokenFile))
+					logger("DEBUG", i18n.Tf("log_auth_008", "Yenilenen OAuth erişim token'ı kaydedildi: %s", tokenFile))
 				}
 			}
 			tok = refreshedTok
@@ -436,7 +437,7 @@ func getClientForTokenFile(ctx context.Context, config *oauth2.Config, tokenFile
 
 	if tok == nil {
 		if logger != nil {
-			logger("INFO", "Google Drive Okuma ve Yazma yetkisi için yeni OAuth oturumu açılıyor, lütfen tarayıcıda izin verin...")
+			logger("INFO", i18n.T("log_auth_009", "Google Drive Okuma ve Yazma yetkisi için yeni OAuth oturumu açılıyor, lütfen tarayıcıda izin verin..."))
 		}
 		var err error
 		tok, err = tokenFromWebFunc(config, logger)
@@ -444,9 +445,9 @@ func getClientForTokenFile(ctx context.Context, config *oauth2.Config, tokenFile
 			return nil, err
 		}
 		if err := saveToken(tokenFile, tok); err != nil && logger != nil {
-			logger("WARNING", fmt.Sprintf("Token kaydedilemedi: %v", err))
+			logger("WARNING", i18n.Tf("log_auth_010", "Token kaydedilemedi: %v", err))
 		} else if logger != nil {
-			logger("DEBUG", fmt.Sprintf("Yeni Okuma/Yazma OAuth token kaydedildi: %s", tokenFile))
+			logger("DEBUG", i18n.Tf("log_auth_011", "Yeni Okuma/Yazma OAuth token kaydedildi: %s", tokenFile))
 		}
 	}
 	client := config.Client(ctx, tok)
@@ -531,7 +532,7 @@ func getTokenFromWeb(config *oauth2.Config, logger func(string, string)) (*oauth
 	}()
 
 	if logger != nil {
-		logger("DEBUG", fmt.Sprintf("Tarayıcı açılıyor (Port: %d): %s", port, authURL))
+		logger("DEBUG", i18n.Tf("log_auth_012", "Tarayıcı açılıyor (Port: %d): %s", port, authURL))
 	}
 	openBrowserFunc(authURL)
 
@@ -543,7 +544,7 @@ func getTokenFromWeb(config *oauth2.Config, logger func(string, string)) (*oauth
 	select {
 	case code = <-codeChan:
 		if logger != nil {
-			logger("DEBUG", "OAuth doğrulama kodu başarıyla yakalandı.")
+			logger("DEBUG", i18n.T("log_auth_013", "OAuth doğrulama kodu başarıyla yakalandı."))
 		}
 	case err := <-errChan:
 		shutdown()
@@ -551,7 +552,7 @@ func getTokenFromWeb(config *oauth2.Config, logger func(string, string)) (*oauth
 	case <-timeoutCtx.Done():
 		shutdown()
 		if logger != nil {
-			logger("WARNING", "OAuth tarayıcı yetkilendirme işlemi zaman aşımına uğradı (3 dakika).")
+			logger("WARNING", i18n.T("log_auth_014", "OAuth tarayıcı yetkilendirme işlemi zaman aşımına uğradı (3 dakika)."))
 		}
 		return nil, fmt.Errorf("OAuth tarayıcı yetkilendirme işlemi zaman aşımına uğradı (3 dakika)")
 	}

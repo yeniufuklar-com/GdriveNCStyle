@@ -29,6 +29,7 @@ import (
 	"golang.org/x/image/math/fixed"
 
 	"gdrive_mirror_wails/pkg/gdrive"
+	"gdrive_mirror_wails/pkg/i18n"
 
 	"google.golang.org/api/drive/v3"
 	"google.golang.org/api/gmail/v1"
@@ -102,14 +103,14 @@ func (e *GmailAttachmentEngine) IsPaused() bool {
 func (e *GmailAttachmentEngine) Pause() {
 	if e.isRunning.Load() {
 		e.isPaused.Store(true)
-		e.log("INFO", "Gmail ek kaydetme işlemi duraklatıldı.")
+		e.log("INFO", i18n.T("log_attachments_001", "Gmail ek kaydetme işlemi duraklatıldı."))
 	}
 }
 
 func (e *GmailAttachmentEngine) Resume() {
 	if e.isRunning.Load() {
 		e.isPaused.Store(false)
-		e.log("INFO", "Gmail ek kaydetme işlemi devam ettiriliyor.")
+		e.log("INFO", i18n.T("log_attachments_002", "Gmail ek kaydetme işlemi devam ettiriliyor."))
 	}
 }
 
@@ -117,7 +118,7 @@ func (e *GmailAttachmentEngine) Stop() {
 	if e.isRunning.Load() {
 		e.stopRequested.Store(true)
 		e.isPaused.Store(false)
-		e.log("INFO", "Gmail ek kaydetme durdurma isteği gönderildi...")
+		e.log("INFO", i18n.T("log_attachments_003", "Gmail ek kaydetme durdurma isteği gönderildi..."))
 	}
 }
 
@@ -147,7 +148,7 @@ type messageTask struct {
 
 func (e *GmailAttachmentEngine) StartSaveAttachments(ctx context.Context, cfg GmailAttachmentConfig) {
 	if e.isRunning.Swap(true) {
-		e.log("WARNING", "Gmail ek kaydetme işlemi zaten çalışıyor.")
+		e.log("WARNING", i18n.T("log_attachments_004", "Gmail ek kaydetme işlemi zaten çalışıyor."))
 		return
 	}
 
@@ -171,7 +172,7 @@ func (e *GmailAttachmentEngine) StartSaveAttachments(ctx context.Context, cfg Gm
 		}()
 
 		if e.gmailSrv == nil || e.driveSrv == nil {
-			e.log("ERROR", "Gmail veya Google Drive servisi başlatılamadı. Lütfen kimlik doğrulamasını kontrol edin.")
+			e.log("ERROR", i18n.T("log_attachments_005", "Gmail veya Google Drive servisi başlatılamadı. Lütfen kimlik doğrulamasını kontrol edin."))
 			return
 		}
 
@@ -184,7 +185,7 @@ func (e *GmailAttachmentEngine) StartSaveAttachments(ctx context.Context, cfg Gm
 			}
 			folderID, err := e.getOrCreateDriveFolder(e.driveSrv, targetFolderName, "root")
 			if err != nil {
-				e.log("ERROR", fmt.Sprintf("Hedef Drive ana klasörü '%s' oluşturulamadı: %v", targetFolderName, err))
+				e.log("ERROR", i18n.Tf("log_attachments_006", "Hedef Drive ana klasörü '%s' oluşturulamadı: %v", targetFolderName, err))
 				return
 			}
 			targetRootID = folderID
@@ -199,7 +200,7 @@ func (e *GmailAttachmentEngine) StartSaveAttachments(ctx context.Context, cfg Gm
 			groupingBaseID, err = e.getOrCreateDriveFolder(e.driveSrv, "Konu Başlığına Göre", targetRootID)
 		}
 		if err != nil {
-			e.log("ERROR", fmt.Sprintf("Gruplama klasörü oluşturulamadı: %v", err))
+			e.log("ERROR", i18n.Tf("log_attachments_007", "Gruplama klasörü oluşturulamadı: %v", err))
 			return
 		}
 
@@ -208,9 +209,9 @@ func (e *GmailAttachmentEngine) StartSaveAttachments(ctx context.Context, cfg Gm
 		if cfg.ProcessLabelName != "" {
 			labelID, err = e.getOrCreateGmailLabel(cfg.ProcessLabelName)
 			if err != nil {
-				e.log("WARNING", fmt.Sprintf("Gmail etiketi '%s' alınamadı/oluşturulamadı: %v", cfg.ProcessLabelName, err))
+				e.log("WARNING", i18n.Tf("log_attachments_008", "Gmail etiketi '%s' alınamadı/oluşturulamadı: %v", cfg.ProcessLabelName, err))
 			} else {
-				e.log("INFO", fmt.Sprintf("Gmail işlem etiketi hazır: '%s'", cfg.ProcessLabelName))
+				e.log("INFO", i18n.Tf("log_attachments_009", "Gmail işlem etiketi hazır: '%s'", cfg.ProcessLabelName))
 			}
 		}
 
@@ -262,7 +263,7 @@ func (e *GmailAttachmentEngine) StartSaveAttachments(ctx context.Context, cfg Gm
 		}
 
 		gmailQuery := strings.Join(queryParts, " ")
-		e.log("INFO", fmt.Sprintf("Gmail arama sorgusu çalıştırılıyor: '%s'", gmailQuery))
+		e.log("INFO", i18n.Tf("log_attachments_010", "Gmail arama sorgusu çalıştırılıyor: '%s'", gmailQuery))
 
 		// 5. Allowed extensions map
 		allowedExtMap := make(map[string]bool)
@@ -274,7 +275,7 @@ func (e *GmailAttachmentEngine) StartSaveAttachments(ctx context.Context, cfg Gm
 			}
 		}
 		if len(allowedExtMap) > 0 {
-			e.log("INFO", fmt.Sprintf("İzin verilen dosya uzantıları: %s", strings.Join(extList, ", ")))
+			e.log("INFO", i18n.Tf("log_attachments_011", "İzin verilen dosya uzantıları: %s", strings.Join(extList, ", ")))
 		}
 
 		// 6. Fetch matching message IDs
@@ -282,7 +283,7 @@ func (e *GmailAttachmentEngine) StartSaveAttachments(ctx context.Context, cfg Gm
 		pageToken := ""
 		for {
 			if e.checkPauseAndStop() {
-				e.log("WARNING", "İşlem kullanıcı tarafından durduruldu.")
+				e.log("WARNING", i18n.T("log_attachments_012", "İşlem kullanıcı tarafından durduruldu."))
 				return
 			}
 
@@ -290,10 +291,10 @@ func (e *GmailAttachmentEngine) StartSaveAttachments(ctx context.Context, cfg Gm
 			resp, err := call.Do()
 			if err != nil {
 				if isScopeError(err) {
-					e.log("ERROR", "❌ Google Yetkilendirme Hatası: Mevcut OAuth oturumunuzda Gmail erişim izinleri eksik!")
-					e.log("WARNING", "⚠️ Gmail izni eksik; hesabı Hesaplar bölümünden yeniden bağlayıp (aynı e-posta ile 'Hesap Ekle') tarayıcıda Gmail izinlerini verin. Mevcut oturum (token) silinmedi.")
+					e.log("ERROR", i18n.T("log_attachments_013", "❌ Google Yetkilendirme Hatası: Mevcut OAuth oturumunuzda Gmail erişim izinleri eksik!"))
+					e.log("WARNING", i18n.T("log_attachments_014", "⚠️ Gmail izni eksik; hesabı Hesaplar bölümünden yeniden bağlayıp (aynı e-posta ile 'Hesap Ekle') tarayıcıda Gmail izinlerini verin. Mevcut oturum (token) silinmedi."))
 				} else {
-					e.log("ERROR", fmt.Sprintf("Gmail mesaj listeleme hatası: %v", err))
+					e.log("ERROR", i18n.Tf("log_attachments_015", "Gmail mesaj listeleme hatası: %v", err))
 				}
 				break
 			}
@@ -310,14 +311,14 @@ func (e *GmailAttachmentEngine) StartSaveAttachments(ctx context.Context, cfg Gm
 
 		totalCount := int64(len(messageIDs))
 		e.totalMails.Store(totalCount)
-		e.log("INFO", fmt.Sprintf("Toplam %d adet ek içeren işlenecek e-posta bulundu. Paralel motor ile işleme başlanıyor...", totalCount))
+		e.log("INFO", i18n.Tf("log_attachments_016", "Toplam %d adet ek içeren işlenecek e-posta bulundu. Paralel motor ile işleme başlanıyor...", totalCount))
 
 		e.emit("gmail:start", map[string]interface{}{
 			"total_mails": totalCount,
 		})
 
 		if totalCount == 0 {
-			e.log("INFO", "Belirtilen filtrelere uyan işlenecek yeni e-posta bulunamadı.")
+			e.log("INFO", i18n.T("log_attachments_017", "Belirtilen filtrelere uyan işlenecek yeni e-posta bulunamadı."))
 			return
 		}
 
@@ -354,7 +355,7 @@ func (e *GmailAttachmentEngine) StartSaveAttachments(ctx context.Context, cfg Gm
 
 		wg.Wait()
 
-		e.log("INFO", fmt.Sprintf("Gmail ek kaydetme işlemi tamamlandı. Toplam %d e-posta işlendi, %d adet ek Drive'a başarıyla kaydedildi.",
+		e.log("INFO", i18n.Tf("log_attachments_018", "Gmail ek kaydetme işlemi tamamlandı. Toplam %d e-posta işlendi, %d adet ek Drive'a başarıyla kaydedildi.",
 			e.processedCount.Load(), e.savedFiles.Load()))
 	}()
 }
@@ -377,7 +378,7 @@ func (e *GmailAttachmentEngine) processSingleMessage(
 		Do()
 
 	if err != nil {
-		e.log("ERROR", fmt.Sprintf("[Worker #%d] [%d/%d] E-posta (%s) detayları alınamadı: %v", workerID, idx, totalCount, msgID, err))
+		e.log("ERROR", i18n.Tf("log_attachments_019", "[Worker #%d] [%d/%d] E-posta (%s) detayları alınamadı: %v", workerID, idx, totalCount, msgID, err))
 		e.processedCount.Add(1)
 		return
 	}
@@ -387,7 +388,7 @@ func (e *GmailAttachmentEngine) processSingleMessage(
 		for _, lbl := range msg.LabelIds {
 			if lbl == labelID {
 				subjectHeader := extractHeader(msg.Payload.Headers, "Subject")
-				e.log("INFO", fmt.Sprintf("[Worker #%d] [%d/%d] Zaten işlenmiş (Etiketli), atlandı -> '%s'", workerID, idx, totalCount, truncate(subjectHeader, 45)))
+				e.log("INFO", i18n.Tf("log_attachments_020", "[Worker #%d] [%d/%d] Zaten işlenmiş (Etiketli), atlandı -> '%s'", workerID, idx, totalCount, truncate(subjectHeader, 45)))
 				e.processedCount.Add(1)
 				e.emitProgress(subjectHeader)
 				return
@@ -412,13 +413,13 @@ func (e *GmailAttachmentEngine) processSingleMessage(
 	}
 
 	if !e.minLocalCutoff.IsZero() && msgDate.Before(e.minLocalCutoff) {
-		e.log("INFO", fmt.Sprintf("[Worker #%d] [%d/%d] Tarih sınırı öncesinde kaldığı için atlandı (%s) -> '%s'", workerID, idx, totalCount, msgDate.Format("2006-01-02 15:04"), truncate(subject, 40)))
+		e.log("INFO", i18n.Tf("log_attachments_021", "[Worker #%d] [%d/%d] Tarih sınırı öncesinde kaldığı için atlandı (%s) -> '%s'", workerID, idx, totalCount, msgDate.Format("2006-01-02 15:04"), truncate(subject, 40)))
 		e.processedCount.Add(1)
 		e.emitProgress(subject)
 		return
 	}
 
-	e.log("INFO", fmt.Sprintf("[Worker #%d] [%d/%d] E-Posta İşleniyor -> '%s' (Gönderen: %s, Tarih: %s)", workerID, idx, totalCount, truncate(subject, 40), truncate(fromSender, 30), msgDate.Format("2006-01-02")))
+	e.log("INFO", i18n.Tf("log_attachments_022", "[Worker #%d] [%d/%d] E-Posta İşleniyor -> '%s' (Gönderen: %s, Tarih: %s)", workerID, idx, totalCount, truncate(subject, 40), truncate(fromSender, 30), msgDate.Format("2006-01-02")))
 
 	// Determine Target Subfolder in Google Drive (Uses 0ms In-Memory Cache)
 	cleanSubj := sanitizeFolderName(subject)
@@ -428,13 +429,13 @@ func (e *GmailAttachmentEngine) processSingleMessage(
 		dateFolderName := msgDate.Format("2006-01-02")
 		dateFolderID, dfErr := e.getOrCreateDriveFolder(e.driveSrv, dateFolderName, groupingBaseID)
 		if dfErr != nil {
-			e.log("ERROR", fmt.Sprintf("Tarih klasörü (%s) oluşturulamadı: %v", dateFolderName, dfErr))
+			e.log("ERROR", i18n.Tf("log_attachments_023", "Tarih klasörü (%s) oluşturulamadı: %v", dateFolderName, dfErr))
 			e.processedCount.Add(1)
 			return
 		}
 		subFolderID, sfErr := e.getOrCreateDriveFolder(e.driveSrv, cleanSubj, dateFolderID)
 		if sfErr != nil {
-			e.log("ERROR", fmt.Sprintf("Konu klasörü (%s) oluşturulamadı: %v", cleanSubj, sfErr))
+			e.log("ERROR", i18n.Tf("log_attachments_024", "Konu klasörü (%s) oluşturulamadı: %v", cleanSubj, sfErr))
 			e.processedCount.Add(1)
 			return
 		}
@@ -442,7 +443,7 @@ func (e *GmailAttachmentEngine) processSingleMessage(
 	} else {
 		subFolderID, sfErr := e.getOrCreateSubjectFolder(e.driveSrv, cleanSubj, msgDate, groupingBaseID)
 		if sfErr != nil {
-			e.log("ERROR", fmt.Sprintf("Konu klasörü (%s) oluşturulamadı: %v", cleanSubj, sfErr))
+			e.log("ERROR", i18n.Tf("log_attachments_024", "Konu klasörü (%s) oluşturulamadı: %v", cleanSubj, sfErr))
 			e.processedCount.Add(1)
 			return
 		}
@@ -456,7 +457,7 @@ func (e *GmailAttachmentEngine) processSingleMessage(
 			Do()
 
 		if tErr != nil {
-			e.log("WARNING", fmt.Sprintf("[Worker #%d] Konuşma zinciri (%s) alınamadı: %v", workerID, msg.ThreadId, tErr))
+			e.log("WARNING", i18n.Tf("log_attachments_025", "[Worker #%d] Konuşma zinciri (%s) alınamadı: %v", workerID, msg.ThreadId, tErr))
 		} else if thread != nil && len(thread.Messages) > 0 {
 			for _, m := range thread.Messages {
 				if m == nil {
@@ -549,23 +550,23 @@ func (e *GmailAttachmentEngine) processMessageData(
 
 		ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(att.Filename), "."))
 		if len(allowedExtMap) > 0 && !allowedExtMap[ext] {
-			e.log("DEBUG", fmt.Sprintf("[Worker #%d] Ek uzantısı izin verilmeyenler listesinde, atlandı: '%s'", workerID, att.Filename))
+			e.log("DEBUG", i18n.Tf("log_attachments_026", "[Worker #%d] Ek uzantısı izin verilmeyenler listesinde, atlandı: '%s'", workerID, att.Filename))
 			continue
 		}
 
 		rawBytes, attErr := e.downloadAttachmentData(m.Id, att.AttachmentID)
 		if attErr != nil {
-			e.log("ERROR", fmt.Sprintf("[Worker #%d] Ek verisi indirilemedi ('%s'): %v", workerID, att.Filename, attErr))
+			e.log("ERROR", i18n.Tf("log_attachments_027", "[Worker #%d] Ek verisi indirilemedi ('%s'): %v", workerID, att.Filename, attErr))
 			continue
 		}
 
 		upErr := e.uploadAttachmentToDrive(att.Filename, rawBytes, att.MimeType, mailTargetFolderID)
 		if upErr != nil {
-			e.log("ERROR", fmt.Sprintf("[Worker #%d] Ek Drive'a yüklenemedi ('%s'): %v", workerID, att.Filename, upErr))
+			e.log("ERROR", i18n.Tf("log_attachments_028", "[Worker #%d] Ek Drive'a yüklenemedi ('%s'): %v", workerID, att.Filename, upErr))
 		} else {
 			savedAny = true
 			e.savedFiles.Add(1)
-			e.log("INFO", fmt.Sprintf("[Worker #%d]  ↳ 📎 Ek Drive'a Kaydedildi: '%s' (%d bytes)", workerID, att.Filename, len(rawBytes)))
+			e.log("INFO", i18n.Tf("log_attachments_029", "[Worker #%d]  ↳ 📎 Ek Drive'a Kaydedildi: '%s' (%d bytes)", workerID, att.Filename, len(rawBytes)))
 		}
 	}
 
@@ -574,7 +575,7 @@ func (e *GmailAttachmentEngine) processMessageData(
 		htmlBody, plainTextBody := extractEmailBody(m.Payload)
 		pngBytes, renderErr := e.renderEmailToPNG(ctx, mDate, fromSender, subject, htmlBody, plainTextBody)
 		if renderErr != nil {
-			e.log("ERROR", fmt.Sprintf("[Worker #%d] E-posta içeriği resme dönüştürülemedi: %v", workerID, renderErr))
+			e.log("ERROR", i18n.Tf("log_attachments_030", "[Worker #%d] E-posta içeriği resme dönüştürülemedi: %v", workerID, renderErr))
 		} else {
 			dateHourStr := mDate.Format("2006-01-02 15:04")
 			senderName := extractSenderName(fromSender)
@@ -583,11 +584,11 @@ func (e *GmailAttachmentEngine) processMessageData(
 
 			upErr := e.uploadAttachmentToDrive(pngFilename, pngBytes, "image/png", mailTargetFolderID)
 			if upErr != nil {
-				e.log("ERROR", fmt.Sprintf("[Worker #%d] E-posta metin görseli Drive'a yüklenemedi ('%s'): %v", workerID, pngFilename, upErr))
+				e.log("ERROR", i18n.Tf("log_attachments_031", "[Worker #%d] E-posta metin görseli Drive'a yüklenemedi ('%s'): %v", workerID, pngFilename, upErr))
 			} else {
 				savedAny = true
 				e.savedFiles.Add(1)
-				e.log("INFO", fmt.Sprintf("[Worker #%d]  ↳ 🖼️ E-Posta Metin Görseli Drive'a Kaydedildi: '%s'", workerID, pngFilename))
+				e.log("INFO", i18n.Tf("log_attachments_032", "[Worker #%d]  ↳ 🖼️ E-Posta Metin Görseli Drive'a Kaydedildi: '%s'", workerID, pngFilename))
 			}
 		}
 	}
@@ -596,9 +597,9 @@ func (e *GmailAttachmentEngine) processMessageData(
 	if labelID != "" {
 		err := e.addLabelToMessage(m.Id, labelID)
 		if err != nil {
-			e.log("ERROR", fmt.Sprintf("[Worker #%d] E-postaya etiket eklenemedi: %v", workerID, err))
+			e.log("ERROR", i18n.Tf("log_attachments_033", "[Worker #%d] E-postaya etiket eklenemedi: %v", workerID, err))
 		} else {
-			e.log("DEBUG", fmt.Sprintf("[Worker #%d] E-posta 'Ekler Kaydedildi' etiketiyle işaretlendi.", workerID))
+			e.log("DEBUG", i18n.Tf("log_attachments_034", "[Worker #%d] E-posta 'Ekler Kaydedildi' etiketiyle işaretlendi.", workerID))
 		}
 	}
 
@@ -1000,7 +1001,7 @@ func (e *GmailAttachmentEngine) uploadAttachmentToDrive(filename string, data []
 			}
 		}
 		if exactMatch {
-			e.log("INFO", fmt.Sprintf("  ↳ '%s' dosyası Drive'da birebir aynı boyutta mevcut, atlandı.", filename))
+			e.log("INFO", i18n.Tf("log_attachments_035", "  ↳ '%s' dosyası Drive'da birebir aynı boyutta mevcut, atlandı.", filename))
 			return nil
 		}
 

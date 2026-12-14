@@ -1,10 +1,11 @@
 package gdrive
 
 import (
-	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"gdrive_mirror_wails/pkg/i18n"
 )
 
 // WP3 (plan §4): adaptive concurrency of the upload tab (UploadEngine) and the
@@ -79,9 +80,9 @@ func (c *engineConcurrency) beginRun(workers int, th *AccountThrottle, logf func
 			return
 		}
 		if ch.Reason == ConcurrencyReasonRateLimited {
-			logf("WARNING", fmt.Sprintf("%s: Google hız sınırı — otomatik eşzamanlılık %d → %d (en fazla %d).", label, ch.Old, ch.New, ch.Max))
+			logf("WARNING", i18n.Tf("log_engine_concurrency_001", "%s: Google hız sınırı — otomatik eşzamanlılık %d → %d (en fazla %d).", label, ch.Old, ch.New, ch.Max))
 		} else {
-			logf("DEBUG", fmt.Sprintf("%s: otomatik eşzamanlılık artırıldı %d → %d (en fazla %d).", label, ch.Old, ch.New, ch.Max))
+			logf("DEBUG", i18n.Tf("log_engine_concurrency_002", "%s: otomatik eşzamanlılık artırıldı %d → %d (en fazla %d).", label, ch.Old, ch.New, ch.Max))
 		}
 	})
 	stop := g.Watch(th)
@@ -89,7 +90,7 @@ func (c *engineConcurrency) beginRun(workers int, th *AccountThrottle, logf func
 	c.gate.Store(g)
 	c.last.Store(g)
 	if logf != nil {
-		logf("INFO", fmt.Sprintf("%s: otomatik eşzamanlılık açık (başlangıç %d, en fazla %d iş parçacığı).", label, g.Limit(), g.Max()))
+		logf("INFO", i18n.Tf("log_engine_concurrency_003", "%s: otomatik eşzamanlılık açık (başlangıç %d, en fazla %d iş parçacığı).", label, g.Limit(), g.Max()))
 	}
 	return g, func() {
 		stop()

@@ -530,6 +530,10 @@ export function SetDefaultGDriveAccount(arg1) {
   return window['go']['main']['App']['SetDefaultGDriveAccount'](arg1);
 }
 
+export function SetLogLanguage(arg1) {
+  return window['go']['main']['App']['SetLogLanguage'](arg1);
+}
+
 export function SetMaxSpeedMBps(arg1) {
   return window['go']['main']['App']['SetMaxSpeedMBps'](arg1);
 }

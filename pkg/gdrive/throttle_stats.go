@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"gdrive_mirror_wails/pkg/i18n"
 )
 
 // WP10: observability helpers. Pure functions over ThrottleStats snapshots
@@ -82,7 +84,7 @@ func LogThrottleSummary(logf func(level, msg string), label, account string, bef
 	if account != "" {
 		who = " [" + account + "]"
 	}
-	logf("INFO", fmt.Sprintf("%s%s özeti — %s", label, who, FormatStatsSummary(StatsDelta(before, after))))
+	logf("INFO", i18n.Tf("log_throttle_stats_001", "%s%s özeti — %s", label, who, FormatStatsSummary(StatsDelta(before, after))))
 }
 
 // BeginRunStats snapshots th now and returns a function that logs the run's

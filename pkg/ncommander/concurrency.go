@@ -1,11 +1,11 @@
 package ncommander
 
 import (
-	"fmt"
 	"sync"
 	"sync/atomic"
 
 	"gdrive_mirror_wails/pkg/gdrive"
+	"gdrive_mirror_wails/pkg/i18n"
 )
 
 // WP3 (plan §4): adaptive concurrency (AIMD) of NCommander jobs.
@@ -91,9 +91,9 @@ func (e *TransferEngine) beginJobGate(workers int, jbs []jobBreaker) (gate *gdri
 	}
 	g := gdrive.NewConcurrencyGate(workers, tuning, func(ch gdrive.ConcurrencyChange) {
 		if ch.Reason == gdrive.ConcurrencyReasonRateLimited {
-			e.log("WARNING", fmt.Sprintf("NCommander: Google hız sınırı — otomatik eşzamanlılık %d → %d (en fazla %d).", ch.Old, ch.New, ch.Max))
+			e.log("WARNING", i18n.Tf("log_concurrency_001", "NCommander: Google hız sınırı — otomatik eşzamanlılık %d → %d (en fazla %d).", ch.Old, ch.New, ch.Max))
 		} else {
-			e.log("DEBUG", fmt.Sprintf("NCommander: otomatik eşzamanlılık artırıldı %d → %d (en fazla %d).", ch.Old, ch.New, ch.Max))
+			e.log("DEBUG", i18n.Tf("log_concurrency_002", "NCommander: otomatik eşzamanlılık artırıldı %d → %d (en fazla %d).", ch.Old, ch.New, ch.Max))
 		}
 	})
 	var ths []*gdrive.AccountThrottle
@@ -105,7 +105,7 @@ func (e *TransferEngine) beginJobGate(workers int, jbs []jobBreaker) (gate *gdri
 	stop := g.Watch(ths...)
 	e.conc.gate.Store(g)
 	e.conc.last.Store(g)
-	e.log("INFO", fmt.Sprintf("NCommander: otomatik eşzamanlılık açık (başlangıç %d, en fazla %d iş parçacığı).", g.Limit(), g.Max()))
+	e.log("INFO", i18n.Tf("log_concurrency_003", "NCommander: otomatik eşzamanlılık açık (başlangıç %d, en fazla %d iş parçacığı).", g.Limit(), g.Max()))
 	return g, len(ths) == 0, func() {
 		stop()
 		e.conc.gate.CompareAndSwap(g, nil)

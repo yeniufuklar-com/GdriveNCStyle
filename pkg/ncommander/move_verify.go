@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"gdrive_mirror_wails/pkg/gdrive"
+	"gdrive_mirror_wails/pkg/i18n"
 )
 
 // errMoveUnverified marks a server-side cross-account move whose copy succeeded
@@ -118,7 +119,7 @@ func (e *TransferEngine) verifyMoveAndDeleteSource(ctx context.Context, task Tra
 	if src != nil {
 		if task.Size > 0 && src.n != task.Size && !isGoogleNativeSource(ctx, task.SourceFs, task.SourcePath) &&
 			!sizeConfirmedByRestat(ctx, task.SourceFs, task.SourcePath, src.n) {
-			e.log("WARNING", fmt.Sprintf("NCommander: Taşıma (%s) - '%s' kaynaktan %d bayt okundu, beklenen %d. Kaynak silinmedi!",
+			e.log("WARNING", i18n.Tf("log_move_verify_001", "NCommander: Taşıma (%s) - '%s' kaynaktan %d bayt okundu, beklenen %d. Kaynak silinmedi!",
 				reason, task.SourceName, src.n, task.Size))
 			e.taintPath(task.SourceFs.Kind(), task.SourcePath)
 			return fmt.Errorf("taşıma doğrulaması başarısız: kaynaktan okunan bayt sayısı eşleşmiyor (beklenen %d, okunan %d): %s",
@@ -129,7 +130,7 @@ func (e *TransferEngine) verifyMoveAndDeleteSource(ctx context.Context, task Tra
 		var err error
 		srcMD5, err = e.computeContentMD5(ctx, task.SourceFs, task.SourcePath)
 		if err != nil || srcMD5 == "" {
-			e.log("WARNING", fmt.Sprintf("NCommander: Taşıma (%s) - '%s' kaynak MD5 hesaplanamadı (%v). İçerik eşitliği kanıtlanamadığı için kaynak silinmedi.",
+			e.log("WARNING", i18n.Tf("log_move_verify_002", "NCommander: Taşıma (%s) - '%s' kaynak MD5 hesaplanamadı (%v). İçerik eşitliği kanıtlanamadığı için kaynak silinmedi.",
 				reason, task.SourceName, err))
 			e.taintPath(task.SourceFs.Kind(), task.SourcePath)
 			return nil
@@ -138,20 +139,20 @@ func (e *TransferEngine) verifyMoveAndDeleteSource(ctx context.Context, task Tra
 
 	tgtMD5, err := e.computeContentMD5(ctx, task.TargetFs, targetPath)
 	if err != nil || tgtMD5 == "" {
-		e.log("WARNING", fmt.Sprintf("NCommander: Taşıma (%s) - '%s' hedef MD5 hesaplanamadı (%v). İçerik eşitliği kanıtlanamadığı için kaynak silinmedi.",
+		e.log("WARNING", i18n.Tf("log_move_verify_003", "NCommander: Taşıma (%s) - '%s' hedef MD5 hesaplanamadı (%v). İçerik eşitliği kanıtlanamadığı için kaynak silinmedi.",
 			reason, task.SourceName, err))
 		e.taintPath(task.SourceFs.Kind(), task.SourcePath)
 		return nil
 	}
 
 	if !strings.EqualFold(srcMD5, tgtMD5) {
-		e.log("ERROR", fmt.Sprintf("NCommander: Taşıma (%s) - '%s' hedef MD5 (%s) kaynak MD5 (%s) ile eşleşmiyor! Kaynak silinmedi.",
+		e.log("ERROR", i18n.Tf("log_move_verify_004", "NCommander: Taşıma (%s) - '%s' hedef MD5 (%s) kaynak MD5 (%s) ile eşleşmiyor! Kaynak silinmedi.",
 			reason, task.SourceName, tgtMD5, srcMD5))
 		e.taintPath(task.SourceFs.Kind(), task.SourcePath)
 		return fmt.Errorf("taşıma doğrulaması başarısız: hedef MD5 (%s) kaynak MD5 (%s) ile eşleşmiyor, kaynak silinmedi: %s",
 			tgtMD5, srcMD5, task.SourcePath)
 	}
 
-	e.log("INFO", fmt.Sprintf("NCommander: Taşıma (%s) - '%s' MD5 doğrulandı (%s).", reason, task.SourceName, srcMD5))
+	e.log("INFO", i18n.Tf("log_move_verify_005", "NCommander: Taşıma (%s) - '%s' MD5 doğrulandı (%s).", reason, task.SourceName, srcMD5))
 	return e.deleteSourceIfMove(ctx, task, reason+" + MD5 Doğrulandı")
 }

@@ -16,7 +16,7 @@ import {
     sortDriveItems,
     escapeHtml
 } from './state.js';
-import { t } from './i18n.js';
+import { t, tf } from './i18n.js';
 import { showAppAlert, showAppConfirm } from './dialogs.js';
 import { logAction } from './logger.js';
 import { autoSaveConfig } from './settings.js';
@@ -129,14 +129,14 @@ export function setupGmailTabLogic(switchTabCallback) {
 
             autoSaveConfig();
             resetGmailProgressBar();
-            logAction('INFO', `Gmail ek kaydetme işlemi başlatılıyor (Hedef Klasör: ${cfg.target_drive_folder_name}, Gruplama: ${cfg.grouping_type})...`);
+            logAction('INFO', tf('log_ui_tabgmail_01', 'Gmail ek kaydetme işlemi başlatılıyor (Hedef Klasör: {p0}, Gruplama: {p1})...', { p0: cfg.target_drive_folder_name, p1: cfg.grouping_type }));
 
             try {
                 await StartGmailAttachmentSave(cfg);
                 updateGmailButtonStates(true, false);
             } catch (err) {
                 await showAppAlert(`${t('title_error', 'Hata')}: ${err}`);
-                logAction('ERROR', `Gmail kaydetme başlatılamadı: ${err}`);
+                logAction('ERROR', tf('log_ui_tabgmail_02', 'Gmail kaydetme başlatılamadı: {p0}', { p0: err }));
             }
         });
     }
@@ -146,11 +146,11 @@ export function setupGmailTabLogic(switchTabCallback) {
             state.isGmailPausedLocally = !state.isGmailPausedLocally;
             updateGmailButtonStates(true, state.isGmailPausedLocally);
             if (state.isGmailPausedLocally) {
-                logAction('INFO', 'Gmail ek kaydetme işlemi duraklatıldı.');
-                PauseGmailAttachmentSave().catch(err => logAction('ERROR', `Gmail duraklatılamadı: ${err}`));
+                logAction('INFO', t('log_ui_tabgmail_03', 'Gmail ek kaydetme işlemi duraklatıldı.'));
+                PauseGmailAttachmentSave().catch(err => logAction('ERROR', tf('log_ui_tabgmail_04', 'Gmail duraklatılamadı: {p0}', { p0: err })));
             } else {
-                logAction('INFO', 'Gmail ek kaydetme işlemi devam ettiriliyor.');
-                ResumeGmailAttachmentSave().catch(err => logAction('ERROR', `Gmail devam ettirilemedi: ${err}`));
+                logAction('INFO', t('log_ui_tabgmail_05', 'Gmail ek kaydetme işlemi devam ettiriliyor.'));
+                ResumeGmailAttachmentSave().catch(err => logAction('ERROR', tf('log_ui_tabgmail_06', 'Gmail devam ettirilemedi: {p0}', { p0: err })));
             }
         });
     }
@@ -162,11 +162,11 @@ export function setupGmailTabLogic(switchTabCallback) {
                 btnStopGmail.disabled = true;
                 const pauseBtn = document.getElementById('btn-pause-gmail');
                 if (pauseBtn) pauseBtn.disabled = true;
-                logAction('WARNING', 'Gmail ek kaydetme durduruluyor...');
+                logAction('WARNING', t('log_ui_tabgmail_07', 'Gmail ek kaydetme durduruluyor...'));
                 StopGmailAttachmentSave().then(() => {
                     updateGmailButtonStates(false, false);
                 }).catch(err => {
-                    logAction('ERROR', `Gmail durdurulamadı: ${err}`);
+                    logAction('ERROR', tf('log_ui_tabgmail_08', 'Gmail durdurulamadı: {p0}', { p0: err }));
                     updateGmailButtonStates(false, false);
                 });
             }
@@ -224,7 +224,7 @@ export function createGmailTargetTreeNode(id, name, isExpanded = false) {
         const fullDrivePath = getTargetTreeNodeFullPath(node);
         if (gmailTargetFolderInput) gmailTargetFolderInput.value = fullDrivePath;
         if (gmailDriveTreePanel) gmailDriveTreePanel.style.display = 'none';
-        logAction('INFO', `Gmail ekleri için hedef Drive klasörü seçildi: ${fullDrivePath}`);
+        logAction('INFO', tf('log_ui_tabgmail_09', 'Gmail ekleri için hedef Drive klasörü seçildi: {p0}', { p0: fullDrivePath }));
         autoSaveConfig();
     });
 
@@ -287,6 +287,6 @@ export async function expandGmailTargetFolderNode(nodeElement, parentID) {
         }
     } catch (err) {
         togglerText(nodeElement, '▶');
-        logAction('ERROR', `Alt klasörler alınamadı (${parentID}): ${err}`);
+        logAction('ERROR', tf('log_ui_tabgmail_10', 'Alt klasörler alınamadı ({p0}): {p1}', { p0: parentID, p1: err }));
     }
 }

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +12,7 @@ import (
 
 	"gdrive_mirror_wails/pkg/appdir"
 	"gdrive_mirror_wails/pkg/config"
+	"gdrive_mirror_wails/pkg/i18n"
 	"gdrive_mirror_wails/pkg/ncommander"
 	"gdrive_mirror_wails/pkg/shareservice"
 )
@@ -141,10 +141,10 @@ func (a *App) InstallShareService() (*shareservice.StatusInfo, error) {
 	cfg, _ := config.LoadConfig()
 	svcCfg := cfg.ShareServiceConfigValue()
 	if err := shareservice.InstallService(appdir.Dir(), svcCfg); err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("Paylaşım servisi kurulamadı: %v", err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_shareservice_001", "Paylaşım servisi kurulamadı: %v", err))
 		return nil, err
 	}
-	a.LogToUI("INFO", "Paylaşım servisi işletim sistemine kuruldu.")
+	a.LogToUI("INFO", i18n.T("log_app_shareservice_002", "Paylaşım servisi işletim sistemine kuruldu."))
 	st, err := a.GetShareServiceStatus()
 	a.emit("service:status-changed", st)
 	return st, err
@@ -156,13 +156,13 @@ func (a *App) UninstallShareService(purgeLogs bool) (*shareservice.StatusInfo, e
 	a.detachShareService()
 	dataDir := appdir.Dir()
 	if err := shareservice.UninstallService(dataDir); err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("Paylaşım servisi kaldırılamadı: %v", err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_shareservice_003", "Paylaşım servisi kaldırılamadı: %v", err))
 		return nil, err
 	}
 	if purgeLogs {
 		_ = os.RemoveAll(filepath.Join(dataDir, shareservice.ServiceLogsDirName))
 	}
-	a.LogToUI("INFO", "Paylaşım servisi kaldırıldı (paylaşım yapılandırmaları korundu).")
+	a.LogToUI("INFO", i18n.T("log_app_shareservice_004", "Paylaşım servisi kaldırıldı (paylaşım yapılandırmaları korundu)."))
 	st, err := a.GetShareServiceStatus()
 	a.emit("service:status-changed", st)
 	a.emit("nc:shares-changed", map[string]string{"action": "service_uninstalled"})
@@ -175,7 +175,7 @@ func (a *App) StartShareService() (*shareservice.StatusInfo, error) {
 	if a.ncManager != nil {
 		if hostMgr := a.ncManager.HostManager(); hostMgr != nil {
 			if n, err := hostMgr.PersistAllSharesForHandoff(); err == nil && n > 0 {
-				a.LogToUI("INFO", fmt.Sprintf("NCShare: %d aktif paylaşım arka plan servisine devrediliyor...", n))
+				a.LogToUI("INFO", i18n.Tf("log_app_shareservice_005", "NCShare: %d aktif paylaşım arka plan servisine devrediliyor...", n))
 			}
 			// Release ports and tunnels cleanly before OS service binds them
 			a.ncManager.ResetHostManager()
@@ -187,7 +187,7 @@ func (a *App) StartShareService() (*shareservice.StatusInfo, error) {
 	_, _ = shareservice.LoadOrCreateIPCToken(dataDir)
 
 	if err := shareservice.StartService(dataDir); err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("Paylaşım servisi başlatılamadı: %v", err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_shareservice_006", "Paylaşım servisi başlatılamadı: %v", err))
 		return nil, err
 	}
 
@@ -202,9 +202,9 @@ func (a *App) StartShareService() (*shareservice.StatusInfo, error) {
 		time.Sleep(250 * time.Millisecond)
 	}
 	if !attached {
-		a.LogToUI("WARNING", "Paylaşım servisi başlatıldı ancak IPC bağlantısı zaman aşımına uğradı.")
+		a.LogToUI("WARNING", i18n.T("log_app_shareservice_007", "Paylaşım servisi başlatıldı ancak IPC bağlantısı zaman aşımına uğradı."))
 	} else {
-		a.LogToUI("INFO", "Paylaşım servisi başlatıldı ve yerel IPC üzerinden bağlanıldı.")
+		a.LogToUI("INFO", i18n.T("log_app_shareservice_008", "Paylaşım servisi başlatıldı ve yerel IPC üzerinden bağlanıldı."))
 	}
 
 	st, err := a.GetShareServiceStatus()
@@ -217,10 +217,10 @@ func (a *App) StartShareService() (*shareservice.StatusInfo, error) {
 func (a *App) StopShareService() (*shareservice.StatusInfo, error) {
 	a.detachShareService()
 	if err := shareservice.StopService(appdir.Dir()); err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("Paylaşım servisi durdurulamadı: %v", err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_shareservice_009", "Paylaşım servisi durdurulamadı: %v", err))
 		return nil, err
 	}
-	a.LogToUI("INFO", "Paylaşım servisi durduruldu.")
+	a.LogToUI("INFO", i18n.T("log_app_shareservice_010", "Paylaşım servisi durduruldu."))
 	st, err := a.GetShareServiceStatus()
 	a.emit("service:status-changed", st)
 	a.emit("nc:shares-changed", map[string]string{"action": "service_stopped"})
@@ -231,7 +231,7 @@ func (a *App) StopShareService() (*shareservice.StatusInfo, error) {
 func (a *App) RestartShareService() (*shareservice.StatusInfo, error) {
 	a.detachShareService()
 	if err := shareservice.RestartService(appdir.Dir()); err != nil {
-		a.LogToUI("ERROR", fmt.Sprintf("Paylaşım servisi yeniden başlatılamadı: %v", err))
+		a.LogToUI("ERROR", i18n.Tf("log_app_shareservice_011", "Paylaşım servisi yeniden başlatılamadı: %v", err))
 		return nil, err
 	}
 	deadline := time.Now().Add(10 * time.Second)
@@ -241,7 +241,7 @@ func (a *App) RestartShareService() (*shareservice.StatusInfo, error) {
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	a.LogToUI("INFO", "Paylaşım servisi yeniden başlatıldı.")
+	a.LogToUI("INFO", i18n.T("log_app_shareservice_012", "Paylaşım servisi yeniden başlatıldı."))
 	st, err := a.GetShareServiceStatus()
 	a.emit("service:status-changed", st)
 	a.emit("nc:shares-changed", map[string]string{"action": "service_restarted"})

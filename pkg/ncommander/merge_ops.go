@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+
+	"gdrive_mirror_wails/pkg/i18n"
 )
 
 // MergeFoldersResult contains summary information for a folder merge operation
@@ -112,18 +114,18 @@ func (e *TransferEngine) MergeDuplicateFolders(
 
 		masterFolder := group[0]
 		result.MasterFolderPath = masterFolder.FullPath
-		e.log("INFO", fmt.Sprintf("NCommander [Klasörleri Birleştir]: '%s' ana klasör (en eski: %s) olarak belirlendi.",
+		e.log("INFO", i18n.Tf("log_merge_ops_001", "NCommander [Klasörleri Birleştir]: '%s' ana klasör (en eski: %s) olarak belirlendi.",
 			masterFolder.Name, masterFolder.ModTimeStr))
 
 		// Move contents of all other duplicate folders into masterFolder
 		for idx := 1; idx < len(group); idx++ {
 			dupFolder := group[idx]
-			e.log("INFO", fmt.Sprintf("NCommander [Klasörleri Birleştir]: '%s' klasörünün içeriği ana klasöre aktarılıyor...", dupFolder.FullPath))
+			e.log("INFO", i18n.Tf("log_merge_ops_002", "NCommander [Klasörleri Birleştir]: '%s' klasörünün içeriği ana klasöre aktarılıyor...", dupFolder.FullPath))
 
 			// List all direct children of duplicate folder
 			children, err := fs.List(ctx, dupFolder.FullPath)
 			if err != nil {
-				errMsg := fmt.Sprintf("'%s' klasör içeriği okunamadı: %v", dupFolder.FullPath, err)
+				errMsg := i18n.Tf("log_merge_ops_009", "'%s' klasör içeriği okunamadı: %v", dupFolder.FullPath, err)
 				result.Errors = append(result.Errors, errMsg)
 				e.log("ERROR", errMsg)
 				continue
@@ -139,7 +141,7 @@ func (e *TransferEngine) MergeDuplicateFolders(
 			if len(childPaths) > 0 {
 				tasks, subFolders, _, scanErr := e.ScanAndPrepareTasks(ctx, OpMove, fs, childPaths, fs, masterFolder.FullPath)
 				if scanErr != nil {
-					errMsg := fmt.Sprintf("Ön tarama hatası (%s): %v", dupFolder.FullPath, scanErr)
+					errMsg := i18n.Tf("log_merge_ops_010", "Ön tarama hatası (%s): %v", dupFolder.FullPath, scanErr)
 					result.Errors = append(result.Errors, errMsg)
 					e.log("ERROR", errMsg)
 					continue
@@ -152,7 +154,7 @@ func (e *TransferEngine) MergeDuplicateFolders(
 						} else {
 							e.taintPath(task.SourceFs.Kind(), task.SourcePath)
 						}
-						errMsg := fmt.Sprintf("Aktarım hatası (%s): %v", task.SourceName, err)
+						errMsg := i18n.Tf("log_merge_ops_011", "Aktarım hatası (%s): %v", task.SourceName, err)
 						result.Errors = append(result.Errors, errMsg)
 						e.log("ERROR", errMsg)
 					} else {
@@ -211,14 +213,14 @@ func (e *TransferEngine) MergeDuplicateFolders(
 				if delErr := fs.RemoveEmptyDirectory(ctx, deleteTarget); delErr == nil {
 					result.DeletedFolders = append(result.DeletedFolders, dupFolder.FullPath)
 					result.MergedFoldersCount++
-					e.log("INFO", fmt.Sprintf("NCommander [Klasörleri Birleştir]: Boşalan mükerrer klasör silindi -> '%s'", dupFolder.FullPath))
+					e.log("INFO", i18n.Tf("log_merge_ops_003", "NCommander [Klasörleri Birleştir]: Boşalan mükerrer klasör silindi -> '%s'", dupFolder.FullPath))
 				} else {
-					errMsg := fmt.Sprintf("Boşalan klasör silinemedi ('%s'): %v", dupFolder.FullPath, delErr)
+					errMsg := i18n.Tf("log_merge_ops_012", "Boşalan klasör silinemedi ('%s'): %v", dupFolder.FullPath, delErr)
 					result.Errors = append(result.Errors, errMsg)
 					e.log("WARNING", errMsg)
 				}
 			} else {
-				e.log("WARNING", fmt.Sprintf("NCommander: '%s' klasöründe aktarılamayan öğeler kaldığından silinmedi.", dupFolder.FullPath))
+				e.log("WARNING", i18n.Tf("log_merge_ops_004", "NCommander: '%s' klasöründe aktarılamayan öğeler kaldığından silinmedi.", dupFolder.FullPath))
 			}
 		}
 	}
@@ -336,10 +338,10 @@ func (e *TransferEngine) DeduplicateFilesInDirectory(
 					if strings.EqualFold(masterMD5, dupMD5) {
 						// Exact byte-by-byte duplicate: Delete one copy (the older one when dates differ)
 						if isSameTime {
-							e.log("INFO", fmt.Sprintf("NCommander [Mükerrer Dosya]: '%s' MD5 hash (%s) birebir aynı, mükerrer kopya siliniyor -> '%s'",
+							e.log("INFO", i18n.Tf("log_merge_ops_005", "NCommander [Mükerrer Dosya]: '%s' MD5 hash (%s) birebir aynı, mükerrer kopya siliniyor -> '%s'",
 								masterFile.Name, masterMD5, dupFile.FullPath))
 						} else {
-							e.log("INFO", fmt.Sprintf("NCommander [Mükerrer Dosya]: '%s' MD5 hash (%s) birebir aynı, daha yeni tarihli sürüm korunuyor, eski kopya siliniyor -> '%s'",
+							e.log("INFO", i18n.Tf("log_merge_ops_006", "NCommander [Mükerrer Dosya]: '%s' MD5 hash (%s) birebir aynı, daha yeni tarihli sürüm korunuyor, eski kopya siliniyor -> '%s'",
 								masterFile.Name, masterMD5, dupFile.FullPath))
 						}
 
@@ -347,7 +349,7 @@ func (e *TransferEngine) DeduplicateFilesInDirectory(
 							result.DeletedFiles = append(result.DeletedFiles, dupFile.FullPath)
 							result.DeletedFilesCount++
 						} else {
-							errMsg := fmt.Sprintf("Mükerrer dosya silinemedi ('%s'): %v", dupFile.FullPath, delErr)
+							errMsg := i18n.Tf("log_merge_ops_013", "Mükerrer dosya silinemedi ('%s'): %v", dupFile.FullPath, delErr)
 							result.Errors = append(result.Errors, errMsg)
 							e.log("WARNING", errMsg)
 						}
@@ -361,7 +363,7 @@ func (e *TransferEngine) DeduplicateFilesInDirectory(
 						if rel != nil {
 							defer rel()
 						}
-						e.log("WARNING", fmt.Sprintf("NCommander [Mükerrer Dosya]: '%s' MD5 hash farklı! Güvenlik için numaralandırılıyor -> '%s'",
+						e.log("WARNING", i18n.Tf("log_merge_ops_007", "NCommander [Mükerrer Dosya]: '%s' MD5 hash farklı! Güvenlik için numaralandırılıyor -> '%s'",
 							dupFile.Name, uniqueName))
 
 						renameTarget := dupFile.FullPath
@@ -372,14 +374,14 @@ func (e *TransferEngine) DeduplicateFilesInDirectory(
 						if renErr := fs.Rename(ctx, renameTarget, uniqueName); renErr == nil {
 							result.RenamedFilesCount++
 						} else {
-							errMsg := fmt.Sprintf("Dosya yeniden adlandırılamadı ('%s' -> '%s'): %v", dupFile.FullPath, uniqueName, renErr)
+							errMsg := i18n.Tf("log_merge_ops_014", "Dosya yeniden adlandırılamadı ('%s' -> '%s'): %v", dupFile.FullPath, uniqueName, renErr)
 							result.Errors = append(result.Errors, errMsg)
 							e.log("WARNING", errMsg)
 						}
 					}
 				} else {
 					// MD5 could not be verified: do NOT delete the file to prevent unverified data loss
-					warnMsg := fmt.Sprintf("NCommander [Mükerrer Dosya]: '%s' için MD5 doğrulanamadı (masterErr=%v, dupErr=%v), veri kaybını önlemek için silme atlandı.",
+					warnMsg := i18n.Tf("log_merge_ops_015", "NCommander [Mükerrer Dosya]: '%s' için MD5 doğrulanamadı (masterErr=%v, dupErr=%v), veri kaybını önlemek için silme atlandı.",
 						dupFile.FullPath, mErr, dErr)
 					e.log("WARNING", warnMsg)
 					result.SkippedFilesCount++
@@ -410,7 +412,7 @@ func (e *TransferEngine) DeduplicateFilesInDirectory(
 				if rel != nil {
 					defer rel()
 				}
-				e.log("WARNING", fmt.Sprintf("NCommander [Mükerrer Dosya]: '%s' farklı boyutta (%s). Windows ortamında çakışmaması için numaralandırılıyor -> '%s'",
+				e.log("WARNING", i18n.Tf("log_merge_ops_008", "NCommander [Mükerrer Dosya]: '%s' farklı boyutta (%s). Windows ortamında çakışmaması için numaralandırılıyor -> '%s'",
 					diffFile.Name, FormatSizeDisplay(diffFile.Size, false), uniqueName))
 
 				renameTarget := diffFile.FullPath
@@ -421,7 +423,7 @@ func (e *TransferEngine) DeduplicateFilesInDirectory(
 				if renErr := fs.Rename(ctx, renameTarget, uniqueName); renErr == nil {
 					result.RenamedFilesCount++
 				} else {
-					errMsg := fmt.Sprintf("Dosya yeniden adlandırılamadı ('%s' -> '%s'): %v", diffFile.FullPath, uniqueName, renErr)
+					errMsg := i18n.Tf("log_merge_ops_014", "Dosya yeniden adlandırılamadı ('%s' -> '%s'): %v", diffFile.FullPath, uniqueName, renErr)
 					result.Errors = append(result.Errors, errMsg)
 					e.log("WARNING", errMsg)
 				}

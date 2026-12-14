@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"gdrive_mirror_wails/pkg/gdrive"
+	"gdrive_mirror_wails/pkg/i18n"
 )
 
 // QueuePreviewItem represents an individual file or directory in a job preview
@@ -203,14 +204,14 @@ func (e *TransferEngine) IsPaused() bool {
 func (e *TransferEngine) Pause() {
 	if e.isRunning.Load() {
 		e.isPaused.Store(true)
-		e.log("INFO", "NCommander: Aktarım işlemi duraklatıldı.")
+		e.log("INFO", i18n.T("log_operations_001", "NCommander: Aktarım işlemi duraklatıldı."))
 	}
 }
 
 func (e *TransferEngine) Resume() {
 	if e.isRunning.Load() {
 		e.isPaused.Store(false)
-		e.log("INFO", "NCommander: Aktarım işlemi devam ettiriliyor.")
+		e.log("INFO", i18n.T("log_operations_002", "NCommander: Aktarım işlemi devam ettiriliyor."))
 	}
 }
 
@@ -245,7 +246,7 @@ func (e *TransferEngine) CancelActiveJob() {
 	activeID := e.activeJobID
 	e.mu.Unlock()
 
-	e.log("INFO", fmt.Sprintf("NCommander: Aktif aktarım işi iptal ediliyor (İş ID: %s)... Bekleyen sıradaki işe geçilecek.", activeID))
+	e.log("INFO", i18n.Tf("log_operations_003", "NCommander: Aktif aktarım işi iptal ediliyor (İş ID: %s)... Bekleyen sıradaki işe geçilecek.", activeID))
 	if cancelFn != nil {
 		cancelFn()
 	}
@@ -285,9 +286,9 @@ func (e *TransferEngine) CancelAllJobs() {
 		})
 
 		if len(activeList) > 0 {
-			e.log("WARNING", fmt.Sprintf("NCommander: Durdurma isteği: Kalan aktif iş parçacıkları sonlandırılıyor: %s", strings.Join(activeList, ", ")))
+			e.log("WARNING", i18n.Tf("log_operations_004", "NCommander: Durdurma isteği: Kalan aktif iş parçacıkları sonlandırılıyor: %s", strings.Join(activeList, ", ")))
 		} else {
-			e.log("INFO", "NCommander: Tüm aktarım işleri durduruldu ve bekleyen kuyruk temizlendi.")
+			e.log("INFO", i18n.T("log_operations_005", "NCommander: Tüm aktarım işleri durduruldu ve bekleyen kuyruk temizlendi."))
 		}
 	} else {
 		e.mu.Lock()
@@ -325,7 +326,7 @@ func (e *TransferEngine) CancelQueueJob(jobID string) error {
 		if cancelFn != nil {
 			cancelFn()
 		}
-		e.log("INFO", fmt.Sprintf("NCommander: Aktif aktarım işi iptal edildi (İş ID: %s)", jobID))
+		e.log("INFO", i18n.Tf("log_operations_006", "NCommander: Aktif aktarım işi iptal edildi (İş ID: %s)", jobID))
 		return nil
 	}
 
@@ -344,7 +345,7 @@ func (e *TransferEngine) CancelQueueJob(jobID string) error {
 		if e.queueDB != nil {
 			_ = e.queueDB.UpdateJobStatus(jobID, "CANCELLED")
 		}
-		e.log("INFO", fmt.Sprintf("NCommander: Kuyruktaki bekleyen iş iptal edildi ve çıkarıldı (İş ID: %s)", jobID))
+		e.log("INFO", i18n.Tf("log_operations_007", "NCommander: Kuyruktaki bekleyen iş iptal edildi ve çıkarıldı (İş ID: %s)", jobID))
 		return nil
 	}
 	e.mu.Unlock()
@@ -406,7 +407,7 @@ func (e *TransferEngine) ReorderQueue(jobID string, newIndex int) error {
 		}
 	}
 
-	e.log("INFO", fmt.Sprintf("NCommander: Kuyruk yeniden sıralandı (İş ID: %s, Yeni sıra: %d)", jobID, newIndex))
+	e.log("INFO", i18n.Tf("log_operations_008", "NCommander: Kuyruk yeniden sıralandı (İş ID: %s, Yeni sıra: %d)", jobID, newIndex))
 	return nil
 }
 
@@ -826,7 +827,7 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 		return fmt.Errorf("hedef dosya sistemi çözümlenemedi (%s): %w", tgtKind, err)
 	}
 
-	e.log("INFO", fmt.Sprintf("NCommander: %d adet başarısız dosya yeniden kuyruğa ekleniyor (Orijinal İş: %s)...", len(items), jobID))
+	e.log("INFO", i18n.Tf("log_operations_009", "NCommander: %d adet başarısız dosya yeniden kuyruğa ekleniyor (Orijinal İş: %s)...", len(items), jobID))
 
 	e.StartTransfer(context.Background(), op, srcFs, items, tgtFs, targetDir, conflict, workers, maxSpeed)
 	return nil
@@ -1194,9 +1195,9 @@ func (e *TransferEngine) startTransfer(
 		CompletedCarried: carried,
 	}
 
-	opTitle := "Kopyalama"
+	opTitle := i18n.T("log_op_title_copy", "Kopyalama")
 	if op == OpMove {
-		opTitle = "Taşıma"
+		opTitle = i18n.T("log_op_title_move", "Taşıma")
 	}
 
 	e.mu.Lock()
@@ -1205,7 +1206,7 @@ func (e *TransferEngine) startTransfer(
 		qLen := len(e.jobQueue)
 		e.mu.Unlock()
 
-		e.log("INFO", fmt.Sprintf("NCommander: Aktif işlem devam ediyor. Yeni %s işlemi sıraya alındı (İş ID: %s, Sırada bekleyen: %d işlem).", opTitle, jobID, qLen))
+		e.log("INFO", i18n.Tf("log_operations_010", "NCommander: Aktif işlem devam ediyor. Yeni %s işlemi sıraya alındı (İş ID: %s, Sırada bekleyen: %d işlem).", opTitle, jobID, qLen))
 		e.emit("nc:queued", map[string]interface{}{
 			"job_id":      jobID,
 			"queued_jobs": qLen,
@@ -1243,7 +1244,7 @@ func (e *TransferEngine) startTransfer(
 				}
 				e.streamPreviewMu.Unlock()
 
-				e.log("ERROR", fmt.Sprintf("[TransferEngine] PANIC in transfer goroutine: %v", r))
+				e.log("ERROR", i18n.Tf("log_operations_011", "[TransferEngine] PANIC in transfer goroutine: %v", r))
 			}
 		}()
 
@@ -1429,10 +1430,10 @@ func withHaltFields(ev TransferFinishEvent, halt *JobHaltedEvent) TransferFinish
 // pause, never as a permanent error.
 func haltFinalLogLine(opTitle string, halt *JobHaltedEvent, completed, total int64) string {
 	if halt.Paused {
-		return fmt.Sprintf("NCommander: %s işlemi duraklatıldı [%s/%s]. (%d / %d işlem tamamlandı; kalanlar bekleyen, iş kuyruk panelinden devam ettirilebilir)",
+		return i18n.Tf("log_operations_064", "NCommander: %s işlemi duraklatıldı [%s/%s]. (%d / %d işlem tamamlandı; kalanlar bekleyen, iş kuyruk panelinden devam ettirilebilir)",
 			opTitle, halt.Code, halt.Reason, completed, total)
 	}
-	return fmt.Sprintf("NCommander: %s işlemi kalıcı hata (%s) nedeniyle durdu. (%d / %d işlem tamamlandı; kalanlar bekleyen)", opTitle, halt.Code, completed, total)
+	return i18n.Tf("log_operations_065", "NCommander: %s işlemi kalıcı hata (%s) nedeniyle durdu. (%d / %d işlem tamamlandı; kalanlar bekleyen)", opTitle, halt.Code, completed, total)
 }
 
 // isUserStopError reports whether a task error is only the cancellation of
@@ -1467,12 +1468,12 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 	conflict := job.Conflict
 	workerCount := job.WorkerCount
 
-	opTitle := "Kopyalama"
+	opTitle := i18n.T("log_op_title_copy", "Kopyalama")
 	if op == OpMove {
-		opTitle = "Taşıma"
+		opTitle = i18n.T("log_op_title_move", "Taşıma")
 	}
 
-	e.log("INFO", fmt.Sprintf("NCommander: %s başlatılıyor (%s ➔ %s, %d iş parçacığı)...", opTitle, srcFs.Kind(), tgtFs.Kind(), workerCount))
+	e.log("INFO", i18n.Tf("log_operations_012", "NCommander: %s başlatılıyor (%s ➔ %s, %d iş parçacığı)...", opTitle, srcFs.Kind(), tgtFs.Kind(), workerCount))
 
 	// Size Drive upload chunks for this job's real concurrency (memory budget).
 	setUploadConcurrencyHint(tgtFs, workerCount)
@@ -1580,7 +1581,7 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				e.log("ERROR", fmt.Sprintf("NCommander tarayıcı panik kurtarıldı: %v", r))
+				e.log("ERROR", i18n.Tf("log_operations_013", "NCommander tarayıcı panik kurtarıldı: %v", r))
 			}
 			e.scanningDone.Store(true)
 			e.emitProgressThrottled(true)
@@ -1594,7 +1595,7 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 			scanErrMu.Lock()
 			scanErr = err
 			scanErrMu.Unlock()
-			e.log("ERROR", fmt.Sprintf("NCommander tarama hatası: %v", err))
+			e.log("ERROR", i18n.Tf("log_operations_014", "NCommander tarama hatası: %v", err))
 		}
 	}()
 
@@ -1608,7 +1609,7 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 		go func(workerID int) {
 			defer func() {
 				if r := recover(); r != nil {
-					e.log("ERROR", fmt.Sprintf("NCommander iş parçacığı #%d panik kurtarıldı: %v", workerID, r))
+					e.log("ERROR", i18n.Tf("log_operations_015", "NCommander iş parçacığı #%d panik kurtarıldı: %v", workerID, r))
 				}
 				wg.Done()
 			}()
@@ -1676,7 +1677,7 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 							haltEvent = ev
 							haltMu.Unlock()
 							closeGate()
-							e.log("WARNING", fmt.Sprintf("NCommander: %s işlemi duraklatıldı [%s/%s]: %v. Başlamamış dosyalar bekleyen olarak kaldı; iş kaldığı yerden devam ettirilebilir.",
+							e.log("WARNING", i18n.Tf("log_operations_016", "NCommander: %s işlemi duraklatıldı [%s/%s]: %v. Başlamamış dosyalar bekleyen olarak kaldı; iş kaldığı yerden devam ettirilebilir.",
 								opTitle, ev.Code, ev.Reason, qerr))
 							e.emit("nc:job_halted", *ev)
 						}
@@ -1756,9 +1757,9 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 						// The user stopped the job: the file was interrupted,
 						// not failed by the transfer. Its accounting (error
 						// list, FAILED item, move taint) stays as before.
-						e.log("WARNING", fmt.Sprintf("NCommander: '%s' aktarımı durdurma isteğiyle yarıda kaldı; dosya tamamlanmadı.", task.SourceName))
+						e.log("WARNING", i18n.Tf("log_operations_017", "NCommander: '%s' aktarımı durdurma isteğiyle yarıda kaldı; dosya tamamlanmadı.", task.SourceName))
 					} else {
-						e.log("ERROR", fmt.Sprintf("NCommander aktarım hatası (%s): %v", task.SourceName, err))
+						e.log("ERROR", i18n.Tf("log_operations_018", "NCommander aktarım hatası (%s): %v", task.SourceName, err))
 					}
 
 					if e.queueDB != nil && job.ID != "" {
@@ -1781,10 +1782,10 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 						if ev.Paused {
 							// WP4: daily limit / Drive full reported by Google:
 							// the job pauses and can be resumed (PAUSED_QUOTA).
-							e.log("WARNING", fmt.Sprintf("NCommander: %s işlemi duraklatıldı [%s/%s]: %v. Yeni görev başlatılmayacak; başlamamış dosyalar bekleyen olarak kaldı, iş kaldığı yerden devam ettirilebilir.",
+							e.log("WARNING", i18n.Tf("log_operations_019", "NCommander: %s işlemi duraklatıldı [%s/%s]: %v. Yeni görev başlatılmayacak; başlamamış dosyalar bekleyen olarak kaldı, iş kaldığı yerden devam ettirilebilir.",
 								opTitle, ev.Code, ev.Reason, err))
 						} else {
-							e.log("ERROR", fmt.Sprintf("NCommander: %s işlemi kalıcı bir hata nedeniyle durduruldu [%s/%s]: %v. Yeni görev başlatılmayacak; çalışan aktarımlar tamamlanınca iş sonlanır, başlamamış görevler bekleyen (PENDING) olarak kalır.",
+							e.log("ERROR", i18n.Tf("log_operations_020", "NCommander: %s işlemi kalıcı bir hata nedeniyle durduruldu [%s/%s]: %v. Yeni görev başlatılmayacak; çalışan aktarımlar tamamlanınca iş sonlanır, başlamamış görevler bekleyen (PENDING) olarak kalır.",
 								opTitle, ev.Code, ev.Reason, err))
 						}
 						e.emit("nc:job_halted", *ev)
@@ -1885,15 +1886,15 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 			}
 
 			if isTainted {
-				e.log("INFO", fmt.Sprintf("NCommander: Kaynak klasör korundu (içinde aktarılmayan/korunan öğeler var): '%s'", folderPath))
+				e.log("INFO", i18n.Tf("log_operations_021", "NCommander: Kaynak klasör korundu (içinde aktarılmayan/korunan öğeler var): '%s'", folderPath))
 				continue
 			}
 
 			if delErr := srcFs.RemoveEmptyDirectory(transferCtx, folderPath); delErr == nil {
-				e.log("INFO", fmt.Sprintf("NCommander: Boşalan kaynak klasör silindi -> '%s'", folderPath))
+				e.log("INFO", i18n.Tf("log_operations_022", "NCommander: Boşalan kaynak klasör silindi -> '%s'", folderPath))
 			} else {
 				e.taintDirAndAncestors(srcFs.Kind(), folderPath)
-				e.log("WARNING", fmt.Sprintf("NCommander: Kaynak klasör silinemedi ('%s'): %v", folderPath, delErr))
+				e.log("WARNING", i18n.Tf("log_operations_023", "NCommander: Kaynak klasör silinemedi ('%s'): %v", folderPath, delErr))
 			}
 		}
 	}
@@ -1919,18 +1920,18 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 	finalBytes := e.processedBytes.Load()
 
 	if finalTotal == 0 && scanErr == nil {
-		e.log("INFO", "NCommander: Aktarılacak dosya veya klasör bulunamadı.")
+		e.log("INFO", i18n.T("log_operations_024", "NCommander: Aktarılacak dosya veya klasör bulunamadı."))
 	} else if stopped {
-		e.log("WARNING", fmt.Sprintf("NCommander: %s işlemi durduruldu. (%d / %d işlem tamamlandı)", opTitle, completedTasks.Load(), finalTotal))
+		e.log("WARNING", i18n.Tf("log_operations_025", "NCommander: %s işlemi durduruldu. (%d / %d işlem tamamlandı)", opTitle, completedTasks.Load(), finalTotal))
 	} else if halt != nil {
 		e.log("WARNING", haltFinalLogLine(opTitle, halt, completedTasks.Load(), finalTotal))
 	} else if jobHadErrors {
 		errorsMu.Lock()
 		errCount := len(transferErrors)
 		errorsMu.Unlock()
-		e.log("WARNING", fmt.Sprintf("NCommander: %s işlemi %d hata ile tamamlandı. (%d işlem, %s)", opTitle, errCount, finalProcessed, FormatSizeDisplay(finalBytes, false)))
+		e.log("WARNING", i18n.Tf("log_operations_026", "NCommander: %s işlemi %d hata ile tamamlandı. (%d işlem, %s)", opTitle, errCount, finalProcessed, FormatSizeDisplay(finalBytes, false)))
 	} else {
-		e.log("INFO", fmt.Sprintf("NCommander: %s işlemi başarıyla tamamlandı! (%d işlem, %s)", opTitle, finalProcessed, FormatSizeDisplay(finalBytes, false)))
+		e.log("INFO", i18n.Tf("log_operations_027", "NCommander: %s işlemi başarıyla tamamlandı! (%d işlem, %s)", opTitle, finalProcessed, FormatSizeDisplay(finalBytes, false)))
 	}
 
 	return stopped, transferErrors, halt
@@ -2020,7 +2021,7 @@ func (e *TransferEngine) streamScanAndEnqueue(
 		}
 
 		if matched == nil {
-			e.log("WARNING", fmt.Sprintf("NCommander: Öğe bulunamadı, atlandı: '%s'", itemPath))
+			e.log("WARNING", i18n.Tf("log_operations_028", "NCommander: Öğe bulunamadı, atlandı: '%s'", itemPath))
 			continue
 		}
 		if matched.IsVirtual || (srcFs.Kind() == SourceGDrive && isSharedWithMeRoot(matched.FullPath)) {
@@ -2032,13 +2033,13 @@ func (e *TransferEngine) streamScanAndEnqueue(
 		if srcFs.Kind() == SourceLocal {
 			fi, lErr := os.Lstat(matched.FullPath)
 			if lErr != nil {
-				e.log("WARNING", fmt.Sprintf("NCommander: Dosya bilgisi okunamadı ('%s'): %v", matched.FullPath, lErr))
+				e.log("WARNING", i18n.Tf("log_operations_029", "NCommander: Dosya bilgisi okunamadı ('%s'): %v", matched.FullPath, lErr))
 				continue
 			}
 			localFi = fi
 			mode := fi.Mode()
 			if mode&(os.ModeSymlink|os.ModeNamedPipe|os.ModeSocket|os.ModeDevice|os.ModeCharDevice) != 0 {
-				e.log("WARNING", fmt.Sprintf("NCommander: Özel dosya veya sembolik bağ atlandı: '%s'", matched.FullPath))
+				e.log("WARNING", i18n.Tf("log_operations_030", "NCommander: Özel dosya veya sembolik bağ atlandı: '%s'", matched.FullPath))
 				continue
 			}
 		}
@@ -2129,12 +2130,12 @@ func (e *TransferEngine) streamScanDirRecursive(
 		if srcFs.Kind() == SourceLocal {
 			cfi, lErr := os.Lstat(child.FullPath)
 			if lErr != nil {
-				e.log("WARNING", fmt.Sprintf("NCommander: Dosya bilgisi okunamadı ('%s'): %v", child.FullPath, lErr))
+				e.log("WARNING", i18n.Tf("log_operations_029", "NCommander: Dosya bilgisi okunamadı ('%s'): %v", child.FullPath, lErr))
 				continue
 			}
 			mode := cfi.Mode()
 			if mode&(os.ModeSymlink|os.ModeNamedPipe|os.ModeSocket|os.ModeDevice|os.ModeCharDevice) != 0 {
-				e.log("WARNING", fmt.Sprintf("NCommander: Özel dosya veya sembolik bağ atlandı: '%s'", child.FullPath))
+				e.log("WARNING", i18n.Tf("log_operations_030", "NCommander: Özel dosya veya sembolik bağ atlandı: '%s'", child.FullPath))
 				continue
 			}
 		}
@@ -2193,7 +2194,7 @@ func (e *TransferEngine) streamScanDirRecursive(
 					isCycle := false
 					for _, anc := range ancestors {
 						if os.SameFile(childFi, anc) {
-							e.log("WARNING", fmt.Sprintf("NCommander: Döngüsel dizin (cycle) algılandı, atlandı: '%s'", child.FullPath))
+							e.log("WARNING", i18n.Tf("log_operations_031", "NCommander: Döngüsel dizin (cycle) algılandı, atlandı: '%s'", child.FullPath))
 							isCycle = true
 							break
 						}
@@ -2328,7 +2329,7 @@ func (e *TransferEngine) ScanAndPrepareTasks(
 		}
 
 		if matched == nil {
-			e.log("WARNING", fmt.Sprintf("NCommander: Öğe bulunamadı, atlandı: '%s'", itemPath))
+			e.log("WARNING", i18n.Tf("log_operations_028", "NCommander: Öğe bulunamadı, atlandı: '%s'", itemPath))
 			continue
 		}
 		if matched.IsVirtual || (srcFs.Kind() == SourceGDrive && isSharedWithMeRoot(matched.FullPath)) {
@@ -2339,13 +2340,13 @@ func (e *TransferEngine) ScanAndPrepareTasks(
 		if srcFs.Kind() == SourceLocal {
 			fi, lErr := os.Lstat(matched.FullPath)
 			if lErr != nil {
-				e.log("WARNING", fmt.Sprintf("NCommander: Dosya bilgisi okunamadı ('%s'): %v", matched.FullPath, lErr))
+				e.log("WARNING", i18n.Tf("log_operations_029", "NCommander: Dosya bilgisi okunamadı ('%s'): %v", matched.FullPath, lErr))
 				continue
 			}
 			localFi = fi
 			mode := fi.Mode()
 			if mode&(os.ModeSymlink|os.ModeNamedPipe|os.ModeSocket|os.ModeDevice|os.ModeCharDevice) != 0 {
-				e.log("WARNING", fmt.Sprintf("NCommander: Özel dosya veya sembolik bağ atlandı: '%s'", matched.FullPath))
+				e.log("WARNING", i18n.Tf("log_operations_030", "NCommander: Özel dosya veya sembolik bağ atlandı: '%s'", matched.FullPath))
 				continue
 			}
 		}
@@ -2418,12 +2419,12 @@ func (e *TransferEngine) scanDirRecursive(
 		if srcFs.Kind() == SourceLocal {
 			cfi, lErr := os.Lstat(child.FullPath)
 			if lErr != nil {
-				e.log("WARNING", fmt.Sprintf("NCommander: Dosya bilgisi okunamadı ('%s'): %v", child.FullPath, lErr))
+				e.log("WARNING", i18n.Tf("log_operations_029", "NCommander: Dosya bilgisi okunamadı ('%s'): %v", child.FullPath, lErr))
 				continue
 			}
 			mode := cfi.Mode()
 			if mode&(os.ModeSymlink|os.ModeNamedPipe|os.ModeSocket|os.ModeDevice|os.ModeCharDevice) != 0 {
-				e.log("WARNING", fmt.Sprintf("NCommander: Özel dosya veya sembolik bağ atlandı: '%s'", child.FullPath))
+				e.log("WARNING", i18n.Tf("log_operations_030", "NCommander: Özel dosya veya sembolik bağ atlandı: '%s'", child.FullPath))
 				continue
 			}
 		}
@@ -2465,7 +2466,7 @@ func (e *TransferEngine) scanDirRecursive(
 					isCycle := false
 					for _, anc := range ancestors {
 						if os.SameFile(childFi, anc) {
-							e.log("WARNING", fmt.Sprintf("NCommander: Döngüsel dizin (cycle) algılandı, atlandı: '%s'", child.FullPath))
+							e.log("WARNING", i18n.Tf("log_operations_031", "NCommander: Döngüsel dizin (cycle) algılandı, atlandı: '%s'", child.FullPath))
 							isCycle = true
 							break
 						}
@@ -2515,12 +2516,12 @@ func (e *TransferEngine) deleteSourceIfMove(ctx context.Context, task TransferTa
 	if task.SourceFs.Kind() == SourceLocal {
 		fi, err := os.Lstat(task.SourcePath)
 		if err != nil {
-			e.log("WARNING", fmt.Sprintf("NCommander: Taşıma (%s) - TOCTOU kontrolü başarısız ('%s'): %v", reason, task.SourcePath, err))
+			e.log("WARNING", i18n.Tf("log_operations_032", "NCommander: Taşıma (%s) - TOCTOU kontrolü başarısız ('%s'): %v", reason, task.SourcePath, err))
 			e.taintPath(task.SourceFs.Kind(), task.SourcePath)
 			return err
 		}
 		if fi.Size() != task.Size {
-			e.log("WARNING", fmt.Sprintf("NCommander: Taşıma (%s) - TOCTOU uyarısı: '%s' boyutu değişti (%d != %d), silme iptal edildi!",
+			e.log("WARNING", i18n.Tf("log_operations_033", "NCommander: Taşıma (%s) - TOCTOU uyarısı: '%s' boyutu değişti (%d != %d), silme iptal edildi!",
 				reason, task.SourcePath, fi.Size(), task.Size))
 			e.taintPath(task.SourceFs.Kind(), task.SourcePath)
 			return fmt.Errorf("dosya boyutu aktarım sırasında değişti: %s", task.SourcePath)
@@ -2528,7 +2529,7 @@ func (e *TransferEngine) deleteSourceIfMove(ctx context.Context, task TransferTa
 		if task.ModTime != nil {
 			diff := fi.ModTime().Sub(*task.ModTime)
 			if diff < -1*time.Second || diff > 1*time.Second {
-				e.log("WARNING", fmt.Sprintf("NCommander: Taşıma (%s) - TOCTOU uyarısı: '%s' değiştirilme tarihi değişti (%v != %v), silme iptal edildi!",
+				e.log("WARNING", i18n.Tf("log_operations_034", "NCommander: Taşıma (%s) - TOCTOU uyarısı: '%s' değiştirilme tarihi değişti (%v != %v), silme iptal edildi!",
 					reason, task.SourcePath, fi.ModTime(), *task.ModTime))
 				e.taintPath(task.SourceFs.Kind(), task.SourcePath)
 				return fmt.Errorf("dosya değiştirilme tarihi aktarım sırasında değişti: %s", task.SourcePath)
@@ -2538,11 +2539,11 @@ func (e *TransferEngine) deleteSourceIfMove(ctx context.Context, task TransferTa
 
 	delErr := task.SourceFs.Delete(ctx, task.SourcePath)
 	if delErr != nil {
-		e.log("WARNING", fmt.Sprintf("NCommander: Taşıma (%s) - Kaynak dosya silinemedi ('%s'): %v", reason, task.SourceName, delErr))
+		e.log("WARNING", i18n.Tf("log_operations_035", "NCommander: Taşıma (%s) - Kaynak dosya silinemedi ('%s'): %v", reason, task.SourceName, delErr))
 		e.taintPath(task.SourceFs.Kind(), task.SourcePath)
 		return &sourceDeleteError{err: delErr}
 	}
-	e.log("INFO", fmt.Sprintf("NCommander: Taşıma (%s) - Kaynak dosya silindi: '%s'", reason, task.SourceName))
+	e.log("INFO", i18n.Tf("log_operations_036", "NCommander: Taşıma (%s) - Kaynak dosya silindi: '%s'", reason, task.SourceName))
 	return nil
 }
 
@@ -2576,7 +2577,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 		if dirs != nil && dirs.kind == task.TargetFs.Kind() {
 			dirs.protect(task.TargetDir)
 		}
-		e.log("INFO", fmt.Sprintf("NCommander: Klasör oluşturuldu -> '%s'", task.TargetDir))
+		e.log("INFO", i18n.Tf("log_operations_037", "NCommander: Klasör oluşturuldu -> '%s'", task.TargetDir))
 		return nil
 	}
 
@@ -2589,7 +2590,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 
 	targetPath := joinPath(task.TargetFs.Kind(), finalTargetDir, finalTargetName)
 	if finalTargetName != task.SourceName {
-		e.log("INFO", fmt.Sprintf("NCommander: '%s' adı Windows'ta geçersiz karakter içeriyor, hedefe '%s' olarak yazılıyor.", task.SourceName, finalTargetName))
+		e.log("INFO", i18n.Tf("log_operations_038", "NCommander: '%s' adı Windows'ta geçersiz karakter içeriyor, hedefe '%s' olarak yazılıyor.", task.SourceName, finalTargetName))
 	}
 
 	targetEntry, statErr := task.TargetFs.Stat(ctx, targetPath)
@@ -2603,7 +2604,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 	if targetEntry != nil {
 		switch conflict {
 		case ConflictSkip:
-			e.log("INFO", fmt.Sprintf("NCommander: '%s' hedefte mevcut, kullanıcı kuralı (Atla) gereği atlandı.", task.SourceName))
+			e.log("INFO", i18n.Tf("log_operations_039", "NCommander: '%s' hedefte mevcut, kullanıcı kuralı (Atla) gereği atlandı.", task.SourceName))
 			e.processedBytes.Add(task.Size)
 			if task.Op == OpMove {
 				e.taintPath(task.SourceFs.Kind(), task.SourcePath)
@@ -2619,7 +2620,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 					if diffSec <= 2 && diffSec >= -2 {
 						if task.Op != OpMove {
 							// Copy: cheap size+date fast path (unchanged)
-							e.log("INFO", fmt.Sprintf("NCommander: '%s' hedefte güncel (Boyut & Tarih aynı), aktarım atlandı.", task.SourceName))
+							e.log("INFO", i18n.Tf("log_operations_040", "NCommander: '%s' hedefte güncel (Boyut & Tarih aynı), aktarım atlandı.", task.SourceName))
 							e.processedBytes.Add(task.Size)
 							return nil
 						}
@@ -2631,12 +2632,12 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 						tgtMD5, tgtErr := e.computeContentMD5(ctx, task.TargetFs, targetPath)
 						if srcErr == nil && tgtErr == nil && srcMD5 != "" && tgtMD5 != "" {
 							if strings.EqualFold(srcMD5, tgtMD5) {
-								e.log("INFO", fmt.Sprintf("NCommander: '%s' hedefte güncel (Boyut & Tarih aynı, MD5 doğrulandı: %s), aktarım atlandı.", task.SourceName, srcMD5))
+								e.log("INFO", i18n.Tf("log_operations_041", "NCommander: '%s' hedefte güncel (Boyut & Tarih aynı, MD5 doğrulandı: %s), aktarım atlandı.", task.SourceName, srcMD5))
 								return e.deleteSourceIfMove(ctx, task, "Akıllı Atla: Boyut & Tarih Aynı + MD5 Doğrulandı")
 							}
-							e.log("WARNING", fmt.Sprintf("NCommander: '%s' hedefte aynı boyut ve tarihle mevcut ancak MD5 farklı (kaynak %s, hedef %s)! Taşıma atlandı, kaynak silinmedi.", task.SourceName, srcMD5, tgtMD5))
+							e.log("WARNING", i18n.Tf("log_operations_042", "NCommander: '%s' hedefte aynı boyut ve tarihle mevcut ancak MD5 farklı (kaynak %s, hedef %s)! Taşıma atlandı, kaynak silinmedi.", task.SourceName, srcMD5, tgtMD5))
 						} else {
-							e.log("WARNING", fmt.Sprintf("NCommander: '%s' hedefte aynı boyut ve tarihle mevcut ancak MD5 hesaplanamadı (kaynak: %v, hedef: %v). Taşıma atlandı, kaynak silinmedi.", task.SourceName, srcErr, tgtErr))
+							e.log("WARNING", i18n.Tf("log_operations_043", "NCommander: '%s' hedefte aynı boyut ve tarihle mevcut ancak MD5 hesaplanamadı (kaynak: %v, hedef: %v). Taşıma atlandı, kaynak silinmedi.", task.SourceName, srcErr, tgtErr))
 						}
 						e.taintPath(task.SourceFs.Kind(), task.SourcePath)
 						return nil
@@ -2649,7 +2650,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 
 				if srcErr == nil && tgtErr == nil && srcMD5 != "" && tgtMD5 != "" {
 					if strings.EqualFold(srcMD5, tgtMD5) {
-						e.log("INFO", fmt.Sprintf("NCommander: '%s' hedefte mevcut, MD5 hash doğrulandı (%s), aktarım atlandı.", task.SourceName, srcMD5))
+						e.log("INFO", i18n.Tf("log_operations_044", "NCommander: '%s' hedefte mevcut, MD5 hash doğrulandı (%s), aktarım atlandı.", task.SourceName, srcMD5))
 						e.processedBytes.Add(task.Size)
 						if err := e.deleteSourceIfMove(ctx, task, "Akıllı Atla: MD5 Hash Doğrulandı"); err != nil {
 							return err
@@ -2664,12 +2665,12 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 						finalTargetName = uniqueName
 						targetPath = joinPath(task.TargetFs.Kind(), finalTargetDir, finalTargetName)
 						ctx = WithReservedTarget(ctx, task.TargetFs.Kind(), targetPath)
-						e.log("WARNING", fmt.Sprintf("NCommander: '%s' hedefte mevcut ancak MD5 hash farklı! Güvenlik için numaralandırılıyor -> '%s'", task.SourceName, finalTargetName))
+						e.log("WARNING", i18n.Tf("log_operations_045", "NCommander: '%s' hedefte mevcut ancak MD5 hash farklı! Güvenlik için numaralandırılıyor -> '%s'", task.SourceName, finalTargetName))
 					}
 				} else {
 					// Fallback when both MD5 and ModTime cannot verify equality:
 					// Content equality not proven: DO NOT delete source in OpMove!
-					e.log("INFO", fmt.Sprintf("NCommander: '%s' hedefte mevcut ve boyutu aynı (%s), ancak içerik eşitliği doğrulanamadığından aktarım atlandı.", task.SourceName, FormatSizeDisplay(task.Size, false)))
+					e.log("INFO", i18n.Tf("log_operations_046", "NCommander: '%s' hedefte mevcut ve boyutu aynı (%s), ancak içerik eşitliği doğrulanamadığından aktarım atlandı.", task.SourceName, FormatSizeDisplay(task.Size, false)))
 					e.processedBytes.Add(task.Size)
 					if task.Op == OpMove {
 						e.taintPath(task.SourceFs.Kind(), task.SourcePath)
@@ -2685,7 +2686,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 				finalTargetName = uniqueName
 				targetPath = joinPath(task.TargetFs.Kind(), finalTargetDir, finalTargetName)
 				ctx = WithReservedTarget(ctx, task.TargetFs.Kind(), targetPath)
-				e.log("WARNING", fmt.Sprintf("NCommander: '%s' hedefte farklı boyutta mevcut (%s vs %s). Windows ortamında çakışmaması için numaralandırılıyor -> '%s'",
+				e.log("WARNING", i18n.Tf("log_operations_047", "NCommander: '%s' hedefte farklı boyutta mevcut (%s vs %s). Windows ortamında çakışmaması için numaralandırılıyor -> '%s'",
 					task.SourceName, FormatSizeDisplay(task.Size, false), FormatSizeDisplay(targetEntry.Size, false), finalTargetName))
 			}
 
@@ -2693,7 +2694,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 			// Newer Only: Overwrite only if source is newer than target
 			if task.ModTime != nil && targetEntry.ModifiedUtc != nil {
 				if !task.ModTime.After(targetEntry.ModifiedUtc.Add(2 * time.Second)) {
-					e.log("INFO", fmt.Sprintf("NCommander: '%s' hedef dosya güncel veya daha yeni, aktarım atlandı.", task.SourceName))
+					e.log("INFO", i18n.Tf("log_operations_048", "NCommander: '%s' hedef dosya güncel veya daha yeni, aktarım atlandı.", task.SourceName))
 					e.processedBytes.Add(task.Size)
 					if task.Op == OpMove {
 						e.taintPath(task.SourceFs.Kind(), task.SourcePath)
@@ -2708,7 +2709,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 				srcMD5, srcErr := e.getFileMD5(ctx, task.SourceFs, task.SourcePath, nil)
 				tgtMD5, tgtErr := e.getFileMD5(ctx, task.TargetFs, targetPath, targetEntry)
 				if srcErr == nil && tgtErr == nil && srcMD5 != "" && tgtMD5 != "" && strings.EqualFold(srcMD5, tgtMD5) {
-					e.log("INFO", fmt.Sprintf("NCommander: '%s' hedefte doğrulandı (MD5 hash eşleşti), aktarım atlandı.", task.SourceName))
+					e.log("INFO", i18n.Tf("log_operations_049", "NCommander: '%s' hedefte doğrulandı (MD5 hash eşleşti), aktarım atlandı.", task.SourceName))
 					e.processedBytes.Add(task.Size)
 					if err := e.deleteSourceIfMove(ctx, task, "MD5 Doğrulandı"); err != nil {
 						return err
@@ -2725,7 +2726,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 			finalTargetName = uniqueName
 			targetPath = joinPath(task.TargetFs.Kind(), finalTargetDir, finalTargetName)
 			ctx = WithReservedTarget(ctx, task.TargetFs.Kind(), targetPath)
-			e.log("INFO", fmt.Sprintf("NCommander: '%s' hedefte mevcut. 'İki Dosyayı Sakla' uyarınca yeni isimle aktarılıyor -> '%s'", task.SourceName, finalTargetName))
+			e.log("INFO", i18n.Tf("log_operations_050", "NCommander: '%s' hedefte mevcut. 'İki Dosyayı Sakla' uyarınca yeni isimle aktarılıyor -> '%s'", task.SourceName, finalTargetName))
 
 		case ConflictAlwaysOverwrite, ConflictOverwrite:
 			// Explicitly proceed with overwrite
@@ -2737,7 +2738,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 		opLabel = "Taşıma"
 	}
 	sizeStr := FormatSizeDisplay(task.Size, false)
-	e.log("INFO", fmt.Sprintf("[Worker #%d] 🚀 %s başladı: '%s' (%s)", workerID, opLabel, task.SourceName, sizeStr))
+	e.log("INFO", i18n.Tf("log_operations_051", "[Worker #%d] 🚀 %s başladı: '%s' (%s)", workerID, opLabel, task.SourceName, sizeStr))
 	startTime := time.Now()
 
 	isOverwrite := targetEntry != nil && (conflict == ConflictOverwrite || conflict == ConflictAlwaysOverwrite)
@@ -2751,10 +2752,10 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 			isSameAccount := (srcGDrive == tgtGDrive) || (srcGDrive.AccountID() == tgtGDrive.AccountID())
 			if isSameAccount {
 				if task.Op == OpMove {
-					e.log("INFO", fmt.Sprintf("[Worker #%d] ⚡ [Drive Cloud Server-Side] Taşıma yapılıyor (0 KB İnternet): '%s' ➔ '%s'", workerID, task.SourceName, finalTargetDir))
+					e.log("INFO", i18n.Tf("log_operations_052", "[Worker #%d] ⚡ [Drive Cloud Server-Side] Taşıma yapılıyor (0 KB İnternet): '%s' ➔ '%s'", workerID, task.SourceName, finalTargetDir))
 					_, cloudErr = srcGDrive.ServerSideMoveTo(ctx, tgtGDrive, task.SourcePath, finalTargetDir, finalTargetName)
 				} else {
-					e.log("INFO", fmt.Sprintf("[Worker #%d] ⚡ [Drive Cloud Server-Side] Kopyalama yapılıyor (0 KB İnternet): '%s' ➔ '%s'", workerID, task.SourceName, finalTargetDir))
+					e.log("INFO", i18n.Tf("log_operations_053", "[Worker #%d] ⚡ [Drive Cloud Server-Side] Kopyalama yapılıyor (0 KB İnternet): '%s' ➔ '%s'", workerID, task.SourceName, finalTargetDir))
 					_, cloudErr = srcGDrive.ServerSideCopyTo(ctx, tgtGDrive, task.SourcePath, finalTargetDir, finalTargetName)
 				}
 			} else {
@@ -2764,10 +2765,10 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 					tgtEmail = "Hedef Hesap"
 				}
 				if task.Op == OpMove {
-					e.log("INFO", fmt.Sprintf("[Worker #%d] 🚀 [Hesaplar Arası Bulut MOVE (Yöntem A)] '%s' ➔ %s (%s)", workerID, task.SourceName, tgtEmail, finalTargetDir))
+					e.log("INFO", i18n.Tf("log_operations_054", "[Worker #%d] 🚀 [Hesaplar Arası Bulut MOVE (Yöntem A)] '%s' ➔ %s (%s)", workerID, task.SourceName, tgtEmail, finalTargetDir))
 					_, cloudErr = srcGDrive.CrossAccountServerSideMove(ctx, tgtGDrive, task.SourcePath, finalTargetDir, finalTargetName, true)
 				} else {
-					e.log("INFO", fmt.Sprintf("[Worker #%d] 🚀 [Hesaplar Arası Bulut COPY (Yöntem A)] '%s' ➔ %s (%s)", workerID, task.SourceName, tgtEmail, finalTargetDir))
+					e.log("INFO", i18n.Tf("log_operations_055", "[Worker #%d] 🚀 [Hesaplar Arası Bulut COPY (Yöntem A)] '%s' ➔ %s (%s)", workerID, task.SourceName, tgtEmail, finalTargetDir))
 					_, cloudErr = srcGDrive.CrossAccountServerSideCopy(ctx, tgtGDrive, task.SourcePath, finalTargetDir, finalTargetName)
 				}
 			}
@@ -2777,7 +2778,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 				e.processedBytes.Add(task.Size)
 				e.emitProgressThrottled(true)
 				duration := time.Since(startTime).Round(time.Millisecond)
-				e.log("INFO", fmt.Sprintf("[Worker #%d] ✅ [Drive Bulut Aktarımı] %s tamamlandı: '%s' (%s - Süre: %v)",
+				e.log("INFO", i18n.Tf("log_operations_056", "[Worker #%d] ✅ [Drive Bulut Aktarımı] %s tamamlandı: '%s' (%s - Süre: %v)",
 					workerID, opLabel, finalTargetName, sizeStr, duration))
 				return nil
 			}
@@ -2787,19 +2788,19 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 				markTaskWritten(ctx)
 				e.processedBytes.Add(task.Size)
 				e.emitProgressThrottled(true)
-				e.log("WARNING", fmt.Sprintf("[Worker #%d] ⚠️ '%s' hedefe kopyalandı ancak MD5 ile doğrulanamadığı için kaynak silinmedi: %v", workerID, task.SourceName, cloudErr))
+				e.log("WARNING", i18n.Tf("log_operations_057", "[Worker #%d] ⚠️ '%s' hedefe kopyalandı ancak MD5 ile doğrulanamadığı için kaynak silinmedi: %v", workerID, task.SourceName, cloudErr))
 				e.taintPath(task.SourceFs.Kind(), task.SourcePath)
 				return nil
 			}
 
 			if errors.Is(cloudErr, ErrSourceCleanupFailed) {
 				markTaskWritten(ctx) // the copy reached the target
-				e.log("ERROR", fmt.Sprintf("[Worker #%d] ❌ Hedefe kopyalandı fakat kaynak silinemedi: %v. Mükerrer kopyayı engellemek için Yöntem B iptal edildi.", workerID, cloudErr))
+				e.log("ERROR", i18n.Tf("log_operations_058", "[Worker #%d] ❌ Hedefe kopyalandı fakat kaynak silinemedi: %v. Mükerrer kopyayı engellemek için Yöntem B iptal edildi.", workerID, cloudErr))
 				e.taintPath(task.SourceFs.Kind(), task.SourcePath)
 				return cloudErr
 			}
 
-			e.log("WARNING", fmt.Sprintf("[Worker #%d] Bulut içi aktarım başarısız veya kısıtlı (%v). Yöntem B (RAM Streaming) akışına geçiliyor...", workerID, cloudErr))
+			e.log("WARNING", i18n.Tf("log_operations_059", "[Worker #%d] Bulut içi aktarım başarısız veya kısıtlı (%v). Yöntem B (RAM Streaming) akışına geçiliyor...", workerID, cloudErr))
 		}
 	}
 
@@ -2808,20 +2809,20 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 		srcFtp, okSrc := task.SourceFs.(*FTPFileSource)
 		tgtFtp, okTgt := task.TargetFs.(*FTPFileSource)
 		if okSrc && okTgt {
-			e.log("INFO", fmt.Sprintf("[Worker #%d] ⚡ [FXP Doğrudan Sunucu Transferi Deneniyor] '%s' ➔ '%s' (0 KB İnternet)...", workerID, task.SourceName, finalTargetDir))
+			e.log("INFO", i18n.Tf("log_operations_060", "[Worker #%d] ⚡ [FXP Doğrudan Sunucu Transferi Deneniyor] '%s' ➔ '%s' (0 KB İnternet)...", workerID, task.SourceName, finalTargetDir))
 			fxpErr := TryFXPTransfer(ctx, srcFtp.GetProfile(), task.SourcePath, tgtFtp.GetProfile(), targetPath, task.Size)
 			if fxpErr == nil {
 				e.processedBytes.Add(task.Size)
 				e.emitProgressThrottled(true)
 				duration := time.Since(startTime).Round(time.Millisecond)
-				e.log("INFO", fmt.Sprintf("[Worker #%d] ✅ [FXP Sunucular Arası Aktarım] %s tamamlandı: '%s' (%s - Süre: %v)",
+				e.log("INFO", i18n.Tf("log_operations_061", "[Worker #%d] ✅ [FXP Sunucular Arası Aktarım] %s tamamlandı: '%s' (%s - Süre: %v)",
 					workerID, opLabel, finalTargetName, sizeStr, duration))
 
 				// FXP is server-to-server: there is no local stream to hash, so both
 				// sides are hashed separately (download) before the source may be deleted.
 				return e.verifyMoveAndDeleteSource(ctx, task, targetPath, nil, "FXP Başarılı Aktarım")
 			}
-			e.log("INFO", fmt.Sprintf("[Worker #%d] ℹ️ Sunucu FXP kısıtlaması nedeniyle (%v) güvenli tamponlu aktarıma geçiliyor...", workerID, fxpErr))
+			e.log("INFO", i18n.Tf("log_operations_062", "[Worker #%d] ℹ️ Sunucu FXP kısıtlaması nedeniyle (%v) güvenli tamponlu aktarıma geçiliyor...", workerID, fxpErr))
 		}
 	}
 
@@ -2860,7 +2861,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 	}
 
 	duration := time.Since(startTime).Round(time.Millisecond)
-	e.log("INFO", fmt.Sprintf("[Worker #%d] ✅ %s tamamlandı: '%s' (Süre: %v)", workerID, opLabel, finalTargetName, duration))
+	e.log("INFO", i18n.Tf("log_operations_063", "[Worker #%d] ✅ %s tamamlandı: '%s' (Süre: %v)", workerID, opLabel, finalTargetName, duration))
 
 	return e.verifyMoveAndDeleteSource(ctx, task, targetPath, srcHash, "Başarılı Aktarım")
 }

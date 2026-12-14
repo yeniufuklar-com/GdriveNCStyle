@@ -271,6 +271,8 @@ export function SendShareServiceReportNow():Promise<void>;
 
 export function SetDefaultGDriveAccount(arg1:string):Promise<void>;
 
+export function SetLogLanguage(arg1:string):Promise<void>;
+
 export function SetMaxSpeedMBps(arg1:number):Promise<void>;
 
 export function ShowNotification(arg1:string,arg2:string):Promise<void>;

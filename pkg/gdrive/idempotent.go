@@ -44,6 +44,8 @@ import (
 
 	"google.golang.org/api/drive/v3"
 	"google.golang.org/api/googleapi"
+
+	"gdrive_mirror_wails/pkg/i18n"
 )
 
 // --- setting ---------------------------------------------------------------
@@ -608,9 +610,9 @@ func CreateIdempotent(ctx context.Context, srv *drive.Service, spec CreateSpec, 
 			continue
 		case IsFileIDNotUsable(err):
 			pool.Discard()
-			spec.log("WARNING", fmt.Sprintf("Google Drive önceden üretilmiş kimliği kabul etmedi (fileIdNotUsable); bu hesap için kimlik havuzu boşaltıldı, '%s' kimliksiz yoldan (ad ile doğrulamalı) oluşturuluyor.", spec.Name))
+			spec.log("WARNING", i18n.Tf("log_idempotent_001", "Google Drive önceden üretilmiş kimliği kabul etmedi (fileIdNotUsable); bu hesap için kimlik havuzu boşaltıldı, '%s' kimliksiz yoldan (ad ile doğrulamalı) oluşturuluyor.", spec.Name))
 		case presetIDRefused(err):
-			spec.log("WARNING", fmt.Sprintf("Hedef, önceden üretilmiş kimlikle oluşturmayı reddetti (%v); '%s' bir kez kimliksiz yoldan deneniyor.", errSummary(err), spec.Name))
+			spec.log("WARNING", i18n.Tf("log_idempotent_002", "Hedef, önceden üretilmiş kimlikle oluşturmayı reddetti (%v); '%s' bir kez kimliksiz yoldan deneniyor.", errSummary(err), spec.Name))
 		default:
 			// Retries with the ID are exhausted (or a permanent error). If the
 			// object exists under our ID anyway, it is ours.
@@ -647,17 +649,17 @@ func resolveByName(ctx context.Context, srv *drive.Service, spec *CreateSpec) (C
 	case spec.Kind != CreateFolder && spec.expectedMD5() == "":
 		return CreateResult{}, false, unverifiable(spec)
 	}
-	spec.log("INFO", fmt.Sprintf("Belirsiz sonuçlu oluşturma doğrulandı: '%s' hedefte bulundu ve kullanılıyor (ID: %s).", spec.Name, matches[0].Id))
+	spec.log("INFO", i18n.Tf("log_idempotent_003", "Belirsiz sonuçlu oluşturma doğrulandı: '%s' hedefte bulundu ve kullanılıyor (ID: %s).", spec.Name, matches[0].Id))
 	return CreateResult{File: matches[0], Adopted: true}, true, nil
 }
 
 func ambiguous(spec *CreateSpec, n int) error {
-	spec.log("ERROR", fmt.Sprintf("'%s' için hedef klasörde aynı adlı %d öğe bulundu; hangisinin kullanılacağı belirsiz, hiçbiri seçilmedi. Lütfen \"Mükerrer klasörleri birleştir\" aracıyla yinelenenleri birleştirip işlemi yeniden deneyin.", spec.Name, n))
+	spec.log("ERROR", i18n.Tf("log_idempotent_004", "'%s' için hedef klasörde aynı adlı %d öğe bulundu; hangisinin kullanılacağı belirsiz, hiçbiri seçilmedi. Lütfen \"Mükerrer klasörleri birleştir\" aracıyla yinelenenleri birleştirip işlemi yeniden deneyin.", spec.Name, n))
 	return fmt.Errorf("%w: '%s' (%d öğe)", ErrAmbiguousTarget, spec.Name, n)
 }
 
 func unverifiable(spec *CreateSpec) error {
-	spec.log("ERROR", fmt.Sprintf("'%s' hedefte aynı adla bulundu ancak içeriği (MD5) doğrulanamadığı için benimsenmedi ve yeniden gönderilmedi; lütfen hedefi kontrol edip işlemi yeniden deneyin.", spec.Name))
+	spec.log("ERROR", i18n.Tf("log_idempotent_005", "'%s' hedefte aynı adla bulundu ancak içeriği (MD5) doğrulanamadığı için benimsenmedi ve yeniden gönderilmedi; lütfen hedefi kontrol edip işlemi yeniden deneyin.", spec.Name))
 	return fmt.Errorf("%w: '%s' hedefte var ancak içerik doğrulanamadı", ErrOutcomeUnknown, spec.Name)
 }
 
@@ -690,7 +692,7 @@ func createWithoutID(ctx context.Context, srv *drive.Service, spec *CreateSpec, 
 	}
 	switch {
 	case len(matches) == 1 && (spec.Kind == CreateFolder || spec.expectedMD5() != ""):
-		spec.log("INFO", fmt.Sprintf("Belirsiz sonuçlu oluşturma doğrulandı: '%s' hedefte bulundu ve kullanılıyor (ID: %s).", spec.Name, matches[0].Id))
+		spec.log("INFO", i18n.Tf("log_idempotent_003", "Belirsiz sonuçlu oluşturma doğrulandı: '%s' hedefte bulundu ve kullanılıyor (ID: %s).", spec.Name, matches[0].Id))
 		return CreateResult{File: matches[0], Adopted: true}, nil
 	case len(matches) == 1:
 		pool.markPending(key, "")
@@ -723,7 +725,7 @@ func adoptOwnID(ctx context.Context, srv *drive.Service, spec *CreateSpec, id st
 		return CreateResult{}, fmt.Errorf("%w (409 fileIdInUse sonrası öğe okunamadı: %v)", cause, gerr)
 	}
 	if why := mismatch(ctx, srv, spec, got); why != "" {
-		spec.log("ERROR", fmt.Sprintf("'%s' oluşturulurken kimlik çakışması: Drive'daki öğe beklenenle eşleşmiyor (%s); benimsenmedi.", spec.Name, why))
+		spec.log("ERROR", i18n.Tf("log_idempotent_006", "'%s' oluşturulurken kimlik çakışması: Drive'daki öğe beklenenle eşleşmiyor (%s); benimsenmedi.", spec.Name, why))
 		return CreateResult{}, fmt.Errorf("%w: '%s' (%s)", ErrPresetIDConflict, spec.Name, why)
 	}
 	return CreateResult{File: got, Created: true, Adopted: true, UsedPresetID: true}, nil

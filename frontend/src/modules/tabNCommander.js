@@ -1301,7 +1301,7 @@ export const getSourceDisplayName = getSourceLabel;
 
 export async function handleAddNewGDriveAccountFromNC(panelId) {
     try {
-        logAction('INFO', 'NCommander: Yeni Google Drive hesabı ekleniyor...');
+        logAction('INFO', t('log_ui_tabncommander_01', 'NCommander: Yeni Google Drive hesabı ekleniyor...'));
         showAppAlert(t('acc_add_browser_opening', 'Tarayıcı açılıyor. Lütfen eklemek istediğiniz Google hesabına giriş yapıp izin verin...'), t('google_login_title', 'Google Girişi'));
         if (window.go?.main?.App?.AddNewGDriveAccount) {
             const newAcc = await window.go.main.App.AddNewGDriveAccount();
@@ -1813,7 +1813,7 @@ async function runHostKeyMismatchDialog(err, profileId) {
 
     try {
         await callApp('NCTrustKnownHost', profileId, info.newAlg, info.newFp);
-        logAction('WARNING', `NCommander: ${serverName} için yeni sunucu anahtarı kullanıcı onayıyla kaydedildi: ${info.newAlg} ${info.newFp}`);
+        logAction('WARNING', tf('log_ui_tabncommander_02', 'NCommander: {p0} için yeni sunucu anahtarı kullanıcı onayıyla kaydedildi: {p1} {p2}', { p0: serverName, p1: info.newAlg, p2: info.newFp }));
         return true;
     } catch (trustErr) {
         await showAppAlert(`${t('nc_hostkey_trust_failed', 'Yeni sunucu anahtarı kaydedilemedi')}: ${ncErrorText(trustErr)}`, title);
@@ -3521,7 +3521,7 @@ export async function performMergeDuplicateFolders() {
 
     ncState.isBusy = true;
     try {
-        logAction('INFO', `NCommander: Klasörleri birleştirme başlatıldı (${panel.source})...`);
+        logAction('INFO', tf('log_ui_tabncommander_03', 'NCommander: Klasörleri birleştirme başlatıldı ({p0})...', { p0: panel.source }));
         const result = await callApp('NCMergeDuplicateFolders', panel.source, panel.currentPath, selectedPaths);
         if (result) {
             let msg = t('nc_merge_folders_done', 'Klasör birleştirme tamamlandı. Birleştirilen klasör: {merged}, Taşınan dosya: {moved}')
@@ -3533,7 +3533,7 @@ export async function performMergeDuplicateFolders() {
             showAppAlert(msg, t('nc_ctx_merge_folders', '🗂️ Klasörleri Birleştir'));
         }
     } catch (err) {
-        logAction('ERROR', `NCommander Klasörleri birleştirme hatası: ${err?.message || err}`);
+        logAction('ERROR', tf('log_ui_tabncommander_04', 'NCommander Klasörleri birleştirme hatası: {p0}', { p0: err?.message || err }));
         showAppAlert(`${t('err_during_op', 'İşlem sırasında hata oluştu')}: ${err?.message || err}`, t('title_error', 'Hata'));
     } finally {
         ncState.isBusy = false;
@@ -3571,7 +3571,7 @@ export async function performDeduplicateFiles() {
 
     ncState.isBusy = true;
     try {
-        logAction('INFO', `NCommander: Mükerrer dosyaları birleştirme/temizleme başlatıldı (${panel.source})...`);
+        logAction('INFO', tf('log_ui_tabncommander_05', 'NCommander: Mükerrer dosyaları birleştirme/temizleme başlatıldı ({p0})...', { p0: panel.source }));
         const result = await callApp('NCDeduplicateFiles', panel.source, panel.currentPath, selectedPaths);
         if (result) {
             let msg = t('nc_dedup_files_done', 'Mükerrer dosya temizleme tamamlandı. Silinen: {deleted}, Yeniden adlandırılan: {renamed}')
@@ -3583,7 +3583,7 @@ export async function performDeduplicateFiles() {
             showAppAlert(msg, t('nc_ctx_dedup_files', '📑 Mükerrer Dosyaları Birleştir'));
         }
     } catch (err) {
-        logAction('ERROR', `NCommander Mükerrer dosyaları temizleme hatası: ${err?.message || err}`);
+        logAction('ERROR', tf('log_ui_tabncommander_06', 'NCommander Mükerrer dosyaları temizleme hatası: {p0}', { p0: err?.message || err }));
         showAppAlert(`${t('err_during_op', 'İşlem sırasında hata oluştu')}: ${err?.message || err}`, t('title_error', 'Hata'));
     } finally {
         ncState.isBusy = false;
@@ -4339,7 +4339,7 @@ function switchPropertiesTab(tabName) {
  */
 export async function comparePanels() {
     if (ncState.isComparing) {
-        logAction('WARNING', '[NCommander] Karşılaştırma işlemi zaten devam ediyor, lütfen bekleyin...');
+        logAction('WARNING', t('log_ui_tabncommander_07', '[NCommander] Karşılaştırma işlemi zaten devam ediyor, lütfen bekleyin...'));
         return;
     }
 

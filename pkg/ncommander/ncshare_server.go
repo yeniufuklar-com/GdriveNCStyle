@@ -30,6 +30,7 @@ import (
 
 	"gdrive_mirror_wails/pkg/appdir"
 	"gdrive_mirror_wails/pkg/fsutil"
+	"gdrive_mirror_wails/pkg/i18n"
 )
 
 // ---------------------------------------------------------
@@ -2279,7 +2280,7 @@ func (m *NCShareHostManager) savePersistentSharesLocked() error {
 	cb := m.logger
 	if err := fsutil.WriteFileAtomic(targetFile, data, 0600); err != nil {
 		if cb != nil {
-			cb("ERROR", fmt.Sprintf("NCShare: nc_shares.json kaydedilemedi (%s): %v", targetFile, err))
+			cb("ERROR", i18n.Tf("log_ncshare_server_001", "NCShare: nc_shares.json kaydedilemedi (%s): %v", targetFile, err))
 		}
 		return err
 	}
@@ -2308,13 +2309,13 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
-		m.logMsg("ERROR", fmt.Sprintf("NCShare: nc_shares.json okunamadı (%s): %v", targetFile, err))
+		m.logMsg("ERROR", i18n.Tf("log_ncshare_server_002", "NCShare: nc_shares.json okunamadı (%s): %v", targetFile, err))
 		return nil, err
 	}
 
 	var storageFile NCShareStorageFile
 	if err := json.Unmarshal(data, &storageFile); err != nil {
-		m.logMsg("ERROR", fmt.Sprintf("NCShare: nc_shares.json ayrıştırılamadı (%s): %v", targetFile, err))
+		m.logMsg("ERROR", i18n.Tf("log_ncshare_server_003", "NCShare: nc_shares.json ayrıştırılamadı (%s): %v", targetFile, err))
 		return nil, err
 	}
 
@@ -2328,7 +2329,7 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 	for _, state := range storageFile.Shares {
 		shareKind, err := resolveShareKind(state.ShareKind)
 		if err != nil {
-			m.logMsg("WARNING", fmt.Sprintf("NCShare: Geçersiz paylaşım türü atlandı (%s / %s): %v", state.Name, state.ID, err))
+			m.logMsg("WARNING", i18n.Tf("log_ncshare_server_004", "NCShare: Geçersiz paylaşım türü atlandı (%s / %s): %v", state.Name, state.ID, err))
 			continue
 		}
 		state.ShareKind = shareKind
@@ -2337,38 +2338,38 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 			if shareKind == NCShareKindWebLink {
 				prunedWebLinks = append(prunedWebLinks, archiveEntryFromState(state, NCWebLinkArchiveReasonExpired, now))
 			}
-			m.logMsg("INFO", fmt.Sprintf("NCShare: Süresi dolmuş kalıcı paylaşım atlandı/arşivlendi: '%s' (%s)", state.Name, state.ID))
+			m.logMsg("INFO", i18n.Tf("log_ncshare_server_005", "NCShare: Süresi dolmuş kalıcı paylaşım atlandı/arşivlendi: '%s' (%s)", state.Name, state.ID))
 			continue
 		}
 		// Prune exhausted weblinks (unless an active folder session pass still grants access)
 		if shareKind == NCShareKindWebLink && state.MaxDownloads > 0 && state.DownloadCount >= state.MaxDownloads && latestActiveSessionPass(state.SessionPasses, now) == nil {
 			prunedWebLinks = append(prunedWebLinks, archiveEntryFromState(state, NCWebLinkArchiveReasonLimitReached, now))
-			m.logMsg("INFO", fmt.Sprintf("NCShare: İndirme limiti dolmuş Web Link arşivlendi: '%s' (%s)", state.Name, state.ID))
+			m.logMsg("INFO", i18n.Tf("log_ncshare_server_006", "NCShare: İndirme limiti dolmuş Web Link arşivlendi: '%s' (%s)", state.Name, state.ID))
 			continue
 		}
 		// Prune non-existent paths
 		absPath, err := filepath.Abs(state.LocalPath)
 		if err != nil {
-			m.logMsg("WARNING", fmt.Sprintf("NCShare: Paylaşım yerel yolu çözümlenemedi (%s -> %s): %v", state.Name, state.LocalPath, err))
+			m.logMsg("WARNING", i18n.Tf("log_ncshare_server_007", "NCShare: Paylaşım yerel yolu çözümlenemedi (%s -> %s): %v", state.Name, state.LocalPath, err))
 			continue
 		}
 		canonicalPath, err := filepath.EvalSymlinks(absPath)
 		if err != nil {
-			m.logMsg("WARNING", fmt.Sprintf("NCShare: Paylaşılan yerel yol bulunamadı veya erişilemiyor (%s -> %s): %v", state.Name, state.LocalPath, err))
+			m.logMsg("WARNING", i18n.Tf("log_ncshare_server_008", "NCShare: Paylaşılan yerel yol bulunamadı veya erişilemiyor (%s -> %s): %v", state.Name, state.LocalPath, err))
 			continue
 		}
 		fi, err := os.Stat(canonicalPath)
 		if err != nil {
-			m.logMsg("WARNING", fmt.Sprintf("NCShare: Paylaşılan yerel yol okunamadı (%s -> %s): %v", state.Name, canonicalPath, err))
+			m.logMsg("WARNING", i18n.Tf("log_ncshare_server_009", "NCShare: Paylaşılan yerel yol okunamadı (%s -> %s): %v", state.Name, canonicalPath, err))
 			continue
 		}
 		if shareKind == NCShareKindMagnet && !fi.IsDir() {
-			m.logMsg("WARNING", fmt.Sprintf("NCShare: Klasör paylaşımı artık bir dizin değil, atlandı (%s -> %s)", state.Name, canonicalPath))
+			m.logMsg("WARNING", i18n.Tf("log_ncshare_server_010", "NCShare: Klasör paylaşımı artık bir dizin değil, atlandı (%s -> %s)", state.Name, canonicalPath))
 			continue
 		}
 		if shareKind == NCShareKindWebLink {
 			if !fi.IsDir() && !fi.Mode().IsRegular() {
-				m.logMsg("WARNING", fmt.Sprintf("NCShare: Web Link dosya türü geçersiz, atlandı (%s -> %s)", state.Name, canonicalPath))
+				m.logMsg("WARNING", i18n.Tf("log_ncshare_server_011", "NCShare: Web Link dosya türü geçersiz, atlandı (%s -> %s)", state.Name, canonicalPath))
 				continue
 			}
 			state.IsFile = !fi.IsDir()
@@ -2408,7 +2409,7 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 		}
 		if startErr != nil || m.Port() == 0 {
 			if startErr != nil {
-				m.logMsg("WARNING", fmt.Sprintf("NCShare: Önceki kayıtlı port açılamadı (%v); yedek porta geçiliyor...", startErr))
+				m.logMsg("WARNING", i18n.Tf("log_ncshare_server_012", "NCShare: Önceki kayıtlı port açılamadı (%v); yedek porta geçiliyor...", startErr))
 			}
 			startErr = m.StartServer("")
 		}
@@ -2427,12 +2428,12 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 			}
 		}
 		if startErr != nil && m.Port() == 0 {
-			m.logMsg("WARNING", fmt.Sprintf("NCShare: Sabit port açılamadı (%v); geçici boş porta geçiliyor...", startErr))
+			m.logMsg("WARNING", i18n.Tf("log_ncshare_server_013", "NCShare: Sabit port açılamadı (%v); geçici boş porta geçiliyor...", startErr))
 			startErr = m.StartServer("0.0.0.0:0")
 		}
 	}
 	if startErr != nil {
-		m.logMsg("ERROR", fmt.Sprintf("NCShare: Kalıcı paylaşımlar için yerel sunucu başlatılamadı: %v", startErr))
+		m.logMsg("ERROR", i18n.Tf("log_ncshare_server_014", "NCShare: Kalıcı paylaşımlar için yerel sunucu başlatılamadı: %v", startErr))
 		return nil, startErr
 	}
 
@@ -2539,7 +2540,7 @@ func (m *NCShareHostManager) LoadPersistentShares() ([]*NCShareHostInstance, err
 
 			magnetURI, err = FormatMagnetURI(payload, name)
 			if err != nil {
-				m.logMsg("WARNING", fmt.Sprintf("NCShare: Magnet URI oluşturulamadı (%s / %s): %v", name, shareID, err))
+				m.logMsg("WARNING", i18n.Tf("log_ncshare_server_015", "NCShare: Magnet URI oluşturulamadı (%s / %s): %v", name, shareID, err))
 				_ = netRes.tunnelMgr.Stop()
 				if netRes.upnpMappedHere {
 					m.releaseUPnPIfUnused(port, upnpDelFn)

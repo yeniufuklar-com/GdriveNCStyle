@@ -783,7 +783,7 @@ async function loadInitialData() {
             await checkAndShowInitialSetupGuide();
         }
     } catch (err) {
-        logAction('ERROR', `Açılış hatası: ${err}`);
+        logAction('ERROR', tf('log_ui_main_01', 'Açılış hatası: {p0}', { p0: err }));
     }
 }
 

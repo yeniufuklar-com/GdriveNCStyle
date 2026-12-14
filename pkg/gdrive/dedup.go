@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"google.golang.org/api/drive/v3"
+
+	"gdrive_mirror_wails/pkg/i18n"
 )
 
 // DuplicateFolderGroup represents a group of folders that share the exact same name under a parent
@@ -98,14 +100,14 @@ func (e *DedupEngine) IsPaused() bool {
 func (e *DedupEngine) Pause() {
 	if e.isRunning.Load() {
 		e.isPaused.Store(true)
-		e.log("INFO", "Drive Mükerrer Klasör Birleştirme işlemi duraklatıldı.")
+		e.log("INFO", i18n.T("log_dedup_001", "Drive Mükerrer Klasör Birleştirme işlemi duraklatıldı."))
 	}
 }
 
 func (e *DedupEngine) Resume() {
 	if e.isRunning.Load() {
 		e.isPaused.Store(false)
-		e.log("INFO", "Drive Mükerrer Klasör Birleştirme işlemi devam ettiriliyor.")
+		e.log("INFO", i18n.T("log_dedup_002", "Drive Mükerrer Klasör Birleştirme işlemi devam ettiriliyor."))
 	}
 }
 
@@ -118,7 +120,7 @@ func (e *DedupEngine) Stop() {
 			e.activeCancel()
 		}
 		e.mu.Unlock()
-		e.log("WARNING", "Drive Mükerrer Klasör Birleştirme işlemi durduruluyor...")
+		e.log("WARNING", i18n.T("log_dedup_003", "Drive Mükerrer Klasör Birleştirme işlemi durduruluyor..."))
 	}
 }
 
@@ -254,7 +256,7 @@ func ScanDuplicateFolders(ctx context.Context, srv *drive.Service, targetFolderI
 // StartDeduplicate starts background merging of duplicate folders with progress reporting and pause/stop controls
 func (e *DedupEngine) StartDeduplicate(ctx context.Context, targetFolderID string) {
 	if e.isRunning.Swap(true) {
-		e.log("WARNING", "Mükerrer klasör birleştirme işlemi zaten çalışıyor.")
+		e.log("WARNING", i18n.T("log_dedup_004", "Mükerrer klasör birleştirme işlemi zaten çalışıyor."))
 		return
 	}
 
@@ -280,7 +282,7 @@ func (e *DedupEngine) StartDeduplicate(ctx context.Context, targetFolderID strin
 		}()
 
 		if srv == nil {
-			e.log("ERROR", "Google Drive servisi bağlı değil.")
+			e.log("ERROR", i18n.T("log_dedup_005", "Google Drive servisi bağlı değil."))
 			e.emit("dedup:finished", DedupFinishEvent{
 				Message: "Google Drive servisi bağlı değil.",
 				Stopped: true,
@@ -292,10 +294,10 @@ func (e *DedupEngine) StartDeduplicate(ctx context.Context, targetFolderID strin
 			targetFolderID = "root"
 		}
 
-		e.log("INFO", fmt.Sprintf("Hedef Drive klasöründeki mükerrer klasörler taranıyor (Hedef ID: %s)...", targetFolderID))
+		e.log("INFO", i18n.Tf("log_dedup_006", "Hedef Drive klasöründeki mükerrer klasörler taranıyor (Hedef ID: %s)...", targetFolderID))
 		scanResult, err := ScanDuplicateFolders(cancelCtx, srv, targetFolderID)
 		if err != nil {
-			e.log("ERROR", fmt.Sprintf("Mükerrer klasörler taranırken hata oluştu: %v", err))
+			e.log("ERROR", i18n.Tf("log_dedup_007", "Mükerrer klasörler taranırken hata oluştu: %v", err))
 			e.emit("dedup:finished", DedupFinishEvent{
 				TargetFolderID: targetFolderID,
 				Message:        fmt.Sprintf("Tarama hatası: %v", err),
@@ -306,7 +308,7 @@ func (e *DedupEngine) StartDeduplicate(ctx context.Context, targetFolderID strin
 
 		totalGroups := len(scanResult.Details)
 		if totalGroups == 0 {
-			e.log("INFO", fmt.Sprintf("Taranan %d klasör içinde mükerrer klasör bulunamadı. Klasörleriniz zaten temiz!", scanResult.ScannedFolders))
+			e.log("INFO", i18n.Tf("log_dedup_008", "Taranan %d klasör içinde mükerrer klasör bulunamadı. Klasörleriniz zaten temiz!", scanResult.ScannedFolders))
 			e.emit("dedup:finished", DedupFinishEvent{
 				TargetFolderID: targetFolderID,
 				Message:        "Mükerrer klasör bulunamadı.",
@@ -315,7 +317,7 @@ func (e *DedupEngine) StartDeduplicate(ctx context.Context, targetFolderID strin
 			return
 		}
 
-		e.log("INFO", fmt.Sprintf("Toplam %d adet mükerrer klasör grubu bulundu (%d adet fazla klasör). Birleştirme başlatılıyor...", totalGroups, scanResult.MergedFolders))
+		e.log("INFO", i18n.Tf("log_dedup_009", "Toplam %d adet mükerrer klasör grubu bulundu (%d adet fazla klasör). Birleştirme başlatılıyor...", totalGroups, scanResult.MergedFolders))
 		e.emit("dedup:start", map[string]interface{}{
 			"target_folder_id": targetFolderID,
 			"total_groups":     totalGroups,
@@ -328,7 +330,7 @@ func (e *DedupEngine) StartDeduplicate(ctx context.Context, targetFolderID strin
 
 		for i, group := range scanResult.Details {
 			if e.checkPauseAndStop(cancelCtx) {
-				e.log("WARNING", "Mükerrer klasör birleştirme işlemi kullanıcı tarafından durduruldu.")
+				e.log("WARNING", i18n.T("log_dedup_010", "Mükerrer klasör birleştirme işlemi kullanıcı tarafından durduruldu."))
 				e.emit("dedup:finished", DedupFinishEvent{
 					TargetFolderID:  targetFolderID,
 					DuplicateGroups: totalGroups,
@@ -341,7 +343,7 @@ func (e *DedupEngine) StartDeduplicate(ctx context.Context, targetFolderID strin
 				return
 			}
 
-			e.log("INFO", fmt.Sprintf("🧹 [%d/%d] Mükerrer Klasör Grubu İşleniyor: '%s' (%d adet kopya) -> Ana Klasör ID: '%s'",
+			e.log("INFO", i18n.Tf("log_dedup_011", "🧹 [%d/%d] Mükerrer Klasör Grubu İşleniyor: '%s' (%d adet kopya) -> Ana Klasör ID: '%s'",
 				i+1, totalGroups, group.FolderName, len(group.DuplicateIDs), group.PrimaryFolderID))
 
 			percent := int((float64(i) / float64(totalGroups)) * 100)
@@ -357,7 +359,7 @@ func (e *DedupEngine) StartDeduplicate(ctx context.Context, targetFolderID strin
 
 			for _, dupID := range group.DuplicateIDs {
 				if e.checkPauseAndStop(cancelCtx) {
-					e.log("WARNING", "Mükerrer klasör birleştirme işlemi durduruldu.")
+					e.log("WARNING", i18n.T("log_dedup_012", "Mükerrer klasör birleştirme işlemi durduruldu."))
 					e.emit("dedup:finished", DedupFinishEvent{
 						TargetFolderID:  targetFolderID,
 						DuplicateGroups: totalGroups,
@@ -370,7 +372,7 @@ func (e *DedupEngine) StartDeduplicate(ctx context.Context, targetFolderID strin
 					return
 				}
 
-				e.log("INFO", fmt.Sprintf("  ↳ Kopya klasör inceleniyor (ID: %s)...", dupID))
+				e.log("INFO", i18n.Tf("log_dedup_013", "  ↳ Kopya klasör inceleniyor (ID: %s)...", dupID))
 				err := e.mergeFolderRecursive(cancelCtx, srv, group.PrimaryFolderID, dupID, group.FolderName, &totalMoved, &totalTrashed)
 				if err != nil && cancelCtx.Err() != nil {
 					return
@@ -390,7 +392,7 @@ func (e *DedupEngine) StartDeduplicate(ctx context.Context, targetFolderID strin
 			Percent:         100,
 		})
 
-		finishMsg := fmt.Sprintf("Mükerrer klasör birleştirmesi tamamlandı! Toplam %d grupta %d adet klasör birleştirildi, %d dosya ana klasörlere aktarıldı, %d kopya çöpe atıldı.",
+		finishMsg := i18n.Tf("log_dedup_027", "Mükerrer klasör birleştirmesi tamamlandı! Toplam %d grupta %d adet klasör birleştirildi, %d dosya ana klasörlere aktarıldı, %d kopya çöpe atıldı.",
 			totalGroups, processedGroups, totalMoved, totalTrashed)
 		e.log("INFO", finishMsg)
 
@@ -425,7 +427,7 @@ func (e *DedupEngine) mergeFolderRecursive(
 	childQ := fmt.Sprintf("'%s' in parents and trashed = false", dupFolderID)
 	dupChildren, err := listFolderItems(ctx, srv, childQ)
 	if err != nil {
-		e.log("WARNING", fmt.Sprintf("  ↳ Klasör içeriği listelenemedi ('%s'): %v", folderPath, err))
+		e.log("WARNING", i18n.Tf("log_dedup_014", "  ↳ Klasör içeriği listelenemedi ('%s'): %v", folderPath, err))
 		return err
 	}
 
@@ -453,9 +455,9 @@ func (e *DedupEngine) mergeFolderRecursive(
 
 		if _, mvErr := updateCall.Do(); mvErr == nil {
 			*totalMoved++
-			e.log("INFO", fmt.Sprintf("    ↳ Dosya aktarıldı: '%s' ➔ '%s'", file.Name, folderPath))
+			e.log("INFO", i18n.Tf("log_dedup_015", "    ↳ Dosya aktarıldı: '%s' ➔ '%s'", file.Name, folderPath))
 		} else {
-			e.log("WARNING", fmt.Sprintf("    ↳ Dosya aktarılamadı ('%s'): %v", file.Name, mvErr))
+			e.log("WARNING", i18n.Tf("log_dedup_016", "    ↳ Dosya aktarılamadı ('%s'): %v", file.Name, mvErr))
 		}
 	}
 
@@ -496,7 +498,7 @@ func (e *DedupEngine) mergeFolderRecursive(
 				if e.checkPauseAndStop(ctx) {
 					return ctx.Err()
 				}
-				e.log("INFO", fmt.Sprintf("    📂 Ana klasör içi mükerrer alt klasör birleştiriliyor: '%s' (ID: %s ➔ En Eski ID: %s)",
+				e.log("INFO", i18n.Tf("log_dedup_017", "    📂 Ana klasör içi mükerrer alt klasör birleştiriliyor: '%s' (ID: %s ➔ En Eski ID: %s)",
 					dupPrimary.Name, dupPrimary.Id, oldestPrimary.Id))
 				_ = e.mergeFolderRecursive(ctx, srv, oldestPrimary.Id, dupPrimary.Id, folderPath+"/"+oldestPrimary.Name, totalMoved, totalTrashed)
 			}
@@ -526,9 +528,9 @@ func (e *DedupEngine) mergeFolderRecursive(
 				if mvErr == nil {
 					*totalMoved++
 					primarySubMap[normSubName] = subfolder
-					e.log("INFO", fmt.Sprintf("    ↳ Benzersiz alt klasör taşındı: '%s' ➔ '%s'", subfolder.Name, folderPath))
+					e.log("INFO", i18n.Tf("log_dedup_018", "    ↳ Benzersiz alt klasör taşındı: '%s' ➔ '%s'", subfolder.Name, folderPath))
 				} else {
-					e.log("WARNING", fmt.Sprintf("    ↳ Alt klasör taşınamadı ('%s'): %v", subfolder.Name, mvErr))
+					e.log("WARNING", i18n.Tf("log_dedup_019", "    ↳ Alt klasör taşınamadı ('%s'): %v", subfolder.Name, mvErr))
 				}
 			} else {
 				// Duplicate subfolder exists! Compare CreatedTime to preserve the oldest subfolder
@@ -541,7 +543,7 @@ func (e *DedupEngine) mergeFolderRecursive(
 				}
 
 				if dupIsOlder {
-					e.log("INFO", fmt.Sprintf("    📂 Ortak alt klasör tespit edildi: '%s' (Kopya klasördeki daha eski: %s < %s). En eski alt klasör korunuyor...",
+					e.log("INFO", i18n.Tf("log_dedup_020", "    📂 Ortak alt klasör tespit edildi: '%s' (Kopya klasördeki daha eski: %s < %s). En eski alt klasör korunuyor...",
 						subfolder.Name, subfolder.CreatedTime, existingPrimarySub.CreatedTime))
 
 					// 1. Move the older subfolder under primaryFolderID
@@ -555,7 +557,7 @@ func (e *DedupEngine) mergeFolderRecursive(
 					_, mvErr := mvOldCall.Do()
 					NoteDriveItemChanged(srv, subfolder.Id) // WP6: again after the move
 					if mvErr != nil {
-						e.log("WARNING", fmt.Sprintf("    ↳ En eski alt klasör ana klasöre taşınamadı: %v, yedek akış deneniyor", mvErr))
+						e.log("WARNING", i18n.Tf("log_dedup_021", "    ↳ En eski alt klasör ana klasöre taşınamadı: %v, yedek akış deneniyor", mvErr))
 						_ = e.mergeFolderRecursive(ctx, srv, existingPrimarySub.Id, subfolder.Id, subPath, totalMoved, totalTrashed)
 						continue
 					}
@@ -568,7 +570,7 @@ func (e *DedupEngine) mergeFolderRecursive(
 					// 3. Update primarySubMap so future occurrences merge into this oldest subfolder
 					primarySubMap[normSubName] = subfolder
 				} else {
-					e.log("INFO", fmt.Sprintf("    📂 Ortak alt klasör tespit edildi: '%s' (Ana klasördeki daha eski veya eşit: %s <= %s). Birleştiriliyor...",
+					e.log("INFO", i18n.Tf("log_dedup_022", "    📂 Ortak alt klasör tespit edildi: '%s' (Ana klasördeki daha eski veya eşit: %s <= %s). Birleştiriliyor...",
 						subfolder.Name, existingPrimarySub.CreatedTime, subfolder.CreatedTime))
 
 					// existingPrimarySub is older (or same age).
@@ -587,11 +589,11 @@ func (e *DedupEngine) mergeFolderRecursive(
 	}
 	remaining, lErr := listFolderItems(ctx, srv, fmt.Sprintf("'%s' in parents and trashed = false", dupFolderID))
 	if lErr != nil {
-		e.log("WARNING", fmt.Sprintf("  ↳ Mükerrer klasörün boş olduğu doğrulanamadı, çöpe taşınmadı ('%s'): %v", folderPath, lErr))
+		e.log("WARNING", i18n.Tf("log_dedup_023", "  ↳ Mükerrer klasörün boş olduğu doğrulanamadı, çöpe taşınmadı ('%s'): %v", folderPath, lErr))
 		return lErr
 	}
 	if len(remaining) > 0 {
-		e.log("WARNING", fmt.Sprintf("  ↳ Mükerrer klasörde %d öğe taşınamadan kaldı, klasör çöpe taşınmadı ('%s', ID: %s)", len(remaining), folderPath, dupFolderID))
+		e.log("WARNING", i18n.Tf("log_dedup_024", "  ↳ Mükerrer klasörde %d öğe taşınamadan kaldı, klasör çöpe taşınmadı ('%s', ID: %s)", len(remaining), folderPath, dupFolderID))
 		return fmt.Errorf("mükerrer klasör boş değil (%d öğe kaldı): %s", len(remaining), folderPath)
 	}
 
@@ -604,9 +606,9 @@ func (e *DedupEngine) mergeFolderRecursive(
 	NoteDriveItemChanged(srv, dupFolderID) // WP6: again after the trash
 	if trErr == nil {
 		*totalTrashed++
-		e.log("INFO", fmt.Sprintf("  ↳ Boşalan mükerrer klasör çöpe taşındı: '%s' (ID: %s)", folderPath, dupFolderID))
+		e.log("INFO", i18n.Tf("log_dedup_025", "  ↳ Boşalan mükerrer klasör çöpe taşındı: '%s' (ID: %s)", folderPath, dupFolderID))
 	} else {
-		e.log("WARNING", fmt.Sprintf("  ↳ Mükerrer klasör çöpe taşınamadı ('%s'): %v", folderPath, trErr))
+		e.log("WARNING", i18n.Tf("log_dedup_026", "  ↳ Mükerrer klasör çöpe taşınamadı ('%s'): %v", folderPath, trErr))
 	}
 
 	return nil

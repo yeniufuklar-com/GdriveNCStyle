@@ -1,6 +1,7 @@
 package ncommander
 
 import (
+	"gdrive_mirror_wails/pkg/i18n"
 	"context"
 	"errors"
 	"fmt"
@@ -230,7 +231,7 @@ func shareDoAttempts(ctx context.Context, logf shareLogger, attempts int, op fun
 		}
 		last = e
 		if info := gdrive.Classify(e); info.Retryable {
-			shareLog(logf, "WARNING", fmt.Sprintf("Paylaşım: geçici hata (%s/%s), yeniden denenebilir", info.Class, info.Reason))
+			shareLog(logf, "WARNING", i18n.Tf("log_sharing_001", "Paylaşım: geçici hata (%s/%s), yeniden denenebilir", info.Class, info.Reason))
 			return e
 		}
 		return nil // permanent: stop retrying, surface via last
@@ -570,11 +571,11 @@ func (s *GDriveFileSource) ShareAddPeople(ctx context.Context, paths []string, r
 				if firstErr == nil {
 					firstErr = se
 				}
-				shareLog(logf, "WARNING", fmt.Sprintf("Paylaşım: kişi eklenemedi (%s, rol=%s): %s", maskEmail(e), req.Role, se.Code))
+				shareLog(logf, "WARNING", i18n.Tf("log_sharing_002", "Paylaşım: kişi eklenemedi (%s, rol=%s): %s", maskEmail(e), req.Role, se.Code))
 				continue
 			}
 			okCount++
-			shareLog(logf, "INFO", fmt.Sprintf("Paylaşım: kişi eklendi (%s, rol=%s)", maskEmail(e), req.Role))
+			shareLog(logf, "INFO", i18n.Tf("log_sharing_003", "Paylaşım: kişi eklendi (%s, rol=%s)", maskEmail(e), req.Role))
 		}
 		switch {
 		case firstErr == nil:
@@ -627,7 +628,7 @@ func (s *GDriveFileSource) ShareUpdateRole(ctx context.Context, p, permissionID,
 	}); uErr != nil {
 		return uErr
 	}
-	shareLog(logf, "INFO", fmt.Sprintf("Paylaşım: yetki güncellendi (%s -> %s)", f.Name, role))
+	shareLog(logf, "INFO", i18n.Tf("log_sharing_004", "Paylaşım: yetki güncellendi (%s -> %s)", f.Name, role))
 	return nil
 }
 
@@ -663,7 +664,7 @@ func (s *GDriveFileSource) ShareRemove(ctx context.Context, p, permissionID stri
 	}); dErr != nil && shareCodeOf(dErr) != ShareErrNotFound {
 		return dErr
 	}
-	shareLog(logf, "INFO", fmt.Sprintf("Paylaşım: erişim kaldırıldı (%s)", f.Name))
+	shareLog(logf, "INFO", i18n.Tf("log_sharing_005", "Paylaşım: erişim kaldırıldı (%s)", f.Name))
 	return nil
 }
 
@@ -714,7 +715,7 @@ func (s *GDriveFileSource) ShareSetGeneralAccess(ctx context.Context, paths []st
 			res.ErrorCode, res.Error = shareErrParts(opErr)
 		} else {
 			res.OK = true
-			shareLog(logf, "INFO", fmt.Sprintf("Paylaşım: genel erişim '%s' ayarlandı (%s)", accessType, f.Name))
+			shareLog(logf, "INFO", i18n.Tf("log_sharing_006", "Paylaşım: genel erişim '%s' ayarlandı (%s)", accessType, f.Name))
 		}
 		out = append(out, res)
 	}

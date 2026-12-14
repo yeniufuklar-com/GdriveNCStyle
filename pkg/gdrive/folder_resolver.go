@@ -8,6 +8,7 @@ package gdrive
 // duplicate them either.
 
 import (
+	"gdrive_mirror_wails/pkg/i18n"
 	"context"
 	"errors"
 	"fmt"
@@ -421,6 +422,6 @@ func (r *FolderResolver) warnDuplicates(opts *EnsureFolderOptions, parentID, nam
 	r.warned[key] = true
 	r.mu.Unlock()
 	if first {
-		r.log(opts, "WARNING", fmt.Sprintf("Drive'da aynı üst klasörde '%s' adlı %d klasör var (mükerrer). İlk bulunan kullanılıyor; \"Mükerrer klasörleri birleştir\" aracıyla birleştirmeniz önerilir.", name, n))
+		r.log(opts, "WARNING", i18n.Tf("log_folder_resolver_001", "Drive'da aynı üst klasörde '%s' adlı %d klasör var (mükerrer). İlk bulunan kullanılıyor; \"Mükerrer klasörleri birleştir\" aracıyla birleştirmeniz önerilir.", name, n))
 	}
 }

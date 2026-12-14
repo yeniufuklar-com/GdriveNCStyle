@@ -32,6 +32,7 @@ import (
 	"gdrive_mirror_wails/pkg/appdir"
 	"gdrive_mirror_wails/pkg/config"
 	"gdrive_mirror_wails/pkg/fsutil"
+	"gdrive_mirror_wails/pkg/i18n"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -266,7 +267,7 @@ func checkKnownHost(proto, host string, port int, alg, fp string) error {
 		// Without a persisted pin every connection would be "first": fail closed.
 		return fmt.Errorf("sunucu kimliği known_hosts dosyasına kaydedilemedi, bağlantı reddedildi (%s): %w", path, err)
 	}
-	logKnownHosts("WARNING", fmt.Sprintf("NCommander: %s %s ilk bağlantı, sunucu anahtarı kaydedildi: %s %s",
+	logKnownHosts("WARNING", i18n.Tf("log_known_hosts_001", "NCommander: %s %s ilk bağlantı, sunucu anahtarı kaydedildi: %s %s",
 		strings.ToUpper(proto), addr, alg, fp))
 	return nil
 }
@@ -311,7 +312,7 @@ func ForgetKnownHost(proto, host string, port int) (bool, error) {
 	if err := saveKnownHostsLocked(path, f); err != nil {
 		return false, fmt.Errorf("known_hosts güncellenemedi (%s): %w", path, err)
 	}
-	logKnownHosts("WARNING", fmt.Sprintf("NCommander: %s %s için kayıtlı sunucu anahtarı kullanıcı onayıyla silindi; sonraki bağlantıda yeni anahtar kaydedilecek.",
+	logKnownHosts("WARNING", i18n.Tf("log_known_hosts_002", "NCommander: %s %s için kayıtlı sunucu anahtarı kullanıcı onayıyla silindi; sonraki bağlantıda yeni anahtar kaydedilecek.",
 		strings.ToUpper(proto), knownHostAddr(host, port)))
 	return true, nil
 }
@@ -381,7 +382,7 @@ func TrustKnownHost(proto, host string, port int, alg, fp string) error {
 	if err := saveKnownHostsLocked(path, f); err != nil {
 		return fmt.Errorf("known_hosts güncellenemedi (%s): %w", path, err)
 	}
-	logKnownHosts("WARNING", fmt.Sprintf("NCommander: %s %s için sunucu anahtarı kullanıcı onayıyla güncellendi: %s %s",
+	logKnownHosts("WARNING", i18n.Tf("log_known_hosts_003", "NCommander: %s %s için sunucu anahtarı kullanıcı onayıyla güncellendi: %s %s",
 		strings.ToUpper(proto), knownHostAddr(host, port), alg, fp))
 	return nil
 }
@@ -447,14 +448,14 @@ func recordCAVerifiedHost(host string, port int, fp string) error {
 	}
 	f.Hosts[key] = knownHostRecord{Algorithm: knownHostAlgX509CA, Fingerprint: fp, FirstSeen: firstSeen}
 	if err := saveKnownHostsLocked(path, f); err != nil {
-		logKnownHosts("WARNING", fmt.Sprintf("NCommander: FTPS %s CA ile doğrulandı ancak known_hosts kaydedilemedi (%s): %v", addr, path, err))
+		logKnownHosts("WARNING", i18n.Tf("log_known_hosts_004", "NCommander: FTPS %s CA ile doğrulandı ancak known_hosts kaydedilemedi (%s): %v", addr, path, err))
 		return nil
 	}
 	switch {
 	case !ok:
-		logKnownHosts("INFO", fmt.Sprintf("NCommander: FTPS %s sertifikası CA ile doğrulandı ve kaydedildi: %s", addr, fp))
+		logKnownHosts("INFO", i18n.Tf("log_known_hosts_005", "NCommander: FTPS %s sertifikası CA ile doğrulandı ve kaydedildi: %s", addr, fp))
 	case rec.Algorithm != knownHostAlgX509CA:
-		logKnownHosts("WARNING", fmt.Sprintf("NCommander: FTPS %s artık CA ile doğrulanan sertifika sunuyor; kayıt güncellendi (%s %s -> %s %s)",
+		logKnownHosts("WARNING", i18n.Tf("log_known_hosts_006", "NCommander: FTPS %s artık CA ile doğrulanan sertifika sunuyor; kayıt güncellendi (%s %s -> %s %s)",
 			addr, rec.Algorithm, rec.Fingerprint, knownHostAlgX509CA, fp))
 	}
 	return nil

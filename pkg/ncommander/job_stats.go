@@ -1,9 +1,8 @@
 package ncommander
 
 import (
-	"fmt"
-
 	"gdrive_mirror_wails/pkg/gdrive"
+	"gdrive_mirror_wails/pkg/i18n"
 )
 
 // WP10: end-of-job observability. beginJobStats snapshots the throttle
@@ -57,7 +56,7 @@ func (js *jobStats) finish(logf func(level, msg string), gate *gdrive.Concurrenc
 	}
 	if gate != nil {
 		st := gate.Stats()
-		logf("INFO", fmt.Sprintf("NCommander: otomatik eşzamanlılık özeti — başlangıç: %d, son: %d, en düşük: %d, en fazla: %d, azalış: %d, artış: %d",
+		logf("INFO", i18n.Tf("log_job_stats_001", "NCommander: otomatik eşzamanlılık özeti — başlangıç: %d, son: %d, en düşük: %d, en fazla: %d, azalış: %d, artış: %d",
 			js.startLimit, st.Limit, st.MinLimit, st.Max, st.Decreases, st.Increases))
 	}
 }
