@@ -128,10 +128,10 @@ Bu darboğazı kökünden çözmek için **üç aşamalı akışlı (streaming) 
 ## 5. 📁 İlgili Kaynak Kod Referansları
 
 * **Streaming Tarayıcı ve Boş Klasör Yönetimi:**  
-  [`pkg/ncommander/operations.go`](file:///media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama/pkg/ncommander/operations.go#L1441-L1732) (`streamScanAndEnqueue`, `streamScanDirRecursive`)
+  [`pkg/ncommander/operations.go`](../pkg/ncommander/operations.go#L1441-L1732) (`streamScanAndEnqueue`, `streamScanDirRecursive`)
 * **JIT Klasör Oluşturma Çağrısı:**  
-  [`pkg/ncommander/operations.go`](file:///media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama/pkg/ncommander/operations.go#L2023-L2037) (`executeTransferTask`)
+  [`pkg/ncommander/operations.go`](../pkg/ncommander/operations.go#L2023-L2037) (`executeTransferTask`)
 * **Yetkili Dizin İndeksi ve Singleflight Request Coalescing:**  
-  [`pkg/ncommander/gdrive_source.go`](file:///media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama/pkg/ncommander/gdrive_source.go#L29-L85) (`callGroup`, `EnsureDirectory`, `s.sf.Do`)
+  [`pkg/ncommander/gdrive_source.go`](../pkg/ncommander/gdrive_source.go#L29-L85) (`callGroup`, `EnsureDirectory`, `s.sf.Do`)
 * **Doğrulama ve Yarış Testleri:**  
-  [`pkg/ncommander/operations_race_test.go`](file:///media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama/pkg/ncommander/operations_race_test.go)
+  [`pkg/ncommander/operations_race_test.go`](../pkg/ncommander/operations_race_test.go)

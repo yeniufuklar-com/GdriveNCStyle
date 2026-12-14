@@ -137,10 +137,10 @@ Tüm sertleştirme ve optimizasyon çalışmaları üç bağımsız katmanda do�
 
 ## 6. 📁 Referans Dosyalar ve İlgili Kod Konumları
 
-- **Transfer Motoru ve İşlemler:** [`pkg/ncommander/operations.go`](file:///media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama/pkg/ncommander/operations.go)
-- **Google Drive Depolama ve İndeks:** [`pkg/ncommander/gdrive_source.go`](file:///media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama/pkg/ncommander/gdrive_source.go)
-- **Yerel Depolama ve Güvenli Silme:** [`pkg/ncommander/local_source.go`](file:///media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama/pkg/ncommander/local_source.go)
-- **Yüksek Hız ve Hız Sınırlayıcı:** [`pkg/gdrive/ratelimit.go`](file:///media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama/pkg/gdrive/ratelimit.go)
-- **Transfer Veri Modelleri & NameReserver:** [`pkg/ncommander/models.go`](file:///media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama/pkg/ncommander/models.go)
-- **Adli ve Yarış Testleri:** [`pkg/ncommander/operations_race_test.go`](file:///media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama/pkg/ncommander/operations_race_test.go), [`pkg/ncommander/local_source_delete_test.go`](file:///media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama/pkg/ncommander/local_source_delete_test.go)
-- **Orijinal Mimari Tasarım Planı:** [`docs/NCOMMANDER_TRANSFER_ARCHITECTURE_PLAN.md`](file:///media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama/docs/NCOMMANDER_TRANSFER_ARCHITECTURE_PLAN.md)
+- **Transfer Motoru ve İşlemler:** [`pkg/ncommander/operations.go`](../pkg/ncommander/operations.go)
+- **Google Drive Depolama ve İndeks:** [`pkg/ncommander/gdrive_source.go`](../pkg/ncommander/gdrive_source.go)
+- **Yerel Depolama ve Güvenli Silme:** [`pkg/ncommander/local_source.go`](../pkg/ncommander/local_source.go)
+- **Yüksek Hız ve Hız Sınırlayıcı:** [`pkg/gdrive/ratelimit.go`](../pkg/gdrive/ratelimit.go)
+- **Transfer Veri Modelleri & NameReserver:** [`pkg/ncommander/models.go`](../pkg/ncommander/models.go)
+- **Adli ve Yarış Testleri:** [`pkg/ncommander/operations_race_test.go`](../pkg/ncommander/operations_race_test.go), [`pkg/ncommander/local_source_delete_test.go`](../pkg/ncommander/local_source_delete_test.go)
+- **Orijinal Mimari Tasarım Planı:** [`docs/NCOMMANDER_TRANSFER_ARCHITECTURE_PLAN.md`](../docs/NCOMMANDER_TRANSFER_ARCHITECTURE_PLAN.md)

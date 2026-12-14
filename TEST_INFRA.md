@@ -71,7 +71,7 @@ bash ./test/ncshare_e2e/run_e2e.sh
 ## 5. Directory Layout & File Mapping
 
 ```text
-GDriveAynalama/
+GdriveNCStyle/
 ├── TEST_INFRA.md                          # This infrastructure specification
 ├── e2e_ncshare_app_test.go                # //go:build e2e_ncshare — F10 & F11 Wails App E2E (package main)
 └── test/ncshare_e2e/

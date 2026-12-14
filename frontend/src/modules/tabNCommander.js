@@ -1,5 +1,5 @@
 // frontend/src/modules/tabNCommander.js
-// NCommander: Dual-Panel Norton Commander Module for GDriveAynalama
+// NCommander: Dual-Panel Norton Commander Module for GdriveNCStyle
 
 import { EventsOn } from '../../wailsjs/runtime/runtime.js';
 import { showAppAlert, showAppConfirm } from './dialogs.js';

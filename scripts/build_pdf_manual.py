@@ -470,5 +470,5 @@ def build_manual_pdf(workspace_dir):
     print("✅ Profesyonel PDF başarıyla oluşturuldu!")
 
 if __name__ == "__main__":
-    workspace = "/media/user/DATA/-=AIProjects=-/Projects/GDriveAynalama"
+    workspace = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     build_manual_pdf(workspace)

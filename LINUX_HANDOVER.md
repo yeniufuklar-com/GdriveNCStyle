@@ -2,7 +2,7 @@
 
 > **Tarih:** 09 Kasım 2026  
 > **Aktif Sürüm:** `v2.4.2`  
-> **Uzak Depo (Git):** `https://github.com/yeniufuklar-com/GDriveAynalama.git`  
+> **Uzak Depo (Git):** `https://github.com/yeniufuklar-com/GdriveNCStyle.git`  
 > **Varsayılan Dal:** `master` (Tam senkronize)
 
 ---

@@ -84,7 +84,7 @@ func TestResolve_WindowsInstalledDecisionTable(t *testing.T) {
 			map[string]bool{`C:\Program Files\GDriveTools\portable.flag`: true}, nil, `C:\Program Files\GDriveTools`, SourceExeDir, false},
 		{"D drive tools folder", `D:\Araçlar\GDriveTools\GDriveTools.exe`, std, nil, nil, `D:\Araçlar\GDriveTools`, SourceExeDir, false},
 		{"user folder (portable zip)", `C:\Users\u\Downloads\GDriveTools-portable\GDriveTools.exe`, std, nil, nil, `C:\Users\u\Downloads\GDriveTools-portable`, SourceExeDir, false},
-		{"build/bin", `C:\src\GDriveAynalama\build\bin\GDriveTools.exe`, std, nil, nil, `C:\src\GDriveAynalama\build\bin`, SourceExeDir, false},
+		{"build/bin", `C:\src\GdriveNCStyle\build\bin\GDriveTools.exe`, std, nil, nil, `C:\src\GdriveNCStyle\build\bin`, SourceExeDir, false},
 		{"sibling Program Files2", `C:\Program Files2\GDriveTools\GDriveTools.exe`, std, nil, nil, `C:\Program Files2\GDriveTools`, SourceExeDir, false},
 		{"sibling Program Files (x86)2", `C:\Program Files (x86)2\GDriveTools\GDriveTools.exe`, std, nil, nil, `C:\Program Files (x86)2\GDriveTools`, SourceExeDir, false},
 		{"other drive same folder name", `D:\Program Files\GDriveTools\GDriveTools.exe`, std, nil, nil, `D:\Program Files\GDriveTools`, SourceExeDir, false},
