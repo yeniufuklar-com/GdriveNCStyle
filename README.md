@@ -41,6 +41,8 @@ GDrive Tools & NCommander is a cross-platform desktop application for moving, sy
 - **Web Links:** share files or folders that anyone can download in a browser, with no app needed. Links have expiry times (24 h by default) and download limits (4 by default), optional PIN, streamed ZIP for folders, and a live download tracker with an archive.
 - **Five ways to reach your shares:** embedded Tailscale Funnel (`tsnet`), Cloudflare Tunnel, SSH tunnel, DDNS + UPnP port mapping, or LAN-only mode.
 
+  **Why tunnels?** Sharing straight from a home or office connection often doesn't work. Many internet providers, including many in Turkey, put customers behind CGNAT or a proxy with an internal IP address, so port forwarding and UPnP can't make your computer reachable from the internet. Tailscale Funnel and Cloudflare Tunnel connect outward instead, so shares and Web Links work without a public IP or open ports. If your connection does allow incoming connections, DDNS + UPnP and LAN mode are still there.
+
 ### 🛡️ 24/7 background share service
 - A headless service (`gdrivetools-service` / `GDriveToolsService.exe`) keeps shares and Web Links online after the desktop app is closed.
 - Runs as a `systemd --user` service on Linux and as a Windows service; install, start/stop and autostart are controlled from the Settings window, and shares hand over seamlessly through an authenticated local IPC channel.

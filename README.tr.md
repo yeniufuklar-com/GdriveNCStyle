@@ -46,6 +46,8 @@
   4. **DDNS (`ncshare_public_host`) + UPnP IGD** otomatik port yönlendirme
   5. **Yalnızca Yerel Ağ (LAN) Modu:** Harici WAN IP sorgusu, UPnP ve `100.x.x.x` Tailnet IP'si olmadan doğrudan RFC1918 yerel ağ IP'si
 
+  **Neden tünel?** Ev veya ofis bağlantısından doğrudan paylaşım çoğu zaman mümkün olmuyor. Türkiye'deki birçok servis sağlayıcı dahil olmak üzere pek çok internet sağlayıcısı aboneleri CGNAT ya da bir proxy arkasından, dahili bir IP adresiyle internete çıkarıyor. Bu durumda port yönlendirme ve UPnP bilgisayarı internetten erişilebilir hale getiremiyor. Tailscale Funnel ve Cloudflare Tunnel ise bağlantıyı içeriden dışarıya doğru kurduğu için paylaşımlar ve Web Linkler genel IP ya da açık port gerektirmeden çalışıyor. Bağlantınız dışarıdan gelen bağlantılara izin veriyorsa DDNS + UPnP ve yerel ağ modu da kullanılabilir.
+
 ### 3. Yüksek Hızlı Transfer Motoru & SQLite Kalıcı Kuyruk
 - **SQLite (`queue.db` WAL Modu) Kalıcılık & Kurtarma:** Yarıda kalan veya çöken transfer işleri uygulama açılışında kurtarma kartıyla devam ettirilebilir; saf Go (`modernc.org/sqlite`) sürücüsü sayesinde CGO bağımlılığı yoktur.
 - **Uyarlanabilir Eşzamanlılık (`fixed` / `auto` AIMD):** 1–32 eşzamanlı worker ve 3 kademeli parçalı hız sınırı (**1 MB/s – 10 GB/s** veya sınırsız); Google API `429`/`5xx` yanıtlarına göre çalışan AIMD hız denetleyicisi.
