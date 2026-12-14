@@ -32,6 +32,14 @@
 - **Güvenli Silme Modeli:** Yerel panellerde varsayılan silme (`Del` / `F8`) dosyaları işletim sistemi Çöp Kutusu'na gönderir (`SHFileOperationW` Windows'ta; `gio trash` + `.trashinfo` Linux'ta) ve Çöp Kutusu başarısız olursa kalıcı silmeye düşmez. Yerel panelde kalıcı silme (`Shift+Del` / `Shift+F8`) ise 6 iş parçacıklı paralel motor ve iptal düğmesi ile çalışır; Google Drive ve paylaşılan Drive linklerinde kalıcı silme tamamen kapalıdır.
 - **F9 Derin Karşılaştırma & Senkron Hizalama:** İki panel arasında eksik/farklı/güncel dosyaları yan yana hizalayarak yalnızca farkları aktarma.
 
+**İsteğe bağlı sekmeler:** NCommander'ın yanında dört görev sekmesi bulunur. Varsayılan olarak kapalıdırlar; **Ayarlar → Görünür Sekmeler** bölümünden açılabilir, sekme başlığına sağ tıklanarak yeniden gizlenebilirler.
+- **GDrive'dan Lokale:** Seçilen Drive klasör ve dosyalarını yerel bir klasöre indirir ve eşler.
+- **Lokalden GDrive'a:** Yerel klasörleri sürükle-bırak ve klasör içi seçimle Drive'a yükler.
+- **Karşılaştır:** Yerel bir klasörü Drive klasörüyle yan yana koyar, farkları gösterir ve iki yönde eşitler.
+- **Gmail Ek Kaydedici:** E-posta eklerini tarih, gönderen veya dosya türüne göre süzerek Drive'a kaydeder.
+
+Bu sekmeler büyük hacimli işler için uygundur. Büyük bir indirme, yükleme ya da Gmail arşivlemesi kendi ilerleme çubuğuyla arka planda sürerken siz varsayılan Çift Panel ekranında çalışmaya devam edebilirsiniz.
+
 ### 2. NCShare P2P (`ncmagnet`) & Tarayıcı İndirme Linkleri (`Web Link`)
 - **NCShare P2P (`ncshare://v1/`):** Yerel bir klasörü salt-okunur (`ro`), bırakma kutusu (`drop`) veya okuma/yazma (`rw`) izinleriyle, opsiyonel PIN ve TLS parmak izi doğrulamasıyla başka bir NCommander istemcisine açma, canlı misafir oturumlarını izleme ve tek tıkla bağlantıyı sonlandırma (Kick).
 - **Tarayıcı İndirme Linkleri (`/d/<shareID>?t=<token>`):** Karşı tarafta hiçbir uygulama olmadan yalnızca tarayıcı üzerinden tek dosya veya klasör indirme:

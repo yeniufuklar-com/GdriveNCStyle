@@ -29,6 +29,15 @@ GDrive Tools & NCommander is a cross-platform desktop application for moving, sy
 - Safe delete: local deletes go to the OS Recycle Bin / Trash by default; permanent delete is explicit (`Shift+Del`) and disabled on Drive sources.
 - Accent-aware search and wildcard filtering (`*`, `?`), including Turkish characters.
 
+### 🗂️ Optional tabs
+Next to NCommander there are four task tabs. They are off by default: turn them on under **Settings → Visible Tabs**, and right-click a tab title to hide it again.
+- **GDrive → Local:** downloads selected Drive folders and files to a local folder and keeps them mirrored.
+- **Local → GDrive:** uploads local folders to Drive, with drag and drop and per-folder selection.
+- **Compare:** puts a local folder next to a Drive folder, shows what differs and syncs in either direction.
+- **Gmail Attachment Saver:** saves email attachments to Drive, filtered by date, sender or file type.
+
+These tabs are made for large jobs. A big download, upload or Gmail archive keeps running in the background with its own progress bar, so you can go on working in the default dual-pane screen meanwhile.
+
 ### 🚀 Transfer engine and persistent queue
 - **SQLite (WAL) job queue:** interrupted or crashed transfers resume on the next start. Pure-Go driver, no CGO needed.
 - **Adaptive concurrency:** 1–32 workers in fixed or automatic (AIMD) mode, driven by Google API `429`/`5xx` responses; optional bandwidth limit from 1 MB/s to 10 GB/s.
