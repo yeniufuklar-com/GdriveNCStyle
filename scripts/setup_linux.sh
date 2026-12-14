@@ -130,15 +130,28 @@ echo -e "\n${CYAN}[5/5] Linux Mint Masaüstü Başlatıcı Entegrasyonu...${NC}"
 APPS_DIR="$HOME/.local/share/applications"
 mkdir -p "$APPS_DIR"
 DESKTOP_SRC="$PROJECT_ROOT/build/linux/GDriveTools.desktop"
-DESKTOP_DEST="$APPS_DIR/GDriveTools.desktop"
+# Geliştirme başlatıcısı ayrı bir adla yazılır: .deb paketinin kurduğu
+# /usr/share/applications/GDriveTools.desktop ile aynı adı taşırsa onu gölgeler
+# ve proje klasörü taşınınca/yeniden adlandırılınca menüden program açılmaz.
+DESKTOP_DEST="$APPS_DIR/GDriveTools-dev.desktop"
+LEGACY_DEST="$APPS_DIR/GDriveTools.desktop"
+
+# Bu betiğin eski sürümlerinin aynı adla yazdığı başlatıcıyı kaldır
+# (yalnızca bir derleme klasörünü gösteriyorsa; kullanıcının kendi dosyasına dokunma).
+if [ -f "$LEGACY_DEST" ] && grep -q '^Exec=.*/build/bin/GDriveTools' "$LEGACY_DEST"; then
+    rm -f "$LEGACY_DEST"
+    echo -e "${YELLOW}Eski geliştirme başlatıcısı kaldırıldı: $LEGACY_DEST${NC}"
+fi
 
 if [ -f "$DESKTOP_SRC" ]; then
     cp "$DESKTOP_SRC" "$DESKTOP_DEST"
     # İkon ve binary yollarını dinamik olarak yerel dizine bağla
-    sed -i "s|Exec=GDriveTools|Exec=$PROJECT_ROOT/build/bin/GDriveTools|" "$DESKTOP_DEST"
+    sed -i "s|Exec=GDriveTools|Exec=\"$PROJECT_ROOT/build/bin/GDriveTools\"|" "$DESKTOP_DEST"
     sed -i "s|Icon=gdrive-tools|Icon=$PROJECT_ROOT/build/appicon.png|" "$DESKTOP_DEST"
+    sed -i "s|^Name=\(.*\)$|Name=\1 (Geliştirme)|" "$DESKTOP_DEST"
     chmod +x "$DESKTOP_DEST"
-    echo -e "${GREEN}Masaüstü başlatıcı oluşturuldu: $DESKTOP_DEST${NC}"
+    command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
+    echo -e "${GREEN}Geliştirme başlatıcısı oluşturuldu: $DESKTOP_DEST${NC}"
 fi
 
 echo -e "\n====================================================================="
