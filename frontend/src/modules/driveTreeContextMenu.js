@@ -1,6 +1,6 @@
 import { CreateDriveFolder, RenameDriveFolder } from '../../wailsjs/go/main/App.js';
 import { state, formatDisplayName } from './state.js';
-import { t } from './i18n.js';
+import { t, tf } from './i18n.js';
 import { showAppAlert, showAppPrompt } from './dialogs.js';
 import { logAction } from './logger.js';
 import { openPropertiesModal } from './tabNCommander.js';
@@ -84,21 +84,21 @@ export function setupDriveContextMenuListeners(getTargetTreeNodeFullPath) {
             const targetNode = currentContextDriveNode;
 
             if (targetID === '__shared_with_me__') {
-                showAppAlert(t('shared_with_me_read_only_root', "'Benimle Paylaşılanlar' sanal kökü üzerinde bu işlem yapılamaz."), 'Uyarı');
+                showAppAlert(t('shared_with_me_read_only_root', "'Benimle Paylaşılanlar' sanal kökü üzerinde bu işlem yapılamaz."), t('dialog_warning', 'Uyarı'));
                 return;
             }
 
             const newName = await showAppPrompt(
-                `"${currentContextDriveFolderName || 'Drive'}" altında yeni bir klasör adı girin:`,
+                tf('drv_new_folder_prompt', '"{parent}" altında yeni bir klasör adı girin:', { parent: currentContextDriveFolderName || 'Drive' }),
                 '',
-                '📁 Yeni Drive Klasörü Oluştur'
+                t('drv_new_folder_title', '📁 Yeni Drive Klasörü Oluştur')
             );
 
             if (newName && newName.trim()) {
                 try {
                     logAction('INFO', `Yeni Drive Klasörü oluşturuluyor: "${newName}"...`);
                     const created = await CreateDriveFolder(targetID, newName.trim());
-                    showAppAlert(`"${created.name}" klasörü başarıyla oluşturuldu!`, 'Başarılı');
+                    showAppAlert(tf('drv_folder_created', '"{name}" klasörü başarıyla oluşturuldu!', { name: created.name }), t('title_success', 'Başarılı'));
 
                     if (targetNode) {
                         const childrenContainer = targetNode.querySelector('.tree-children');
@@ -112,7 +112,7 @@ export function setupDriveContextMenuListeners(getTargetTreeNodeFullPath) {
                         }
                     }
                 } catch (err) {
-                    showAppAlert(`Klasör oluşturulurken hata oluştu: ${err}`, 'Hata');
+                    showAppAlert(`${t('drv_folder_create_failed', 'Klasör oluşturulurken hata oluştu')}: ${err}`, t('title_error', 'Hata'));
                     logAction('ERROR', `Yeni klasör oluşturulamadı: ${err}`);
                 }
             }
@@ -131,23 +131,23 @@ export function setupDriveContextMenuListeners(getTargetTreeNodeFullPath) {
                 showAppAlert(
                     folderID === '__shared_with_me__'
                         ? t('shared_with_me_read_only_root', "'Benimle Paylaşılanlar' sanal kökü üzerinde bu işlem yapılamaz.")
-                        : 'Kök klasör yeniden adlandırılamaz.',
-                    'Uyarı'
+                        : t('drv_root_no_rename', 'Kök klasör yeniden adlandırılamaz.'),
+                    t('dialog_warning', 'Uyarı')
                 );
                 return;
             }
 
             const newName = await showAppPrompt(
-                `"${currentName}" için yeni ismi girin:`,
+                tf('drv_rename_prompt', '"{name}" için yeni ismi girin:', { name: currentName }),
                 currentName,
-                '✏️ Drive Klasörünü Yeniden Adlandır'
+                t('drv_rename_title', '✏️ Drive Klasörünü Yeniden Adlandır')
             );
 
             if (newName && newName.trim() && newName.trim() !== currentName) {
                 try {
                     logAction('INFO', `Drive Klasörü yeniden adlandırılıyor: "${currentName}" -> "${newName.trim()}"...`);
                     await RenameDriveFolder(folderID, newName.trim());
-                    showAppAlert(`Klasör başarıyla "${newName.trim()}" olarak yeniden adlandırıldı!`, 'Başarılı');
+                    showAppAlert(tf('drv_folder_renamed', 'Klasör başarıyla "{name}" olarak yeniden adlandırıldı!', { name: newName.trim() }), t('title_success', 'Başarılı'));
 
                     if (targetNode) {
                         targetNode.dataset.name = newName.trim();
@@ -167,7 +167,7 @@ export function setupDriveContextMenuListeners(getTargetTreeNodeFullPath) {
                         }
                     }
                 } catch (err) {
-                    showAppAlert(`Klasör yeniden adlandırılırken hata oluştu: ${err}`, 'Hata');
+                    showAppAlert(`${t('drv_folder_rename_failed', 'Klasör yeniden adlandırılırken hata oluştu')}: ${err}`, t('title_error', 'Hata'));
                     logAction('ERROR', `Klasör yeniden adlandırılamadı: ${err}`);
                 }
             }

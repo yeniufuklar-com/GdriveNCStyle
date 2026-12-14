@@ -246,10 +246,14 @@ const escapeHtml = (str) => {
 
 const renderPreviewContentMatch = tabNCommanderJs.match(/export function renderPreviewContent\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
 assert.ok(renderPreviewContentMatch, 'renderPreviewContent must exist');
-const renderPreviewContent = new Function(
-    'panel', 'data', 'escapeHtml', 'formatFileSize', 'formatBytes',
+const renderPreviewContentRaw = new Function(
+    'panel', 'data', 'escapeHtml', 'formatFileSize', 'formatBytes', 't', 'tf',
     renderPreviewContentMatch[2]
 );
+// The real module resolves t/tf from i18n.js; here the Turkish fallback text is used.
+const tStub = (key, fallback) => fallback;
+const tfStub = (key, fallback, vars = {}) => String(fallback).replace(/\{(\w+)\}/g, (m, n) => (n in vars ? String(vars[n]) : m));
+const renderPreviewContent = (panel, data, esc, fmtSize, fmtBytes) => renderPreviewContentRaw(panel, data, esc, fmtSize, fmtBytes, tStub, tfStub);
 
 // 3.1 Truncation with > 50 items
 console.log('  Testing truncation when items > 50...');

@@ -19,7 +19,7 @@ import {
     sortDriveItems,
     escapeHtml
 } from './state.js';
-import { t } from './i18n.js';
+import { t, tf } from './i18n.js';
 import { showAppAlert, showAppConfirm } from './dialogs.js';
 import { logAction } from './logger.js';
 import { openDriveContextMenu } from './driveTreeContextMenu.js';
@@ -201,7 +201,7 @@ export function setupCompareTabLogic(switchTabCallback) {
             clearCompareScreen();
 
             btnRunCompare.disabled = true;
-            btnRunCompare.textContent = '⏳ Karşılaştırılıyor...';
+            btnRunCompare.textContent = t('cmp_running', '⏳ Karşılaştırılıyor...');
             logAction('INFO', `Karşılaştırma başlatılıyor: '${localPath}' ↔ Drive ('${driveName}')`);
 
             try {
@@ -211,10 +211,10 @@ export function setupCompareTabLogic(switchTabCallback) {
                 logAction('INFO', `Karşılaştırma tamamlandı. Toplam ${res.summary.total_items} öğe analiz edildi.`);
             } catch (err) {
                 logAction('ERROR', `Karşılaştırma hatası: ${err}`);
-                await showAppAlert(`Karşılaştırma hatası: ${err}`);
+                await showAppAlert(`${t('cmp_error', 'Karşılaştırma hatası')}: ${err}`);
             } finally {
                 btnRunCompare.disabled = false;
-                btnRunCompare.textContent = '🔍 Karşılaştır & Fark Bul';
+                btnRunCompare.textContent = t('btn_run_compare', '🔍 Karşılaştır & Fark Bul');
             }
         });
     }
@@ -265,11 +265,11 @@ export function setupCompareTabLogic(switchTabCallback) {
             );
 
             if (uploadItems.length === 0) {
-                await showAppAlert('Yüklenecek farklı veya güncel yerel dosya/klasör bulunamadı.');
+                await showAppAlert(t('cmp_nothing_to_upload', 'Yüklenecek farklı veya güncel yerel dosya/klasör bulunamadı.'));
                 return;
             }
 
-            const ok = await showAppConfirm(`${uploadItems.length} adet farklı yerel öğe (dosya ve klasör) doğrudan Google Drive'a yüklensin mi?`);
+            const ok = await showAppConfirm(tf('cmp_confirm_upload', "{count} adet farklı yerel öğe (dosya ve klasör) doğrudan Google Drive'a yüklensin mi?", { count: uploadItems.length }));
             if (ok) {
                 resetUploadProgressBar();
                 updateUploadButtonStates(true, false);
@@ -298,11 +298,11 @@ export function setupCompareTabLogic(switchTabCallback) {
             );
 
             if (downloadItems.length === 0) {
-                await showAppAlert('İndirilecek farklı veya güncel Drive dosyası/klasörü bulunamadı.');
+                await showAppAlert(t('cmp_nothing_to_download', 'İndirilecek farklı veya güncel Drive dosyası/klasörü bulunamadı.'));
                 return;
             }
 
-            const ok = await showAppConfirm(`${downloadItems.length} adet farklı Drive öğesi (dosya ve klasör) doğrudan bilgisayarınıza indirilsin mi?`);
+            const ok = await showAppConfirm(tf('cmp_confirm_download', '{count} adet farklı Drive öğesi (dosya ve klasör) doğrudan bilgisayarınıza indirilsin mi?', { count: downloadItems.length }));
             if (ok) {
                 resetDownloadProgressBar();
                 updateDownloadButtonStates(true, false);
@@ -334,11 +334,11 @@ export function setupCompareTabLogic(switchTabCallback) {
 
             const totalDiffCount = uploadItems.length + downloadItems.length;
             if (totalDiffCount === 0) {
-                await showAppAlert('Tüm dosyalar zaten birebir güncel! Aksiyon gerekmiyor.');
+                await showAppAlert(t('cmp_all_synced', 'Tüm dosyalar zaten birebir güncel! Aksiyon gerekmiyor.'));
                 return;
             }
 
-            const ok = await showAppConfirm(`Akıllı İki Yönlü Eşitleme Başlatılsın mı?\n\n- ${uploadItems.length} Yerel öğe Drive'a yüklenecek\n- ${downloadItems.length} Drive öğesi Lokale indirilecek\n(Değişen dosyalarda her zaman yeni olan korunur)`);
+            const ok = await showAppConfirm(tf('cmp_confirm_sync', "Akıllı İki Yönlü Eşitleme Başlatılsın mı?\n\n- {up} Yerel öğe Drive'a yüklenecek\n- {down} Drive öğesi Lokale indirilecek\n(Değişen dosyalarda her zaman yeni olan korunur)", { up: uploadItems.length, down: downloadItems.length }));
             if (ok) {
                 if (uploadItems.length > 0) {
                     resetUploadProgressBar();
@@ -347,7 +347,7 @@ export function setupCompareTabLogic(switchTabCallback) {
                     const res = await SyncCompareUpload(localRoot, targetDriveID, uploadItems);
                     if (res !== 'OK') {
                         updateUploadButtonStates(false, false);
-                        await showAppAlert(`Yükleme hatası: ${res}`);
+                        await showAppAlert(`${t('err_upload', 'Yükleme hatası')}: ${res}`);
                         return;
                     }
                 }
@@ -358,7 +358,7 @@ export function setupCompareTabLogic(switchTabCallback) {
                     const res = await SyncCompareDownload(localRoot, targetDriveID, downloadItems);
                     if (res !== 'OK') {
                         updateDownloadButtonStates(false, false);
-                        await showAppAlert(`İndirme hatası: ${res}`);
+                        await showAppAlert(`${t('err_download', 'İndirme hatası')}: ${res}`);
                         return;
                     }
                 }
@@ -374,38 +374,41 @@ export function setupCompareTabLogic(switchTabCallback) {
 
             logAction('INFO', `Hedef Drive klasöründe ('${targetDriveID}') mükerrer klasörler taranıyor...`);
             btnCompareDedupDrive.disabled = true;
-            btnCompareDedupDrive.textContent = '⏳ Taranıyor...';
+            btnCompareDedupDrive.textContent = t('scanning_hourglass', '⏳ Taranıyor...');
 
             try {
                 const preview = await ScanDuplicateFolders(targetDriveID);
                 if (!preview || preview.duplicate_groups === 0) {
-                    await showAppAlert('Hedef Google Drive klasöründe aynı isimli hiçbir mükerrer klasör bulunamadı. Klasörleriniz zaten temiz!', 'Bilgi');
+                    await showAppAlert(t('cmp_dedup_none', 'Hedef Google Drive klasöründe aynı isimli hiçbir mükerrer klasör bulunamadı. Klasörleriniz zaten temiz!'), t('title_info', 'Bilgi'));
                     return;
                 }
 
-                let detailMsg = '🔍 Tespit Edilen Mükerrer Klasörler:\n';
+                let detailMsg = t('cmp_dedup_found_header', '🔍 Tespit Edilen Mükerrer Klasörler:') + '\n';
                 for (const g of (preview.details || []).slice(0, 8)) {
-                    detailMsg += `• ${g.folder_name} (${g.total_duplicates} adet kopya)\n`;
+                    detailMsg += `• ${g.folder_name} (${tf('cmp_dedup_copies', '{count} adet kopya', { count: g.total_duplicates })})\n`;
                 }
                 if ((preview.details || []).length > 8) {
-                    detailMsg += `... ve ${preview.details.length - 8} klasör grubu daha.\n`;
+                    detailMsg += tf('cmp_dedup_more', '... ve {count} klasör grubu daha.', { count: preview.details.length - 8 }) + '\n';
                 }
 
-                const confirmText = `Hedef Drive klasöründe toplam ${preview.duplicate_groups} adet mükerrer klasör grubu tespit edildi (${preview.merged_folders} adet fazla klasör).\n\n${detailMsg}\nBu klasörlerin içindeki tüm dosyalar en eski ana klasöre taşınıp boş kalan mükerrer kopyalar Drive çöp kutusuna taşınsın mı?\n\n(İşlemi üstteki işlem çubuğundan canlı olarak takip edebilir, duraklatabilir veya durdurabilirsiniz)`;
-                const ok = await showAppConfirm(confirmText, 'Mükerrer Klasörleri Birleştir');
+                const confirmText = tf('cmp_dedup_summary', 'Hedef Drive klasöründe toplam {groups} adet mükerrer klasör grubu tespit edildi ({extra} adet fazla klasör).', { groups: preview.duplicate_groups, extra: preview.merged_folders })
+                    + `\n\n${detailMsg}\n`
+                    + t('cmp_dedup_question', 'Bu klasörlerin içindeki tüm dosyalar en eski ana klasöre taşınıp boş kalan mükerrer kopyalar Drive çöp kutusuna taşınsın mı?')
+                    + '\n\n' + t('cmp_dedup_track_hint', '(İşlemi üstteki işlem çubuğundan canlı olarak takip edebilir, duraklatabilir veya durdurabilirsiniz)');
+                const ok = await showAppConfirm(confirmText, t('cmp_dedup_confirm_title', 'Mükerrer Klasörleri Birleştir'));
                 if (!ok) return;
 
                 logAction('INFO', `Drive mükerrer klasör birleştirmesi arka planda başlatılıyor...`);
                 const res = await StartDeduplicateDriveFolders(targetDriveID);
                 if (res !== 'OK') {
-                    await showAppAlert(`Başlatılamadı: ${res}`, 'Hata');
+                    await showAppAlert(`${t('err_start_failed', 'Başlatılamadı')}: ${res}`, t('title_error', 'Hata'));
                 }
             } catch (err) {
                 logAction('ERROR', `Mükerrer klasör birleştirme hatası: ${err.message || String(err)}`);
-                await showAppAlert(`Hata oluştu: ${err.message || String(err)}`, 'Hata');
+                await showAppAlert(`${t('err_occurred', 'Hata oluştu')}: ${err.message || String(err)}`, t('title_error', 'Hata'));
             } finally {
                 btnCompareDedupDrive.disabled = false;
-                btnCompareDedupDrive.textContent = '🧹 Mükerrer Klasörleri Birleştir & Temizle';
+                btnCompareDedupDrive.textContent = t('cmp_btn_dedup', '🧹 Mükerrer Klasörleri Birleştir & Temizle');
             }
         });
     }
@@ -431,8 +434,8 @@ export function clearCompareScreen() {
     if (compareSplitView) compareSplitView.style.display = 'none';
     if (compareDriveTreePanel) compareDriveTreePanel.style.display = 'none';
 
-    if (compareLocalContainer) compareLocalContainer.innerHTML = '<div class="tree-loading">Henüz karşılaştırma yapılmadı.</div>';
-    if (compareDriveContainer) compareDriveContainer.innerHTML = '<div class="tree-loading">Henüz karşılaştırma yapılmadı.</div>';
+    if (compareLocalContainer) compareLocalContainer.innerHTML = `<div class="tree-loading">${escapeHtml(t('cmp_not_yet', 'Henüz karşılaştırma yapılmadı.'))}</div>`;
+    if (compareDriveContainer) compareDriveContainer.innerHTML = `<div class="tree-loading">${escapeHtml(t('cmp_not_yet', 'Henüz karşılaştırma yapılmadı.'))}</div>`;
     if (compareLocalSubtitle) compareLocalSubtitle.textContent = '-';
     if (compareDriveSubtitle) compareDriveSubtitle.textContent = '-';
 
@@ -467,12 +470,12 @@ export function renderCompareResults(result) {
     if (compareSplitView) compareSplitView.style.display = 'flex';
 
     const s = result.summary;
-    if (badgeSummaryTotal) badgeSummaryTotal.textContent = `Toplam: ${s.total_items}`;
-    if (badgeSummarySynced) badgeSummarySynced.textContent = `🟢 Birebir Aynı: ${s.synced_count}`;
-    if (badgeSummaryModified) badgeSummaryModified.textContent = `🟡 Değişmiş: ${s.modified_count}`;
-    if (badgeSummaryLocal) badgeSummaryLocal.textContent = `🔵 Sadece Lokalde: ${s.local_only_count}`;
-    if (badgeSummaryDrive) badgeSummaryDrive.textContent = `🟠 Sadece Drive'da: ${s.drive_only_count}`;
-    if (badgeSummaryConflict) badgeSummaryConflict.textContent = `🔴 Çakışan: ${s.conflict_count}`;
+    if (badgeSummaryTotal) badgeSummaryTotal.textContent = `${t('cmp_badge_total', 'Toplam:')} ${s.total_items}`;
+    if (badgeSummarySynced) badgeSummarySynced.textContent = `${t('cmp_badge_synced', '🟢 Birebir Aynı:')} ${s.synced_count}`;
+    if (badgeSummaryModified) badgeSummaryModified.textContent = `${t('cmp_badge_modified', '🟡 Değişmiş:')} ${s.modified_count}`;
+    if (badgeSummaryLocal) badgeSummaryLocal.textContent = `${t('cmp_badge_local', '🔵 Sadece Lokalde:')} ${s.local_only_count}`;
+    if (badgeSummaryDrive) badgeSummaryDrive.textContent = `${t('cmp_badge_drive', "🟠 Sadece Drive'da:")} ${s.drive_only_count}`;
+    if (badgeSummaryConflict) badgeSummaryConflict.textContent = `${t('cmp_badge_conflict', '🔴 Çakışan:')} ${s.conflict_count}`;
 
     if (compareLocalSubtitle) compareLocalSubtitle.textContent = `${compareLocalPathInput ? compareLocalPathInput.value : ''} (${formatBytesProgress(s.total_local_bytes, s.total_local_bytes)})`;
     if (compareDriveSubtitle) compareDriveSubtitle.textContent = `${compareDrivePathInput ? compareDrivePathInput.value : ''} (${formatBytesProgress(s.total_drive_bytes, s.total_drive_bytes)})`;
@@ -489,8 +492,8 @@ export function renderCompareTrees(items) {
     compareDriveContainer.innerHTML = '';
 
     if (!items || items.length === 0) {
-        compareLocalContainer.innerHTML = '<div class="tree-loading">Hiç öğe bulunamadı.</div>';
-        compareDriveContainer.innerHTML = '<div class="tree-loading">Hiç öğe bulunamadı.</div>';
+        compareLocalContainer.innerHTML = `<div class="tree-loading">${escapeHtml(t('cmp_no_items', 'Hiç öğe bulunamadı.'))}</div>`;
+        compareDriveContainer.innerHTML = `<div class="tree-loading">${escapeHtml(t('cmp_no_items', 'Hiç öğe bulunamadı.'))}</div>`;
         return;
     }
 
@@ -504,8 +507,8 @@ export function renderCompareTrees(items) {
     });
 
     if (filtered.length === 0) {
-        compareLocalContainer.innerHTML = '<div class="tree-loading">Filtre kriterine uygun öğe yok.</div>';
-        compareDriveContainer.innerHTML = '<div class="tree-loading">Filtre kriterine uygun öğe yok.</div>';
+        compareLocalContainer.innerHTML = `<div class="tree-loading">${escapeHtml(t('cmp_no_filter_match', 'Filtre kriterine uygun öğe yok.'))}</div>`;
+        compareDriveContainer.innerHTML = `<div class="tree-loading">${escapeHtml(t('cmp_no_filter_match', 'Filtre kriterine uygun öğe yok.'))}</div>`;
         return;
     }
 
@@ -521,7 +524,7 @@ export function renderCompareTrees(items) {
         if (item.status === 'drive_only') {
             localRow.innerHTML = `<span class="compare-row-info" style="color:var(--text-muted); font-style:italic;">- (Sadece Drive'da var) -</span>`;
         } else {
-            const sizeStr = item.is_dir ? 'Klasör' : formatBytesProgress(item.local_size, item.local_size);
+            const sizeStr = item.is_dir ? t('nc_type_folder', 'Klasör') : formatBytesProgress(item.local_size, item.local_size);
             const safeRelPath = escapeHtml(item.relative_path);
             const safeLocalPath = escapeHtml(item.local_path);
             localRow.innerHTML = `
@@ -536,7 +539,7 @@ export function renderCompareTrees(items) {
         if (item.status === 'local_only') {
             driveRow.innerHTML = `<span class="compare-row-info" style="color:var(--text-muted); font-style:italic;">- (Sadece Lokalde var) -</span>`;
         } else {
-            const sizeStr = item.is_dir ? 'Klasör' : formatBytesProgress(item.drive_size, item.drive_size);
+            const sizeStr = item.is_dir ? t('nc_type_folder', 'Klasör') : formatBytesProgress(item.drive_size, item.drive_size);
             const safeRelPath = escapeHtml(item.relative_path);
             driveRow.innerHTML = `
                 <span class="compare-row-info" title="${safeRelPath}">${icon} ${safeRelPath}</span>
@@ -562,7 +565,7 @@ export async function loadCompareDriveFolderTree(rootID) {
         compareDriveTreeContainer.appendChild(rootNode);
         await expandCompareTargetFolderNode(rootNode, rootDetails.id);
     } catch (err) {
-        compareDriveTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">Klasörler yüklenemedi: ${escapeHtml(err)}</div>`;
+        compareDriveTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">${escapeHtml(t('tree_load_failed', 'Klasörler yüklenemedi'))}: ${escapeHtml(err)}</div>`;
     }
 }
 
@@ -775,7 +778,7 @@ export function renderCompareHistoryDropdown() {
         row.innerHTML = `
             <div class="compare-history-paths">
                 <div class="compare-history-path-row">
-                    <span class="compare-path-badge compare-path-badge-local">Lokal</span>
+                    <span class="compare-path-badge compare-path-badge-local">${escapeHtml(t('badge_local', 'Lokal'))}</span>
                     <span class="compare-history-text" title="${escapeHtml(item.localPath)}">${escapeHtml(item.localPath)}</span>
                 </div>
                 <div class="compare-history-path-row">
@@ -835,7 +838,7 @@ export function renderCompareFavoritesList() {
         item.innerHTML = `
             <div class="compare-history-paths" style="flex: 1;">
                 <div class="compare-history-path-row">
-                    <span class="compare-path-badge compare-path-badge-local">Lokal</span>
+                    <span class="compare-path-badge compare-path-badge-local">${escapeHtml(t('badge_local', 'Lokal'))}</span>
                     <span class="compare-history-text" style="font-weight: 600;" title="${escapeHtml(fav.localPath)}">${escapeHtml(fav.localPath)}</span>
                 </div>
                 <div class="compare-history-path-row">
@@ -843,7 +846,7 @@ export function renderCompareFavoritesList() {
                     <span class="compare-history-text" style="font-weight: 600;" title="${escapeHtml(fav.drivePath)}">${escapeHtml(fav.drivePath)}</span>
                 </div>
             </div>
-            <button type="button" class="compare-fav-delete-btn" title="Favorilerden Sil">🗑️</button>
+            <button type="button" class="compare-fav-delete-btn" title="${escapeHtml(t('cmp_fav_delete_title', 'Favorilerden Sil'))}">🗑️</button>
         `;
 
         // Left click to select and apply

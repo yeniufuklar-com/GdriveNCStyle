@@ -463,7 +463,9 @@ const tabNCCode = fs.readFileSync(tabNCJsPath, 'utf8');
 
 const formatDriveButtonMatch = tabNCCode.match(/export function formatDriveButton\(drv\)\s*\{([\s\S]*?)\n\}/);
 assert.ok(formatDriveButtonMatch, 'formatDriveButton function must be defined and exported in tabNCommander.js');
-const formatDriveButton = new Function('drv', formatDriveButtonMatch[1]);
+// The real module localizes drive names via i18n; here the Turkish fallback text is kept as-is.
+const formatDriveButtonRaw = new Function('drv', 't', 'localizeDriveName', formatDriveButtonMatch[1]);
+const formatDriveButton = (drv) => formatDriveButtonRaw(drv, (key, fallback) => fallback, (name) => name);
 
 // 1. Windows drive
 const winDrive = formatDriveButton({ full_path: 'C:\\Users\\test', name: 'C:\\' });
@@ -1007,8 +1009,10 @@ const cbEls = {};
 const fakeDoc = { getElementById: (id) => (cbEls[id] = cbEls[id] || { style: { display: 'none' }, textContent: '' }) };
 const fakeNcState = { gdriveAccounts: [{ id: 'acc_A', email: 'a@example.com' }] };
 const cbLabel = new Function('ncState', cbLabelMatch[1], cbLabelMatch[2]).bind(null, fakeNcState);
-const cbHandler = new Function('document', 'circuitBreakerStates', 'circuitBreakerAccountLabel', cbFnMatch[1], cbFnMatch[2])
-    .bind(null, fakeDoc, new Map(), cbLabel);
+const cbT = (key, fallback) => fallback;
+const cbTf = (key, fallback, vars = {}) => String(fallback).replace(/\{(\w+)\}/g, (m, n) => (n in vars ? String(vars[n]) : m));
+const cbHandler = new Function('document', 'circuitBreakerStates', 'circuitBreakerAccountLabel', 't', 'tf', cbFnMatch[1], cbFnMatch[2])
+    .bind(null, fakeDoc, new Map(), cbLabel, cbT, cbTf);
 const banner = () => fakeDoc.getElementById('nc-circuit-breaker-banner').style.display;
 const cbText = () => fakeDoc.getElementById('nc-cb-message').textContent;
 

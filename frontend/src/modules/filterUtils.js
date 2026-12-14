@@ -1,4 +1,9 @@
 // frontend/src/modules/filterUtils.js
+// i18n.js pulls in the Wails runtime, so the translator is injected (see main.js) to keep this module importable in Node tests.
+let t = (key, fallback) => fallback;
+export function setFilterTranslator(fn) {
+    if (typeof fn === 'function') t = fn;
+}
 // Quick search and filtering utilities for tree views and list views
 
 /**
@@ -151,7 +156,7 @@ export function filterTreeNodes(container, query, badgeElement = null) {
             badgeElement.textContent = `${matchCount} bulundu`;
             badgeElement.className = 'search-match-badge badge-found';
         } else {
-            badgeElement.textContent = 'Sonuç bulunamadı';
+            badgeElement.textContent = t('filter_no_results', 'Sonuç bulunamadı');
             badgeElement.className = 'search-match-badge badge-empty';
         }
     }
@@ -202,7 +207,7 @@ export function filterListItems(listContainer, query, badgeElement = null, itemS
             badgeElement.textContent = `${matchCount} / ${items.length}`;
             badgeElement.className = 'search-match-badge badge-found';
         } else {
-            badgeElement.textContent = 'Sonuç yok';
+            badgeElement.textContent = t('filter_no_results_short', 'Sonuç yok');
             badgeElement.className = 'search-match-badge badge-empty';
         }
     }

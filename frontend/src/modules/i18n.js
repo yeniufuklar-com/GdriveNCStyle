@@ -526,6 +526,15 @@ export function t(key, fallback = '') {
     return fallback || key;
 }
 
+/**
+ * t() with {placeholder} substitution: tf('key', '{n} dosya', { n: 3 }).
+ */
+export function tf(key, fallback, vars = {}) {
+    return String(t(key, fallback)).replace(/\{(\w+)\}/g, (m, name) => (
+        Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : m
+    ));
+}
+
 export async function loadLanguage(langCode, onLangApplied) {
     state.currentLang = langCode || 'tr';
     const langSelector = document.getElementById('lang-selector');

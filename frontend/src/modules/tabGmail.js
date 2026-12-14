@@ -39,7 +39,7 @@ export function resetGmailProgressBar() {
     if (syncProgressCard) syncProgressCard.style.display = 'block';
     if (gmailProgressBarFill) gmailProgressBarFill.style.width = '0%';
     if (gmailProgressPercent) gmailProgressPercent.textContent = '0%';
-    if (gmailProgressCurrentMail) setProgressFileText(gmailProgressCurrentMail, 'Hazırlanıyor...');
+    if (gmailProgressCurrentMail) setProgressFileText(gmailProgressCurrentMail, t('prog_preparing', 'Hazırlanıyor...'));
     if (gmailProgressSection) gmailProgressSection.style.display = 'block';
     if (btnCloseGmailProgress) btnCloseGmailProgress.style.display = 'none';
 }
@@ -135,7 +135,7 @@ export function setupGmailTabLogic(switchTabCallback) {
                 await StartGmailAttachmentSave(cfg);
                 updateGmailButtonStates(true, false);
             } catch (err) {
-                await showAppAlert(`Hata: ${err}`);
+                await showAppAlert(`${t('title_error', 'Hata')}: ${err}`);
                 logAction('ERROR', `Gmail kaydetme başlatılamadı: ${err}`);
             }
         });
@@ -182,7 +182,7 @@ export async function loadGmailDriveFolderTree(rootID) {
     const gmailDriveTreeContainer = document.getElementById('gmail-drive-tree-container');
     if (!gmailDriveTreeContainer) return;
 
-    gmailDriveTreeContainer.innerHTML = `<div class="tree-loading">Drive klasörleri taranıyor...</div>`;
+    gmailDriveTreeContainer.innerHTML = `<div class="tree-loading">${escapeHtml(t('tree_scanning_drive', 'Drive klasörleri taranıyor...'))}</div>`;
     try {
         const rootDetails = await GetFolderDetails(rootID);
         const rootNode = createGmailTargetTreeNode(rootDetails.id, rootDetails.name, true);
@@ -190,7 +190,7 @@ export async function loadGmailDriveFolderTree(rootID) {
         gmailDriveTreeContainer.appendChild(rootNode);
         await expandGmailTargetFolderNode(rootNode, rootDetails.id);
     } catch (err) {
-        gmailDriveTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">Klasörler yüklenemedi: ${escapeHtml(err)}</div>`;
+        gmailDriveTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">${escapeHtml(t('tree_load_failed', 'Klasörler yüklenemedi'))}: ${escapeHtml(err)}</div>`;
     }
 }
 

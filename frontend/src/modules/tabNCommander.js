@@ -4,7 +4,7 @@
 import { EventsOn } from '../../wailsjs/runtime/runtime.js';
 import { showAppAlert, showAppConfirm } from './dialogs.js';
 import { state, formatBytesProgress, setProgressFileText, formatFileSize } from './state.js';
-import { t } from './i18n.js';
+import { t, tf } from './i18n.js';
 import { autoSaveConfig, getEffectiveMaxSpeedMBps, formatConcurrencyStatus } from './settings.js';
 import { renderCompareResults, saveCompareHistory } from './tabCompare.js';
 import { logAction } from './logger.js';
@@ -417,6 +417,7 @@ export function getEntryKey(entry) {
 export function onNCommanderLanguageChanged() {
     updateSourceSelects();
     updateRemoteModalProfileList();
+    populateRemoteGDriveAccountSelect(document.getElementById('nc-remote-gdrive-account')?.value || '');
     ['left', 'right'].forEach(panelId => {
         const panel = ncState.panels[panelId];
         const pathInput = document.getElementById(`nc-${panelId}-path-input`);
@@ -729,7 +730,7 @@ function renderThemeSlots() {
             updateBtn.title = t('nc_slot_update_title', 'Mevcut ayarları bu slota güncelle');
             updateBtn.onclick = (e) => {
                 e.stopPropagation();
-                const name = prompt(`${slotPrefix} için tema adı girin:`, slot.name || `Tema ${slotIndex + 1}`);
+                const name = prompt(tf('nc_slot_name_prompt', '{slot} için tema adı girin:', { slot: slotPrefix }), slot.name || tf('nc_theme_n', 'Tema {n}', { n: slotIndex + 1 }));
                 if (name && name.trim()) {
                     ncState.themeSlots[slotIndex] = {
                         name: name.trim(),
@@ -760,7 +761,7 @@ function renderThemeSlots() {
             saveBtn.textContent = `💾 ${t('nc_slot_save', 'Kaydet')}`;
             saveBtn.onclick = (e) => {
                 e.stopPropagation();
-                const name = prompt(`${slotPrefix} için tema adı girin:`, `Tema ${slotIndex + 1}`);
+                const name = prompt(tf('nc_slot_name_prompt', '{slot} için tema adı girin:', { slot: slotPrefix }), tf('nc_theme_n', 'Tema {n}', { n: slotIndex + 1 }));
                 if (name && name.trim()) {
                     ncState.themeSlots[slotIndex] = {
                         name: name.trim(),
@@ -816,19 +817,19 @@ export function formatDriveButton(drv) {
     if (/^[A-Za-z]:/.test(fullPath)) {
         const letter = fullPath.substring(0, 2);
         btnText = letter;
-        btnTitle = `${drv.name || letter} (${fullPath})`;
+        btnTitle = `${localizeDriveName(drv.name) || letter} (${fullPath})`;
     } else if (fullPath === '/') {
         btnText = '/';
-        btnTitle = `${drv.name || 'Kök Dizin'} (/)`;
+        btnTitle = `${localizeDriveName(drv.name) || t('drv_root_dir', 'Kök Dizin')} (/)`;
     } else if (fullPath.startsWith('/home/') || drv.type_label === 'Kullanıcı Alanı') {
         btnText = '~';
-        btnTitle = `${drv.name || 'Ev Dizini'} (${fullPath})`;
+        btnTitle = `${localizeDriveName(drv.name) || t('drv_home_dir_short', 'Ev Dizini')} (${fullPath})`;
     } else {
         const base = fullPath.split('/').filter(Boolean).pop() || fullPath;
         // Truncate to max 8 chars (7 chars + ellipsis) if longer than 8 chars
         const truncated = base.length > 8 ? base.slice(0, 7) + '…' : base;
         btnText = truncated;
-        btnTitle = `${drv.name || base} (${fullPath})`;
+        btnTitle = `${localizeDriveName(drv.name) || base} (${fullPath})`;
     }
     return { btnText, btnTitle };
 }
@@ -1161,7 +1162,7 @@ function renderGDriveLinkPreviewCard(state, payload = null) {
         card.style.background = '#fee2e2';
         card.style.color = '#b91c1c';
         card.style.borderColor = '#fca5a5';
-        card.textContent = `❌ ${payload || 'Geçersiz Google Drive bağlantısı'}`;
+        card.textContent = `❌ ${payload || t('nc_invalid_gdrive_link', 'Geçersiz Google Drive bağlantısı')}`;
         return;
     }
 
@@ -1301,7 +1302,7 @@ export const getSourceDisplayName = getSourceLabel;
 export async function handleAddNewGDriveAccountFromNC(panelId) {
     try {
         logAction('INFO', 'NCommander: Yeni Google Drive hesabı ekleniyor...');
-        showAppAlert('Tarayıcı açılıyor. Lütfen eklemek istediğiniz Google hesabına giriş yapıp izin verin...', 'Google Girişi');
+        showAppAlert(t('acc_add_browser_opening', 'Tarayıcı açılıyor. Lütfen eklemek istediğiniz Google hesabına giriş yapıp izin verin...'), t('google_login_title', 'Google Girişi'));
         if (window.go?.main?.App?.AddNewGDriveAccount) {
             const newAcc = await window.go.main.App.AddNewGDriveAccount();
             if (newAcc) {
@@ -1310,11 +1311,11 @@ export async function handleAddNewGDriveAccountFromNC(panelId) {
                 const sel = document.getElementById(`nc-${panelId}-source-select`);
                 if (sel) sel.value = `gdrive:${newAcc.id}`;
                 loadPanel(panelId, '/');
-                showAppAlert(`Yeni hesap başarıyla eklendi: ${newAcc.email || newAcc.display_name}`, 'Başarılı');
+                showAppAlert(`${t('acc_added', 'Yeni hesap başarıyla eklendi')}: ${newAcc.email || newAcc.display_name}`, t('title_success', 'Başarılı'));
             }
         }
     } catch (err) {
-        showAppAlert(`Hesap eklenemedi: ${err.message || String(err)}`, 'Hata');
+        showAppAlert(`${t('acc_add_failed', 'Hesap eklenemedi')}: ${err.message || String(err)}`, t('title_error', 'Hata'));
         updateSourceSelects();
     }
 }
@@ -1335,18 +1336,18 @@ export function updateSourceSelects() {
         `;
 
         if (ncState.gdriveAccounts && ncState.gdriveAccounts.length > 0) {
-            html += `<optgroup label="☁️ Google Drive (${ncState.gdriveAccounts.length} Hesap)">`;
+            html += `<optgroup label="${escapeHtml(tf('nc_gdrive_accounts_group', '☁️ Google Drive ({count} Hesap)', { count: ncState.gdriveAccounts.length }))}">`;
             ncState.gdriveAccounts.forEach(acc => {
                 const isDef = acc.is_default ? ' ★' : '';
                 const email = acc.email || acc.display_name || 'Google Drive';
                 const label = `☁️ ${email}${isDef}`;
                 html += `<option value="gdrive:${escapeHtml(acc.id)}">${escapeHtml(label)}</option>`;
             });
-            html += `<option value="gdrive:add_new">➕ Yeni Google Hesabı Ekle...</option>`;
+            html += `<option value="gdrive:add_new">${escapeHtml(t('nc_add_gdrive_account', '➕ Yeni Google Hesabı Ekle...'))}</option>`;
             html += `</optgroup>`;
         } else {
             html += `<option value="gdrive">${escapeHtml(gdriveLabel)}</option>`;
-            html += `<option value="gdrive:add_new">➕ Yeni Google Hesabı Ekle...</option>`;
+            html += `<option value="gdrive:add_new">${escapeHtml(t('nc_add_gdrive_account', '➕ Yeni Google Hesabı Ekle...'))}</option>`;
         }
 
         const { gdriveLinkProfiles, ncshareProfiles, ftpServerProfiles } = partitionRemoteProfiles(ncState.remoteProfiles);
@@ -1963,7 +1964,7 @@ export async function saveRemoteProfile() {
         toggleDeleteProfileBtn();
         showRemoteStatus(t('nc_remote_saved_msg', 'Uzak sunucu profili başarıyla kaydedildi.'), true);
     } catch (err) {
-        showRemoteStatus(`Kaydetme hatası: ${err.message || String(err)}`, false);
+        showRemoteStatus(`${t('err_save', 'Kaydetme hatası')}: ${err.message || String(err)}`, false);
     }
 }
 
@@ -2003,7 +2004,7 @@ export async function deleteRemoteProfile() {
 
         showRemoteStatus(t('nc_remote_deleted_msg', 'Profil başarıyla silindi.'), true);
     } catch (err) {
-        showRemoteStatus(`Silme hatası: ${err.message || String(err)}`, false);
+        showRemoteStatus(`${t('err_delete', 'Silme hatası')}: ${err.message || String(err)}`, false);
     } finally {
         if (btnDel) btnDel.disabled = false;
     }
@@ -2047,7 +2048,7 @@ export async function connectRemoteProfile() {
         closeRemoteModal();
         loadPanel(panelId, rootPath || profile.root_path || '/');
     } catch (err) {
-        showRemoteStatus(`Bağlantı hatası: ${err.message || String(err)}`, false);
+        showRemoteStatus(`${t('err_connection', 'Bağlantı hatası')}: ${err.message || String(err)}`, false);
     }
 }
 
@@ -2118,7 +2119,7 @@ export async function loadPanel(panelId, targetPath, keepSelection = false) {
 
     const tbody = document.getElementById(`nc-${panelId}-tbody`);
     if (tbody) {
-        tbody.innerHTML = `<tr><td colspan="${getVisibleColumnCount(panelId)}" class="nc-loading-cell">⏳ Yükleniyor...</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="${getVisibleColumnCount(panelId)}" class="nc-loading-cell">⏳ ${escapeHtml(t('loading', 'Yükleniyor...'))}</td></tr>`;
     }
 
     try {
@@ -2130,7 +2131,7 @@ export async function loadPanel(panelId, targetPath, keepSelection = false) {
         panel.entries = [];
         panel.filteredEntries = [];
         if (tbody) {
-            tbody.innerHTML = `<tr><td colspan="${getVisibleColumnCount(panelId)}" class="nc-error-cell">⚠️ Hata: ${escapeHtml(err.message || String(err))}</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="${getVisibleColumnCount(panelId)}" class="nc-error-cell">⚠️ ${escapeHtml(t('title_error', 'Hata'))}: ${escapeHtml(err.message || String(err))}</td></tr>`;
         }
         updatePanelFooter(panelId);
         // Changed SFTP host key / FTPS certificate: ask the user (not awaited, so
@@ -2332,6 +2333,8 @@ function renderTable(panelId) {
         let displayName = entry.name;
         if (isVirtualSharedRoot) {
             displayName = t('shared_with_me_folder', entry.name || 'Benimle Paylaşılanlar');
+        } else if (['Sistem Kökü', 'Kullanıcı Alanı', 'Harici / Bağlı Disk'].includes(entry.type_label)) {
+            displayName = localizeDriveName(entry.name);
         } else if (isDrive) {
             const driveLetter = entry.full_path.substring(0, 2) + '\\';
             displayName = `${driveLetter} (${t('nc_drive_suffix', 'Sürücü')})`;
@@ -2343,7 +2346,7 @@ function renderTable(panelId) {
         } else if (entry.is_dir) {
             typeLabel = t('nc_type_folder', 'Klasör');
         } else {
-            typeLabel = entry.type_label || t('nc_op_file', 'Dosya').replace(':', '');
+            typeLabel = entry.type_label ? localizeTypeLabel(entry.type_label) : t('ftype_file', 'Dosya');
         }
 
         let badgeHtml = '';
@@ -2431,12 +2434,10 @@ function updatePanelFooter(panelId) {
     });
 
     const selectedCount = panel.selectedItems.size;
-    const fileWord = t('nc_op_file', 'Dosya').replace(':', '').toLowerCase();
-    const folderWord = t('nc_f7', 'Klasör').toLowerCase();
     const itemsUnit = t('nc_footer_items_unit', 'öğe');
     const selectedUnit = t('nc_footer_selected_unit', 'seçili');
 
-    let statusText = `${fileCount} ${fileWord}, ${dirCount} ${folderWord} (${formatBytes(totalSize)})`;
+    let statusText = `${tf('nc_footer_counts', '{files} dosya, {dirs} klasör', { files: fileCount, dirs: dirCount })} (${formatBytes(totalSize)})`;
     if (selectedCount > 0) {
         statusText += ` | 🌟 ${selectedCount} ${itemsUnit} ${selectedUnit}`;
     }
@@ -3122,7 +3123,7 @@ export async function performCopy() {
 
     const selectedEntries = getEffectiveSelectedEntries(ncState.activePanelId);
     if (selectedEntries.length === 0) {
-        showAppAlert(t('msg_select_at_least_one_folder', 'Seçim yapılmadı.'), 'Bilgi');
+        showAppAlert(t('msg_select_at_least_one_folder', 'Seçim yapılmadı.'), t('title_info', 'Bilgi'));
         return;
     }
     const items = selectedEntries.map(e => JSON.stringify(e));
@@ -3134,7 +3135,7 @@ export async function performCopy() {
     const isCrossGDrive = isGDrivePanelSource(srcPanel.source) && isGDrivePanelSource(tgtPanel.source)
         && getEffectiveGDriveAccountId(srcPanel.source) !== getEffectiveGDriveAccountId(tgtPanel.source);
     if (isCrossGDrive) {
-        confirmMsg = `🚀 [HESAPLAR ARASI KOPYALAMA]\n\nSeçilen ${items.length} öğe [${tgtLabel}] hesabına kopyalanacaktır.\n(Bulut içi aktarım denenir, 0 KB internet kotası harcar).\n\nHedef: ${tgtPanel.currentPath}\n\nOnaylıyor musunuz?`;
+        confirmMsg = tf('nc_cross_copy_confirm', '🚀 [HESAPLAR ARASI KOPYALAMA]\n\nSeçilen {count} öğe [{target}] hesabına kopyalanacaktır.\n(Bulut içi aktarım denenir, 0 KB internet kotası harcar).\n\nHedef: {path}\n\nOnaylıyor musunuz?', { count: items.length, target: tgtLabel, path: tgtPanel.currentPath });
     } else {
         confirmMsg = t('nc_confirm_copy', 'Seçilen {count} öğeyi karşı panele kopyalamak istiyor musunuz?').replace('{count}', items.length) + `\n\n[${tgtLabel}] ${tgtPanel.currentPath}`;
     }
@@ -3180,7 +3181,7 @@ export async function performMove() {
     const isCrossGDrive = isGDrivePanelSource(srcPanel.source) && isGDrivePanelSource(tgtPanel.source)
         && getEffectiveGDriveAccountId(srcPanel.source) !== getEffectiveGDriveAccountId(tgtPanel.source);
     if (isCrossGDrive) {
-        confirmMsg = `⚠️ [HESAPLAR ARASI TAŞIMA - MOVE]\n\nSeçilen ${items.length} öğe [${tgtLabel}] hesabına TAŞINACAK ve [${srcLabel}] hesabından silinecektir (Depolama kotası hedef hesaba geçecektir).\n\nHedef: ${tgtPanel.currentPath}\n\nOnaylıyor musunuz?`;
+        confirmMsg = tf('nc_cross_move_confirm', '⚠️ [HESAPLAR ARASI TAŞIMA - MOVE]\n\nSeçilen {count} öğe [{target}] hesabına TAŞINACAK ve [{source}] hesabından silinecektir (Depolama kotası hedef hesaba geçecektir).\n\nHedef: {path}\n\nOnaylıyor musunuz?', { count: items.length, target: tgtLabel, source: srcLabel, path: tgtPanel.currentPath });
     } else {
         confirmMsg = t('nc_confirm_move', 'Seçilen {count} öğeyi karşı panele taşımak istiyor musunuz?').replace('{count}', items.length) + `\n\n[${tgtLabel}] ${tgtPanel.currentPath}`;
     }
@@ -3527,13 +3528,13 @@ export async function performMergeDuplicateFolders() {
                 .replace('{merged}', result.merged_folders_count || 0)
                 .replace('{moved}', result.moved_files_count || 0);
             if (result.errors && result.errors.length > 0) {
-                msg += `\n\nUyarılar/Hatalar (${result.errors.length}):\n` + result.errors.slice(0, 3).join('\n');
+                msg += `\n\n${t('nc_warnings_errors', 'Uyarılar/Hatalar')} (${result.errors.length}):\n` + result.errors.slice(0, 3).join('\n');
             }
             showAppAlert(msg, t('nc_ctx_merge_folders', '🗂️ Klasörleri Birleştir'));
         }
     } catch (err) {
         logAction('ERROR', `NCommander Klasörleri birleştirme hatası: ${err?.message || err}`);
-        showAppAlert(`İşlem sırasında hata oluştu: ${err?.message || err}`, 'Hata');
+        showAppAlert(`${t('err_during_op', 'İşlem sırasında hata oluştu')}: ${err?.message || err}`, t('title_error', 'Hata'));
     } finally {
         ncState.isBusy = false;
         panel.selectedItems.clear();
@@ -3577,13 +3578,13 @@ export async function performDeduplicateFiles() {
                 .replace('{deleted}', result.deleted_files_count || 0)
                 .replace('{renamed}', result.renamed_files_count || 0);
             if (result.errors && result.errors.length > 0) {
-                msg += `\n\nUyarılar/Hatalar (${result.errors.length}):\n` + result.errors.slice(0, 3).join('\n');
+                msg += `\n\n${t('nc_warnings_errors', 'Uyarılar/Hatalar')} (${result.errors.length}):\n` + result.errors.slice(0, 3).join('\n');
             }
             showAppAlert(msg, t('nc_ctx_dedup_files', '📑 Mükerrer Dosyaları Birleştir'));
         }
     } catch (err) {
         logAction('ERROR', `NCommander Mükerrer dosyaları temizleme hatası: ${err?.message || err}`);
-        showAppAlert(`İşlem sırasında hata oluştu: ${err?.message || err}`, 'Hata');
+        showAppAlert(`${t('err_during_op', 'İşlem sırasında hata oluştu')}: ${err?.message || err}`, t('title_error', 'Hata'));
     } finally {
         ncState.isBusy = false;
         panel.selectedItems.clear();
@@ -3595,11 +3596,11 @@ export function openRenameModal() {
     const panel = ncState.panels[ncState.activePanelId];
     const current = panel.filteredEntries[panel.selectedIndex];
     if (!current || current.name === '..') {
-        showAppAlert(t('nc_select_item_to_rename', 'İsim değiştirmek için geçerli bir dosya veya klasör seçin.'), 'Bilgi');
+        showAppAlert(t('nc_select_item_to_rename', 'İsim değiştirmek için geçerli bir dosya veya klasör seçin.'), t('title_info', 'Bilgi'));
         return;
     }
     if (isSharedWithMeVirtualEntry(current)) {
-        showAppAlert(t('shared_with_me_read_only_root', "'Benimle Paylaşılanlar' sanal kökü üzerinde bu işlem yapılamaz."), 'Uyarı');
+        showAppAlert(t('shared_with_me_read_only_root', "'Benimle Paylaşılanlar' sanal kökü üzerinde bu işlem yapılamaz."), t('dialog_warning', 'Uyarı'));
         return;
     }
 
@@ -3701,7 +3702,7 @@ export function openMkDirModal() {
     const modal = document.getElementById('nc-mkdir-modal');
     const input = document.getElementById('nc-mkdir-input');
     if (modal && input) {
-        input.value = 'Yeni Klasör';
+        input.value = t('nc_new_folder_default', 'Yeni Klasör');
         modal.style.display = 'flex';
         input.focus();
         input.select();
@@ -3735,7 +3736,7 @@ export async function openViewModal() {
     const panel = ncState.panels[ncState.activePanelId];
     const current = panel.filteredEntries[panel.selectedIndex];
     if (!current || current.is_dir) {
-        showAppAlert(t('nc_select_file_to_view', 'Görüntülemek için bir dosya seçin.'), 'Bilgi');
+        showAppAlert(t('nc_select_file_to_view', 'Görüntülemek için bir dosya seçin.'), t('title_info', 'Bilgi'));
         return;
     }
 
@@ -3772,11 +3773,11 @@ export async function openViewModal() {
             // Text, Docx, or Hex
             body.innerHTML = `<pre id="nc-view-content" style="font-family: 'Consolas', monospace; font-size: 12.5px; white-space: pre-wrap; margin: 0; user-select: text; padding: 10px;"></pre>`;
             const preEl = document.getElementById('nc-view-content');
-            if (preEl) preEl.textContent = preview?.content || 'Boş dosya.';
+            if (preEl) preEl.textContent = preview?.content || t('nc_empty_file', 'Boş dosya.');
         }
     } catch (err) {
         if (body) {
-            body.innerHTML = `<div class="nc-error-cell">⚠️ Önizleme açılamadı: ${escapeHtml(err.message || String(err))}</div>`;
+            body.innerHTML = `<div class="nc-error-cell">⚠️ ${escapeHtml(t('nc_preview_failed', 'Önizleme açılamadı'))}: ${escapeHtml(err.message || String(err))}</div>`;
         }
     }
 }
@@ -3789,7 +3790,7 @@ export async function openEditModal() {
     const panel = ncState.panels[ncState.activePanelId];
     const current = panel.filteredEntries[panel.selectedIndex];
     if (!current || current.is_dir) {
-        showAppAlert(t('nc_select_file_to_edit', 'Düzenlemek için bir metin dosyası seçin.'), 'Bilgi');
+        showAppAlert(t('nc_select_file_to_edit', 'Düzenlemek için bir metin dosyası seçin.'), t('title_info', 'Bilgi'));
         return;
     }
 
@@ -3800,8 +3801,8 @@ export async function openEditModal() {
     const status = document.getElementById('nc-edit-status');
 
     if (title) title.textContent = `✏️ ${t('nc_f4', 'Düzenle')} (F4): ${current.name}`;
-    if (textarea) textarea.value = 'Yükleniyor...';
-    if (status) status.textContent = 'Dosya içeriği yükleniyor...';
+    if (textarea) textarea.value = t('loading', 'Yükleniyor...');
+    if (status) status.textContent = t('nc_edit_loading', 'Dosya içeriği yükleniyor...');
     if (modal) modal.style.display = 'flex';
 
     try {
@@ -3810,10 +3811,10 @@ export async function openEditModal() {
             textarea.value = text;
             textarea.focus();
         }
-        if (status) status.textContent = `Yüklendi (${text.length} karakter).`;
+        if (status) status.textContent = tf('nc_edit_loaded', 'Yüklendi ({count} karakter).', { count: text.length });
     } catch (err) {
         if (textarea) textarea.value = '';
-        if (status) status.textContent = `⚠️ Hata: ${err.message || String(err)}`;
+        if (status) status.textContent = `⚠️ ${t('title_error', 'Hata')}: ${err.message || String(err)}`;
     }
 }
 
@@ -3825,11 +3826,11 @@ async function saveEditedFile() {
     const content = textarea?.value || '';
 
     const panel = ncState.panels[ncState.activePanelId];
-    if (status) status.textContent = 'Kaydediliyor...';
+    if (status) status.textContent = t('saving', 'Kaydediliyor...');
 
     try {
         await callApp('NCSaveContent', panel.source, editingFilePath, content);
-        if (status) status.textContent = '✅ Başarıyla kaydedildi.';
+        if (status) status.textContent = t('nc_edit_saved', '✅ Başarıyla kaydedildi.');
         setTimeout(() => {
             if (modal) modal.style.display = 'none';
             loadPanel(ncState.activePanelId, panel.currentPath, true);
@@ -3898,7 +3899,7 @@ export async function openPropertiesModal(customSource, customPaths) {
         const diskBytesFmt = rawDiskSize.toLocaleString('tr-TR');
         const diskFullText = `${diskDisp} (${diskBytesFmt} bayt)`;
 
-        const typeLabel = props.type_label || props.item_type || (isDir ? (isCloud ? 'Google Drive Klasörü' : 'Dosya Klasörü') : 'Dosya');
+        const typeLabel = localizeTypeLabel(props.type_label || props.item_type || (isDir ? (isCloud ? 'Google Drive Klasörü' : 'Dosya Klasörü') : 'Dosya'));
         const locStr = props.location || props.full_path || '-';
         const createdStr = props.created_time_str || props.created_at || props.modified_time_str || '-';
         const modifiedStr = props.modified_time_str || props.modified_at || '-';
@@ -3918,7 +3919,7 @@ export async function openPropertiesModal(customSource, customPaths) {
         if (iconEl) iconEl.textContent = itemIcon;
         if (bigIconEl) bigIconEl.textContent = itemIcon;
 
-        const displayName = isMulti ? (props.name || `${targetPaths.length} Öğe Seçildi`) : props.name;
+        const displayName = isMulti ? (props.name || tf('nc_items_selected', '{count} Öğe Seçildi', { count: targetPaths.length })) : props.name;
         const titleTemplate = t('nc_prop_title', 'Özellikler: {name}');
         if (titleTextEl) titleTextEl.textContent = titleTemplate.replace('{name}', displayName);
         if (nameEl) nameEl.textContent = displayName;
@@ -4164,7 +4165,7 @@ export async function openPropertiesModal(customSource, customPaths) {
                 const fCnt = props.archive_file_count || 0;
                 const dCnt = props.archive_folder_count || 0;
                 const uSize = props.archive_uncompressed_size_display || formatFileSize(props.archive_uncompressed_size || 0);
-                arcSumVal.textContent = `${fCnt} Dosya, ${dCnt} Klasör (Açılmış: ${uSize})`;
+                arcSumVal.textContent = tf('nc_archive_summary', '{files} Dosya, {dirs} Klasör (Açılmış: {size})', { files: fCnt, dirs: dCnt, size: uSize });
             }
         }
 
@@ -4172,7 +4173,7 @@ export async function openPropertiesModal(customSource, customPaths) {
             if (hasArchiveData && Array.isArray(props.archive_sample_files) && props.archive_sample_files.length > 0) {
                 arcBox.style.display = 'block';
                 if (arcRatioBadge) {
-                    arcRatioBadge.textContent = props.archive_ratio ? `${props.archive_ratio} Sıkıştırma` : 'Arşiv İçeriği';
+                    arcRatioBadge.textContent = props.archive_ratio ? tf('nc_archive_ratio', '{ratio} Sıkıştırma', { ratio: props.archive_ratio }) : t('nc_archive_contents', 'Arşiv İçeriği');
                 }
                 if (arcList) {
                     arcList.innerHTML = props.archive_sample_files.map(f => `
@@ -4241,7 +4242,7 @@ export async function openPropertiesModal(customSource, customPaths) {
                                 calcSha256Btn.style.display = 'none';
                                 if (copySha256Btn) copySha256Btn.style.display = '';
                             } catch (hErr) {
-                                calcSha256Btn.textContent = '⚠️ Hata';
+                                calcSha256Btn.textContent = `⚠️ ${t('title_error', 'Hata')}`;
                             }
                         };
                     }
@@ -4268,7 +4269,7 @@ export async function openPropertiesModal(customSource, customPaths) {
             if (ownerCloudVal) ownerCloudVal.textContent = ownerEmail;
             const ver = props.version || props.drive_version;
             if (versionVal) versionVal.textContent = ver ? String(ver) : '-';
-            if (trashVal) trashVal.textContent = props.in_trash ? 'Evet' : 'Hayır';
+            if (trashVal) trashVal.textContent = props.in_trash ? t('yes', 'Evet') : t('no', 'Hayır');
 
             if (webLinkSection && btnOpenWeb) {
                 if (props.web_view_link) {
@@ -4309,7 +4310,7 @@ export async function openPropertiesModal(customSource, customPaths) {
         modal.style.display = 'flex';
     } catch (err) {
         console.error('[NCommander] openPropertiesModal error:', err);
-        showAppAlert(t('nc_prop_load_error', 'Özellikler yüklenemedi: ') + (err.message || String(err)), 'Hata');
+        showAppAlert(t('nc_prop_load_error', 'Özellikler yüklenemedi: ') + (err.message || String(err)), t('title_error', 'Hata'));
     }
 }
 
@@ -4348,16 +4349,16 @@ export async function comparePanels() {
     const rightEntries = rightPanel.filteredEntries || [];
 
     if (leftPanel.source === 'local' && (!leftPanel.currentPath || leftPanel.currentPath === '')) {
-        showAppAlert(t('msg_select_at_least_one_folder', 'Lütfen sol panelde geçerli bir yerel klasör açın.'), 'Bilgi');
+        showAppAlert(t('nc_cmp_open_left_local', 'Lütfen sol panelde geçerli bir yerel klasör açın.'), t('title_info', 'Bilgi'));
         return;
     }
     if (rightPanel.source === 'local' && (!rightPanel.currentPath || rightPanel.currentPath === '')) {
-        showAppAlert(t('msg_select_at_least_one_folder', 'Lütfen sağ panelde geçerli bir yerel klasör açın.'), 'Bilgi');
+        showAppAlert(t('nc_cmp_open_right_local', 'Lütfen sağ panelde geçerli bir yerel klasör açın.'), t('title_info', 'Bilgi'));
         return;
     }
 
     if (leftEntries.length === 0 && rightEntries.length === 0) {
-        showAppAlert(t('msg_select_at_least_one_folder', 'Karşılaştırılacak dosya bulunamadı.'), 'Bilgi');
+        showAppAlert(t('nc_cmp_nothing', 'Karşılaştırılacak dosya bulunamadı.'), t('title_info', 'Bilgi'));
         return;
     }
 
@@ -4368,7 +4369,7 @@ export async function comparePanels() {
     const originalText = btnCompare ? btnCompare.textContent : '';
     if (btnCompare) {
         btnCompare.disabled = true;
-        btnCompare.textContent = '⏳ Karşılaştırılıyor...';
+        btnCompare.textContent = t('cmp_running', '⏳ Karşılaştırılıyor...');
     }
     if (btnF9) {
         btnF9.classList.add('nc-fkey-busy');
@@ -4420,7 +4421,7 @@ export async function comparePanels() {
             const compareDriveFolderId = document.getElementById('compare-drive-folder-id');
 
             if (compareLocalInput) compareLocalInput.value = localPath;
-            const displayDrivePath = (!drivePath || drivePath === '/' || drivePath === '') ? 'Google Drive Kök (root)' : drivePath;
+            const displayDrivePath = (!drivePath || drivePath === '/' || drivePath === '') ? t('drive_root_name', 'Google Drive Kök (root)') : drivePath;
             if (compareDriveInput) compareDriveInput.value = displayDrivePath;
             if (compareDriveFolderId) compareDriveFolderId.value = driveFolderID;
 
@@ -4442,20 +4443,20 @@ export async function comparePanels() {
             const totalDiff = (s.modified_count || 0) + (s.local_only_count || 0) + (s.drive_only_count || 0) + (s.conflict_count || 0);
             if (totalDiff === 0) {
                 showAppAlert(
-                    `${t('nc_alert_compare_equal', 'Her iki panel de tamamen aynı içeriğe sahip!')}\n\n(Toplam ${s.total_items} öğe analiz edildi, 0 fark)`,
+                    `${t('nc_alert_compare_equal', 'Her iki panel de tamamen aynı içeriğe sahip!')}\n\n${tf('nc_cmp_equal_detail', '(Toplam {count} öğe analiz edildi, 0 fark)', { count: s.total_items })}`,
                     `${t('nc_f9', 'Karşılaştır')} (F9)`
                 );
             } else {
-                let msg = `📊 ${t('nc_f9', 'Karşılaştır')} (F9) & Fark Analizi:\n\n` +
-                    `• Toplam Analiz: ${s.total_items} öğe\n` +
-                    `• 🟢 Birebir Aynı: ${s.synced_count}\n` +
-                    `• 🟡 Değişen: ${s.modified_count}\n` +
-                    `• 🔵 Sadece Lokalde: ${s.local_only_count}\n` +
-                    `• 🟠 Sadece Drive'da: ${s.drive_only_count}\n`;
+                let msg = `📊 ${t('nc_f9', 'Karşılaştır')} (F9) & ${t('nc_cmp_diff_analysis', 'Fark Analizi')}:\n\n` +
+                    `• ${tf('nc_cmp_total_analyzed', 'Toplam Analiz: {count} öğe', { count: s.total_items })}\n` +
+                    `• ${t('cmp_badge_synced', '🟢 Birebir Aynı:')} ${s.synced_count}\n` +
+                    `• ${t('nc_cmp_changed', '🟡 Değişen:')} ${s.modified_count}\n` +
+                    `• ${t('cmp_badge_local', '🔵 Sadece Lokalde:')} ${s.local_only_count}\n` +
+                    `• ${t('cmp_badge_drive', "🟠 Sadece Drive'da:")} ${s.drive_only_count}\n`;
                 if (s.conflict_count > 0) {
-                    msg += `• 🔴 Çakışan: ${s.conflict_count}\n`;
+                    msg += `• ${t('cmp_badge_conflict', '🔴 Çakışan:')} ${s.conflict_count}\n`;
                 }
-                msg += `\n➡️ ${leftDiff.length + rightDiff.length} farklı dosya ve klasör panellerde seçildi.`;
+                msg += `\n➡️ ${tf('nc_cmp_selected_diffs', '{count} farklı dosya ve klasör panellerde seçildi.', { count: leftDiff.length + rightDiff.length })}`;
                 showAppAlert(msg, `${t('nc_f9', 'Karşılaştır')} (F9)`);
             }
         } else {
@@ -4468,12 +4469,12 @@ export async function comparePanels() {
             }
         }
     } catch (err) {
-        showAppAlert(`Karşılaştırma hatası: ${err.message || String(err)}`, 'Hata');
+        showAppAlert(`${t('cmp_error', 'Karşılaştırma hatası')}: ${err.message || String(err)}`, t('title_error', 'Hata'));
     } finally {
         ncState.isComparing = false;
         if (btnCompare) {
             btnCompare.disabled = false;
-            btnCompare.textContent = originalText || '🔍 Karşılaştır (F9)';
+            btnCompare.textContent = originalText || `🔍 ${t('nc_f9', 'Karşılaştır')} (F9)`;
         }
         if (btnF9) {
             btnF9.classList.remove('nc-fkey-busy');
@@ -4535,7 +4536,7 @@ function formatNCOperationTitle(meta) {
     const tgtName = getSourceDisplayName(meta.tgtKind);
     const workers = meta.workers || getWorkerCount();
     const qCount = Number(meta.queuedJobs) || 0;
-    const queueSuffix = qCount > 0 ? ` [📋 Kuyrukta: +${qCount}]` : '';
+    const queueSuffix = qCount > 0 ? ` [📋 ${t('nc_in_queue', 'Kuyrukta')}: +${qCount}]` : '';
     return `📁 NCommander: ${opLabel} (${srcName} ➔ ${tgtName}) [${workers} ${t('label_concurrent_workers', 'İş Parçacığı').replace(':', '')}]${queueSuffix}`;
 }
 
@@ -4565,11 +4566,11 @@ export function showOperationProgress(opType, srcKind, tgtKind, workers, totalFi
 
     const opLabel = opType === 'move' ? t('nc_f6', 'Taşı') : t('nc_f5', 'Kopyala');
     const qCount = Number(queuedJobs) || 0;
-    const queueSuffix = qCount > 0 ? ` [📋 Kuyrukta: +${qCount}]` : '';
+    const queueSuffix = qCount > 0 ? ` [📋 ${t('nc_in_queue', 'Kuyrukta')}: +${qCount}]` : '';
 
     const syncStatus = document.getElementById('sync-status');
     if (syncStatus) {
-        syncStatus.textContent = `Durum: NCommander ${opLabel} işlemi çalışıyor...${queueSuffix}`;
+        syncStatus.textContent = tf('status_nc_running', 'Durum: NCommander {op} işlemi çalışıyor...', { op: opLabel }) + queueSuffix;
     }
 
     if (tEl) tEl.textContent = formatNCOperationTitle(ncState.activeOpMeta);
@@ -4624,10 +4625,10 @@ export function updateOperationProgress(p) {
         tEl.textContent = formatNCOperationTitle(ncState.activeOpMeta);
     }
 
-    const queueSuffix = qCount > 0 ? ` [📋 Kuyrukta: +${qCount}]` : '';
+    const queueSuffix = qCount > 0 ? ` [📋 ${t('nc_in_queue', 'Kuyrukta')}: +${qCount}]` : '';
     const syncStatus = document.getElementById('sync-status');
     if (syncStatus) {
-        syncStatus.textContent = `Durum: NCommander Aktarılıyor... %${percent} (${p.current_index || 0}/${p.total_files || 0})${queueSuffix}`;
+        syncStatus.textContent = tf('status_nc_transferring', 'Durum: NCommander Aktarılıyor... %{percent} ({cur}/{total})', { percent, cur: p.current_index || 0, total: p.total_files || 0 }) + queueSuffix;
     }
 
     if (pEl) pEl.textContent = `${percent}% (${p.current_index || 0} / ${p.total_files || 0})${bytesFormatted}`;
@@ -4680,7 +4681,7 @@ export function onTransferFinished(finishData) {
     if (syncStatus) {
         const hasOtherRunningOp = !!(state.isDownloadRunning || state.isUploadRunning || state.isGmailRunning);
         if (!hasOtherRunningOp) {
-            syncStatus.textContent = stopped ? 'Durum: NCommander işlemi durduruldu' : 'Durum: NCommander aktarımı tamamlandı';
+            syncStatus.textContent = stopped ? t('status_nc_stopped', 'Durum: NCommander işlemi durduruldu') : t('status_nc_done', 'Durum: NCommander aktarımı tamamlandı');
         }
         if (ncSyncStatusTimeout) {
             clearTimeout(ncSyncStatusTimeout);
@@ -4690,7 +4691,7 @@ export function onTransferFinished(finishData) {
             if (!ncState.isBusy) {
                 const cur = document.getElementById('sync-status');
                 const hasOtherOp = !!(state.isDownloadRunning || state.isUploadRunning || state.isGmailRunning);
-                if (!hasOtherOp && cur && (cur.textContent.includes('NCommander işlemi durduruldu') || cur.textContent.includes('NCommander aktarımı tamamlandı'))) {
+                if (!hasOtherOp && cur && (cur.textContent === t('status_nc_stopped', 'Durum: NCommander işlemi durduruldu') || cur.textContent === t('status_nc_done', 'Durum: NCommander aktarımı tamamlandı'))) {
                     cur.textContent = t('status_idle', 'Durum: Beklemede');
                 }
             }
@@ -4713,7 +4714,7 @@ export function onTransferFinished(finishData) {
     // A halted job already got its explanation (nc:job_halted): that stays the
     // single, last message instead of a generic "completed with errors".
     if (view.showErrorsAlert) {
-        showAppAlert(`${t('nc_op_completed_with_errors', 'İşlem tamamlandı ancak bazı hatalar oluştu')}:\n\n${finishData.errors.slice(0, 5).join('\n')}`, 'Aktarım Uyarısı');
+        showAppAlert(`${t('nc_op_completed_with_errors', 'İşlem tamamlandı ancak bazı hatalar oluştu')}:\n\n${finishData.errors.slice(0, 5).join('\n')}`, t('nc_transfer_warning_title', 'Aktarım Uyarısı'));
     }
 }
 
@@ -4968,8 +4969,8 @@ function ensureActiveCardLiveStreamUI(activeCard) {
             streamToggle.type = 'button';
             streamToggle.id = 'nc-queue-active-stream-toggle';
             streamToggle.className = 'btn btn-secondary btn-compact nc-queue-btn-preview';
-            streamToggle.title = 'Aktif aktarım akışına göz at';
-            streamToggle.textContent = '🔍 Göz At';
+            streamToggle.title = t('nc_stream_toggle_title', 'Aktif aktarım akışına göz at');
+            streamToggle.textContent = t('nc_peek', '🔍 Göz At');
             streamToggle.style.marginRight = '6px';
             metaContainer.insertBefore(streamToggle, metaContainer.firstChild);
 
@@ -5004,7 +5005,7 @@ export function updateActiveLiveStreamView() {
     if (!streamPanel || streamPanel.style.display === 'none') return;
 
     if (activeStreamBuffer.length === 0) {
-        streamPanel.innerHTML = `<div class="nc-preview-empty">Aktarım akışı bekleniyor...</div>`;
+        streamPanel.innerHTML = `<div class="nc-preview-empty">${escapeHtml(t('nc_stream_waiting', 'Aktarım akışı bekleniyor...'))}</div>`;
         return;
     }
 
@@ -5020,7 +5021,7 @@ export function updateActiveLiveStreamView() {
         if (remaining > 0) {
             itemsHtml += `
                 <div class="nc-preview-more">
-                    ... ve ${remaining} dosya daha (aktarımda taranacak)
+                    ${escapeHtml(tf('nc_preview_more_files', '... ve {count} dosya daha (aktarımda taranacak)', { count: remaining }))}
                 </div>
             `;
         }
@@ -5107,7 +5108,7 @@ export function formatQueueItemSummary(parsedItems, translate) {
 
     if (!parsedItems || !Array.isArray(parsedItems) || parsedItems.length === 0) {
         return {
-            text: '📦 0 ' + _t('nc_op_file', 'öğe'),
+            text: '📦 0 ' + _t('nc_footer_items_unit', 'öğe'),
             tooltip: '',
             hasFolder: false,
             canPreview: false,
@@ -5171,7 +5172,7 @@ export function formatQueueItemSummary(parsedItems, translate) {
             text = `📄 ${fileCount} ${_t('nc_files', 'dosya')}`;
         }
     } else {
-        text = `📦 ${parsedItems.length} ${_t('nc_op_file', 'öğe')}`;
+        text = `📦 ${parsedItems.length} ${_t('nc_footer_items_unit', 'öğe')}`;
     }
 
     const tooltip = parsedItems.map(i => `${i.is_dir === true ? '📁' : (i.is_dir === false ? '📄' : '📦')} ${i.path || i.name}`).join('\n');
@@ -5235,8 +5236,8 @@ export async function toggleJobPreview(jobId, cardElement) {
     } catch (err) {
         const isTimeout = err && (err.message === 'TIMEOUT' || String(err).includes('TIMEOUT'));
         const errorMsg = isTimeout
-            ? 'İçerik taraması 3 saniyelik zaman aşımına uğradı.'
-            : (err?.message || String(err || 'Bilinmeyen hata'));
+            ? t('nc_preview_timeout', 'İçerik taraması 3 saniyelik zaman aşımına uğradı.')
+            : (err?.message || String(err || t('err_unknown', 'Bilinmeyen hata')));
         panel.innerHTML = `
             <div class="nc-preview-error">
                 <span>⚠️ ${escapeHtml(errorMsg)}</span>
@@ -5258,7 +5259,7 @@ export async function toggleJobPreview(jobId, cardElement) {
 export function renderPreviewContent(panel, data) {
     if (!panel) return;
     if (!data || !data.items || data.items.length === 0) {
-        panel.innerHTML = `<div class="nc-preview-empty">Klasör boş veya taranabilir öğe bulunamadı.</div>`;
+        panel.innerHTML = `<div class="nc-preview-empty">${escapeHtml(t('nc_preview_empty', 'Klasör boş veya taranabilir öğe bulunamadı.'))}</div>`;
         return;
     }
 
@@ -5277,13 +5278,13 @@ export function renderPreviewContent(panel, data) {
     if (truncated && remainingCount > 0) {
         itemsHtml += `
             <div class="nc-preview-more">
-                ... ve ${remainingCount} dosya daha (aktarımda taranacak)
+                ${escapeHtml(tf('nc_preview_more_files', '... ve {count} dosya daha (aktarımda taranacak)', { count: remainingCount }))}
             </div>
         `;
     } else if (truncated) {
         itemsHtml += `
             <div class="nc-preview-more">
-                ... ve daha fazla öğe (aktarımda taranacak)
+                ${escapeHtml(t('nc_preview_more_items', '... ve daha fazla öğe (aktarımda taranacak)'))}
             </div>
         `;
     }
@@ -5339,7 +5340,7 @@ export function renderPendingQueue(jobs = []) {
         const opLabel = opType === 'move' ? t('nc_op_move', 'Taşı') : t('nc_op_copy', 'Kopyala');
         const srcLabel = getSourceLabel(job.src_kind);
         const tgtLabel = getSourceLabel(job.tgt_kind);
-        const conflictLabel = formatConflictPolicy(job.conflict_policy);
+        const conflictLabel = localizeConflictPolicy(job.conflict_policy);
 
         let timeStr = '';
         if (job.created_at) {
@@ -5351,7 +5352,7 @@ export function renderPendingQueue(jobs = []) {
 
         card.innerHTML = `
             <div class="nc-queue-item-main">
-                ${isPaused ? '<span class="nc-drag-handle nc-paused-icon">⏸</span>' : '<span class="nc-drag-handle" title="Sıralamak için sürükleyin">≡</span>'}
+                ${isPaused ? '<span class="nc-drag-handle nc-paused-icon">⏸</span>' : `<span class="nc-drag-handle" title="${escapeHtml(t('nc_drag_to_sort', 'Sıralamak için sürükleyin'))}">≡</span>`}
                 <div class="nc-queue-item-info">
                     <div class="nc-queue-item-route">
                         <span class="nc-queue-op-pill ${opType}">${opLabel}</span>
@@ -5362,7 +5363,7 @@ export function renderPendingQueue(jobs = []) {
                     <div class="nc-queue-item-meta">
                         <span class="nc-queue-item-count" title="${escapeHtml(summary.tooltip || summary.text)}">${escapeHtml(summary.text)}</span>
                         ${summary.canPreview ? `
-                            <button type="button" class="btn btn-secondary btn-compact nc-queue-btn-preview" data-job-id="${job.id}" title="İçeriğe göz at (İlk 50 öğe)">🔍 Göz At</button>
+                            <button type="button" class="btn btn-secondary btn-compact nc-queue-btn-preview" data-job-id="${job.id}" title="${escapeHtml(t('nc_peek_title', 'İçeriğe göz at (İlk 50 öğe)'))}">${escapeHtml(t('nc_peek', '🔍 Göz At'))}</button>
                         ` : ''}
                         <span class="nc-queue-conflict-badge">${conflictLabel}</span>
                         ${timeStr ? `<span class="nc-queue-item-time">🕒 ${timeStr}</span>` : ''}
@@ -5574,7 +5575,7 @@ export async function retryFailedItems(jobId) {
         await refreshFailedItems(targetId);
     } catch (err) {
         console.error('[FailedTransfers] NCRetryFailedItems error:', err);
-        showAppAlert(`${t('nc_retry_error', 'Hatalı dosyalar sıraya alınamadı')}: ${String((err && err.message) || err)}`, 'Hata');
+        showAppAlert(`${t('nc_retry_error', 'Hatalı dosyalar sıraya alınamadı')}: ${String((err && err.message) || err)}`, t('title_error', 'Hata'));
     }
 }
 
@@ -5624,10 +5625,10 @@ export function handleCircuitBreakerEvent(data) {
     let text;
     if (shown.state === 'OPEN') {
         const remaining = shown.remaining_seconds != null ? shown.remaining_seconds : 0;
-        const reason = shown.reason || 'Google Drive kota aşımı (veya ağ hatası)';
-        text = `⚠️ ${prefix}${reason}. ${remaining} sn sonra yeniden denenecek...`;
+        const reason = shown.reason || t('nc_cb_default_reason', 'Google Drive kota aşımı (veya ağ hatası)');
+        text = `⚠️ ${prefix}${reason}. ${tf('nc_cb_retry_in', '{sec} sn sonra yeniden denenecek...', { sec: remaining })}`;
     } else {
-        text = `🔍 ${prefix}Canary (sonda) aktarımı deneniyor... Lütfen bekleyin.`;
+        text = `🔍 ${prefix}${t('nc_cb_canary', 'Canary (sonda) aktarımı deneniyor... Lütfen bekleyin.')}`;
     }
     if (waiting.length > 1) {
         text += ` (+${waiting.length - 1})`;
@@ -7388,6 +7389,51 @@ function setupWailsEventListeners() {
         const count = Number(ev.deleted_count) || 0;
         scheduleDeletePill(ev.phase || 'deleting', name, count);
     });
+}
+
+// Backend (Go) type labels and drive names are produced in Turkish; translate them for display.
+const TYPE_LABEL_KEYS = {
+    'Dosya Klasörü': 'ftype_folder', 'Dosya': 'ftype_file', 'Klasör': 'nc_type_folder',
+    'Google Drive Klasörü': 'ftype_gdrive_folder', 'Google Drive Sanal Klasörü': 'ftype_gdrive_virtual',
+    'Çoklu Seçim': 'ftype_multi', 'FTP Klasörü': 'ftype_ftp_folder', 'SFTP Klasörü': 'ftype_sftp_folder',
+    'Arşiv Klasörü': 'ftype_archive_folder', 'Yerel Disk': 'nc_local_disk', 'Kullanıcı Alanı': 'ftype_user_area',
+    'Sistem Kökü': 'ftype_system_root', 'Harici / Bağlı Disk': 'ftype_external_disk',
+    'Metin Belgesi': 'ftype_txt', 'ZIP Arşivi': 'ftype_zip', 'RAR Arşivi': 'ftype_rar', '7-Zip Arşivi': 'ftype_7z',
+    'Sıkıştırılmış Arşiv': 'ftype_compressed', 'Adobe Acrobat Belgesi': 'ftype_pdf',
+    'Microsoft Word Belgesi': 'ftype_word', 'Microsoft Excel Çalışma Sayfası': 'ftype_excel',
+    'Microsoft PowerPoint Sunusu': 'ftype_ppt', 'PNG Resmi': 'ftype_png', 'JPEG Resmi': 'ftype_jpeg',
+    'GIF Resmi': 'ftype_gif', 'WebP Resmi': 'ftype_webp', 'SVG Vektör Grafiği': 'ftype_svg',
+    'Bitmap Resmi': 'ftype_bmp', 'MP3 Ses Dosyası': 'ftype_mp3', 'Ses Dosyası': 'ftype_audio',
+    'Video Dosyası': 'ftype_video', 'Uygulama': 'ftype_exe', 'Dinamik Bağlantı Kitaplığı': 'ftype_dll',
+    'Disk Görüntüsü': 'ftype_iso', 'JSON Kaynak Dosyası': 'ftype_json', 'XML Belgesi': 'ftype_xml',
+    'HTML Belgesi': 'ftype_html', 'CSS Stil Sayfası': 'ftype_css', 'JavaScript Dosyası': 'ftype_js',
+    'TypeScript Dosyası': 'ftype_ts', 'Go Kaynak Dosyası': 'ftype_go', 'Python Kaynak Dosyası': 'ftype_py',
+    'Kabuk Betiği': 'ftype_sh', 'Windows Komut Dosyası': 'ftype_bat'
+};
+
+export function localizeTypeLabel(label) {
+    if (!label) return label;
+    const m = /^(.*?)(\s*\(\.[^()]+\))?$/.exec(String(label));
+    const base = m[1];
+    const suffix = m[2] || '';
+    if (TYPE_LABEL_KEYS[base]) return t(TYPE_LABEL_KEYS[base], base) + suffix;
+    const generic = /^(\S+) Dosyası$/.exec(base);
+    if (generic) return tf('ftype_generic', '{ext} Dosyası', { ext: generic[1] }) + suffix;
+    return label;
+}
+
+export function localizeDriveName(name) {
+    if (!name) return name;
+    if (name === 'Kök Dizin (/)') return `${t('drv_root_dir', 'Kök Dizin')} (/)`;
+    let m = /^Ev Dizini \((.*)\)$/.exec(name);
+    if (m) return tf('drv_home_dir', 'Ev Dizini ({name})', { name: m[1] });
+    m = /^(.*) \(Bağlı Disk\)$/.exec(name);
+    if (m) return tf('drv_mounted_disk', '{name} (Bağlı Disk)', { name: m[1] });
+    return name;
+}
+
+function localizeConflictPolicy(policy) {
+    return t(`conflict_short_${policy || 'smart_skip'}`, formatConflictPolicy(policy));
 }
 
 function getFileIcon(ext) {

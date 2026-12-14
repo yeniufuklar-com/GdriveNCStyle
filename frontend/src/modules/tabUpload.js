@@ -19,7 +19,7 @@ import {
 
 import { OnFileDrop, EventsOn } from '../../wailsjs/runtime/runtime.js';
 import { state, formatDisplayName, setProgressFileText, formatFileSize, formatBytesProgress, isChildOf, sortDriveItems, getFileIconAndExt, escapeHtml } from './state.js';
-import { t } from './i18n.js';
+import { t, tf } from './i18n.js';
 import { showAppAlert, showAppConfirm } from './dialogs.js';
 import { logAction } from './logger.js';
 import { openDriveContextMenu } from './driveTreeContextMenu.js';
@@ -44,7 +44,7 @@ export function resetUploadProgressBar() {
     if (syncProgressCard) syncProgressCard.style.display = 'block';
     if (uploadProgressSection) uploadProgressSection.style.display = 'block';
     if (uploadProgressBarFill) uploadProgressBarFill.style.width = '0%';
-    if (uploadProgressPercent) uploadProgressPercent.textContent = '0% (0 / 0 Dosya)';
+    if (uploadProgressPercent) uploadProgressPercent.textContent = `0% (0 / 0 ${t('unit_files', 'Dosya')})`;
     if (uploadProgressCurrentFile) setProgressFileText(uploadProgressCurrentFile, '-');
     if (btnCloseUploadProgress) btnCloseUploadProgress.style.display = 'none';
 }
@@ -61,7 +61,7 @@ export function updateUploadProgressBar(processed, total, currentFile, processed
     const percent = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : 0;
     if (uploadProgressBarFill) uploadProgressBarFill.style.width = `${percent}%`;
     const bytesFormatted = formatBytesProgress(processedBytes, totalBytes);
-    if (uploadProgressPercent) uploadProgressPercent.textContent = `${percent}% (${processed} / ${total} Dosya)${bytesFormatted}`;
+    if (uploadProgressPercent) uploadProgressPercent.textContent = `${percent}% (${processed} / ${total} ${t('unit_files', 'Dosya')})${bytesFormatted}`;
     if (currentFile && uploadProgressCurrentFile) setProgressFileText(uploadProgressCurrentFile, currentFile);
 }
 
@@ -108,15 +108,15 @@ export function renderUploadPathsList() {
         const meta = state.uploadPathMeta[path];
         const isFile = meta && !meta.is_dir;
 
-        let badgeText = '📂 Tüm Dosya & Klasörler';
+        let badgeText = escapeHtml(t('ul_badge_all', '📂 Tüm Dosya & Klasörler'));
         let icon = '📂';
 
         if (isFile) {
             icon = '📄';
             const sizeStr = meta.size > 0 ? ` (${formatFileSize(meta.size)})` : '';
-            badgeText = `📄 Tekil Dosya${sizeStr}`;
+            badgeText = `${escapeHtml(t('dl_badge_single_file', '📄 Tekil Dosya'))}${sizeStr}`;
         } else if (selInfo) {
-            badgeText = `🎯 ${selInfo.selectedFiles} Dosya, ${selInfo.selectedFolders} Klasör Seçildi`;
+            badgeText = escapeHtml(tf('ul_selected_summary', '🎯 {files} Dosya, {folders} Klasör Seçildi', { files: selInfo.selectedFiles, folders: selInfo.selectedFolders }));
         }
 
         const safePath = escapeHtml(path);
@@ -126,7 +126,7 @@ export function renderUploadPathsList() {
                 <span class="selection-badge">${badgeText}</span>
             </div>
             <div class="path-actions">
-                ${!isFile ? `<button class="btn btn-secondary btn-sm btn-inspect-path" data-path="${safePath}" title="Bu klasörün içinden yüklenecek alt klasör ve dosyaları seçin">${inspectBtnLabel}</button>` : ''}
+                ${!isFile ? `<button class="btn btn-secondary btn-sm btn-inspect-path" data-path="${safePath}" title="${escapeHtml(t('ul_inspect_title', 'Bu klasörün içinden yüklenecek alt klasör ve dosyaları seçin'))}">${inspectBtnLabel}</button>` : ''}
                 <button class="btn btn-danger btn-sm btn-remove-path" data-index="${index}">${removeBtnLabel}</button>
             </div>
         `;
@@ -223,7 +223,7 @@ export async function handleDroppedPaths(paths, switchTabFunc) {
         if (typeof switchTabFunc === 'function') {
             switchTabFunc('upload');
         }
-        const msg = `${addedCount} adet dosya/klasör sürükle-bırak ile yükleme listesine eklendi.`;
+        const msg = tf('ul_dropped_added', '{count} adet dosya/klasör sürükle-bırak ile yükleme listesine eklendi.', { count: addedCount });
         logAction('INFO', msg);
         autoSaveConfig();
     }
@@ -246,7 +246,7 @@ export async function openFolderInspectorModal(rootPath) {
         modalTreeMatchBadge.textContent = '';
     }
     if (folderInspectorModal) folderInspectorModal.style.display = 'flex';
-    if (modalTreeContainer) modalTreeContainer.innerHTML = '<div class="tree-loading">Klasör içeriği taranıyor...</div>';
+    if (modalTreeContainer) modalTreeContainer.innerHTML = `<div class="tree-loading">${escapeHtml(t('modal_scanning', 'Klasör içeriği taranıyor...'))}</div>`;
 
     if (!state.uploadItemCustomStates[rootPath]) {
         state.uploadItemCustomStates[rootPath] = {};
@@ -258,7 +258,7 @@ export async function openFolderInspectorModal(rootPath) {
         modalTreeContainer.innerHTML = '';
 
         if (!contents || contents.length === 0) {
-            modalTreeContainer.innerHTML = '<div class="tree-loading">Bu klasörün içi boş.</div>';
+            modalTreeContainer.innerHTML = `<div class="tree-loading">${escapeHtml(t('modal_empty_folder', 'Bu klasörün içi boş.'))}</div>`;
             updateModalSelectedSummary();
             return;
         }
@@ -272,7 +272,7 @@ export async function openFolderInspectorModal(rootPath) {
         updateModalSelectedSummary();
     } catch (err) {
         if (modalTreeContainer) {
-            modalTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">İçerik okunamadı: ${escapeHtml(err)}</div>`;
+            modalTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">${escapeHtml(t('modal_read_failed', 'İçerik okunamadı'))}: ${escapeHtml(err)}</div>`;
         }
         logAction('ERROR', `Klasör taranırken hata (${rootPath}): ${err}`);
     }
@@ -460,7 +460,7 @@ export function updateModalSelectedSummary() {
         }
     });
 
-    modalSelectedSummary.textContent = `${totalCheckedFiles} Dosya, ${totalCheckedFolders} Klasör Seçildi`;
+    modalSelectedSummary.textContent = tf('modal_sel_summary', '{files} Dosya, {folders} Klasör Seçildi', { files: totalCheckedFiles, folders: totalCheckedFolders });
 }
 
 export function calculateAndApplyModalSelections() {
@@ -549,7 +549,7 @@ export function getTargetTreeNodeFullPath(nodeElement) {
     }
 
     if (pathParts.length > 0 && pathParts[0] === 'root') {
-        pathParts[0] = 'Google Drive Kök (root)';
+        pathParts[0] = t('drive_root_name', 'Google Drive Kök (root)');
     }
 
     return pathParts.join(' / ');
@@ -617,7 +617,7 @@ export function createTargetTreeNode(id, name, isExpanded = false, sharedBy = ''
             uploadTargetDriveInput.title = state.uploadTargetDriveName;
         }
         if (targetDriveFolderStatus) {
-            targetDriveFolderStatus.innerHTML = `Seçilen Hedef Klasör: <strong>📂 ${escapeHtml(state.uploadTargetDriveName)}</strong>`;
+            targetDriveFolderStatus.innerHTML = `${escapeHtml(t('ul_selected_target', 'Seçilen Hedef Klasör:'))} <strong>📂 ${escapeHtml(state.uploadTargetDriveName)}</strong>`;
             targetDriveFolderStatus.title = state.uploadTargetDriveName;
         }
         if (targetDriveTreePanel) targetDriveTreePanel.style.display = 'none';
@@ -700,7 +700,7 @@ export async function loadTargetDriveFolderTree(rootID) {
             filterTreeNodes(targetTreeContainer, targetTreeSearch.value, targetTreeMatchBadge);
         }
     } catch (err) {
-        targetTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">Klasörler yüklenemedi: ${escapeHtml(err)}</div>`;
+        targetTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">${escapeHtml(t('tree_load_failed', 'Klasörler yüklenemedi'))}: ${escapeHtml(err)}</div>`;
     }
 }
 
@@ -754,7 +754,7 @@ export function setupUploadTab(switchTabFunc) {
             if (state.uploadLocalPaths.length === 0) {
                 if (uploadPathsMatchBadge) {
                     uploadPathsMatchBadge.style.display = 'inline-flex';
-                    uploadPathsMatchBadge.textContent = 'Liste boş';
+                    uploadPathsMatchBadge.textContent = t('list_empty', 'Liste boş');
                     uploadPathsMatchBadge.className = 'search-match-badge badge-empty';
                 }
                 return;
@@ -762,7 +762,7 @@ export function setupUploadTab(switchTabFunc) {
 
             if (uploadPathsMatchBadge) {
                 uploadPathsMatchBadge.style.display = 'inline-flex';
-                uploadPathsMatchBadge.textContent = 'Aranıyor...';
+                uploadPathsMatchBadge.textContent = t('searching', 'Aranıyor...');
                 uploadPathsMatchBadge.className = 'search-match-badge badge-found';
             }
 
@@ -820,7 +820,7 @@ export function setupUploadTab(switchTabFunc) {
                             if (matchesForThisRoot.length > showCount) {
                                 const moreDiv = document.createElement('div');
                                 moreDiv.className = 'path-search-match-more';
-                                moreDiv.textContent = `... ve ${matchesForThisRoot.length - showCount} eşleşen dosya/alt klasör daha`;
+                                moreDiv.textContent = tf('ul_more_matches', '... ve {count} eşleşen dosya/alt klasör daha', { count: matchesForThisRoot.length - showCount });
                                 previewDiv.appendChild(moreDiv);
                             }
 
@@ -829,7 +829,7 @@ export function setupUploadTab(switchTabFunc) {
 
                         const badge = li.querySelector('.selection-badge');
                         if (badge) {
-                            badge.textContent = `🎯 ${matchesForThisRoot.length} alt öğe eşleşti`;
+                            badge.textContent = tf('ul_sub_matches', '🎯 {count} alt öğe eşleşti', { count: matchesForThisRoot.length });
                         }
                     } else {
                         li.style.display = 'none';
@@ -838,10 +838,10 @@ export function setupUploadTab(switchTabFunc) {
 
                 if (uploadPathsMatchBadge) {
                     if (visibleCards > 0) {
-                        uploadPathsMatchBadge.textContent = `${totalMatchingItems} dosya/alt klasör (${visibleCards} klasörde)`;
+                        uploadPathsMatchBadge.textContent = tf('ul_match_summary', '{items} dosya/alt klasör ({cards} klasörde)', { items: totalMatchingItems, cards: visibleCards });
                         uploadPathsMatchBadge.className = 'search-match-badge badge-found';
                     } else {
-                        uploadPathsMatchBadge.textContent = 'Sonuç yok';
+                        uploadPathsMatchBadge.textContent = t('filter_no_results_short', 'Sonuç yok');
                         uploadPathsMatchBadge.className = 'search-match-badge badge-empty';
                     }
                 }
@@ -901,7 +901,7 @@ export function setupUploadTab(switchTabFunc) {
 
             if (targetTreeMatchBadge) {
                 targetTreeMatchBadge.style.display = 'inline-flex';
-                targetTreeMatchBadge.textContent = 'Aranıyor...';
+                targetTreeMatchBadge.textContent = t('searching', 'Aranıyor...');
                 targetTreeMatchBadge.className = 'search-match-badge badge-found';
             }
 
@@ -911,16 +911,16 @@ export function setupUploadTab(switchTabFunc) {
 
                 targetTreeContainer.innerHTML = '';
                 if (!results || results.length === 0) {
-                    targetTreeContainer.innerHTML = '<div class="tree-loading" style="color:var(--text-muted)">Aramanıza uygun hedef klasör bulunamadı.</div>';
+                    targetTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--text-muted)">${escapeHtml(t('ul_target_no_match', 'Aramanıza uygun hedef klasör bulunamadı.'))}</div>`;
                     if (targetTreeMatchBadge) {
-                        targetTreeMatchBadge.textContent = 'Sonuç yok';
+                        targetTreeMatchBadge.textContent = t('filter_no_results_short', 'Sonuç yok');
                         targetTreeMatchBadge.className = 'search-match-badge badge-empty';
                     }
                     return;
                 }
 
                 if (targetTreeMatchBadge) {
-                    targetTreeMatchBadge.textContent = `${results.length} klasör bulundu`;
+                    targetTreeMatchBadge.textContent = tf('folders_found', '{count} klasör bulundu', { count: results.length });
                     targetTreeMatchBadge.className = 'search-match-badge badge-found';
                 }
 
@@ -932,7 +932,7 @@ export function setupUploadTab(switchTabFunc) {
                 if (currentSeq !== targetSearchSeq) return;
                 console.error("Target SearchDrive error:", err);
                 if (targetTreeMatchBadge) {
-                    targetTreeMatchBadge.textContent = 'Hata';
+                    targetTreeMatchBadge.textContent = t('title_error', 'Hata');
                     targetTreeMatchBadge.className = 'search-match-badge badge-empty';
                 }
             }
@@ -991,7 +991,7 @@ export function setupUploadTab(switchTabFunc) {
 
             if (modalTreeMatchBadge) {
                 modalTreeMatchBadge.style.display = 'inline-flex';
-                modalTreeMatchBadge.textContent = 'Taranıyor...';
+                modalTreeMatchBadge.textContent = t('scanning', 'Taranıyor...');
                 modalTreeMatchBadge.className = 'search-match-badge badge-found';
             }
 
@@ -1001,9 +1001,9 @@ export function setupUploadTab(switchTabFunc) {
 
                 modalTreeContainer.innerHTML = '';
                 if (!results || results.length === 0) {
-                    modalTreeContainer.innerHTML = '<div class="tree-loading" style="color:var(--text-muted)">Bu klasörde aranan dosya veya alt klasör bulunamadı.</div>';
+                    modalTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--text-muted)">${escapeHtml(t('modal_no_match', 'Bu klasörde aranan dosya veya alt klasör bulunamadı.'))}</div>`;
                     if (modalTreeMatchBadge) {
-                        modalTreeMatchBadge.textContent = 'Sonuç yok';
+                        modalTreeMatchBadge.textContent = t('filter_no_results_short', 'Sonuç yok');
                         modalTreeMatchBadge.className = 'search-match-badge badge-empty';
                     }
                     return;
@@ -1206,9 +1206,9 @@ export function setupUploadTab(switchTabFunc) {
 
             autoSaveConfig();
             resetUploadProgressBar();
-            updateUploadProgressBar(0, 0, 'Yerel dosyalar ve alt klasör yapısı taranıyor...');
+            updateUploadProgressBar(0, 0, t('ul_scanning_local', 'Yerel dosyalar ve alt klasör yapısı taranıyor...'));
             const syncStatus = document.getElementById('sync-status');
-            if (syncStatus) syncStatus.textContent = 'Durum: Yerel dosyalar taranıyor ve analiz ediliyor...';
+            if (syncStatus) syncStatus.textContent = t('status_ul_analyzing', 'Durum: Yerel dosyalar taranıyor ve analiz ediliyor...');
             const msg = (t('log_upload_starting') || '{count} yerel klasör için yükleme başlatılıyor...').replace('{count}', state.uploadLocalPaths.length);
             logAction('INFO', msg);
 

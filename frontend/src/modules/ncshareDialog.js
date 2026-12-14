@@ -214,7 +214,7 @@ async function submitWebLinkCreate() {
     const origBtnText = submitBtn ? submitBtn.textContent : '';
     if (submitBtn) {
         submitBtn.disabled = true;
-        submitBtn.textContent = '⏳ Oluşturuluyor...';
+        submitBtn.textContent = t('creating_ellipsis', '⏳ Oluşturuluyor...');
     }
     if (errBox) errBox.style.display = 'none';
 
@@ -238,7 +238,7 @@ async function submitWebLinkCreate() {
         }
     } catch (err) {
         if (errBox) {
-            errBox.textContent = String(err?.message || err || 'Tarayıcı indirme linki oluşturulurken hata meydana geldi');
+            errBox.textContent = String(err?.message || err || t('wl_create_failed', 'Tarayıcı indirme linki oluşturulurken hata meydana geldi'));
             errBox.style.display = 'block';
         }
     } finally {
@@ -264,7 +264,7 @@ async function submitNCShareCreate() {
     const localPath = pathInput ? pathInput.value.trim() : '';
     if (!localPath) {
         if (errBox) {
-            errBox.textContent = 'Paylaşılacak yerel klasör belirtilmedi.';
+            errBox.textContent = t('ncs_no_local_folder', 'Paylaşılacak yerel klasör belirtilmedi.');
             errBox.style.display = 'block';
         }
         return;
@@ -298,7 +298,7 @@ async function submitNCShareCreate() {
     const origBtnText = submitBtn ? submitBtn.textContent : '';
     if (submitBtn) {
         submitBtn.disabled = true;
-        submitBtn.textContent = '⏳ Oluşturuluyor...';
+        submitBtn.textContent = t('creating_ellipsis', '⏳ Oluşturuluyor...');
     }
     if (errBox) errBox.style.display = 'none';
 
@@ -321,7 +321,7 @@ async function submitNCShareCreate() {
         }
     } catch (err) {
         if (errBox) {
-            errBox.textContent = String(err?.message || err || 'Paylaşım oluşturulurken hata meydana geldi');
+            errBox.textContent = String(err?.message || err || t('ncs_create_failed', 'Paylaşım oluşturulurken hata meydana geldi'));
             errBox.style.display = 'block';
         }
     } finally {
@@ -469,7 +469,7 @@ async function refreshNCShareMonitor(allowFallback = true) {
         if (titleEl) {
             titleEl.textContent = isWebLink
                 ? `🔗 ${info.name || 'Web Link'} [Web Link]`
-                : `📡 ${info.name || 'Paylaşım'} [${String(info.permission || 'ro').toUpperCase()}]`;
+                : `📡 ${info.name || t('ncs_share_generic', 'Paylaşım')} [${String(info.permission || 'ro').toUpperCase()}]`;
         }
         if (badgeEl) {
             if (isWebLink) {
@@ -578,10 +578,10 @@ function renderGuestsTable(shareID, sessions) {
 
             try {
                 await callApp('NCKickShareSession', shareID, s.session_id);
-                showNCShareToast(`Misafir bağlantısı kesildi: ${guestName}`);
+                showNCShareToast(`${t('ncs_guest_kicked', 'Misafir bağlantısı kesildi')}: ${guestName}`);
                 refreshNCShareMonitor();
             } catch (err) {
-                showNCShareToast(`Hata: ${err?.message || err}`, true);
+                showNCShareToast(`${t('title_error', 'Hata')}: ${err?.message || err}`, true);
             }
         });
 
@@ -679,10 +679,10 @@ export async function copyNCShareMagnet(folderPathOrShareID) {
             await copyTextToClipboard(targetShare.magnet_uri);
             showNCShareToast(`${t('nc_ctx_ncshare_copy', '📋 Magnet Bağlantısını Kopyala')}: ${targetShare.name}`);
         } else {
-            showNCShareToast('Aktif paylaşım bağlantısı bulunamadı.', true);
+            showNCShareToast(t('ncs_no_active_link', 'Aktif paylaşım bağlantısı bulunamadı.'), true);
         }
     } catch (err) {
-        showNCShareToast(`Magnet kopyalanamadı: ${err?.message || err}`, true);
+        showNCShareToast(`${t('ncs_magnet_copy_failed', 'Magnet kopyalanamadı')}: ${err?.message || err}`, true);
     }
 }
 
@@ -742,7 +742,7 @@ export async function stopNCShare(shareID) {
         if (modal && modal.style.display && modal.style.display !== 'none' && activeMonitorShareID) {
             monitorPollTimer = setInterval(refreshNCShareMonitor, 2000);
         }
-        showNCShareToast(`Paylaşım durdurulamadı: ${err?.message || err}`, true);
+        showNCShareToast(`${t('ncs_stop_failed', 'Paylaşım durdurulamadı')}: ${err?.message || err}`, true);
     } finally {
         restoreBtns();
     }
@@ -773,7 +773,7 @@ export async function stopAllNCShares() {
         if (modal && modal.style.display && modal.style.display !== 'none' && activeMonitorShareID) {
             monitorPollTimer = setInterval(refreshNCShareMonitor, 2000);
         }
-        showNCShareToast(`Paylaşımlar durdurulamadı: ${err?.message || err}`, true);
+        showNCShareToast(`${t('ncs_stop_all_failed', 'Paylaşımlar durdurulamadı')}: ${err?.message || err}`, true);
     } finally {
         restoreBtns();
     }
@@ -1129,7 +1129,7 @@ function renderWebLinkLiveList(live) {
                 await refreshWebLinkManager();
                 await updateNCShareGlobalPill();
             } catch (err) {
-                showNCShareToast(`Hata: ${err?.message || err}`, true);
+                showNCShareToast(`${t('title_error', 'Hata')}: ${err?.message || err}`, true);
             }
         });
         expGroup.appendChild(expSel);
@@ -1168,7 +1168,7 @@ function renderWebLinkLiveList(live) {
                 await refreshWebLinkManager();
                 await updateNCShareGlobalPill();
             } catch (err) {
-                showNCShareToast(`Hata: ${err?.message || err}`, true);
+                showNCShareToast(`${t('title_error', 'Hata')}: ${err?.message || err}`, true);
             }
         });
         dlGroup.appendChild(dlSel);
@@ -1192,7 +1192,7 @@ function renderWebLinkLiveList(live) {
                 await refreshWebLinkManager();
                 await updateNCShareGlobalPill();
             } catch (err) {
-                showNCShareToast(`Hata: ${err?.message || err}`, true);
+                showNCShareToast(`${t('title_error', 'Hata')}: ${err?.message || err}`, true);
             }
         });
         controls.appendChild(stopBtn);
@@ -1290,7 +1290,7 @@ function renderWebLinkArchiveList(archive) {
                 await refreshWebLinkManager();
                 await updateNCShareGlobalPill();
             } catch (err) {
-                showNCShareToast(`Hata: ${err?.message || err}`, true);
+                showNCShareToast(`${t('title_error', 'Hata')}: ${err?.message || err}`, true);
                 reactivateBtn.disabled = false;
             }
         });
@@ -1306,7 +1306,7 @@ function renderWebLinkArchiveList(archive) {
                 await refreshWebLinkManager();
                 await updateNCShareGlobalPill();
             } catch (err) {
-                showNCShareToast(`Hata: ${err?.message || err}`, true);
+                showNCShareToast(`${t('title_error', 'Hata')}: ${err?.message || err}`, true);
             }
         });
         controls.appendChild(delBtn);
@@ -1451,7 +1451,7 @@ export function initNCShareUI() {
                 await refreshWebLinkManager();
                 await updateNCShareGlobalPill();
             } catch (err) {
-                showNCShareToast(`Hata: ${err?.message || err}`, true);
+                showNCShareToast(`${t('title_error', 'Hata')}: ${err?.message || err}`, true);
             }
         });
     }

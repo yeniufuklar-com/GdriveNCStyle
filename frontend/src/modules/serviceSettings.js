@@ -13,7 +13,7 @@ import {
     TestShareServiceMail,
     SendShareServiceReportNow
 } from '../../wailsjs/go/main/App.js';
-import { t } from './i18n.js';
+import { t, tf } from './i18n.js';
 import { showAppAlert, showAppConfirm } from './dialogs.js';
 import { escapeHtml } from './state.js';
 import { logAction } from './logger.js';
@@ -294,7 +294,7 @@ export function renderServiceStatusInfo(st) {
                 lastReportEl.textContent = `${t('settings_svc_mail_last_err', 'Son rapor hatası')}: ${dt} — ${st.last_report_error || ''}`;
                 lastReportEl.style.color = '#dc2626';
             } else {
-                lastReportEl.textContent = `${t('settings_svc_mail_last_ok', 'Son rapor')}: ${dt} (Toplam: ${st.total_reports_sent || 0} rapor, ${st.total_alerts_sent || 0} uyarı)`;
+                lastReportEl.textContent = `${t('settings_svc_mail_last_ok', 'Son rapor')}: ${dt} (${tf('svc_mail_totals', 'Toplam: {reports} rapor, {alerts} uyarı', { reports: st.total_reports_sent || 0, alerts: st.total_alerts_sent || 0 })})`;
                 lastReportEl.style.color = '#059669';
             }
         } else {

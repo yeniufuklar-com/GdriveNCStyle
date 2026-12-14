@@ -20,7 +20,9 @@ import {
     escapeHtml,
     APP_VERSION
 } from './modules/state.js';
-import { loadLanguage, setupLanguageSelector, t } from './modules/i18n.js';
+import { loadLanguage, setupLanguageSelector, t, tf } from './modules/i18n.js';
+import { setFilterTranslator } from './modules/filterUtils.js';
+setFilterTranslator(t);
 import { showAppAlert, showAppConfirm } from './modules/dialogs.js';
 import { logAction, renderLogToConsole, setupLogPanelResize } from './modules/logger.js';
 import { setupDriveContextMenuListeners } from './modules/driveTreeContextMenu.js';
@@ -166,9 +168,9 @@ function setupWailsEvents() {
         if (downloadProgressSection) downloadProgressSection.style.display = 'block';
         if (downloadProgressBarFill) downloadProgressBarFill.style.width = '0%';
         if (downloadProgressPercent) downloadProgressPercent.textContent = `0% (0 / ${data.total || 0})`;
-        if (downloadProgressCurrentFile) setProgressFileText(downloadProgressCurrentFile, 'İndirme başlatılıyor...');
+        if (downloadProgressCurrentFile) setProgressFileText(downloadProgressCurrentFile, t('prog_download_starting', 'İndirme başlatılıyor...'));
         if (btnCloseDownloadProgress) btnCloseDownloadProgress.style.display = 'none';
-        if (syncStatus) syncStatus.textContent = 'Durum: İndiriliyor...';
+        if (syncStatus) syncStatus.textContent = t('status_downloading', 'Durum: İndiriliyor...');
         updateDownloadButtonStates(true, false);
     });
 
@@ -179,8 +181,8 @@ function setupWailsEvents() {
 
         if (downloadProgressSection) downloadProgressSection.style.display = 'block';
         if (data && data.current_file && downloadProgressCurrentFile) {
-            setProgressFileText(downloadProgressCurrentFile, data.current_file, '🔍 Drive Taranıyor:');
-            if (syncStatus) syncStatus.textContent = 'Durum: Drive Taranıyor...';
+            setProgressFileText(downloadProgressCurrentFile, data.current_file, t('prog_scanning_drive', '🔍 Drive Taranıyor:'));
+            if (syncStatus) syncStatus.textContent = t('status_scanning_drive', 'Durum: Drive Taranıyor...');
         }
     });
 
@@ -203,12 +205,12 @@ function setupWailsEvents() {
             if (downloadProgressBarFill) downloadProgressBarFill.style.width = `${percent}%`;
             const concText = formatConcurrencyStatus(data); // WP3: auto mode only
             const concSuffix = concText ? ` | ⚙️ ${concText}` : '';
-            if (downloadProgressPercent) downloadProgressPercent.textContent = `${percent}% (${processed} / ${total} Dosya)${bytesFormatted}${concSuffix}`;
+            if (downloadProgressPercent) downloadProgressPercent.textContent = `${percent}% (${processed} / ${total} ${t('unit_files', 'Dosya')})${bytesFormatted}${concSuffix}`;
             if (currentFile && downloadProgressCurrentFile) {
                 setProgressFileText(downloadProgressCurrentFile, currentFile);
             }
         }
-        if (syncStatus) syncStatus.textContent = 'Durum: İndiriliyor...';
+        if (syncStatus) syncStatus.textContent = t('status_downloading', 'Durum: İndiriliyor...');
     });
 
     EventsOn('sync:finished', (data) => {
@@ -223,9 +225,9 @@ function setupWailsEvents() {
         const procBytes = data.processed_bytes || 0;
         const totBytes = data.total_bytes || 0;
         const bytesFormatted = formatBytesProgress(procBytes, totBytes);
-        if (syncStatus) syncStatus.textContent = `Durum: ${msg}`;
+        if (syncStatus) syncStatus.textContent = `${t('status_prefix', 'Durum:')} ${msg}`;
         if (downloadProgressBarFill) downloadProgressBarFill.style.width = '100%';
-        if (downloadProgressPercent) downloadProgressPercent.textContent = `100% (${data.processed || total} / ${total} Dosya)${bytesFormatted}`;
+        if (downloadProgressPercent) downloadProgressPercent.textContent = `100% (${data.processed || total} / ${total} ${t('unit_files', 'Dosya')})${bytesFormatted}`;
         if (btnCloseDownloadProgress) btnCloseDownloadProgress.style.display = 'inline-flex';
         if (data.halt_code && !data.stopped) {
             // WP1: stopped by a permanent error (Drive full, daily limit...): show why (textContent only).
@@ -249,9 +251,9 @@ function setupWailsEvents() {
         if (uploadProgressSection) uploadProgressSection.style.display = 'block';
         if (uploadProgressBarFill) uploadProgressBarFill.style.width = '0%';
         if (uploadProgressPercent) uploadProgressPercent.textContent = `0% (0 / ${data && data.total ? data.total : 0})`;
-        if (uploadProgressCurrentFile) setProgressFileText(uploadProgressCurrentFile, 'Yükleme başlatılıyor...');
+        if (uploadProgressCurrentFile) setProgressFileText(uploadProgressCurrentFile, t('prog_upload_starting', 'Yükleme başlatılıyor...'));
         if (btnCloseUploadProgress) btnCloseUploadProgress.style.display = 'none';
-        if (syncStatus) syncStatus.textContent = 'Durum: Yükleniyor...';
+        if (syncStatus) syncStatus.textContent = t('status_uploading', 'Durum: Yükleniyor...');
         updateUploadButtonStates(true, false);
     });
 
@@ -262,8 +264,8 @@ function setupWailsEvents() {
 
         if (uploadProgressSection) uploadProgressSection.style.display = 'block';
         if (data && data.current_file && uploadProgressCurrentFile) {
-            setProgressFileText(uploadProgressCurrentFile, data.current_file, '🔍 Taranıyor:');
-            if (syncStatus) syncStatus.textContent = 'Durum: Yerel Klasör Taranıyor...';
+            setProgressFileText(uploadProgressCurrentFile, data.current_file, t('prog_scanning', '🔍 Taranıyor:'));
+            if (syncStatus) syncStatus.textContent = t('status_scanning_local', 'Durum: Yerel Klasör Taranıyor...');
         }
     });
 
@@ -286,12 +288,12 @@ function setupWailsEvents() {
             if (uploadProgressBarFill) uploadProgressBarFill.style.width = `${percent}%`;
             const concText = formatConcurrencyStatus(data); // WP3: auto mode only
             const concSuffix = concText ? ` | ⚙️ ${concText}` : '';
-            if (uploadProgressPercent) uploadProgressPercent.textContent = `${percent}% (${processed} / ${total} Dosya)${bytesFormatted}${concSuffix}`;
+            if (uploadProgressPercent) uploadProgressPercent.textContent = `${percent}% (${processed} / ${total} ${t('unit_files', 'Dosya')})${bytesFormatted}${concSuffix}`;
             if (currentFile && uploadProgressCurrentFile) {
                 setProgressFileText(uploadProgressCurrentFile, currentFile);
             }
         }
-        if (syncStatus) syncStatus.textContent = 'Durum: Yükleniyor...';
+        if (syncStatus) syncStatus.textContent = t('status_uploading', 'Durum: Yükleniyor...');
     });
 
     EventsOn('upload:finished', (data) => {
@@ -306,9 +308,9 @@ function setupWailsEvents() {
         const procBytes = data.processed_bytes || 0;
         const totBytes = data.total_bytes || 0;
         const bytesFormatted = formatBytesProgress(procBytes, totBytes);
-        if (syncStatus) syncStatus.textContent = `Durum: ${msg}`;
+        if (syncStatus) syncStatus.textContent = `${t('status_prefix', 'Durum:')} ${msg}`;
         if (uploadProgressBarFill) uploadProgressBarFill.style.width = '100%';
-        if (uploadProgressPercent) uploadProgressPercent.textContent = `100% (${data.processed || total} / ${total} Dosya)${bytesFormatted}`;
+        if (uploadProgressPercent) uploadProgressPercent.textContent = `100% (${data.processed || total} / ${total} ${t('unit_files', 'Dosya')})${bytesFormatted}`;
         if (btnCloseUploadProgress) btnCloseUploadProgress.style.display = 'inline-flex';
         if (data.halt_code && !data.stopped) {
             // WP1: stopped by a permanent error (Drive full, daily limit...): show why (textContent only).
@@ -333,9 +335,9 @@ function setupWailsEvents() {
         if (gmailProgressSection) gmailProgressSection.style.display = 'block';
         if (gmailProgressBarFill) gmailProgressBarFill.style.width = '0%';
         if (gmailProgressPercent) gmailProgressPercent.textContent = `0% (0 / ${total} E-Posta)`;
-        if (gmailProgressCurrentMail) setProgressFileText(gmailProgressCurrentMail, 'Gmail taranıyor...');
+        if (gmailProgressCurrentMail) setProgressFileText(gmailProgressCurrentMail, t('prog_gmail_scanning', 'Gmail taranıyor...'));
         if (btnCloseGmailProgress) btnCloseGmailProgress.style.display = 'none';
-        if (syncStatus) syncStatus.textContent = 'Durum: Gmail E-postaları Taranıyor...';
+        if (syncStatus) syncStatus.textContent = t('status_gmail_scanning', 'Durum: Gmail E-postaları Taranıyor...');
         updateGmailButtonStates(true, false);
     });
 
@@ -358,7 +360,7 @@ function setupWailsEvents() {
             if (subj && gmailProgressCurrentMail) {
                 setProgressFileText(gmailProgressCurrentMail, subj, '✉️');
             }
-            if (syncStatus) syncStatus.textContent = "Durum: Ekler Drive'a Kaydediliyor...";
+            if (syncStatus) syncStatus.textContent = t('status_gmail_saving', "Durum: Ekler Drive'a Kaydediliyor...");
         }
     });
 
@@ -371,8 +373,8 @@ function setupWailsEvents() {
         updateGmailButtonStates(false, false);
         const processed = data.processed_mails || 0;
         const saved = data.saved_files || 0;
-        const msg = data.stopped ? 'Gmail ek kaydetme işlemi durduruldu.' : `Gmail ek kaydetme tamamlandı! ${processed} e-posta işlendi, ${saved} ek Drive'a kaydedildi.`;
-        if (syncStatus) syncStatus.textContent = `Durum: ${msg}`;
+        const msg = data.stopped ? t('gm_msg_stopped', 'Gmail ek kaydetme işlemi durduruldu.') : tf('gm_msg_done', "Gmail ek kaydetme tamamlandı! {processed} e-posta işlendi, {saved} ek Drive'a kaydedildi.", { processed, saved });
+        if (syncStatus) syncStatus.textContent = `${t('status_prefix', 'Durum:')} ${msg}`;
         if (gmailProgressBarFill) gmailProgressBarFill.style.width = '100%';
         if (gmailProgressPercent) gmailProgressPercent.textContent = `100% (${processed} E-Posta, ${saved} Ek Kaydedildi)`;
         if (btnCloseGmailProgress) btnCloseGmailProgress.style.display = 'inline-flex';
@@ -394,8 +396,8 @@ function setupWailsEvents() {
         if (syncProgressCard) syncProgressCard.style.display = 'block';
         if (dedupProgressSection) dedupProgressSection.style.display = 'block';
         if (dedupProgressBarFill) dedupProgressBarFill.style.width = '0%';
-        if (dedupProgressPercent) dedupProgressPercent.textContent = `0% (0 / ${total} Klasör Grubu)`;
-        if (dedupProgressCurrentFolder) dedupProgressCurrentFolder.textContent = 'Mükerrer klasörler taranıyor...';
+        if (dedupProgressPercent) dedupProgressPercent.textContent = tf('dedup_prog_zero', '0% (0 / {total} Klasör Grubu)', { total });
+        if (dedupProgressCurrentFolder) dedupProgressCurrentFolder.textContent = t('dedup_scanning', 'Mükerrer klasörler taranıyor...');
         if (btnCloseDedupProgress) btnCloseDedupProgress.style.display = 'none';
         if (btnPauseDedup) {
             btnPauseDedup.disabled = false;
@@ -419,7 +421,7 @@ function setupWailsEvents() {
             const percent = Math.min(100, Math.max(0, data.percent || Math.round((processed / total) * 100)));
 
             if (dedupProgressBarFill) dedupProgressBarFill.style.width = `${percent}%`;
-            if (dedupProgressPercent) dedupProgressPercent.textContent = `${percent}% (${processed} / ${total} Grup - ${moved} Dosya Taşındı)`;
+            if (dedupProgressPercent) dedupProgressPercent.textContent = tf('dedup_prog', '{percent}% ({processed} / {total} Grup - {moved} Dosya Taşındı)', { percent, processed, total, moved });
             if (folder && dedupProgressCurrentFolder) {
                 dedupProgressCurrentFolder.textContent = folder;
             }
@@ -443,14 +445,14 @@ function setupWailsEvents() {
         const groups = data.duplicate_groups || 0;
         const moved = data.moved_items || 0;
         const trashed = data.trashed_folders || 0;
-        const msg = data.stopped ? 'Drive mükerrer klasör birleştirme işlemi durduruldu.' : data.message || `Birleştirme tamamlandı! ${groups} grup işlendi, ${moved} dosya taşındı, ${trashed} kopya temizlendi.`;
+        const msg = data.stopped ? t('dedup_msg_stopped', 'Drive mükerrer klasör birleştirme işlemi durduruldu.') : data.message || tf('dedup_msg_done', 'Birleştirme tamamlandı! {groups} grup işlendi, {moved} dosya taşındı, {trashed} kopya temizlendi.', { groups, moved, trashed });
 
         if (dedupProgressBarFill) dedupProgressBarFill.style.width = '100%';
-        if (dedupProgressPercent) dedupProgressPercent.textContent = data.stopped ? 'Durduruldu' : `100% (${groups} Grup, ${moved} Dosya Taşındı)`;
-        if (dedupProgressCurrentFolder) dedupProgressCurrentFolder.textContent = data.stopped ? 'İşlem durduruldu' : 'İşlem Tamamlandı';
+        if (dedupProgressPercent) dedupProgressPercent.textContent = data.stopped ? t('status_stopped_short', 'Durduruldu') : tf('dedup_prog_done', '100% ({groups} Grup, {moved} Dosya Taşındı)', { groups, moved });
+        if (dedupProgressCurrentFolder) dedupProgressCurrentFolder.textContent = data.stopped ? t('op_stopped', 'İşlem durduruldu') : t('op_completed', 'İşlem Tamamlandı');
         if (btnCloseDedupProgress) btnCloseDedupProgress.style.display = 'inline-flex';
 
-        showAppAlert(msg, data.stopped ? 'Uyarı' : 'İşlem Başarılı');
+        showAppAlert(msg, data.stopped ? t('dialog_warning', 'Uyarı') : t('title_op_success', 'İşlem Başarılı'));
 
         // Automatically refresh comparison tree if compare tab is active
         const btnStartCompare = document.getElementById('btn-start-compare');
@@ -513,7 +515,7 @@ function setupWailsEvents() {
     const btnStopDedup = document.getElementById('btn-stop-dedup');
     if (btnStopDedup) {
         btnStopDedup.addEventListener('click', async () => {
-            const ok = await showAppConfirm('Mükerrer klasör birleştirme işlemini durdurmak istediğinize emin misiniz?');
+            const ok = await showAppConfirm(t('dedup_confirm_stop', 'Mükerrer klasör birleştirme işlemini durdurmak istediğinize emin misiniz?'));
             if (ok) {
                 btnStopDedup.disabled = true;
                 if (btnPauseDedup) btnPauseDedup.disabled = true;
@@ -666,7 +668,7 @@ async function loadInitialData() {
                     uploadTargetDriveInput.title = state.uploadTargetDriveName;
                 }
                 if (targetDriveFolderStatus) {
-                    targetDriveFolderStatus.innerHTML = `Seçilen Hedef Klasör: <strong>📂 ${escapeHtml(state.uploadTargetDriveName)}</strong>`;
+                    targetDriveFolderStatus.innerHTML = `${escapeHtml(t('ul_selected_target', 'Seçilen Hedef Klasör:'))} <strong>📂 ${escapeHtml(state.uploadTargetDriveName)}</strong>`;
                     targetDriveFolderStatus.title = state.uploadTargetDriveName;
                 }
             }
@@ -740,6 +742,9 @@ async function loadInitialData() {
         }
 
         await loadLanguage(state.currentLang);
+        document.title = `${t('app_name', 'GDrive Araçları')} v${APP_VERSION}`;
+        // Source selects, footers and type labels may have rendered before the translations arrived.
+        try { onNCommanderLanguageChanged(); } catch (e) { console.warn('NCommander i18n refresh failed:', e); }
         refreshServiceToolbarBadge();
         const workersSliderAfterLang = document.getElementById('concurrent-workers-slider');
         if (workersSliderAfterLang) updateConcurrentWorkersDisplay(workersSliderAfterLang.value);
@@ -766,7 +771,7 @@ async function loadInitialData() {
                         uploadTargetDriveInput.title = state.uploadTargetDriveName;
                     }
                     if (targetDriveFolderStatus) {
-                        targetDriveFolderStatus.innerHTML = `Seçilen Hedef Klasör: <strong>📂 ${escapeHtml(state.uploadTargetDriveName)}</strong>`;
+                        targetDriveFolderStatus.innerHTML = `${escapeHtml(t('ul_selected_target', 'Seçilen Hedef Klasör:'))} <strong>📂 ${escapeHtml(state.uploadTargetDriveName)}</strong>`;
                         targetDriveFolderStatus.title = state.uploadTargetDriveName;
                     }
                 } catch (e) {}
@@ -814,6 +819,7 @@ function initApp() {
         const speedSlider = document.getElementById('max-speed-slider');
         if (speedSlider) updateMaxSpeedDisplay(getEffectiveMaxSpeedMBps());
         onNCommanderLanguageChanged();
+        document.title = `${t('app_name', 'GDrive Araçları')} v${APP_VERSION}`;
         refreshServiceToolbarBadge();
     });
 

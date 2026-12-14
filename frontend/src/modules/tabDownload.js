@@ -14,7 +14,7 @@ import {
 
 
 import { state, formatDisplayName, setProgressFileText, formatFileSize, formatBytesProgress, getFileIconAndExt, sortDriveItems, escapeHtml } from './state.js';
-import { t } from './i18n.js';
+import { t, tf } from './i18n.js';
 import { showAppAlert, showAppConfirm } from './dialogs.js';
 import { logAction } from './logger.js';
 import { autoSaveConfig } from './settings.js';
@@ -38,7 +38,7 @@ export function resetDownloadProgressBar() {
     if (syncProgressCard) syncProgressCard.style.display = 'block';
     if (downloadProgressSection) downloadProgressSection.style.display = 'block';
     if (downloadProgressBarFill) downloadProgressBarFill.style.width = '0%';
-    if (downloadProgressPercent) downloadProgressPercent.textContent = '0% (0 / 0 Dosya)';
+    if (downloadProgressPercent) downloadProgressPercent.textContent = `0% (0 / 0 ${t('unit_files', 'Dosya')})`;
     if (downloadProgressCurrentFile) setProgressFileText(downloadProgressCurrentFile, '-');
     if (btnCloseDownloadProgress) btnCloseDownloadProgress.style.display = 'none';
 }
@@ -55,7 +55,7 @@ export function updateDownloadProgressBar(processed, total, currentFile, process
     const percent = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : 0;
     if (downloadProgressBarFill) downloadProgressBarFill.style.width = `${percent}%`;
     const bytesFormatted = formatBytesProgress(processedBytes, totalBytes);
-    if (downloadProgressPercent) downloadProgressPercent.textContent = `${percent}% (${processed} / ${total} Dosya)${bytesFormatted}`;
+    if (downloadProgressPercent) downloadProgressPercent.textContent = `${percent}% (${processed} / ${total} ${t('unit_files', 'Dosya')})${bytesFormatted}`;
     if (currentFile && downloadProgressCurrentFile) setProgressFileText(downloadProgressCurrentFile, currentFile);
 }
 
@@ -113,7 +113,7 @@ export async function loadFolderTree(rootID) {
     } catch (err) {
         if (treeStatus) treeStatus.textContent = t('status_folder_list_failed');
         logAction('ERROR', `Klasör ağacı hatası: ${err}`);
-        treeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">Hata: ${escapeHtml(err)}</div>`;
+        treeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">${escapeHtml(t('title_error', 'Hata'))}: ${escapeHtml(err)}</div>`;
     }
 }
 
@@ -387,7 +387,7 @@ export function renderDownloadTargetsList() {
     const targetKeys = Object.keys(state.downloadSelectedTargets || {});
 
     if (targetKeys.length === 0) {
-        listContainer.innerHTML = `<li class="empty-list-msg" data-i18n="msg_no_download_targets">Henüz indirmek için bir klasör veya dosya seçilmedi. Yukarıdaki Drive ağacından veya arama kutusundan istediğiniz öğeleri işaretleyin.</li>`;
+        listContainer.innerHTML = `<li class="empty-list-msg" data-i18n="msg_no_download_targets">${escapeHtml(t('msg_no_download_targets', 'Henüz indirmek için bir klasör veya dosya seçilmedi. Yukarıdaki Drive ağacından veya arama kutusundan istediğiniz öğeleri işaretleyin.'))}</li>`;
         if (badge) {
             badge.style.display = 'none';
             badge.textContent = '';
@@ -408,7 +408,7 @@ export function renderDownloadTargetsList() {
         const li = document.createElement('li');
         const icon = item.is_folder ? '📁' : getFileIconAndExt(item.name, item.mime_type).icon;
         const sizeStr = item.size > 0 ? ` (${formatFileSize(item.size)})` : '';
-        const typeBadge = item.is_folder ? '📁 Drive Klasörü' : `📄 Tekil Dosya${sizeStr}`;
+        const typeBadge = item.is_folder ? escapeHtml(t('dl_badge_drive_folder', '📁 Drive Klasörü')) : `${escapeHtml(t('dl_badge_single_file', '📄 Tekil Dosya'))}${sizeStr}`;
 
         const safeName = escapeHtml(item.name);
         const safeId = escapeHtml(item.id);
@@ -418,7 +418,7 @@ export function renderDownloadTargetsList() {
                 <span class="selection-badge">${typeBadge}</span>
             </div>
             <div class="path-actions">
-                <button class="btn btn-danger btn-sm btn-remove-download-target" data-id="${safeId}">Kaldır</button>
+                <button class="btn btn-danger btn-sm btn-remove-download-target" data-id="${safeId}">${escapeHtml(t('btn_remove', 'Kaldır'))}</button>
             </div>
         `;
         listContainer.appendChild(li);
@@ -450,7 +450,7 @@ export function renderDownloadTargetsList() {
 
     if (badge) {
         badge.style.display = 'inline-block';
-        badge.textContent = `🎯 ${folderCount} Klasör, ${fileCount} Dosya Seçildi`;
+        badge.textContent = tf('dl_selected_summary', '🎯 {folders} Klasör, {files} Dosya Seçildi', { folders: folderCount, files: fileCount });
     }
 }
 
@@ -513,7 +513,7 @@ export function setupDownloadTab(switchTabCallback) {
 
             if (downloadTreeMatchBadge) {
                 downloadTreeMatchBadge.style.display = 'inline-flex';
-                downloadTreeMatchBadge.textContent = 'Aranıyor...';
+                downloadTreeMatchBadge.textContent = t('searching', 'Aranıyor...');
                 downloadTreeMatchBadge.className = 'search-match-badge badge-found';
             }
 
@@ -523,9 +523,9 @@ export function setupDownloadTab(switchTabCallback) {
 
                 treeContainer.innerHTML = '';
                 if (!results || results.length === 0) {
-                    treeContainer.innerHTML = '<div class="tree-loading" style="color:var(--text-muted)">Aramanıza uygun dosya veya alt klasör bulunamadı.</div>';
+                    treeContainer.innerHTML = `<div class="tree-loading" style="color:var(--text-muted)">${escapeHtml(t('search_no_match', 'Aramanıza uygun dosya veya alt klasör bulunamadı.'))}</div>`;
                     if (downloadTreeMatchBadge) {
-                        downloadTreeMatchBadge.textContent = 'Sonuç yok';
+                        downloadTreeMatchBadge.textContent = t('filter_no_results_short', 'Sonuç yok');
                         downloadTreeMatchBadge.className = 'search-match-badge badge-empty';
                     }
                     return;
@@ -544,7 +544,7 @@ export function setupDownloadTab(switchTabCallback) {
                 if (currentSeq !== searchAbortSeq) return;
                 console.error("SearchDrive error:", err);
                 if (downloadTreeMatchBadge) {
-                    downloadTreeMatchBadge.textContent = 'Hata';
+                    downloadTreeMatchBadge.textContent = t('title_error', 'Hata');
                     downloadTreeMatchBadge.className = 'search-match-badge badge-empty';
                 }
             }
@@ -603,7 +603,7 @@ export function setupDownloadTab(switchTabCallback) {
 
     if (btnChangeRoot) {
         btnChangeRoot.addEventListener('click', async () => {
-            const newID = prompt("Yeni Google Drive Kök Klasör ID'sini girin (Kök dizin için 'root' yazın):", state.configuredRootID);
+            const newID = prompt(t('dl_root_id_prompt', "Yeni Google Drive Kök Klasör ID'sini girin (Kök dizin için 'root' yazın):"), state.configuredRootID);
             if (newID !== null && newID.trim() !== '') {
                 state.configuredRootID = newID.trim();
                 const msg = (t('log_root_changed') || 'Yeni başlangıç klasör ID belirlendi: {id}').replace('{id}', state.configuredRootID);
