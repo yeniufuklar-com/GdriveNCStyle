@@ -15,7 +15,7 @@
 
 GDrive Tools & NCommander is a cross-platform desktop application for moving, syncing and sharing files between your local disk, multiple Google Drive accounts, Drive share links, FTP/FTPS/SFTP servers and Gmail attachments. It combines a classic Norton Commander-style workflow with a resilient transfer engine, a persistent job queue and a built-in sharing server that works even when the app is closed.
 
-![NCommander dual-pane file manager](docs/img/ncommander_overview.png)
+![NCommander dual-pane file manager](docs/img/ncommander_overview_en.png)
 
 ---
 
