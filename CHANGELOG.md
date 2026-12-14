@@ -5,6 +5,17 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [3.7.0] - 2026-12-14
+
+### Added
+- **Loglar Seçili Arayüz Dilinde (`pkg/i18n`, `app.go`, `frontend/src/modules/i18n.js`, `lang/lang_*.json`):**
+  - Yeni `pkg/i18n` paketi seçili dil dosyasını açılışta ve dil değiştiğinde (`SetLogLanguage`) yükler; 506 Go log mesajı ve 62 arayüz `logAction` mesajı çeviri anahtarlarına taşındı ve 9 dile çevrildi (her dil dosyasında 1778 anahtar).
+  - `Tf` bir çeviriyi yalnızca fmt yer tutucuları Türkçe metinle aynıysa kullanır; aksi hâlde Türkçe metne döner. `langfiles_test.go` tüm dillerin log anahtarlarını bu açıdan denetler.
+  - Bilinen sınırlar: `%v` ile eklenen iç hata metinleri, arka plan paylaşım servisinin kendi logları ve dil değişmeden önce panelde olan satırlar çevrilmez.
+
+### Fixed
+- **Arayüzde kalan Türkçe sabit metinler 9 dile çevrildi (397 yeni anahtar).**
+
 ## [3.6.5] - 2026-12-11
 
 ### Fixed
