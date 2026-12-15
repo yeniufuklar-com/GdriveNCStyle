@@ -3,7 +3,9 @@ package ncommander
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1160,5 +1162,61 @@ func TestNCShareSource_SamePortLoopbackCollisionRejected(t *testing.T) {
 	src.mu.RUnlock()
 	if activeEP != delayedHostA.URL {
 		t.Fatalf("activeEndpoint = %q, want %q (hostB should have been rejected)", activeEP, delayedHostA.URL)
+	}
+}
+
+// Sunucu tarih göndermediğinde List şimdiki zamanı uydurmamalı.
+func TestNCShareListNilMtime(t *testing.T) {
+	_, src, _, _ := setupNCShareClientFixture(t, NCSharePermRW, "")
+	ctx := context.Background()
+	if _, err := src.List(ctx, "/"); err != nil { // uç noktayı çözümle
+		t.Fatalf("List: %v", err)
+	}
+	src.mu.RLock()
+	realEP := src.activeEndpoint
+	src.mu.RUnlock()
+
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req, _ := http.NewRequestWithContext(r.Context(), r.Method, realEP+r.URL.RequestURI(), nil)
+		req.Header = r.Header.Clone()
+		resp, err := src.httpClient.Do(req)
+		if err != nil {
+			http.Error(w, err.Error(), 502)
+			return
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		var v map[string]any
+		if json.Unmarshal(raw, &v) == nil {
+			if list, ok := v["entries"].([]any); ok {
+				for _, e := range list {
+					if m, ok := e.(map[string]any); ok {
+						delete(m, "modified_utc")
+						delete(m, "mod_time_str")
+					}
+				}
+				raw, _ = json.Marshal(v)
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(raw)
+	}))
+	defer proxy.Close()
+	src.mu.Lock()
+	src.activeEndpoint = proxy.URL
+	src.mu.Unlock()
+
+	entries, err := src.List(ctx, "/")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(entries) == 0 {
+		t.Fatal("girdi yok")
+	}
+	for _, e := range entries {
+		if e.ModifiedUtc != nil || e.ModTimeStr != "" {
+			t.Fatalf("%s: tarih uydurulmamalı: %v %q", e.Name, e.ModifiedUtc, e.ModTimeStr)
+		}
 	}
 }

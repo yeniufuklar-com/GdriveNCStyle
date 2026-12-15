@@ -2424,3 +2424,47 @@ func TestNCShareHostManager_StopShare_ByLocalPath(t *testing.T) {
 		t.Fatalf("expected 0 persistent shares on disk after StopShare(dir), got %d", len(sf.Shares))
 	}
 }
+
+func countBrowseEvents(m *NCShareHostManager, shareID string) int {
+	n := 0
+	for _, ev := range m.activityBuffer.GetRecent(shareID, 500) {
+		if ev.Action == NCShareActionBrowse {
+			n++
+		}
+	}
+	return n
+}
+
+func TestNCShareScanIDSingleActivity(t *testing.T) {
+	mgr, src, info, _ := setupNCShareClientFixture(t, NCSharePermRW, "")
+	ctx := context.Background()
+	base := countBrowseEvents(mgr, info.ShareID)
+
+	scanCtx := WithNCShareScanID(ctx, "scan-aaa")
+	for i := 0; i < 5; i++ {
+		if _, err := src.List(scanCtx, "/"); err != nil {
+			t.Fatalf("List: %v", err)
+		}
+	}
+	if got := countBrowseEvents(mgr, info.ShareID) - base; got != 1 {
+		t.Fatalf("aynı tarama kimliğiyle 5 liste: 1 etkinlik beklenir, %d", got)
+	}
+
+	// Başka kimlik yeniden kaydedilir.
+	if _, err := src.List(WithNCShareScanID(ctx, "scan-bbb"), "/"); err != nil {
+		t.Fatal(err)
+	}
+	if got := countBrowseEvents(mgr, info.ShareID) - base; got != 2 {
+		t.Fatalf("yeni kimlik: 2 etkinlik beklenir, %d", got)
+	}
+
+	// Başlıksız istekler eskisi gibi.
+	for i := 0; i < 2; i++ {
+		if _, err := src.List(ctx, "/"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := countBrowseEvents(mgr, info.ShareID) - base; got != 4 {
+		t.Fatalf("başlıksız 2 liste: toplam 4 etkinlik beklenir, %d", got)
+	}
+}

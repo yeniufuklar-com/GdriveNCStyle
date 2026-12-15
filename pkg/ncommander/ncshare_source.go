@@ -1,6 +1,7 @@
 package ncommander
 
 import (
+	cryptorand "crypto/rand"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -527,8 +528,32 @@ func (s *NCShareFileSource) newRequest(ctx context.Context, method, action strin
 	if s.pin != "" {
 		req.Header.Set(HeaderNCSharePIN, s.pin)
 	}
+	if ctx != nil {
+		if id, ok := ctx.Value(ncShareScanIDKey{}).(string); ok && id != "" {
+			req.Header.Set(HeaderNCShareScanID, id)
+		}
+	}
 
 	return req, nil
+}
+
+type ncShareScanIDKey struct{}
+
+// WithNCShareScanID, bu bağlamla yapılan NCShare isteklerine tarama kimliği
+// başlığını ekletir; sunucu aynı kimlikle gelen listelemeleri tek etkinlik sayar.
+func WithNCShareScanID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, ncShareScanIDKey{}, id)
+}
+
+// NewNCShareScanID crypto/rand ile UUID v4 üretir.
+func NewNCShareScanID() string {
+	var b [16]byte
+	if _, err := cryptorand.Read(b[:]); err != nil {
+		return fmt.Sprintf("scan-%d", time.Now().UnixNano())
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
 func (s *NCShareFileSource) parseError(resp *http.Response) error {
@@ -703,11 +728,14 @@ func (s *NCShareFileSource) List(ctx context.Context, targetPath string) ([]File
 			full = "/" + name
 		}
 
-		modUtc := time.Now().UTC()
+		// Sunucu tarih vermediyse uydurma (şimdiki zaman) yazma: nil kalır.
+		var modPtr *time.Time
+		modStr := ""
 		if entry.ModifiedUtc != nil {
-			modUtc = entry.ModifiedUtc.UTC()
+			modUtc := entry.ModifiedUtc.UTC()
+			modPtr = &modUtc
+			modStr = modUtc.Format("02.01.2006 15:04")
 		}
-		modStr := modUtc.Format("02.01.2006 15:04")
 
 		results = append(results, FileEntry{
 			Name:        name,
@@ -716,7 +744,7 @@ func (s *NCShareFileSource) List(ctx context.Context, targetPath string) ([]File
 			Size:        entry.Size,
 			SizeDisplay: FormatSizeDisplay(entry.Size, entry.IsDir),
 			TypeLabel:   ComputeTypeLabel(name, entry.IsDir),
-			ModifiedUtc: &modUtc,
+			ModifiedUtc: modPtr,
 			ModTimeStr:  modStr,
 			Extension:   strings.TrimPrefix(path.Ext(name), "."),
 		})

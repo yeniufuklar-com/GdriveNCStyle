@@ -292,6 +292,9 @@ func (g *genericScanner) Scan(ctx context.Context, rootPath string, progress Sca
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if g.src.Kind() == SourceNCShare {
+		ctx = WithNCShareScanID(ctx, NewNCShareScanID())
+	}
 	res := &ScanResult{
 		Entries:      make(map[string][]ScanEntry),
 		Unreadable:   make(map[string]string),

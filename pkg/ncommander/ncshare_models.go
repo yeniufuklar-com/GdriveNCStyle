@@ -105,6 +105,7 @@ const (
 const (
 	HeaderNCShareAuthorization = "Authorization"
 	HeaderNCShareClientID      = "X-NCShare-Client-ID"
+	HeaderNCShareScanID        = "X-NCShare-Scan-ID"
 	HeaderNCShareClientName    = "X-NCShare-Client-Name"
 	HeaderNCSharePIN           = "X-NCShare-PIN"
 	HeaderNCShareModTime       = "X-NCShare-ModTime"

@@ -432,6 +432,8 @@ type NCShareHostManager struct {
 	upnpAddFunc          func(ctx context.Context, internalPort, externalPort int, protocol, description string, leaseDuration int) (string, error)
 	upnpDeleteFunc       func(ctx context.Context, externalPort int, protocol string) error
 	activityBuffer       *ActivityRingBuffer
+	scanSeenMu           sync.Mutex
+	scanSeen             map[string]time.Time // tarama kimliği -> ilk görülme
 	limiter              *PINRateLimiter
 	storagePath          string
 	weblinkArchive       []NCWebLinkArchiveEntry
@@ -2859,6 +2861,33 @@ func (m *NCShareHostManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // Endpoint Handlers
 // ---------------------------------------------------------
 
+const ncShareScanIDTTL = 10 * time.Minute
+
+// firstRequestForScan, başlıksız isteklerde her zaman true döner; tarama
+// kimliği varsa yalnızca o kimliğin ilk isteğinde true döner (10 dk TTL).
+func (m *NCShareHostManager) firstRequestForScan(shareID, scanID string) bool {
+	if scanID == "" {
+		return true
+	}
+	now := time.Now()
+	m.scanSeenMu.Lock()
+	defer m.scanSeenMu.Unlock()
+	if m.scanSeen == nil {
+		m.scanSeen = make(map[string]time.Time)
+	}
+	for k, t := range m.scanSeen {
+		if now.Sub(t) > ncShareScanIDTTL {
+			delete(m.scanSeen, k)
+		}
+	}
+	key := shareID + "|" + scanID
+	if _, ok := m.scanSeen[key]; ok {
+		return false
+	}
+	m.scanSeen[key] = now
+	return true
+}
+
 func (m *NCShareHostManager) handleInfo(w http.ResponseWriter, r *http.Request, inst *NCShareHostInstance, snap NCShareSettingsSnapshot) {
 	if err := checkPermission(snap.Permission, "info"); err != nil {
 		writeNCShareError(w, http.StatusForbidden, NCShareErrPermissionDenied, err.Error())
@@ -2924,13 +2953,15 @@ func (m *NCShareHostManager) handleFiles(w http.ResponseWriter, r *http.Request,
 		fileEntries = append(fileEntries, fe)
 	}
 
-	m.activityBuffer.Add(NCShareActivityEvent{
-		ShareID:   inst.ShareID,
-		Action:    NCShareActionBrowse,
-		Status:    NCShareStatusCompleted,
-		Path:      cleanRel,
-		Timestamp: time.Now(),
-	})
+	if m.firstRequestForScan(inst.ShareID, r.Header.Get(HeaderNCShareScanID)) {
+		m.activityBuffer.Add(NCShareActivityEvent{
+			ShareID:   inst.ShareID,
+			Action:    NCShareActionBrowse,
+			Status:    NCShareStatusCompleted,
+			Path:      cleanRel,
+			Timestamp: time.Now(),
+		})
+	}
 
 	if fileEntries == nil {
 		fileEntries = []FileEntry{}
