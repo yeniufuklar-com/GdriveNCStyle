@@ -59,6 +59,12 @@ type TransferJob struct {
 	// when its record was created).
 	AlreadyCompleted map[string]struct{}
 	CompletedCarried bool
+	// DiffID: the diff list (DiffSet) this job was built from, "" for
+	// ordinary jobs. CleanupDirs: source folders a diff list move may remove
+	// once they are empty. Both live in memory only (not in queue.db): a
+	// resumed job has neither.
+	DiffID      string
+	CleanupDirs []string
 }
 
 // TransferEngine manages multi-worker concurrent file transfers between any FileSource backends (Local, GDrive, FTP, SFTP)
@@ -1080,19 +1086,24 @@ func (e *TransferEngine) startTransfer(
 	alreadyCompleted map[string]struct{},
 	replacesJobID string,
 ) error {
+	details := e.parseTransferItems(ctx, srcFs, items)
+	_, err := e.startTransferDetails(ctx, op, srcFs, details, tgtFs, targetDir, conflict, workerCount, maxSpeedMBps, alreadyCompleted, replacesJobID, "", nil)
+	return err
+}
+
+// parseTransferItems turns the items of StartTransfer (absolute paths, JSON
+// detail objects, or one JSON array of either) into job item details.
+func (e *TransferEngine) parseTransferItems(ctx context.Context, srcFs FileSource, items []string) []QueueItemDetail {
 	var details []QueueItemDetail
-	var cleanPaths []string
 
 	if len(items) == 1 && strings.HasPrefix(strings.TrimSpace(items[0]), "[") {
 		if parsedDetails, parsedPaths := ParseQueueItemsJSON(items[0]); len(parsedPaths) > 0 {
 			details = parsedDetails
-			cleanPaths = parsedPaths
 		}
 	}
 
 	if len(details) == 0 {
 		details = make([]QueueItemDetail, 0, len(items))
-		cleanPaths = make([]string, 0, len(items))
 
 		for _, rawItem := range items {
 			trimmed := strings.TrimSpace(rawItem)
@@ -1112,7 +1123,6 @@ func (e *TransferEngine) startTransfer(
 			}
 
 			if isDetailJSON {
-				cleanPaths = append(cleanPaths, detail.Path)
 				details = append(details, detail)
 			} else {
 				itemPath := trimmed
@@ -1136,7 +1146,6 @@ func (e *TransferEngine) startTransfer(
 					}
 				}
 
-				cleanPaths = append(cleanPaths, itemPath)
 				details = append(details, QueueItemDetail{
 					Path:  itemPath,
 					Name:  baseName,
@@ -1144,6 +1153,31 @@ func (e *TransferEngine) startTransfer(
 				})
 			}
 		}
+	}
+	return details
+}
+
+// startTransferDetails is the single job entry of the engine: it persists the
+// job record (ReplaceJobForResume when replacesJobID is set) and starts the
+// job, or queues it behind the running one. It returns the new job id.
+func (e *TransferEngine) startTransferDetails(
+	ctx context.Context,
+	op OperationType,
+	srcFs FileSource,
+	details []QueueItemDetail,
+	tgtFs FileSource,
+	targetDir string,
+	conflict ConflictAction,
+	workerCount int,
+	maxSpeedMBps int,
+	alreadyCompleted map[string]struct{},
+	replacesJobID string,
+	diffID string,
+	cleanupDirs []string,
+) (string, error) {
+	cleanPaths := make([]string, len(details))
+	for i, d := range details {
+		cleanPaths[i] = d.Path
 	}
 
 	jobID := fmt.Sprintf("job_%d_%d", time.Now().UnixNano(), os.Getpid())
@@ -1170,7 +1204,7 @@ func (e *TransferEngine) startTransfer(
 	if e.queueDB != nil {
 		if replacesJobID != "" {
 			if err := e.queueDB.ReplaceJobForResume(replacesJobID, rec); err != nil {
-				return fmt.Errorf("devam ettirilen iş kaydı oluşturulamadı (İş ID: %s): %w", replacesJobID, err)
+				return "", fmt.Errorf("devam ettirilen iş kaydı oluşturulamadı (İş ID: %s): %w", replacesJobID, err)
 			}
 			carried = true
 		} else {
@@ -1193,6 +1227,8 @@ func (e *TransferEngine) startTransfer(
 		MaxSpeedMBps:     maxSpeedMBps,
 		AlreadyCompleted: alreadyCompleted,
 		CompletedCarried: carried,
+		DiffID:           diffID,
+		CleanupDirs:      cleanupDirs,
 	}
 
 	opTitle := i18n.T("log_op_title_copy", "Kopyalama")
@@ -1215,7 +1251,7 @@ func (e *TransferEngine) startTransfer(
 			"target_dir":  targetDir,
 		})
 		e.emitProgressThrottled(true)
-		return nil
+		return jobID, nil
 	}
 	e.isPaused.Store(false)
 	e.stopRequested.Store(false)
@@ -1375,7 +1411,7 @@ func (e *TransferEngine) startTransfer(
 			}
 		}
 	}()
-	return nil
+	return jobID, nil
 }
 
 // haltCodePermissionSource is the nc:job_halted code for a move whose source
@@ -1462,7 +1498,7 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 
 	op := job.Op
 	srcFs := job.SrcFs
-	items := job.Items
+	items := jobItemDetails(job)
 	tgtFs := job.TgtFs
 	targetDir := job.TargetDir
 	conflict := job.Conflict
@@ -1943,7 +1979,7 @@ func (e *TransferEngine) streamScanAndEnqueue(
 	jobID string,
 	op OperationType,
 	srcFs FileSource,
-	items []string,
+	items []QueueItemDetail,
 	tgtFs FileSource,
 	targetDir string,
 	taskChan chan<- TransferTask,
@@ -1955,10 +1991,13 @@ func (e *TransferEngine) streamScanAndEnqueue(
 	}
 	parentCache := make(map[string][]FileEntry)
 
-	for _, itemPath := range items {
+	for _, item := range items {
 		if e.checkPauseAndStop(ctx) {
 			return ctx.Err()
 		}
+		itemPath := item.Path
+		// The item's own target folder (RelTarget "" = the job's TargetDir).
+		itemTgtDir := itemTargetDir(tgtFs.Kind(), targetDir, item.RelTarget)
 		if srcFs.Kind() == SourceGDrive && isSharedWithMeRoot(itemPath) {
 			return fmt.Errorf("sanal 'Benimle Paylaşılanlar' klasörü doğrudan kopyalanamaz veya taşınamaz")
 		}
@@ -2045,7 +2084,7 @@ func (e *TransferEngine) streamScanAndEnqueue(
 		}
 
 		if matched.IsDir {
-			targetPath := joinPath(tgtFs.Kind(), targetDir, targetChildName(tgtFs.Kind(), matched.Name))
+			targetPath := joinPath(tgtFs.Kind(), itemTgtDir, targetChildName(tgtFs.Kind(), matched.Name))
 			if isSameFileSystem(srcFs, tgtFs) && isSubPath(srcFs.Kind(), matched.FullPath, targetPath) {
 				return fmt.Errorf("kaynak ve hedef klasör aynı ya da iç içe olamaz: %s -> %s", matched.FullPath, targetPath)
 			}
@@ -2077,7 +2116,7 @@ func (e *TransferEngine) streamScanAndEnqueue(
 				SourcePath:   matched.FullPath,
 				SourceName:   matched.Name,
 				TargetFs:     tgtFs,
-				TargetDir:    targetDir,
+				TargetDir:    itemTgtDir,
 				RelativePath: matched.Name,
 				Size:         matched.Size,
 				ModTime:      matched.ModifiedUtc,
@@ -2254,6 +2293,19 @@ func (e *TransferEngine) ScanAndPrepareTasks(
 	tgtFs FileSource,
 	targetDir string,
 ) ([]TransferTask, []string, int64, error) {
+	return e.scanAndPrepareTasksDetailed(ctx, op, srcFs, detailsForPaths(items), tgtFs, targetDir)
+}
+
+// scanAndPrepareTasksDetailed is ScanAndPrepareTasks for job item details:
+// every item lands in its own target folder (itemTargetDir of its RelTarget).
+func (e *TransferEngine) scanAndPrepareTasksDetailed(
+	ctx context.Context,
+	op OperationType,
+	srcFs FileSource,
+	items []QueueItemDetail,
+	tgtFs FileSource,
+	targetDir string,
+) ([]TransferTask, []string, int64, error) {
 	if tgtFs.Kind() == SourceGDrive && isSharedWithMeRoot(targetDir) {
 		return nil, nil, 0, fmt.Errorf("sanal 'Benimle Paylaşılanlar' köküne doğrudan aktarım yapılamaz")
 	}
@@ -2263,10 +2315,12 @@ func (e *TransferEngine) ScanAndPrepareTasks(
 
 	parentCache := make(map[string][]FileEntry)
 
-	for _, itemPath := range items {
+	for _, item := range items {
 		if e.checkPauseAndStop(ctx) {
 			return nil, nil, 0, ctx.Err()
 		}
+		itemPath := item.Path
+		itemTgtDir := itemTargetDir(tgtFs.Kind(), targetDir, item.RelTarget)
 		if srcFs.Kind() == SourceGDrive && isSharedWithMeRoot(itemPath) {
 			return nil, nil, 0, fmt.Errorf("sanal 'Benimle Paylaşılanlar' klasörü doğrudan kopyalanamaz veya taşınamaz")
 		}
@@ -2352,7 +2406,7 @@ func (e *TransferEngine) ScanAndPrepareTasks(
 		}
 
 		if matched.IsDir {
-			targetPath := joinPath(tgtFs.Kind(), targetDir, targetChildName(tgtFs.Kind(), matched.Name))
+			targetPath := joinPath(tgtFs.Kind(), itemTgtDir, targetChildName(tgtFs.Kind(), matched.Name))
 			if isSameFileSystem(srcFs, tgtFs) && isSubPath(srcFs.Kind(), matched.FullPath, targetPath) {
 				return nil, nil, 0, fmt.Errorf("kaynak ve hedef klasör aynı ya da iç içe olamaz: %s -> %s", matched.FullPath, targetPath)
 			}
@@ -2374,7 +2428,7 @@ func (e *TransferEngine) ScanAndPrepareTasks(
 				SourcePath:   matched.FullPath,
 				SourceName:   matched.Name,
 				TargetFs:     tgtFs,
-				TargetDir:    targetDir,
+				TargetDir:    itemTgtDir,
 				RelativePath: matched.Name,
 				Size:         matched.Size,
 				ModTime:      matched.ModifiedUtc,
@@ -3295,6 +3349,60 @@ func joinPath(kind FileSourceKind, dir, file string) string {
 		return filepath.Join(dir, file)
 	}
 	return path.Join(dir, file)
+}
+
+// itemTargetDir is the target folder of one job item: base itself for an
+// empty rel, otherwise base joined with rel's "/"-separated segments (with the
+// target's path rules: Windows separators on a local Windows target, the
+// same per-name sanitizing as a recursive copy). "", "." and ".." segments
+// are dropped, so the result never leaves base.
+func itemTargetDir(kind FileSourceKind, base, rel string) string {
+	if rel == "" {
+		return base
+	}
+	dir := base
+	for _, seg := range strings.Split(rel, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			continue
+		}
+		dir = joinPath(kind, dir, targetChildName(kind, seg))
+	}
+	return dir
+}
+
+// validRelTarget reports whether rel is a clean relative target path: ""
+// (the job's target folder) or "/"-separated names without empty, "." or
+// ".." segments and without a leading or trailing "/".
+func validRelTarget(rel string) bool {
+	if rel == "" {
+		return true
+	}
+	for _, seg := range strings.Split(rel, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// detailsForPaths wraps plain source paths as job item details (no
+// RelTarget: every item lands directly in the job's target folder).
+func detailsForPaths(paths []string) []QueueItemDetail {
+	details := make([]QueueItemDetail, len(paths))
+	for i, p := range paths {
+		details[i] = QueueItemDetail{Path: p, Name: extractBaseName(p)}
+	}
+	return details
+}
+
+// jobItemDetails returns the items the job's scan walks: ItemsDetail when it
+// matches Items one to one (every job built by startTransferDetails), plain
+// paths otherwise.
+func jobItemDetails(job TransferJob) []QueueItemDetail {
+	if len(job.ItemsDetail) == len(job.Items) {
+		return job.ItemsDetail
+	}
+	return detailsForPaths(job.Items)
 }
 
 func isSubPath(kind FileSourceKind, parent, sub string) bool {

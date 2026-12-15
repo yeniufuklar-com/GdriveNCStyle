@@ -16,11 +16,22 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// QueueItemDetail represents an individual item in a transfer job with path, display name, and folder indicator
+// QueueItemDetail represents an individual item in a transfer job with path, display name, and folder indicator.
+//
+// RelTarget is the item's target folder relative to the job's TargetDir
+// ("/"-separated, no leading/trailing "/", "" = TargetDir itself), so a job
+// can keep the source tree structure (src/a/b/c.txt, RelTarget "a/b" ->
+// target/a/b/c.txt). Snapshot / TargetSnapshot record the source and target
+// item as they were when the job was built (diff list jobs). All three are
+// persisted in items_json; records written before they existed read them
+// empty and behave as before.
 type QueueItemDetail struct {
-	Path  string `json:"path"`
-	Name  string `json:"name"`
-	IsDir bool   `json:"is_dir"`
+	Path           string        `json:"path"`
+	Name           string        `json:"name"`
+	IsDir          bool          `json:"is_dir"`
+	RelTarget      string        `json:"rel_target,omitempty"`
+	Snapshot       *ItemSnapshot `json:"snapshot,omitempty"`
+	TargetSnapshot *ItemSnapshot `json:"target_snapshot,omitempty"`
 }
 
 func extractBaseName(p string) string {

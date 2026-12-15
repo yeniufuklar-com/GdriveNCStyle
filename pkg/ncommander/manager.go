@@ -609,17 +609,73 @@ func (m *Manager) StartTransfer(
 	workerCount int,
 	maxSpeedMBps int,
 ) error {
-	src, err := m.GetSource(srcKind)
-	if err != nil {
-		return err
-	}
-	tgt, err := m.GetSource(targetKind)
+	src, tgt, err := m.transferSources(srcKind, targetKind)
 	if err != nil {
 		return err
 	}
 
 	m.transferEngine.StartTransfer(ctx, op, src, items, tgt, targetDir, conflict, workerCount, maxSpeedMBps)
 	return nil
+}
+
+// StartTransferDetailed starts (or queues) a copy/move job from item details
+// and returns its job id. It goes through the same engine entry as
+// StartTransfer (same queue record, events and resume), but every item may
+// carry a RelTarget (its target folder below targetDir) and snapshots.
+// diffID and cleanupDirs are kept on the in-memory job only. The job runs
+// with the engine's default worker count and no speed limit.
+func (m *Manager) StartTransferDetailed(
+	ctx context.Context,
+	op OperationType,
+	srcKind string,
+	details []QueueItemDetail,
+	tgtKind string,
+	targetDir string,
+	conflict ConflictAction,
+	diffID string,
+	cleanupDirs []string,
+) (string, error) {
+	if op != OpCopy && op != OpMove {
+		return "", fmt.Errorf("desteklenmeyen aktarım türü: %s", op)
+	}
+	if len(details) == 0 {
+		return "", fmt.Errorf("aktarılacak öğe yok")
+	}
+	items := make([]QueueItemDetail, len(details))
+	for i, d := range details {
+		if strings.TrimSpace(d.Path) == "" {
+			return "", fmt.Errorf("aktarım öğesinin yolu boş (sıra %d)", i)
+		}
+		if !validRelTarget(d.RelTarget) {
+			return "", fmt.Errorf("geçersiz göreli hedef yolu: %q (%s)", d.RelTarget, d.Path)
+		}
+		if d.Name == "" {
+			d.Name = extractBaseName(d.Path)
+		}
+		items[i] = d
+	}
+	src, tgt, err := m.transferSources(srcKind, tgtKind)
+	if err != nil {
+		return "", err
+	}
+	var cleanup []string
+	if len(cleanupDirs) > 0 {
+		cleanup = append([]string(nil), cleanupDirs...)
+	}
+	return m.transferEngine.startTransferDetails(ctx, op, src, items, tgt, targetDir, conflict, 0, 0, nil, "", diffID, cleanup)
+}
+
+// transferSources resolves the source and target of a transfer job.
+func (m *Manager) transferSources(srcKind, tgtKind string) (FileSource, FileSource, error) {
+	src, err := m.GetSource(srcKind)
+	if err != nil {
+		return nil, nil, err
+	}
+	tgt, err := m.GetSource(tgtKind)
+	if err != nil {
+		return nil, nil, err
+	}
+	return src, tgt, nil
 }
 
 func (m *Manager) IsRunning() bool {

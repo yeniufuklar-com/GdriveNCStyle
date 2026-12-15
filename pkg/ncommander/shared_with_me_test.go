@@ -819,10 +819,10 @@ func TestSharedWithMe_TransferEngineGuards(t *testing.T) {
 	ch := make(chan TransferTask, 4)
 	var srcFolders []string
 	var mu sync.Mutex
-	if err := eng.streamScanAndEnqueue(ctx, "j1", OpCopy, src, []string{SharedWithMeVirtualPath}, local, tmpDir, ch, &srcFolders, &mu); err == nil {
+	if err := eng.streamScanAndEnqueue(ctx, "j1", OpCopy, src, detailsForPaths([]string{SharedWithMeVirtualPath}), local, tmpDir, ch, &srcFolders, &mu); err == nil {
 		t.Fatal("expected streamScanAndEnqueue to reject virtual root source")
 	}
-	if err := eng.streamScanAndEnqueue(ctx, "j2", OpCopy, local, []string{localFile}, src, SharedWithMeVirtualPath, ch, &srcFolders, &mu); err == nil {
+	if err := eng.streamScanAndEnqueue(ctx, "j2", OpCopy, local, detailsForPaths([]string{localFile}), src, SharedWithMeVirtualPath, ch, &srcFolders, &mu); err == nil {
 		t.Fatal("expected streamScanAndEnqueue to reject virtual root target")
 	}
 

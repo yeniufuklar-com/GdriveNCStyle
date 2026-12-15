@@ -59,6 +59,19 @@ type DiffMeta struct {
 	MimeType string     `json:"mime_type"`
 }
 
+// ItemSnapshot bir kuyruk öğesinin karşılaştırma anındaki görüntüsü (§12.3):
+// işlemden hemen önce öğe yeniden okunup bununla karşılaştırılır. Klasörlerde
+// Subtree* alanları alt ağacın dosya/klasör sayısı ve toplam baytıdır.
+type ItemSnapshot struct {
+	IsDir         bool   `json:"is_dir"`
+	Size          int64  `json:"size"`
+	MtimeUnixNano int64  `json:"mtime_unix_nano"`
+	Md5           string `json:"md5"`
+	SubtreeFiles  int64  `json:"subtree_files"`
+	SubtreeDirs   int64  `json:"subtree_dirs"`
+	SubtreeBytes  int64  `json:"subtree_bytes"`
+}
+
 // DiffItem fark listesindeki tek öğe. NewerSide: left|right|equal|unknown.
 type DiffItem struct {
 	RelPath      string     `json:"rel_path"`
