@@ -776,6 +776,11 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 	if err != nil {
 		return fmt.Errorf("hatalı aktarım kayıtları sorgulanamadı: %w", err)
 	}
+	if jobID == "" {
+		// Items of delete jobs are retried per job only (StartDeleteJob
+		// semantics): never folded into a copy of all failed items.
+		failedItems = e.withoutDeleteJobItems(failedItems)
+	}
 	if len(failedItems) == 0 {
 		return fmt.Errorf("bu işlem için (%s) yeniden denenecek hatalı dosya bulunamadı", jobID)
 	}
@@ -793,9 +798,11 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 		origJob, err := e.queueDB.GetJob(jobID)
 		if err == nil && origJob != nil {
 			origDetails, _ = ParseQueueItemsJSON(origJob.ItemsJSON)
-			if strings.EqualFold(origJob.OpType, string(OpMove)) {
-				op = OpMove
+			parsed, perr := parseJobOp(origJob.OpType)
+			if perr != nil {
+				return perr
 			}
+			op = parsed
 			srcKind = origJob.SrcKind
 			tgtKind = origJob.TgtKind
 			targetDir = origJob.TargetDir
@@ -837,6 +844,14 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 	srcFs, err := e.SourceResolver(srcKind)
 	if err != nil {
 		return fmt.Errorf("kaynak dosya sistemi çözümlenemedi (%s): %w", srcKind, err)
+	}
+
+	if op == OpDelete {
+		// A delete job's retry is a delete job again: same source, exact
+		// names, no snapshots (the user chose to retry), no target.
+		e.log("INFO", i18n.Tf("log_operations_009", "NCommander: %d adet başarısız dosya yeniden kuyruğa ekleniyor (Orijinal İş: %s)...", len(items), jobID))
+		_, err := e.startDeleteJob(context.Background(), srcFs, deleteRetryDetails(origDetails, failedItems), "")
+		return err
 	}
 
 	tgtFs, err := e.SourceResolver(tgtKind)
@@ -1305,6 +1320,19 @@ func (e *TransferEngine) startTransferDetails(
 	diffID string,
 	cleanupDirs []string,
 ) (string, error) {
+	switch op {
+	case OpCopy, OpMove:
+		if srcFs == nil || tgtFs == nil {
+			return "", fmt.Errorf("aktarım kaynağı veya hedefi yok (%s)", op)
+		}
+	case OpDelete:
+		// A delete job has no target: nothing target-side is ever touched.
+		if srcFs == nil || tgtFs != nil || targetDir != "" {
+			return "", fmt.Errorf("silme işinin kaynağı olmalı, hedefi olmamalı")
+		}
+	default:
+		return "", fmt.Errorf("desteklenmeyen iş türü: %s", op)
+	}
 	cleanPaths := make([]string, len(details))
 	for i, d := range details {
 		cleanPaths[i] = d.Path
@@ -1365,6 +1393,8 @@ func (e *TransferEngine) startTransferDetails(
 	opTitle := i18n.T("log_op_title_copy", "Kopyalama")
 	if op == OpMove {
 		opTitle = i18n.T("log_op_title_move", "Taşıma")
+	} else if op == OpDelete {
+		opTitle = i18n.T("log_op_title_delete", "Silme")
 	}
 
 	e.mu.Lock()
@@ -1418,7 +1448,7 @@ func (e *TransferEngine) startTransferDetails(
 		var cumulativeErrors []string
 
 		for {
-			stopped, jobErrors, halt := e.executeTransferJob(currentJob, srcLabel, tgtLabel)
+			stopped, jobErrors, halt := e.executeJob(currentJob, srcLabel, tgtLabel)
 			if len(jobErrors) > 0 {
 				cumulativeErrors = append(cumulativeErrors, jobErrors...)
 			}
@@ -1613,6 +1643,14 @@ func isUserStopError(jobCtx context.Context, err error) bool {
 	return err != nil && jobCtx.Err() != nil && errors.Is(err, context.Canceled)
 }
 
+// executeJob runs one job of the queue with the executor of its type.
+func (e *TransferEngine) executeJob(job TransferJob, srcLabel, tgtLabel string) (bool, []string, *JobHaltedEvent) {
+	if job.Op == OpDelete {
+		return e.executeDeleteJob(job)
+	}
+	return e.executeTransferJob(job, srcLabel, tgtLabel)
+}
+
 // executeTransferJob executes a single TransferJob and returns (stopped,
 // errors, halt). halt is non-nil when a permanent error class stopped the job
 // (WP1); the event has already been emitted as "nc:job_halted".
@@ -1632,6 +1670,13 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 
 	op := job.Op
 	srcFs := job.SrcFs
+	if (op != OpCopy && op != OpMove) || srcFs == nil || job.TgtFs == nil {
+		// Never reached through startTransferDetails (it validates the
+		// job); a job of another type or without a target is not run.
+		msg := i18n.Tf("log_diff_014", "NCommander: Desteklenmeyen aktarım işi çalıştırılmadı (%s).", op)
+		e.log("ERROR", msg)
+		return false, []string{msg}, nil
+	}
 	items := jobItemDetails(job)
 	if job.DiffID == "" && !job.Resumed {
 		// Only jobs built from a diff list (and their resumed runs, §12.5)

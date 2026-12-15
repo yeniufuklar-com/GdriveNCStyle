@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -161,9 +160,9 @@ func (m *Manager) resumeRecord(ctx context.Context, qdb *QueueDB, j TransferJobR
 		return fmt.Errorf("kurtarılan işin tamamlanan dosyaları okunamadı, iş yeniden başlatılmadı (İş ID: %s): %w", j.ID, err)
 	}
 
-	op := OpCopy
-	if strings.EqualFold(j.OpType, string(OpMove)) {
-		op = OpMove
+	op, err := parseJobOp(j.OpType)
+	if err != nil {
+		return fmt.Errorf("kurtarılan iş başlatılmadı (İş ID: %s): %w", j.ID, err)
 	}
 	conflict := ConflictAction(j.ConflictPolicy)
 	if conflict == "" {
@@ -184,8 +183,12 @@ func (m *Manager) resumeRecord(ctx context.Context, qdb *QueueDB, j TransferJobR
 	if err != nil {
 		return err
 	}
-	tgt, err := m.GetSource(j.TgtKind)
-	if err != nil {
+	// A delete job has no target (tgt_kind ""): nothing to resolve.
+	var tgt FileSource
+	targetDir := j.TargetDir
+	if op == OpDelete {
+		conflict, workers, speed, targetDir = "", 1, 0, ""
+	} else if tgt, err = m.GetSource(j.TgtKind); err != nil {
 		return err
 	}
 
@@ -194,7 +197,7 @@ func (m *Manager) resumeRecord(ctx context.Context, qdb *QueueDB, j TransferJobR
 		b, _ := json.Marshal(d)
 		itemsPayload[idx] = string(b)
 	}
-	if err := m.transferEngine.startTransfer(ctx, op, src, itemsPayload, tgt, j.TargetDir, conflict, workers, speed, completed, j.ID); err != nil {
+	if err := m.transferEngine.startTransfer(ctx, op, src, itemsPayload, tgt, targetDir, conflict, workers, speed, completed, j.ID); err != nil {
 		return err
 	}
 	started = true

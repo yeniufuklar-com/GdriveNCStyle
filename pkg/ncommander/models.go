@@ -162,13 +162,31 @@ func ComputeTypeLabel(name string, isDir bool) string {
 	}
 }
 
-// OperationType represents copy or move
+// OperationType represents copy, move or (queued) delete
 type OperationType string
 
 const (
 	OpCopy OperationType = "copy"
 	OpMove OperationType = "move"
+	// OpDelete: a queued delete job (§12.2). It has no target (TgtFs nil,
+	// tgt_kind ""): local items go to the OS trash, Drive items to the
+	// Drive trash, FTP/SFTP/NCShare items are deleted permanently.
+	OpDelete OperationType = "delete"
 )
+
+// parseJobOp maps a stored op_type to its OperationType ("" is a legacy
+// copy record). An unknown value is an error: it is never run as a copy.
+func parseJobOp(s string) (OperationType, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", string(OpCopy):
+		return OpCopy, nil
+	case string(OpMove):
+		return OpMove, nil
+	case string(OpDelete):
+		return OpDelete, nil
+	}
+	return "", fmt.Errorf("bilinmeyen iş türü: %q", s)
+}
 
 // TransferTask represents a single file transfer job within a batch
 type TransferTask struct {
