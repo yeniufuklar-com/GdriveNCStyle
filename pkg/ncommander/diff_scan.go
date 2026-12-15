@@ -18,8 +18,11 @@ import (
 // normalize edilmiştir; FullPath kaynağın döndürdüğü özgün yoldur (işlemler
 // bu yol üzerinden yapılır).
 type ScanEntry struct {
-	RelPath      string
-	Name         string
+	RelPath string
+	Name    string
+	// RawName: the name exactly as the source lists it (not normalized);
+	// a move enqueued from a verifying scan names its targets with it.
+	RawName      string
 	IsDir        bool
 	Size         int64
 	Mtime        *time.Time
@@ -332,6 +335,7 @@ func (g *genericScanner) Scan(ctx context.Context, rootPath string, progress Sca
 			res.Entries[key] = append(res.Entries[key], ScanEntry{
 				RelPath:  key,
 				Name:     normName(e.Name),
+				RawName:  e.Name,
 				IsDir:    e.IsDir,
 				Size:     e.Size,
 				Mtime:    mt,

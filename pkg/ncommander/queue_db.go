@@ -32,6 +32,10 @@ type QueueItemDetail struct {
 	RelTarget      string        `json:"rel_target,omitempty"`
 	Snapshot       *ItemSnapshot `json:"snapshot,omitempty"`
 	TargetSnapshot *ItemSnapshot `json:"target_snapshot,omitempty"`
+	// ExactName: the item must be found under exactly this name (NFC
+	// equal), never a case-insensitive stand-in. Set on the retry of a
+	// diff list item, whose snapshots are dropped.
+	ExactName bool `json:"exact_name,omitempty"`
 }
 
 func extractBaseName(p string) string {

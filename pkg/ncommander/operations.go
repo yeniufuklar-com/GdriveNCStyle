@@ -846,8 +846,11 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 
 	e.log("INFO", i18n.Tf("log_operations_009", "NCommander: %d adet başarısız dosya yeniden kuyruğa ekleniyor (Orijinal İş: %s)...", len(items), jobID))
 
-	if hasRelTarget(origDetails) {
-		details := retryItemDetails(srcFs.Kind(), tgtFs.Kind(), targetDir, origDetails, failedItems)
+	if hasRelTarget(origDetails) || hasAnySnapshot(origDetails) {
+		// A retry never re-verifies snapshots (the user chose to retry the
+		// item, §12.6), not even when it is later resumed: they are not
+		// stored. A diff list item keeps its exact name (ExactName).
+		details := retryWithoutSnapshots(retryItemDetails(srcFs.Kind(), tgtFs.Kind(), targetDir, origDetails, failedItems), hasAnySnapshot(origDetails))
 		_, err := e.startTransferDetails(context.Background(), op, srcFs, details, tgtFs, targetDir, conflict, workers, maxSpeed, nil, "", "", nil)
 		return err
 	}
@@ -1760,7 +1763,11 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 			e.emitProgressThrottled(true)
 			close(taskChan)
 		}()
-		err := e.streamScanAndEnqueue(gateCtx, job.ID, op, srcFs, items, tgtFs, targetDir, taskChan, &sourceFolders, &sourceFoldersMu)
+		var scanOpts scanEnqueueOpts
+		if job.Resumed {
+			scanOpts.alreadyCompleted = job.AlreadyCompleted
+		}
+		err := e.streamScanAndEnqueueOpts(gateCtx, job.ID, op, srcFs, items, tgtFs, targetDir, taskChan, &sourceFolders, &sourceFoldersMu, scanOpts)
 		if err != nil && halter.IsHalted() && errors.Is(err, context.Canceled) {
 			err = nil // scan stopped by the halt, not a scan failure
 		}
@@ -2094,6 +2101,12 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 				if stErr != nil || entry == nil || !entry.IsDir {
 					continue // gone already, or not a folder: never removed
 				}
+				// Expected for a folder that holds items outside the job
+				// (same files, skipped items): kept, not a failure.
+				if children, lErr := srcFs.List(transferCtx, folderPath); lErr == nil && countRealChildren(children) > 0 {
+					e.log("INFO", i18n.Tf("log_diff_004", "NCommander: Kaynak klasör boş değil, korundu: '%s'", folderPath))
+					continue
+				}
 			}
 
 			if delErr := srcFs.RemoveEmptyDirectory(transferCtx, folderPath); delErr == nil {
@@ -2156,6 +2169,31 @@ func (e *TransferEngine) streamScanAndEnqueue(
 	sourceFolders *[]string,
 	sourceFoldersMu *sync.Mutex,
 ) error {
+	return e.streamScanAndEnqueueOpts(ctx, jobID, op, srcFs, items, tgtFs, targetDir, taskChan, sourceFolders, sourceFoldersMu, scanEnqueueOpts{})
+}
+
+// scanEnqueueOpts: job state the scan needs beyond its items.
+type scanEnqueueOpts struct {
+	// alreadyCompleted: source paths an earlier run of a resumed job already
+	// transferred. A diff folder move item with such paths inside it is
+	// verified without the count/bytes comparison (part of it is moved
+	// already); each remaining file keeps its own move checks.
+	alreadyCompleted map[string]struct{}
+}
+
+func (e *TransferEngine) streamScanAndEnqueueOpts(
+	ctx context.Context,
+	jobID string,
+	op OperationType,
+	srcFs FileSource,
+	items []QueueItemDetail,
+	tgtFs FileSource,
+	targetDir string,
+	taskChan chan<- TransferTask,
+	sourceFolders *[]string,
+	sourceFoldersMu *sync.Mutex,
+	opts scanEnqueueOpts,
+) error {
 	if tgtFs.Kind() == SourceGDrive && isSharedWithMeRoot(targetDir) {
 		return fmt.Errorf("sanal 'Benimle Paylaşılanlar' köküne doğrudan aktarım yapılamaz")
 	}
@@ -2192,7 +2230,9 @@ func (e *TransferEngine) streamScanAndEnqueue(
 		itemPath := item.Path
 		// A diff list item (snapshots set, DiffID jobs only) is the exact
 		// path the compare saw: no case-insensitive stand-in for it.
-		diffItem := item.hasSnapshots()
+		// A retry of a diff item keeps the exact name (ExactName) although
+		// its snapshots are dropped.
+		diffItem := item.hasSnapshots() || item.ExactName
 		// The item's own target folder (RelTarget "" = the job's TargetDir).
 		itemTgtDir := itemTargetDir(tgtFs.Kind(), targetDir, item.RelTarget)
 		if srcFs.Kind() == SourceGDrive && isSharedWithMeRoot(itemPath) {
@@ -2267,8 +2307,14 @@ func (e *TransferEngine) streamScanAndEnqueue(
 		if matched == nil {
 			e.log("WARNING", i18n.Tf("log_operations_028", "NCommander: Öğe bulunamadı, atlandı: '%s'", itemPath))
 			if diffItem {
-				// §12.3: "source not found" is reported, not an error.
-				if err := enqueueSkip(itemPath, baseName, itemTgtDir, item.IsDir, VerifyReasonNotFound); err != nil {
+				// §12.3: "source not found" is reported, not an error. A
+				// folder item's record names the folder's own target path
+				// (as for a changed folder).
+				skipTgt := itemTgtDir
+				if item.IsDir {
+					skipTgt = joinPath(tgtFs.Kind(), itemTgtDir, targetChildName(tgtFs.Kind(), baseName))
+				}
+				if err := enqueueSkip(itemPath, baseName, skipTgt, item.IsDir, VerifyReasonNotFound); err != nil {
 					return err
 				}
 			}
@@ -2307,14 +2353,24 @@ func (e *TransferEngine) streamScanAndEnqueue(
 		// enqueued. A folder item is verified once, as a whole (subtree
 		// counts and bytes); on failure none of its children is touched.
 		// File items are verified again right before the source is deleted.
+		// The folder's children are then enqueued from that verifying scan,
+		// never from a new listing: what appears later is not moved.
+		var verifiedScan *ScanResult
 		if op == OpMove && item.Snapshot != nil {
 			skipReason := ""
 			if item.Snapshot.IsDir != matched.IsDir {
 				skipReason = VerifyReasonChanged
 			} else if matched.IsDir {
-				ok, reason, verr := verifySnapshot(ctx, srcFs, matched.FullPath, item.Snapshot, snapshotTolerance(srcFs.Kind()))
+				compareCounts := !anyCompletedUnder(srcFs.Kind(), matched.FullPath, opts.alreadyCompleted)
+				if !compareCounts {
+					e.log("INFO", i18n.Tf("log_diff_005", "NCommander: Devam ettirilen işte '%s' klasörünün bir kısmı zaten taşınmıştı; klasör sayı/boyut karşılaştırması atlandı, kalan her dosya taşınırken ayrıca doğrulanır.", matched.FullPath))
+				}
+				ok, reason, res, verr := verifyFolder(ctx, srcFs, matched.FullPath, item.Snapshot, compareCounts)
 				if verr != nil && ctx.Err() != nil {
 					return ctx.Err()
+				}
+				if ok && verr == nil {
+					verifiedScan = res
 				}
 				if verr != nil {
 					e.log("WARNING", i18n.Tf("log_diff_003", "NCommander: '%s' klasörü yeniden doğrulanamadı: %v", matched.FullPath, verr))
@@ -2340,6 +2396,44 @@ func (e *TransferEngine) streamScanAndEnqueue(
 			targetPath := joinPath(tgtFs.Kind(), itemTgtDir, targetChildName(tgtFs.Kind(), matched.Name))
 			if isSameFileSystem(srcFs, tgtFs) && isSubPath(srcFs.Kind(), matched.FullPath, targetPath) {
 				return fmt.Errorf("kaynak ve hedef klasör aynı ya da iç içe olamaz: %s -> %s", matched.FullPath, targetPath)
+			}
+
+			if verifiedScan != nil {
+				if hook := testHookAfterFolderVerify.Load(); hook != nil {
+					(*hook)(matched.FullPath)
+				}
+				plan, ok := e.planVerifiedFolder(op, srcFs, matched, verifiedScan, tgtFs, targetPath)
+				if !ok {
+					if err := enqueueSkip(matched.FullPath, matched.Name, targetPath, true, VerifyReasonChanged); err != nil {
+						return err
+					}
+					continue
+				}
+				sourceFoldersMu.Lock()
+				*sourceFolders = append(*sourceFolders, matched.FullPath)
+				sourceFoldersMu.Unlock()
+				for _, pt := range plan {
+					if pt.folder != "" {
+						sourceFoldersMu.Lock()
+						*sourceFolders = append(*sourceFolders, pt.folder)
+						sourceFoldersMu.Unlock()
+					}
+					if pt.preview.Path != "" {
+						e.recordStreamPreviewItem(jobID, pt.preview)
+					}
+					if pt.task.SourcePath == "" {
+						continue
+					}
+					select {
+					case taskChan <- pt.task:
+						e.totalTasks.Add(1)
+						e.totalBytes.Add(pt.task.Size)
+						e.emitProgressThrottled(false)
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				continue
 			}
 
 			sourceFoldersMu.Lock()

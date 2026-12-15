@@ -8,7 +8,9 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gdrive_mirror_wails/pkg/i18n"
@@ -76,7 +78,34 @@ func verifySnapshot(ctx context.Context, fs FileSource, p string, snap *ItemSnap
 		}
 		return false, VerifyReasonChanged, nil
 	}
-	return verifyDirSnapshot(ctx, fs, p, snap)
+	ok, reason, _, err = verifyDirScan(ctx, fs, p, snap, true)
+	return ok, reason, err
+}
+
+// verifyFolder is verifySnapshot for a folder item that also returns the
+// verifying scan: a diff move enqueues the folder's children from it, so
+// nothing that appears after the check is moved. compareCounts=false skips
+// only the count/bytes comparison (a resumed job that already moved some of
+// the folder's files); existence, type, the size limit, unreadable
+// subfolders and duplicate names are still checked.
+func verifyFolder(ctx context.Context, fs FileSource, p string, snap *ItemSnapshot, compareCounts bool) (bool, string, *ScanResult, error) {
+	if err := ctx.Err(); err != nil {
+		return false, "", nil, err
+	}
+	entry, err := fs.Stat(ctx, p)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, VerifyReasonNotFound, nil, nil
+		}
+		return false, "", nil, err
+	}
+	if entry == nil {
+		return false, VerifyReasonNotFound, nil, nil
+	}
+	if !entry.IsDir || (snap != nil && !snap.IsDir) {
+		return false, VerifyReasonChanged, nil, nil
+	}
+	return verifyDirScan(ctx, fs, p, snap, compareCounts && snap != nil)
 }
 
 // fileMatchesSnapshot bir dosya girdisinin anlık görüntüyle aynı olup
@@ -104,7 +133,7 @@ func fileMatchesSnapshot(kind FileSourceKind, e *FileEntry, snap *ItemSnapshot, 
 // errVerifyLimit tarama sınırı aşıldığında taramayı durdurmak için.
 var errVerifyLimit = errors.New("verify limit exceeded")
 
-func verifyDirSnapshot(ctx context.Context, fs FileSource, p string, snap *ItemSnapshot) (bool, string, error) {
+func verifyDirScan(ctx context.Context, fs FileSource, p string, snap *ItemSnapshot, compareCounts bool) (bool, string, *ScanResult, error) {
 	sctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	limit := diffVerifyMaxEntries
@@ -114,35 +143,40 @@ func verifyDirSnapshot(ctx context.Context, fs FileSource, p string, snap *ItemS
 		}
 	})
 	if errors.Is(context.Cause(sctx), errVerifyLimit) {
-		return false, VerifyReasonTooLarge, nil
+		return false, VerifyReasonTooLarge, nil, nil
 	}
 	if err != nil {
 		if ctx.Err() != nil {
-			return false, "", ctx.Err()
+			return false, "", nil, ctx.Err()
 		}
-		return false, "", err
+		return false, "", nil, err
 	}
 	if res.Files+res.Dirs > limit {
-		return false, VerifyReasonTooLarge, nil
+		return false, VerifyReasonTooLarge, nil, nil
 	}
 	// Okunamayan alt klasör: alt ağaç bilinmiyor, güvenle doğrulanamaz.
 	// Atlanan öğeler (sembolik bağ, kısayol) anlık görüntüde de sayılmaz;
 	// taşınmazlar ve klasörü korurlar.
 	if len(res.Unreadable) > 0 {
-		return false, VerifyReasonChanged, nil
+		return false, VerifyReasonChanged, nil, nil
 	}
 	var bytes int64
 	for _, es := range res.Entries {
+		// Aynı yolda iki öğe (Drive mükerrer adı): karşılaştırmada yoktu
+		// (işlem dışıdır); hangisinin taşınacağı belirsiz (anti-hedef 4).
+		if len(es) > 1 {
+			return false, VerifyReasonChanged, nil, nil
+		}
 		for _, e := range es {
 			if !e.IsDir {
 				bytes += e.Size
 			}
 		}
 	}
-	if res.Files != snap.SubtreeFiles || res.Dirs != snap.SubtreeDirs || bytes != snap.SubtreeBytes {
-		return false, VerifyReasonChanged, nil
+	if compareCounts && (res.Files != snap.SubtreeFiles || res.Dirs != snap.SubtreeDirs || bytes != snap.SubtreeBytes) {
+		return false, VerifyReasonChanged, nil, nil
 	}
-	return true, "", nil
+	return true, "", res, nil
 }
 
 // diffSkipError: bir görev yeniden doğrulamadan geçemedi ve atlandı (hata
@@ -275,4 +309,149 @@ func (e *TransferEngine) recordDiffSkip(jobID string, task TransferTask, reason 
 	if e.queueDB != nil && jobID != "" {
 		_ = e.queueDB.RecordItem(jobID, task.SourcePath, task.TargetDir, task.Size, QueueItemStatusSkipped, reason)
 	}
+}
+
+// testHookAfterFolderVerify (tests only; nil in production) runs after a
+// diff folder move item passed its verification and before any of its
+// children is enqueued.
+var testHookAfterFolderVerify atomic.Pointer[func(folder string)]
+
+// verifiedFolderTask is one task planned from a verifying scan.
+type verifiedFolderTask struct {
+	task    TransferTask
+	preview QueuePreviewItem
+	folder  string // source folder to add to the move cleanup ("" = none)
+}
+
+// planVerifiedFolder turns the verifying scan of a diff folder move item into
+// the tasks a fresh recursive listing would make (same target names, empty
+// folders as folder tasks), so that only what was verified is moved (§12.3):
+// anything that appears in the folder afterwards stays in the source and
+// keeps the folder from being removed. Skipped children (symlinks, special
+// files, shortcuts) stay too and taint their folder. ok=false: the scan is
+// not consistent (a child without its parent folder): skip the item.
+func (e *TransferEngine) planVerifiedFolder(op OperationType, srcFs FileSource, folder *FileEntry, res *ScanResult, tgtFs FileSource, folderTgt string) ([]verifiedFolderTask, bool) {
+	srcKind, tgtKind := srcFs.Kind(), tgtFs.Kind()
+	keys := make([]string, 0, len(res.Entries))
+	children := make(map[string]int, len(res.Entries))
+	for k, es := range res.Entries {
+		keys = append(keys, k)
+		children[diffParent(k)] += len(es)
+	}
+	// A parent sorts before its children (it is their prefix).
+	sort.Strings(keys)
+
+	srcDirs := map[string]string{"": folder.FullPath}
+	tgtDirs := map[string]string{"": folderTgt}
+	var plan []verifiedFolderTask
+	for _, k := range keys {
+		es := res.Entries[k]
+		if len(es) != 1 {
+			return nil, false
+		}
+		ent := es[0]
+		parent := diffParent(k)
+		parentTgt, ok := tgtDirs[parent]
+		if !ok {
+			return nil, false
+		}
+		name := ent.RawName
+		if name == "" {
+			name = ent.Name
+		}
+		if ent.IsDir {
+			childTgt := joinPath(tgtKind, parentTgt, targetChildName(tgtKind, name))
+			srcDirs[k], tgtDirs[k] = ent.FullPath, childTgt
+			plan = append(plan, verifiedFolderTask{
+				folder:  ent.FullPath,
+				preview: QueuePreviewItem{Name: name, Path: ent.FullPath, IsDir: true},
+			})
+			if children[k] == 0 {
+				plan = append(plan, verifiedFolderTask{task: TransferTask{
+					SourceFs: srcFs, SourcePath: ent.FullPath, SourceName: name,
+					TargetFs: tgtFs, TargetDir: childTgt, RelativePath: name,
+					IsDir: true, Op: op,
+				}})
+			}
+			continue
+		}
+		var mt *time.Time
+		if ent.Mtime != nil {
+			t := *ent.Mtime
+			mt = &t
+		}
+		plan = append(plan, verifiedFolderTask{
+			task: TransferTask{
+				SourceFs: srcFs, SourcePath: ent.FullPath, SourceName: name,
+				TargetFs: tgtFs, TargetDir: parentTgt, RelativePath: name,
+				Size: ent.Size, ModTime: mt, Op: op,
+			},
+			preview: QueuePreviewItem{Name: name, Path: ent.FullPath, Size: ent.Size, SizeDisplay: FormatSizeDisplay(ent.Size, false)},
+		})
+	}
+	if children[""] == 0 {
+		plan = append(plan, verifiedFolderTask{task: TransferTask{
+			SourceFs: srcFs, SourcePath: folder.FullPath, SourceName: folder.Name,
+			TargetFs: tgtFs, TargetDir: folderTgt, RelativePath: folder.Name,
+			IsDir: true, Op: op,
+		}})
+	}
+	if op == OpMove {
+		for rel := range res.SkippedPaths {
+			dir, ok := srcDirs[diffParent(rel)]
+			if !ok {
+				dir = folder.FullPath
+			}
+			e.taintDirAndAncestors(srcKind, dir)
+		}
+		if res.Skipped > int64(len(res.SkippedPaths)) {
+			// Skipped without an addressable path: keep the whole folder.
+			e.taintDirAndAncestors(srcKind, folder.FullPath)
+		}
+	}
+	return plan, true
+}
+
+// anyCompletedUnder reports whether a path an earlier run of this job
+// already transferred lies inside folder.
+func anyCompletedUnder(kind FileSourceKind, folder string, done map[string]struct{}) bool {
+	for p := range done {
+		if isSubPath(kind, folder, p) && !samePath(kind, folder, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// countRealChildren counts listed children, without "." and "..".
+func countRealChildren(entries []FileEntry) int {
+	n := 0
+	for _, c := range entries {
+		if c.Name != "." && c.Name != ".." {
+			n++
+		}
+	}
+	return n
+}
+
+// hasAnySnapshot reports whether a job's items came from a diff list.
+func hasAnySnapshot(details []QueueItemDetail) bool {
+	for _, d := range details {
+		if d.hasSnapshots() {
+			return true
+		}
+	}
+	return false
+}
+
+// retryWithoutSnapshots drops the snapshots of retry details before they are
+// stored; exactName marks them as diff list items (exact name matching).
+func retryWithoutSnapshots(details []QueueItemDetail, exactName bool) []QueueItemDetail {
+	out := withoutSnapshots(details)
+	if exactName {
+		for i := range out {
+			out[i].ExactName = true
+		}
+	}
+	return out
 }

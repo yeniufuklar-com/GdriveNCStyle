@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -686,4 +688,227 @@ func TestDiffRetryOfSkippedItemSkipsVerification(t *testing.T) {
 	}
 	assertFile(t, filepath.Join(f.Tgt, "a.txt"), "a changed")
 	assertMissing(t, a)
+}
+
+// --- Görev 6 düzeltme turu 1 ---
+
+// captureLogs motorun log satırlarını toplar (iş başlamadan önce kurulur).
+func captureLogs(m *Manager) func() []string {
+	var mu sync.Mutex
+	var lines []string
+	m.transferEngine.Logger = func(level, msg string) {
+		mu.Lock()
+		lines = append(lines, level+" "+msg)
+		mu.Unlock()
+	}
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), lines...)
+	}
+}
+
+func TestDiffFolderMoveResumesAfterPartial(t *testing.T) {
+	// 1. çalıştırma F'nin bir dosyasını taşıdıktan sonra durdu (kota vb.);
+	// sürdürülen iş klasörün kalanını taşır, hiçbir şey atlanmaz.
+	f := newDiffJobFixture(t)
+	dbPath := filepath.Join(f.Base, "resume.db")
+	F := filepath.Join(f.Src, "F")
+	writeTestFile(t, filepath.Join(F, "x.txt"), "x")
+	writeTestFile(t, filepath.Join(F, "sub", "y.txt"), "y")
+	writeTestFile(t, filepath.Join(F, "z.txt"), "z")
+	details := []QueueItemDetail{{Path: F, Name: "F", IsDir: true, Snapshot: dirSnap(t, F)}}
+
+	m1, _ := newDetailedManager(t, dbPath)
+	m1.transferEngine.isRunning.Store(true) // yalnızca kuyruğa girer
+	jobID, err := m1.StartTransferDetailed(context.Background(), OpMove, "local", details, "local", f.Tgt, ConflictSmartSkip, 1, 0, "diff_1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// İlk çalıştırmanın yaptığı: x.txt taşındı ve COMPLETED kaydedildi.
+	writeTestFile(t, filepath.Join(f.Tgt, "F", "x.txt"), "x")
+	if err := os.Remove(filepath.Join(F, "x.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := m1.GetQueueDB().RecordItem(jobID, filepath.Join(F, "x.txt"), filepath.Join(f.Tgt, "F"), 1, "COMPLETED", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := m1.GetQueueDB().Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	m2, finished := newDetailedManager(t, dbPath)
+	t.Cleanup(func() { _ = m2.GetQueueDB().Close() })
+	if err := m2.ResumeUnfinishedJobs(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	fe := waitFinished(t, m2, finished)
+	if len(fe.Errors) > 0 || fe.Skipped != 0 {
+		t.Fatalf("errors=%v skipped=%d", fe.Errors, fe.Skipped)
+	}
+	assertFile(t, filepath.Join(f.Tgt, "F", "x.txt"), "x")
+	assertFile(t, filepath.Join(f.Tgt, "F", "sub", "y.txt"), "y")
+	assertFile(t, filepath.Join(f.Tgt, "F", "z.txt"), "z")
+	assertMissing(t, F)
+	if items, _ := m2.GetFailedItems(""); len(items) != 0 {
+		t.Fatalf("no failed/skipped items expected: %+v", items)
+	}
+}
+
+func TestDiffFolderMoveIgnoresFilesAddedAfterVerify(t *testing.T) {
+	// Doğrulamadan sonra, çocuklar kuyruğa girmeden önce eklenen dosya hiç
+	// karşılaştırılmadı: taşınmaz, klasörü korur (anti-hedef 3, 5).
+	f := newDiffJobFixture(t)
+	F := filepath.Join(f.Src, "F")
+	writeTestFile(t, filepath.Join(F, "x.txt"), "x")
+	writeTestFile(t, filepath.Join(F, "sub", "y.txt"), "y")
+	details := []QueueItemDetail{{Path: F, Name: "F", IsDir: true, Snapshot: dirSnap(t, F)}}
+	late := filepath.Join(F, "sub", "late.txt")
+	hook := func(folder string) {
+		if folder == F {
+			writeTestFile(t, late, "late")
+		}
+	}
+	testHookAfterFolderVerify.Store(&hook)
+	t.Cleanup(func() { testHookAfterFolderVerify.Store(nil) })
+
+	jobID, err := f.Manager.StartTransferDetailed(context.Background(), OpMove, "local", details, "local", f.Tgt, ConflictSmartSkip, 2, 0, "diff_1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fe := waitFinished(t, f.Manager, f.Finished)
+	if len(fe.Errors) > 0 || fe.Skipped != 0 {
+		t.Fatalf("errors=%v skipped=%d", fe.Errors, fe.Skipped)
+	}
+	assertFile(t, filepath.Join(f.Tgt, "F", "x.txt"), "x")
+	assertFile(t, filepath.Join(f.Tgt, "F", "sub", "y.txt"), "y")
+	assertFile(t, late, "late")
+	assertMissing(t, filepath.Join(f.Tgt, "F", "sub", "late.txt"))
+	assertExists(t, filepath.Join(F, "sub"))
+	assertMissing(t, filepath.Join(F, "x.txt"))
+	if items := itemsByPath(t, f.Manager, jobID); len(items) != 0 {
+		t.Fatalf("no failed/skipped items expected: %+v", items)
+	}
+}
+
+func TestDiffFolderMoveFromScanKeepsEmptyFoldersAndNames(t *testing.T) {
+	// Taramadan kurulan işler yeni listelemeyle aynı sonucu verir: boş alt
+	// klasör hedefte oluşturulur, özgün adlar korunur.
+	f := newDiffJobFixture(t)
+	F := filepath.Join(f.Src, "F")
+	writeTestFile(t, filepath.Join(F, "Büyük Ad.txt"), "b")
+	if err := os.MkdirAll(filepath.Join(F, "empty", "deeper"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	details := []QueueItemDetail{{Path: F, Name: "F", IsDir: true, RelTarget: "r", Snapshot: dirSnap(t, F)}}
+	if _, err := f.Manager.StartTransferDetailed(context.Background(), OpMove, "local", details, "local", f.Tgt, ConflictSmartSkip, 2, 0, "diff_1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if fe := waitFinished(t, f.Manager, f.Finished); len(fe.Errors) > 0 || fe.Skipped != 0 {
+		t.Fatalf("errors=%v skipped=%d", fe.Errors, fe.Skipped)
+	}
+	assertFile(t, filepath.Join(f.Tgt, "r", "F", "Büyük Ad.txt"), "b")
+	if fi, err := os.Stat(filepath.Join(f.Tgt, "r", "F", "empty", "deeper")); err != nil || !fi.IsDir() {
+		t.Fatalf("empty folder must be mirrored: %v", err)
+	}
+	assertMissing(t, F)
+}
+
+func TestDiffRetryKeepsExactName(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("needs a case-sensitive file system")
+	}
+	// Bulunamayan "A.txt" yeniden denendiğinde "a.txt" onun yerine geçmez.
+	f := newDiffJobFixture(t)
+	A := filepath.Join(f.Src, "A.txt")
+	writeTestFile(t, A, "A")
+	details := []QueueItemDetail{{Path: A, Name: "A.txt", Snapshot: fileSnap(t, A)}}
+	if err := os.Remove(A); err != nil {
+		t.Fatal(err)
+	}
+	lower := filepath.Join(f.Src, "a.txt")
+	writeTestFile(t, lower, "a different file")
+
+	jobID, err := f.Manager.StartTransferDetailed(context.Background(), OpMove, "local", details, "local", f.Tgt, ConflictSmartSkip, 1, 0, "diff_1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fe := waitFinished(t, f.Manager, f.Finished); fe.Skipped != 1 {
+		t.Fatalf("first run skipped = %d", fe.Skipped)
+	}
+	if err := f.Manager.RetryFailedItems(jobID); err != nil {
+		t.Fatal(err)
+	}
+	if fe := waitFinished(t, f.Manager, f.Finished); len(fe.Errors) > 0 || fe.Skipped != 1 {
+		t.Fatalf("retry errors=%v skipped=%d", fe.Errors, fe.Skipped)
+	}
+	assertFile(t, lower, "a different file")
+	assertMissing(t, filepath.Join(f.Tgt, "a.txt"))
+	assertMissing(t, filepath.Join(f.Tgt, "A.txt"))
+}
+
+func TestDiffSkippedFolderRecordsFolderTarget(t *testing.T) {
+	// Atlanan klasör kaydının tgt_dir'i her nedende klasörün kendi hedefidir.
+	f := newDiffJobFixture(t)
+	gone := filepath.Join(f.Src, "Gone")
+	changed := filepath.Join(f.Src, "Changed")
+	writeTestFile(t, filepath.Join(gone, "g.txt"), "g")
+	writeTestFile(t, filepath.Join(changed, "c.txt"), "c")
+	details := []QueueItemDetail{
+		{Path: gone, Name: "Gone", IsDir: true, RelTarget: "r", Snapshot: dirSnap(t, gone)},
+		{Path: changed, Name: "Changed", IsDir: true, RelTarget: "r", Snapshot: dirSnap(t, changed)},
+	}
+	if err := os.RemoveAll(gone); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(changed, "new.txt"), "n")
+
+	jobID, err := f.Manager.StartTransferDetailed(context.Background(), OpMove, "local", details, "local", f.Tgt, ConflictSmartSkip, 1, 0, "diff_1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fe := waitFinished(t, f.Manager, f.Finished); fe.Skipped != 2 {
+		t.Fatalf("skipped = %d", fe.Skipped)
+	}
+	items := itemsByPath(t, f.Manager, jobID)
+	assertSkipped(t, items, gone, VerifyReasonNotFound)
+	assertSkipped(t, items, changed, VerifyReasonChanged)
+	if got, want := items[gone].TgtDir, filepath.Join(f.Tgt, "r", "Gone"); got != want {
+		t.Fatalf("not_found tgt_dir = %s, want %s", got, want)
+	}
+	if got, want := items[changed].TgtDir, filepath.Join(f.Tgt, "r", "Changed"); got != want {
+		t.Fatalf("changed tgt_dir = %s, want %s", got, want)
+	}
+}
+
+func TestDiffCleanupKeptFolderLogsInfo(t *testing.T) {
+	f := newDiffJobFixture(t)
+	logs := captureLogs(f.Manager)
+	dDir := filepath.Join(f.Src, "D")
+	da := filepath.Join(dDir, "a")
+	writeTestFile(t, da, "a")
+	writeTestFile(t, filepath.Join(dDir, "same"), "same")
+	details := []QueueItemDetail{{Path: da, Name: "a", RelTarget: "D", Snapshot: fileSnap(t, da)}}
+	if _, err := f.Manager.StartTransferDetailed(context.Background(), OpMove, "local", details, "local", f.Tgt, ConflictSmartSkip, 1, 0, "diff_1", []string{dDir}); err != nil {
+		t.Fatal(err)
+	}
+	if fe := waitFinished(t, f.Manager, f.Finished); len(fe.Errors) > 0 {
+		t.Fatalf("errors: %v", fe.Errors)
+	}
+	assertExists(t, dDir)
+	quoted := "'" + dDir + "'"
+	info := false
+	for _, l := range logs() {
+		if strings.Contains(l, quoted) {
+			if strings.HasPrefix(l, "WARNING") || strings.HasPrefix(l, "ERROR") {
+				t.Fatalf("a kept non-empty cleanup folder is not a warning: %s", l)
+			}
+			if strings.HasPrefix(l, "INFO") {
+				info = true
+			}
+		}
+	}
+	if !info {
+		t.Fatalf("expected an INFO line for %s; logs: %v", dDir, logs())
+	}
 }

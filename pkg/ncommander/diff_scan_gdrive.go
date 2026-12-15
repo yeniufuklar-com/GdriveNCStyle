@@ -185,6 +185,7 @@ func (g *gdriveScanner) Scan(ctx context.Context, rootPath string, progress Scan
 			res.Entries[it.key] = append(res.Entries[it.key], ScanEntry{
 				RelPath:      it.key,
 				Name:         normName(it.name),
+				RawName:      it.name,
 				IsDir:        isDir,
 				Size:         f.Size,
 				Mtime:        mt,
