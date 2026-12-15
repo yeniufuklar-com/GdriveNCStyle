@@ -622,8 +622,8 @@ func (m *Manager) StartTransfer(
 // and returns its job id. It goes through the same engine entry as
 // StartTransfer (same queue record, events and resume), but every item may
 // carry a RelTarget (its target folder below targetDir) and snapshots.
-// diffID and cleanupDirs are kept on the in-memory job only. The job runs
-// with the engine's default worker count and no speed limit.
+// diffID and cleanupDirs are kept on the in-memory job only. workerCount and
+// maxSpeedMBps are defaulted like StartTransfer's (<=0: 4 workers, no limit).
 func (m *Manager) StartTransferDetailed(
 	ctx context.Context,
 	op OperationType,
@@ -632,6 +632,8 @@ func (m *Manager) StartTransferDetailed(
 	tgtKind string,
 	targetDir string,
 	conflict ConflictAction,
+	workerCount int,
+	maxSpeedMBps int,
 	diffID string,
 	cleanupDirs []string,
 ) (string, error) {
@@ -662,7 +664,7 @@ func (m *Manager) StartTransferDetailed(
 	if len(cleanupDirs) > 0 {
 		cleanup = append([]string(nil), cleanupDirs...)
 	}
-	return m.transferEngine.startTransferDetails(ctx, op, src, items, tgt, targetDir, conflict, 0, 0, nil, "", diffID, cleanup)
+	return m.transferEngine.startTransferDetails(ctx, op, src, items, tgt, targetDir, conflict, workerCount, maxSpeedMBps, nil, "", diffID, cleanup)
 }
 
 // transferSources resolves the source and target of a transfer job.

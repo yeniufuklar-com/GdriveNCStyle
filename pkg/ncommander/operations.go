@@ -778,10 +778,14 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 	var srcKind, tgtKind, targetDir, conflictPolicy string
 	conflict := ConflictSmartSkip
 	workers, maxSpeed := 4, 0
+	// Item details of the original job: when any item has a RelTarget the
+	// job keeps the source tree structure and so must its retry.
+	var origDetails []QueueItemDetail
 
 	if jobID != "" {
 		origJob, err := e.queueDB.GetJob(jobID)
 		if err == nil && origJob != nil {
+			origDetails, _ = ParseQueueItemsJSON(origJob.ItemsJSON)
 			if strings.EqualFold(origJob.OpType, string(OpMove)) {
 				op = OpMove
 			}
@@ -835,8 +839,123 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 
 	e.log("INFO", i18n.Tf("log_operations_009", "NCommander: %d adet başarısız dosya yeniden kuyruğa ekleniyor (Orijinal İş: %s)...", len(items), jobID))
 
+	if hasRelTarget(origDetails) {
+		details := retryItemDetails(srcFs.Kind(), tgtFs.Kind(), targetDir, origDetails, failedItems)
+		_, err := e.startTransferDetails(context.Background(), op, srcFs, details, tgtFs, targetDir, conflict, workers, maxSpeed, nil, "", "", nil)
+		return err
+	}
+
 	e.StartTransfer(context.Background(), op, srcFs, items, tgtFs, targetDir, conflict, workers, maxSpeed)
 	return nil
+}
+
+// hasRelTarget reports whether any item keeps a relative target folder.
+func hasRelTarget(details []QueueItemDetail) bool {
+	for _, d := range details {
+		if d.RelTarget != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// retryItemDetails rebuilds the item details of a retry job so every failed
+// item goes back to its original target folder (one detail per distinct
+// source path, in failed order):
+//   - an item of the original job (same source path): its detail as stored
+//     (RelTarget, Snapshot, TargetSnapshot);
+//   - a file or folder found inside a folder item: the nearest such item's
+//     target folder + the folder item's name + the sub folders in between
+//     (no snapshot: the stored one describes the whole folder);
+//   - otherwise the recorded target folder (queue_items.tgt_dir) relative
+//     to the job's target folder, or the target folder itself.
+func retryItemDetails(srcKind, tgtKind FileSourceKind, targetDir string, orig []QueueItemDetail, failed []QueueItemRecord) []QueueItemDetail {
+	seen := make(map[string]bool, len(failed))
+	out := make([]QueueItemDetail, 0, len(failed))
+	for _, it := range failed {
+		if it.SrcPath == "" || seen[it.SrcPath] {
+			continue
+		}
+		seen[it.SrcPath] = true
+		out = append(out, retryItemDetail(srcKind, tgtKind, targetDir, orig, it))
+	}
+	return out
+}
+
+func retryItemDetail(srcKind, tgtKind FileSourceKind, targetDir string, orig []QueueItemDetail, it QueueItemRecord) QueueItemDetail {
+	d := QueueItemDetail{Path: it.SrcPath, Name: extractBaseName(it.SrcPath)}
+
+	var parent *QueueItemDetail
+	parentRel := ""
+	for i := range orig {
+		o := &orig[i]
+		if o.Path == "" {
+			continue
+		}
+		rel, ok := relUnder(srcKind, o.Path, it.SrcPath)
+		if !ok {
+			continue
+		}
+		if rel == "" { // the item itself
+			exact := *o
+			exact.Path = it.SrcPath
+			if exact.Name == "" {
+				exact.Name = d.Name
+			}
+			if validRelTarget(exact.RelTarget) {
+				return exact
+			}
+			break
+		}
+		if parent == nil || len(o.Path) > len(parent.Path) {
+			parent, parentRel = o, rel
+		}
+	}
+	if parent != nil {
+		segs := []string{}
+		if parent.RelTarget != "" {
+			segs = append(segs, parent.RelTarget)
+		}
+		segs = append(segs, extractBaseName(parent.Path))
+		if i := strings.LastIndex(parentRel, "/"); i >= 0 {
+			segs = append(segs, parentRel[:i])
+		}
+		if rel := strings.Join(segs, "/"); validRelTarget(rel) {
+			d.RelTarget = rel
+			return d
+		}
+	}
+	if rel, ok := relUnder(tgtKind, targetDir, it.TgtDir); ok && validRelTarget(rel) {
+		d.RelTarget = rel
+	}
+	return d
+}
+
+// relUnder returns child's "/"-separated path relative to parent ("" when
+// they are the same path) and whether child is parent or below it, with
+// kind's path rules.
+func relUnder(kind FileSourceKind, parent, child string) (string, bool) {
+	if parent == "" || child == "" || !isSubPath(kind, parent, child) {
+		return "", false
+	}
+	var rel string
+	if kind == SourceLocal {
+		r, err := filepath.Rel(filepath.Clean(parent), filepath.Clean(child))
+		if err != nil {
+			return "", false
+		}
+		rel = filepath.ToSlash(r)
+	} else {
+		p := strings.TrimSuffix(normalizeVirtualPath(parent), "/")
+		rel = strings.TrimPrefix(strings.TrimPrefix(normalizeVirtualPath(child), p), "/")
+	}
+	if rel == "." {
+		rel = ""
+	}
+	if rel == ".." || strings.HasPrefix(rel, "../") {
+		return "", false
+	}
+	return rel, true
 }
 
 // taintDirAndAncestors marks dirPath and all its ancestor directories as tainted so they are not deleted during OpMove cleanup

@@ -7,11 +7,13 @@ package ncommander
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -182,7 +184,7 @@ func assertMissing(t *testing.T, p string) {
 
 func TestDetailedCopyPreservesStructure(t *testing.T) {
 	f := newDetailedFixture(t)
-	jobID, err := f.Manager.StartTransferDetailed(context.Background(), OpCopy, "local", f.details(), "local", f.Tgt, ConflictSmartSkip, "diff_1", nil)
+	jobID, err := f.Manager.StartTransferDetailed(context.Background(), OpCopy, "local", f.details(), "local", f.Tgt, ConflictSmartSkip, 0, 0, "diff_1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +221,7 @@ func TestDetailedMovePreservesStructure(t *testing.T) {
 	details := []QueueItemDetail{
 		{Path: filepath.Join(f.Src, "a", "b", "c.txt"), Name: "c.txt", RelTarget: "a/b"},
 	}
-	if _, err := f.Manager.StartTransferDetailed(context.Background(), OpMove, "local", details, "local", f.Tgt, ConflictSmartSkip, "", nil); err != nil {
+	if _, err := f.Manager.StartTransferDetailed(context.Background(), OpMove, "local", details, "local", f.Tgt, ConflictSmartSkip, 0, 0, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	fe := waitFinished(t, f.Manager, f.Finished)
@@ -237,11 +239,11 @@ func TestDetailedRejectsEscapingRelTarget(t *testing.T) {
 	f := newDetailedFixture(t)
 	for _, rel := range []string{"../x", "a/../../x", "/abs", "a//b", "a/"} {
 		details := []QueueItemDetail{{Path: filepath.Join(f.Src, "d.txt"), Name: "d.txt", RelTarget: rel}}
-		if _, err := f.Manager.StartTransferDetailed(context.Background(), OpCopy, "local", details, "local", f.Tgt, ConflictSmartSkip, "", nil); err == nil {
+		if _, err := f.Manager.StartTransferDetailed(context.Background(), OpCopy, "local", details, "local", f.Tgt, ConflictSmartSkip, 0, 0, "", nil); err == nil {
 			t.Fatalf("RelTarget %q accepted", rel)
 		}
 	}
-	if _, err := f.Manager.StartTransferDetailed(context.Background(), OpCopy, "local", nil, "local", f.Tgt, ConflictSmartSkip, "", nil); err == nil {
+	if _, err := f.Manager.StartTransferDetailed(context.Background(), OpCopy, "local", nil, "local", f.Tgt, ConflictSmartSkip, 0, 0, "", nil); err == nil {
 		t.Fatal("empty detail list accepted")
 	}
 }
@@ -317,7 +319,7 @@ func TestDetailedJobResumeKeepsRelTarget(t *testing.T) {
 	// (ve kalıcı kayda) girer; uygulama kapanır.
 	m1, _ := newDetailedManager(t, dbPath)
 	m1.transferEngine.isRunning.Store(true)
-	jobID, err := m1.StartTransferDetailed(context.Background(), OpCopy, "local", f.details()[:2], "local", f.Tgt, ConflictSmartSkip, "diff_1", []string{filepath.Join(f.Src, "a")})
+	jobID, err := m1.StartTransferDetailed(context.Background(), OpCopy, "local", f.details()[:2], "local", f.Tgt, ConflictSmartSkip, 0, 0, "diff_1", []string{filepath.Join(f.Src, "a")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,4 +347,80 @@ func TestDetailedJobResumeKeepsRelTarget(t *testing.T) {
 	assertFile(t, filepath.Join(f.Tgt, "a", "b", "c.txt"), "c-content")
 	assertMissing(t, filepath.Join(f.Tgt, "c.txt"))
 	assertFile(t, filepath.Join(f.Tgt, "d.txt"), "d-content")
+}
+
+// Göreli hedefli bir işte bir kez başarısız olan dosyalar RetryFailedItems ile
+// yine kendi klasörlerine iner: doğrudan öğe (c.txt, RelTarget "a/b") ve
+// klasör öğesinin içindeki dosya (a/dir/f/g.txt).
+func TestDetailedRetryKeepsRelTarget(t *testing.T) {
+	f := newDetailedFixture(t)
+	cs := NewCountingSource(NewLocalFileSource())
+	f.Manager.remoteSources["counting"] = cs.AsFileSource()
+	var failing atomic.Bool
+	failing.Store(true)
+	cs.SetFailFunc(func(m CountingMethod, p string) error {
+		if m != CallUpload || !failing.Load() {
+			return nil
+		}
+		if b := filepath.Base(p); b == "c.txt" || b == "g.txt" {
+			return errors.New("injected upload failure")
+		}
+		return nil
+	})
+
+	details := f.details()
+	details[0].Snapshot = &ItemSnapshot{Size: 9, MtimeUnixNano: 42}
+	jobID, err := f.Manager.StartTransferDetailed(context.Background(), OpCopy, "local", details, "counting", f.Tgt, ConflictSmartSkip, 2, 0, "diff_1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fe := waitFinished(t, f.Manager, f.Finished); len(fe.Errors) == 0 {
+		t.Fatal("first run must fail for c.txt and g.txt")
+	}
+	assertMissing(t, filepath.Join(f.Tgt, "a", "b", "c.txt"))
+	assertMissing(t, filepath.Join(f.Tgt, "a", "dir", "f", "g.txt"))
+	assertFile(t, filepath.Join(f.Tgt, "d.txt"), "d-content")
+
+	failing.Store(false)
+	if err := f.Manager.RetryFailedItems(jobID); err != nil {
+		t.Fatal(err)
+	}
+	if fe := waitFinished(t, f.Manager, f.Finished); len(fe.Errors) > 0 {
+		t.Fatalf("retry errors: %v", fe.Errors)
+	}
+	assertFile(t, filepath.Join(f.Tgt, "a", "b", "c.txt"), "c-content")
+	assertFile(t, filepath.Join(f.Tgt, "a", "dir", "f", "g.txt"), "g-content")
+	assertMissing(t, filepath.Join(f.Tgt, "c.txt"))
+	assertMissing(t, filepath.Join(f.Tgt, "g.txt"))
+
+	// Yeniden deneme işi kayıtlı ayrıntıları (RelTarget, Snapshot) taşır.
+	var itemsJSON string
+	if err := f.Manager.GetQueueDB().db.QueryRow(`SELECT items_json FROM queue_jobs WHERE id != ?`, jobID).Scan(&itemsJSON); err != nil {
+		t.Fatal(err)
+	}
+	retry, _ := ParseQueueItemsJSON(itemsJSON)
+	byName := map[string]QueueItemDetail{}
+	for _, d := range retry {
+		byName[d.Name] = d
+	}
+	if c := byName["c.txt"]; c.RelTarget != "a/b" || c.Snapshot == nil || c.Snapshot.MtimeUnixNano != 42 {
+		t.Fatalf("retry detail c.txt = %+v", c)
+	}
+	if g := byName["g.txt"]; g.RelTarget != "a/dir/f" || g.Snapshot != nil {
+		t.Fatalf("retry detail g.txt = %+v", g)
+	}
+}
+
+func TestRetryItemDetailsFallbackToTgtDir(t *testing.T) {
+	// Kayıtlı ayrıntılarda bulunmayan öğe: hedef, kayıtlı tgt_dir'den çıkarılır.
+	tgt := filepath.Join("/t")
+	got := retryItemDetails(SourceLocal, SourceLocal, tgt, []QueueItemDetail{{Path: "/src/other.txt", RelTarget: "x"}},
+		[]QueueItemRecord{
+			{SrcPath: "/elsewhere/z.txt", TgtDir: filepath.Join(tgt, "p", "q")},
+			{SrcPath: "/elsewhere/z.txt", TgtDir: filepath.Join(tgt, "p", "q")},
+			{SrcPath: "/outside/y.txt", TgtDir: "/not-under-target"},
+		})
+	if len(got) != 2 || got[0].RelTarget != "p/q" || got[0].Name != "z.txt" || got[1].RelTarget != "" {
+		t.Fatalf("fallback details = %+v", got)
+	}
 }
