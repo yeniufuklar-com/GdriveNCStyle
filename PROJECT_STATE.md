@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v3.7.0**
+- **Güncel Sürüm:** **v3.7.1**
 - **Sürümleme Kuralı:** SemVer (`MAJOR.MINOR.PATCH`). Hedef sürüm numarası her derleme ve sürüm artırımından önce proje sahibine sorulur (AGENTS.md); derleme, Drive senkronu ve push için ayrıca açık onay gerekir. (Eski `2.0.XX` yazımı v2.4.0 öncesine aittir.)
 - **Çalışma Alanı:** Repo kök dizini (`GdriveNCStyle/`)
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)

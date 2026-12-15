@@ -5,6 +5,11 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [3.7.1] - 2026-12-15
+
+### Changed
+- **Yeniden derleme sürümü:** 3.7.0'daki log ve arayüz çevirileri (9 dil) tüm dağıtım paketlerinde (Linux ikili, `.deb`, `.AppImage`, Windows `.exe`, kurulum ve taşınabilir ZIP) 3.7.1 sürüm numarasıyla yeniden derlendi. Kod değişikliği yoktur.
+
 ## [3.7.0] - 2026-12-14
 
 ### Added
