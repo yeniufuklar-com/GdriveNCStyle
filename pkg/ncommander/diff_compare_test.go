@@ -90,6 +90,19 @@ func TestRunDiffCompareLocal(t *testing.T) {
 	if len(log.events) == 0 {
 		t.Fatal("no nc:diff_progress event")
 	}
+	// The last event of each side carries that side's final totals.
+	last := map[string]map[string]interface{}{}
+	for _, e := range log.events {
+		side, _ := e["side"].(string)
+		last[side] = e
+	}
+	wantFinal := map[string][2]int64{"left": {2, 4}, "right": {2, 3}} // dirs, files
+	for side, w := range wantFinal {
+		e := last[side]
+		if e == nil || e["dirs"] != w[0] || e["files"] != w[1] {
+			t.Fatalf("last %s event = %#v, want dirs=%d files=%d", side, e, w[0], w[1])
+		}
+	}
 	for _, e := range log.events {
 		side, _ := e["side"].(string)
 		_, dOK := e["dirs"].(int64)

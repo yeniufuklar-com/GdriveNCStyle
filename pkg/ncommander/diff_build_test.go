@@ -574,3 +574,62 @@ func TestBuildDiffDuplicateInsideOneSidedFolder(t *testing.T) {
 		t.Fatalf("summary = %+v", o.sum)
 	}
 }
+
+// Anti-goal 2: an unreadable folder (even without its own entry) blocks a
+// case variant of its path on the other side.
+func TestBuildDiffUnreadableCaseVariantBlocked(t *testing.T) {
+	l, r := bdRes(), bdRes()
+	l.Unreadable["P"] = "permission denied"
+	bdDir(r, "p")
+	bdFile(r, "p/a", 1)
+
+	o := bdBuild(t, l, r, bdStrict(), DiffOptions{}, bdNoMd5(t))
+	if len(o.items) != 1 {
+		t.Fatalf("items = %q, want one blocked item", bdDescribe(o.items))
+	}
+	if st := o.items[0].Status; st != DiffUnknown && st != DiffNameConflict {
+		t.Fatalf("status = %s, want unknown or name_conflict", st)
+	}
+	if o.sum.Counts[DiffRightOnly] != 0 || o.sum.Counts[DiffLeftOnly] != 0 {
+		t.Fatalf("summary = %+v", o.sum)
+	}
+}
+
+// ContentVerify is an extra check: when it cannot get a hash, the result of
+// the size+date rule stands (no needless modified/conflict rows).
+func TestBuildDiffContentVerifyKeepsSameOnMissingHash(t *testing.T) {
+	l, r := bdRes(), bdRes()
+	bdFile(l, "empty.bin", 5)
+	bdFile(r, "empty.bin", 5)
+	bdFile(l, "err.bin", 5)
+	bdFile(r, "err.bin", 5)
+	bdFileAt(l, "old.bin", 5, bdT0.Add(time.Hour), "")
+	bdFileAt(r, "old.bin", 5, bdT0, "")
+	md5 := func(ctx context.Context, side DiffSide, e ScanEntry) (string, error) {
+		switch e.RelPath {
+		case "err.bin", "old.bin":
+			return "", errors.New("read error")
+		case "empty.bin":
+			if side == DiffSideRight {
+				return "", nil
+			}
+		}
+		return "h-" + e.RelPath, nil
+	}
+	o := bdBuild(t, l, r, bdStrict(), DiffOptions{ContentVerify: true}, md5)
+	// empty.bin / err.bin stay same; old.bin keeps the size+date verdict.
+	bdWant(t, o, "old.bin:modified")
+	if o.sum.SameFiles != 2 {
+		t.Fatalf("SameFiles = %d, want 2", o.sum.SameFiles)
+	}
+
+	// Cancellation during a ContentVerify hash still aborts.
+	ctx, cancel := context.WithCancel(context.Background())
+	_, _, _, _, err := BuildDiff(ctx, l, r, bdStrict(), DiffOptions{ContentVerify: true}, func(c context.Context, side DiffSide, e ScanEntry) (string, error) {
+		cancel()
+		return "", c.Err()
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}

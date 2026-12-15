@@ -36,9 +36,10 @@ type diffBlock struct {
 // tüm yolları her iki tarafta işlem dışı kalır.
 type diffFoldGroup struct {
 	keys    map[string]struct{}
-	present [2]bool   // tarafta gerçek girdi ya da atlanan öğe var
+	present [2]bool   // tarafta gerçek girdi, atlanan öğe ya da okunamayan klasör var
 	real    [2]bool   // tarafta gerçek girdi var
 	first   [2]string // taraftaki en küçük gerçek girdi yolu
+	unread  bool      // üyelerden biri okunamayan klasör
 	emitted bool
 }
 
@@ -160,26 +161,25 @@ func (b *diffBuilder) visit(k string) error {
 	case ul || ur:
 		idx := b.emit(k, DiffUnknown, "unknown", le, re)
 		b.items[idx].IsDir = true // okunamayan her zaman bir klasördür
-		b.block(k, idx)
+		b.blockWithGroup(k, idx)
 		return nil
 	case (sl || sr) && (len(le) > 0 || len(re) > 0):
-		b.block(k, b.emit(k, DiffUncomparable, "unknown", le, re))
+		b.blockWithGroup(k, b.emit(k, DiffUncomparable, "unknown", le, re))
 		return nil
 	case len(le) > 1 || len(re) > 1:
-		b.block(k, b.emit(k, DiffDuplicate, "unknown", le, re))
+		b.blockWithGroup(k, b.emit(k, DiffDuplicate, "unknown", le, re))
 		return nil
 	}
 	if g := b.groups[k]; g != nil {
 		if !g.emitted {
-			g.emitted = true
 			st := DiffNameConflict
-			if !g.real[0] || !g.real[1] {
+			switch {
+			case g.unread:
+				st = DiffUnknown // bir varyant okunamadı
+			case !g.real[0] || !g.real[1]:
 				st = DiffUncomparable // bir tarafta yalnızca atlanan öğe var
 			}
-			idx := b.emit(k, st, "unknown", b.entries[0][g.first[0]], b.entries[1][g.first[1]])
-			for m := range g.keys {
-				b.block(m, idx)
-			}
+			b.blockWithGroup(k, b.emit(k, st, "unknown", b.entries[0][g.first[0]], b.entries[1][g.first[1]]))
 		}
 		return nil
 	}
@@ -250,25 +250,31 @@ func (b *diffBuilder) classify(l, r ScanEntry) (DiffStatus, string, error) {
 	lf := FileFacts{Size: l.Size, Mtime: l.Mtime, Md5: l.Md5}
 	rf := FileFacts{Size: r.Size, Mtime: r.Mtime, Md5: r.Md5}
 	st, newer, need := ClassifyFile(lf, rf, b.p)
-	if !need && b.opts.ContentVerify && lf.Size == rf.Size {
-		need = true
-	}
-	if !need {
+	// "İçerik doğrula" yalnızca ek bir denetimdir: MD5'i kural değil seçenek
+	// istediyse, hash alınamadığında boyut+tarih kuralının sonucu geçerlidir.
+	verifyOnly := !need && b.opts.ContentVerify && lf.Size == rf.Size
+	if !need && !verifyOnly {
 		return st, newer, nil
 	}
 	lm, err := b.hash(DiffSideLeft, l)
+	var rm string
 	if err == nil {
-		var rm string
 		rm, err = b.hash(DiffSideRight, r)
-		if err == nil {
-			st, newer = ResolveWithMd5(lf, rf, lm, rm)
+	}
+	if err != nil {
+		if cerr := b.ctx.Err(); cerr != nil {
+			return "", "", cerr
+		}
+		if verifyOnly {
 			return st, newer, nil
 		}
+		return DiffConflict, newer, nil // kural 9: MD5 hatası → conflict
 	}
-	if cerr := b.ctx.Err(); cerr != nil {
-		return "", "", cerr
+	if verifyOnly && (lm == "" || rm == "") {
+		return st, newer, nil
 	}
-	return DiffConflict, newer, nil
+	st, newer = ResolveWithMd5(lf, rf, lm, rm)
+	return st, newer, nil
 }
 
 // hash bir tarafın MD5'ini döner: kaynağın verdiği (Drive) varsa o, yoksa
@@ -304,6 +310,18 @@ func (b *diffBuilder) emit(k string, st DiffStatus, newer string, le, re []ScanE
 // block yolu ve her iki taraftaki alt ağacını işlem dışı bırakır.
 func (b *diffBuilder) block(k string, item int) {
 	b.blocked[k] = diffBlock{item: item}
+}
+
+// blockWithGroup yolu ve, sorunlu bir büyük/küçük harf grubunun üyesiyse,
+// grubun tüm yollarını işlem dışı bırakır; grup ikinci bir öğe üretmez.
+func (b *diffBuilder) blockWithGroup(k string, item int) {
+	b.block(k, item)
+	if g := b.groups[k]; g != nil {
+		g.emitted = true
+		for m := range g.keys {
+			b.block(m, item)
+		}
+	}
 }
 
 // blockedBy yolun kendisinin (self) ya da en yakın atasının işlem dışı
@@ -415,11 +433,16 @@ func (b *diffBuilder) buildFoldGroups() {
 			parents[diffParent(k)] = struct{}{}
 		}
 	}
+	for i := 0; i < 2; i++ {
+		for k := range b.unreadable[i] {
+			parents[diffParent(k)] = struct{}{}
+		}
+	}
 	if len(parents) == 0 {
 		return
 	}
 	folds := make(map[string]*diffFoldGroup)
-	add := func(k string, side int, real bool) {
+	add := func(k string, side int, real, unread bool) {
 		if _, ok := parents[diffParent(k)]; !ok {
 			return
 		}
@@ -431,6 +454,9 @@ func (b *diffBuilder) buildFoldGroups() {
 		}
 		g.keys[k] = struct{}{}
 		g.present[side] = true
+		if unread {
+			g.unread = true
+		}
 		if real {
 			if !g.real[side] || k < g.first[side] {
 				g.first[side] = k
@@ -440,10 +466,13 @@ func (b *diffBuilder) buildFoldGroups() {
 	}
 	for i := 0; i < 2; i++ {
 		for k := range b.entries[i] {
-			add(k, i, true)
+			add(k, i, true, false)
 		}
 		for k := range b.skipped[i] {
-			add(k, i, false)
+			add(k, i, false, false)
+		}
+		for k := range b.unreadable[i] {
+			add(k, i, false, true)
 		}
 	}
 	for _, g := range folds {

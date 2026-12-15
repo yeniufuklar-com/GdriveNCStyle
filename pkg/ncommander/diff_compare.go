@@ -31,7 +31,8 @@ var errDiffRootsNested = errors.New("kaynak ve hedef klasör aynı ya da iç iç
 
 // RunDiffCompare iki kökü paralel tarar, fark listesini üretir ve hazır
 // (State=ready) bir DiffSet döner. Tarama sırasında taraf başına en fazla
-// 4/sn "nc:diff_progress" {side, dirs, files} olayı yayınlanır. Aynı kaynakta
+// 4/sn "nc:diff_progress" {side, dirs, files} olayı yayınlanır; her tarafın
+// taraması bitince son toplamlarla bir olay daha gelir. Aynı kaynakta
 // aynı ya da iç içe kökler reddedilir. Kök okunamazsa ya da ctx iptal
 // edilirse hata döner (DiffSet oluşmaz).
 func (m *Manager) RunDiffCompare(ctx context.Context, req DiffCompareRequest) (*DiffSet, error) {
@@ -78,7 +79,11 @@ func (m *Manager) RunDiffCompare(ctx context.Context, req DiffCompareRequest) (*
 			results[i], errs[i] = res, sErr
 			if sErr != nil {
 				cancel() // diğer tarafın taraması boşa sürmesin
+				return
 			}
+			// Son toplamlar kısıtlamasız bir kez bildirilir (kısıtlama ara
+			// olayları yutmuş olabilir).
+			m.emitDiffProgress(diffSides[i], res.Dirs, res.Files)
 		}(i, src, root)
 	}
 	wg.Wait()
@@ -144,12 +149,16 @@ func (m *Manager) diffProgressEmitter(side DiffSide) ScanProgress {
 			return
 		}
 		last = now
-		m.emitEvent("nc:diff_progress", map[string]interface{}{
-			"side":  string(side),
-			"dirs":  dirs,
-			"files": files,
-		})
+		m.emitDiffProgress(side, dirs, files)
 	}
+}
+
+func (m *Manager) emitDiffProgress(side DiffSide, dirs, files int64) {
+	m.emitEvent("nc:diff_progress", map[string]interface{}{
+		"side":  string(side),
+		"dirs":  dirs,
+		"files": files,
+	})
 }
 
 func diffSideName(s DiffSide) string {
