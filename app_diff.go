@@ -71,20 +71,32 @@ func (a *App) NCDiffPreview(req ncommander.DiffJobRequest) (*ncommander.DiffJobP
 	return a.ncManager.PreviewDiffJob(req)
 }
 
-// NCDiffStartJob fark listesinden iş(ler)i NC kuyruğuna ekler; iş
-// kimliklerini döner.
-func (a *App) NCDiffStartJob(req ncommander.DiffJobRequest) ([]string, error) {
+// NCDiffStartJob fark listesinden iş(ler)i NC kuyruğuna ekler. Sonuç,
+// kuyruğa giren işlerin kimliklerini ve varsa hatayı birlikte taşır (bir iş
+// başlatılamasa da öncekiler kuyrukta kalır).
+func (a *App) NCDiffStartJob(req ncommander.DiffJobRequest) ncommander.DiffJobStartResult {
+	res := ncommander.DiffJobStartResult{JobIDs: []string{}}
 	if a.ncManager == nil {
-		return nil, errNCNotStarted
+		res.Error = errNCNotStarted.Error()
+		return res
 	}
 	cur := a.ncManager.CurrentDiff()
 	if cur == nil {
-		return nil, fmt.Errorf("etkin bir karşılaştırma yok")
+		res.Error = "etkin bir karşılaştırma yok"
+		return res
 	}
 	if !a.ensureSourceAuthenticated(cur.Left.SourceKind) || !a.ensureSourceAuthenticated(cur.Right.SourceKind) {
-		return nil, fmt.Errorf("kaynak bağlantısı doğrulanamadı")
+		res.Error = "kaynak bağlantısı doğrulanamadı"
+		return res
 	}
-	return a.ncManager.StartDiffJob(a.opCtx(), req)
+	ids, err := a.ncManager.StartDiffJob(a.opCtx(), req)
+	if len(ids) > 0 {
+		res.JobIDs = ids
+	}
+	if err != nil {
+		res.Error = err.Error()
+	}
+	return res
 }
 
 // noteNCMutations: NC'de elle değiştirilen yollar (silme, birleştirme …);

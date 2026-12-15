@@ -2607,6 +2607,7 @@ func (e *TransferEngine) streamScanAndEnqueueOpts(
 				Op:             op,
 				Snapshot:       item.Snapshot,
 				TargetSnapshot: item.TargetSnapshot,
+				TargetName:     item.TargetName,
 			}
 			select {
 			case taskChan <- task:
@@ -2924,6 +2925,7 @@ func (e *TransferEngine) scanAndPrepareTasksDetailed(
 				ModTime:      matched.ModifiedUtc,
 				IsDir:        false,
 				Op:           op,
+				TargetName:   item.TargetName,
 			})
 			totalBytes += matched.Size
 		}
@@ -3126,6 +3128,11 @@ func ensureTargetDir(ctx context.Context, dirs *jobTargetDirs, fs FileSource, di
 func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, task TransferTask, conflict ConflictAction, dirs *jobTargetDirs) error {
 	finalTargetDir := task.TargetDir
 	finalTargetName := targetChildName(task.TargetFs.Kind(), task.SourceName)
+	if task.TargetName != "" && !task.IsDir {
+		// Diff list overwrite: the existing target's own (raw) name, which may
+		// differ from the source's in Unicode normalization (NFD vs NFC).
+		finalTargetName = targetChildName(task.TargetFs.Kind(), task.TargetName)
+	}
 
 	if task.skipReason != "" {
 		return &diffSkipError{reason: task.skipReason}
@@ -3166,7 +3173,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 	}
 
 	targetPath := joinPath(task.TargetFs.Kind(), finalTargetDir, finalTargetName)
-	if finalTargetName != task.SourceName {
+	if task.TargetName == "" && finalTargetName != task.SourceName {
 		e.log("INFO", i18n.Tf("log_operations_038", "NCommander: '%s' adı Windows'ta geçersiz karakter içeriyor, hedefe '%s' olarak yazılıyor.", task.SourceName, finalTargetName))
 	}
 

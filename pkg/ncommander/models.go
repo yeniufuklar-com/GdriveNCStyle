@@ -205,6 +205,10 @@ type TransferTask struct {
 	// existing target is overwritten.
 	Snapshot       *ItemSnapshot
 	TargetSnapshot *ItemSnapshot
+	// TargetName (files only, "" = derived from SourceName): the name the
+	// file is written under in TargetDir (a diff list overwrite keeps the
+	// target's own raw name).
+	TargetName string
 	// skipReason: set by the scanner for an item that failed its snapshot
 	// check before any work (a folder item, a vanished item); the worker
 	// records it SKIPPED and runs nothing.

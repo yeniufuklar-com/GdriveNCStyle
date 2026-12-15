@@ -53,7 +53,7 @@ func (m *Manager) RunDiffCompare(ctx context.Context, req DiffCompareRequest) (*
 	lk, rk := lsrc.Kind(), rsrc.Kind()
 
 	sameKind := strings.EqualFold(strings.TrimSpace(req.LeftKind), strings.TrimSpace(req.RightKind))
-	if (sameKind || diffSameSource(lsrc, rsrc)) && diffRootsNested(lk, req.LeftPath, req.RightPath) {
+	if (sameKind || m.sameSource(lsrc, rsrc)) && diffRootsNested(lk, req.LeftPath, req.RightPath) {
 		return nil, errDiffRootsNested
 	}
 
@@ -136,6 +136,7 @@ func (m *Manager) RunDiffCompare(ctx context.Context, req DiffCompareRequest) (*
 		ScanErrors:      diffScanErrors(results[0], results[1]),
 		SameFilesPerDir: same,
 		ChildCount:      child,
+		DirPaths:        diffDirPaths(results[0], results[1]),
 	}, nil
 }
 

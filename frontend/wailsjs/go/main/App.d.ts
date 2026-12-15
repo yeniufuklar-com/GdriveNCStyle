@@ -119,7 +119,7 @@ export function NCDiffItems(arg1:string,arg2:number,arg3:number):Promise<ncomman
 
 export function NCDiffPreview(arg1:ncommander.DiffJobRequest):Promise<ncommander.DiffJobPreview>;
 
-export function NCDiffStartJob(arg1:ncommander.DiffJobRequest):Promise<Array<string>>;
+export function NCDiffStartJob(arg1:ncommander.DiffJobRequest):Promise<ncommander.DiffJobStartResult>;
 
 export function NCEnableTailscaleFunnel():Promise<string>;
 

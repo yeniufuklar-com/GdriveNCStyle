@@ -36,6 +36,10 @@ type QueueItemDetail struct {
 	// equal), never a case-insensitive stand-in. Set on the retry of a
 	// diff list item, whose snapshots are dropped.
 	ExactName bool `json:"exact_name,omitempty"`
+	// TargetName (file items, optional): the name to write in the item's
+	// target folder instead of the source name; a diff list overwrite keeps
+	// the existing target's raw name (e.g. NFD on macOS/NCShare).
+	TargetName string `json:"target_name,omitempty"`
 }
 
 func extractBaseName(p string) string {

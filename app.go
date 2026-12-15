@@ -762,6 +762,8 @@ func NewApp() *App {
 	ncommander.SetKnownHostsLogger(app.LogToUI)
 	if app.ncManager != nil {
 		app.ncManager.SetRateLimiter(app.globalRateLimiter)
+		// Diff list: "gdrive" and "gdrive:<default account>" are the same Drive.
+		app.ncManager.SetDefaultGDriveAccountResolver(app.defaultAccountID)
 		// WP7: orphan target folder cleanup (config.json only, default on).
 		app.ncManager.SetCleanupEmptyCreatedDirs(cfg.CleanupEmptyCreatedDirsEnabled())
 		// WP3: fixed / auto (AIMD) concurrency, default fixed (§8-D1).

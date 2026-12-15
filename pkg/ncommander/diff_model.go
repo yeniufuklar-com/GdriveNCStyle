@@ -113,6 +113,8 @@ const (
 	DiffStateStale     DiffState = "stale"
 	DiffStateCancelled DiffState = "cancelled"
 	DiffStateFailed    DiffState = "failed"
+	// DiffStateCleared yalnızca nc:diff_changed olayında: liste kaldırıldı.
+	DiffStateCleared DiffState = "cleared"
 )
 
 // ScanError tarama sırasında okunamayan yer.
@@ -144,4 +146,8 @@ type DiffSet struct {
 	SameFilesPerDir map[DiffSide]map[string]int64 `json:"-"`
 	// ChildCount[side][relDir] = o taraftaki doğrudan çocuk sayısı.
 	ChildCount map[DiffSide]map[string]int64 `json:"-"`
+	// DirPaths[side][relDir] = o tarafta var olan klasörün kaynaktaki ham
+	// tam yolu (NFC göreli yol → ham yol). İş hedefleri karşı taraftaki
+	// gerçek (ör. NFD) klasör adlarıyla kurulur.
+	DirPaths map[DiffSide]map[string]string `json:"-"`
 }

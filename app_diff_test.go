@@ -27,8 +27,8 @@ func TestNCDiffCompareNilManager(t *testing.T) {
 	if _, err := app.NCDiffPreview(ncommander.DiffJobRequest{Op: "copy"}); err == nil {
 		t.Fatal("NCDiffPreview: want error")
 	}
-	if ids, err := app.NCDiffStartJob(ncommander.DiffJobRequest{Op: "copy"}); err == nil || ids != nil {
-		t.Fatalf("NCDiffStartJob = %v, %v", ids, err)
+	if r := app.NCDiffStartJob(ncommander.DiffJobRequest{Op: "copy"}); r.Error == "" || len(r.JobIDs) != 0 || r.JobIDs == nil {
+		t.Fatalf("NCDiffStartJob = %+v", r)
 	}
 }
 
@@ -41,7 +41,7 @@ func TestNCDiffBindingsWithoutDiffSet(t *testing.T) {
 	if v := app.NCDiffCurrent(); v != nil {
 		t.Fatalf("NCDiffCurrent = %+v", v)
 	}
-	if _, err := app.NCDiffStartJob(ncommander.DiffJobRequest{Op: "copy"}); err == nil {
+	if r := app.NCDiffStartJob(ncommander.DiffJobRequest{Op: "copy"}); r.Error == "" {
 		t.Fatal("NCDiffStartJob without a diff list: want error")
 	}
 	if _, err := app.NCDiffPreview(ncommander.DiffJobRequest{Op: "copy"}); err == nil {

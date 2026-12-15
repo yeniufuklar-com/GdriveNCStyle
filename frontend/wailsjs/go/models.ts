@@ -1173,6 +1173,20 @@ export namespace ncommander {
 	        this.max_speed_mbps = source["max_speed_mbps"];
 	    }
 	}
+	export class DiffJobStartResult {
+	    job_ids: string[];
+	    error: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiffJobStartResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.job_ids = source["job_ids"];
+	        this.error = source["error"];
+	    }
+	}
 	
 	
 	export class ScanError {

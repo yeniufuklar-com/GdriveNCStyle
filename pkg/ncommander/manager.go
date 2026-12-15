@@ -38,6 +38,10 @@ type Manager struct {
 	// diff: the single active diff list (DiffSet), its item locks and the
 	// jobs holding them (diff_store.go).
 	diff diffStore
+	// defaultGDriveAccount resolves the account ID of the default Drive
+	// source ("gdrive"), so it is recognized as the same Drive as
+	// "gdrive:<id>" (nil or "" = unknown).
+	defaultGDriveAccount func() string
 }
 
 func NewManager(driveSrv *drive.Service, logger func(string, string), eventEmitter func(string, interface{})) *Manager {

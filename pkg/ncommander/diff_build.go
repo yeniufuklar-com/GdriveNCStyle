@@ -617,3 +617,27 @@ func diffItemBytes(it DiffItem) int64 {
 	}
 	return n
 }
+
+// diffDirPaths her tarafta var olan klasörlerin NFC göreli yolu → ham tam
+// yolu. Mükerrer yollarda ilk girdi alınır (o yollar zaten işlem dışıdır).
+func diffDirPaths(left, right *ScanResult) map[DiffSide]map[string]string {
+	out := map[DiffSide]map[string]string{DiffSideLeft: {}, DiffSideRight: {}}
+	for i, r := range [2]*ScanResult{left, right} {
+		if r == nil {
+			continue
+		}
+		m := out[diffSides[i]]
+		for k, es := range r.Entries {
+			for _, e := range es {
+				if e.IsDir && e.FullPath != "" {
+					nk := normName(k)
+					if _, ok := m[nk]; !ok {
+						m[nk] = e.FullPath
+					}
+					break
+				}
+			}
+		}
+	}
+	return out
+}

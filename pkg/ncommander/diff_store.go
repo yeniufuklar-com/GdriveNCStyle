@@ -11,9 +11,11 @@ package ncommander
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gdrive_mirror_wails/pkg/i18n"
@@ -66,8 +68,15 @@ type diffStore struct {
 	compareCancel context.CancelFunc
 	compareSrcs   [2]FileSource
 	compareRoots  [2]DiffRoot
-	scanMutated   bool   // tarama sürerken köklerde değişiklik oldu
-	gen           uint64 // ClearDiff her çağrıda artırır
+	scanMutated   bool // tarama sürerken köklerde değişiklik oldu
+	// compareJobs: tarama başlarken bitmemiş olan ve karşılaştırılan
+	// köklere dokunan işler; biri tarama sürerken biterse sonuç eskidir
+	// (tarayıcı işin etkisini yarım görmüş olabilir).
+	compareJobs map[string]bool
+	// badFilterLogged: DiffItems'a gelen bilinmeyen süzgeçler (bir kez
+	// loglanır).
+	badFilterLogged map[string]bool
+	gen             uint64 // ClearDiff her çağrıda artırır
 
 	// jobs: kilit tutan (ya da tutabilecek) kuyruk işleri; iş bitince
 	// (SetJobFinishedHook) silinir.
@@ -186,6 +195,7 @@ func (m *Manager) StartDiffCompare(ctx context.Context, req DiffCompareRequest) 
 		{SourceKind: req.RightKind, RootPath: req.RightPath, Display: req.RightPath},
 	}
 	s.scanMutated = false
+	s.compareJobs = m.compareJobsLocked()
 	gen := s.gen
 	placeholder := &DiffSet{
 		ID:         placeholderID,
@@ -202,12 +212,16 @@ func (m *Manager) StartDiffCompare(ctx context.Context, req DiffCompareRequest) 
 
 	ds, runErr := m.RunDiffCompare(cctx, req)
 	cancel()
+	if h := testHookAfterDiffScan.Load(); h != nil {
+		(*h)()
+	}
 
 	s.mu.Lock()
 	s.comparing = false
 	s.compareCancel = nil
 	mutated := s.scanMutated
 	s.scanMutated = false
+	s.compareJobs = nil
 	if gen != s.gen || s.set != placeholder {
 		// ClearDiff çağrıldı: sonuç atılır.
 		s.mu.Unlock()
@@ -270,7 +284,7 @@ func (m *Manager) ClearDiff() {
 	s.gen++
 	var ch []diffChange
 	if s.set != nil {
-		ch = append(ch, diffChange{s.set.ID, "cleared"})
+		ch = append(ch, diffChange{s.set.ID, DiffStateCleared})
 	}
 	s.set = nil
 	s.index = nil
@@ -315,6 +329,10 @@ func copyDiffSummary(s DiffSummary) DiffSummary {
 	return out
 }
 
+// testHookAfterDiffScan (yalnızca testler): tarama bitti, sonuç henüz
+// kurulmadı — bir işin tarama sırasında bitmesini canlandırmak için.
+var testHookAfterDiffScan atomic.Pointer[func()]
+
 // installDiffSetLocked ds'yi etkin set yapar: öğeleri RelPath'e göre sıralar,
 // kenar kaynaklarını çözer ve hâlâ süren işlerin (önceki setten ya da
 // motorda bekleyen başka işlerin) dokunduğu yolları yeni sette kilitler.
@@ -342,12 +360,12 @@ func (m *Manager) installDiffSetLocked(ds *DiffSet) {
 				continue
 			}
 			j := foreignDiffJob(tj)
-			if s.lockJobPathsLocked(j) {
+			if m.lockJobPathsLocked(j) {
 				s.jobs[j.id] = j
 			}
 		}
 		for _, j := range s.jobs {
-			s.lockJobPathsLocked(j)
+			m.lockJobPathsLocked(j)
 		}
 	}
 	s.rebuildLockAncLocked()
@@ -380,7 +398,10 @@ func transferJobPaths(tj TransferJob) (src, tgt []string) {
 		}
 		src = append(src, d.Path)
 		if tj.TgtFs != nil && tj.Op != OpDelete {
-			name := d.Name
+			name := d.TargetName
+			if name == "" {
+				name = d.Name
+			}
 			if name == "" {
 				name = extractBaseName(d.Path)
 			}
@@ -391,12 +412,116 @@ func transferJobPaths(tj TransferJob) (src, tgt []string) {
 	return src, tgt
 }
 
-// sameDiffSourceLocked fs/kind, setin i. kenarının kaynağı mı?
-func (s *diffStore) sameDiffSourceLocked(fs FileSource, kind string, i int, roots [2]DiffRoot, srcs [2]FileSource) bool {
+// SetDefaultGDriveAccountResolver: fn returns the account ID behind the
+// default Drive source ("gdrive"); used to recognize "gdrive" and
+// "gdrive:<id>" as the same Drive.
+func (m *Manager) SetDefaultGDriveAccountResolver(fn func() string) {
+	m.mu.Lock()
+	m.defaultGDriveAccount = fn
+	m.mu.Unlock()
+}
+
+// sourceIdentity kaynağın kimliği: Drive'da tür ailesi + hesap kimliği
+// (varsayılan kaynak için varsayılan hesap; paylaşım bağlantısı kaynakları
+// kendi örnekleridir). Diğer kaynaklar için "" (örnek eşitliği kullanılır).
+func (m *Manager) sourceIdentity(fs FileSource) string {
+	g, ok := fs.(*GDriveFileSource)
+	if !ok || g == nil {
+		return ""
+	}
+	if g.isScopedLink() {
+		return fmt.Sprintf("gdrive_link:%p", g)
+	}
+	acc := strings.TrimSpace(g.AccountID())
+	if acc == "" || strings.EqualFold(acc, "default") {
+		m.mu.RLock()
+		resolve := m.defaultGDriveAccount
+		m.mu.RUnlock()
+		acc = ""
+		if resolve != nil {
+			acc = strings.TrimSpace(resolve())
+		}
+	}
+	if acc == "" {
+		return fmt.Sprintf("gdrive:%p", g)
+	}
+	return "gdrive:" + strings.ToLower(acc)
+}
+
+// sameSource a ve b aynı kaynak mı: aynı örnek ya da aynı Drive hesabı.
+func (m *Manager) sameSource(a, b FileSource) bool {
+	if diffSameSource(a, b) {
+		return true
+	}
+	ia := m.sourceIdentity(a)
+	return ia != "" && ia == m.sourceIdentity(b)
+}
+
+// sameDiffSource fs/kind, roots[i] kenarının kaynağı mı? Kaynaklar
+// çözülebiliyorsa kimlikleriyle (sameSource: aynı Drive hesabının farklı
+// örnekleri de aynıdır), değilse tür dizgisiyle (büyük/küçük harf duyarsız)
+// karşılaştırılır.
+func (m *Manager) sameDiffSource(fs FileSource, kind string, i int, roots [2]DiffRoot, srcs [2]FileSource) bool {
 	if fs != nil && srcs[i] != nil {
-		return diffSameSource(fs, srcs[i])
+		return m.sameSource(fs, srcs[i])
 	}
 	return kind != "" && strings.EqualFold(strings.TrimSpace(kind), strings.TrimSpace(roots[i].SourceKind))
+}
+
+// pathsTouchRoots paths'ten biri (fs/kind kaynağında) köklerden birinin
+// kendisi, altı ya da atası mı?
+func (m *Manager) pathsTouchRoots(fs FileSource, kind string, paths []string, roots [2]DiffRoot, srcs [2]FileSource, kinds [2]FileSourceKind) bool {
+	for i := range roots {
+		if !m.sameDiffSource(fs, kind, i, roots, srcs) {
+			continue
+		}
+		for _, p := range paths {
+			if strings.TrimSpace(p) == "" || strings.HasPrefix(p, "id:") {
+				continue
+			}
+			if _, ok := relPathFor(kinds[i], roots[i].RootPath, p); ok {
+				return true
+			}
+			if _, ok := relPathFor(kinds[i], p, roots[i].RootPath); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// compareKindsLocked süren karşılaştırmanın kenar türleri.
+func (s *diffStore) compareKindsLocked() [2]FileSourceKind {
+	kinds := [2]FileSourceKind{}
+	for i, src := range s.compareSrcs {
+		if src != nil {
+			kinds[i] = src.Kind()
+		} else {
+			kinds[i] = diffGuessKind(s.compareRoots[i].SourceKind)
+		}
+	}
+	return kinds
+}
+
+// compareJobsLocked tarama başlarken bitmemiş (motorda çalışan/bekleyen ya da
+// kayıtlı) ve karşılaştırılacak köklere dokunan işler.
+func (m *Manager) compareJobsLocked() map[string]bool {
+	s := &m.diff
+	kinds := s.compareKindsLocked()
+	out := map[string]bool{}
+	check := func(j *diffJob) {
+		if m.pathsTouchRoots(j.srcFs, j.srcKind, j.srcPaths, s.compareRoots, s.compareSrcs, kinds) ||
+			m.pathsTouchRoots(j.tgtFs, j.tgtKind, j.tgtPaths, s.compareRoots, s.compareSrcs, kinds) {
+			out[j.id] = true
+		}
+	}
+	for _, tj := range m.transferEngine.unfinishedJobs() {
+		check(foreignDiffJob(tj))
+	}
+	for _, j := range s.jobs {
+		check(j)
+	}
+	return out
 }
 
 func (s *diffStore) rootsLocked() [2]DiffRoot {
@@ -406,7 +531,8 @@ func (s *diffStore) rootsLocked() [2]DiffRoot {
 // lockJobPathsLocked işin yollarından setin kökleri altına düşenleri işe
 // kilitler; en az biri düştüyse true. Fark listesi işlerinin öğeleri ayrıca
 // doğrudan göreli yollarıyla kilitlenir.
-func (s *diffStore) lockJobPathsLocked(j *diffJob) bool {
+func (m *Manager) lockJobPathsLocked(j *diffJob) bool {
+	s := &m.diff
 	if s.set == nil {
 		return false
 	}
@@ -420,7 +546,7 @@ func (s *diffStore) lockJobPathsLocked(j *diffJob) bool {
 	roots := s.rootsLocked()
 	lock := func(fs FileSource, kind string, paths []string) {
 		for i := range roots {
-			if !s.sameDiffSourceLocked(fs, kind, i, roots, s.srcs) {
+			if !m.sameDiffSource(fs, kind, i, roots, s.srcs) {
 				continue
 			}
 			for _, p := range paths {
@@ -557,6 +683,18 @@ func (m *Manager) DiffItems(filter string, offset, limit int) DiffItemsPage {
 		want := DiffStatus(strings.TrimSpace(filter))
 		match = func(st DiffStatus) bool { return st == want }
 	default:
+		m.diff.mu.Lock()
+		first := !m.diff.badFilterLogged[filter]
+		if first {
+			if m.diff.badFilterLogged == nil {
+				m.diff.badFilterLogged = map[string]bool{}
+			}
+			m.diff.badFilterLogged[filter] = true
+		}
+		m.diff.mu.Unlock()
+		if first {
+			m.diffLog("WARNING", i18n.Tf("log_diff_024", "NCommander: Bilinmeyen fark listesi süzgeci: %q (boş sayfa döndü).", filter))
+		}
 		return page
 	}
 	s := &m.diff
@@ -629,42 +767,15 @@ func (m *Manager) NoteTransferMutation(op OperationType, srcKind string, items [
 // denetler; set eskidiyse yayılacak değişikliği döner.
 func (m *Manager) noteMutationLocked(fs FileSource, kind string, paths []string) []diffChange {
 	s := &m.diff
-	touches := func(roots [2]DiffRoot, srcs [2]FileSource, kinds [2]FileSourceKind) bool {
-		for i := range roots {
-			if !s.sameDiffSourceLocked(fs, kind, i, roots, srcs) {
-				continue
-			}
-			for _, p := range paths {
-				if strings.TrimSpace(p) == "" || strings.HasPrefix(p, "id:") {
-					continue
-				}
-				if _, ok := relPathFor(kinds[i], roots[i].RootPath, p); ok {
-					return true
-				}
-				if _, ok := relPathFor(kinds[i], p, roots[i].RootPath); ok {
-					return true
-				}
-			}
-		}
-		return false
-	}
 	if s.comparing && !s.scanMutated {
-		kinds := [2]FileSourceKind{}
-		for i, src := range s.compareSrcs {
-			if src != nil {
-				kinds[i] = src.Kind()
-			} else {
-				kinds[i] = diffGuessKind(s.compareRoots[i].SourceKind)
-			}
-		}
-		if touches(s.compareRoots, s.compareSrcs, kinds) {
+		if m.pathsTouchRoots(fs, kind, paths, s.compareRoots, s.compareSrcs, s.compareKindsLocked()) {
 			s.scanMutated = true
 		}
 	}
 	if s.set == nil || s.set.State != DiffStateReady {
 		return nil
 	}
-	if !touches(s.rootsLocked(), s.srcs, s.kinds) {
+	if !m.pathsTouchRoots(fs, kind, paths, s.rootsLocked(), s.srcs, s.kinds) {
 		return nil
 	}
 	s.set.State = DiffStateStale
@@ -691,6 +802,9 @@ func (m *Manager) diffJobQueued(job TransferJob, replacesJobID string) {
 			delete(s.jobs, replacesJobID)
 			j.id = job.ID
 			s.jobs[job.ID] = j
+			if s.compareJobs[replacesJobID] {
+				s.compareJobs[job.ID] = true
+			}
 			for rel, id := range s.locks {
 				if id == replacesJobID {
 					s.locks[rel] = job.ID
@@ -722,6 +836,11 @@ func (m *Manager) diffJobQueued(job TransferJob, replacesJobID string) {
 func (m *Manager) diffJobFinished(jobID, status string) {
 	s := &m.diff
 	s.mu.Lock()
+	if s.comparing && s.compareJobs[jobID] {
+		// Bu iş tarama sürerken bitti: tarayıcı etkisini görmemiş ya da
+		// yarım görmüş olabilir; sonuç eski kurulur.
+		s.scanMutated = true
+	}
 	j := s.jobs[jobID]
 	if j == nil {
 		s.mu.Unlock()

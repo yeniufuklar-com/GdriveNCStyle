@@ -8,6 +8,7 @@ package ncommander
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -46,6 +47,29 @@ type DiffJobPreview struct {
 	Target             DiffRoot   `json:"target"`
 	PermanentDelete    bool       `json:"permanent_delete"`
 }
+
+// DiffJobStartResult NCDiffStartJob'un sonucu: kuyruğa giren işlerin
+// kimlikleri ve (varsa) hata. Bir iş başlatılamadığında önceki işler yine de
+// kuyruktadır; ön yüz ikisini birlikte gösterir.
+type DiffJobStartResult struct {
+	JobIDs []string `json:"job_ids"`
+	Error  string   `json:"error"`
+}
+
+// ErrDiffScopeInsideItem: seçilen yol fark listesinde tek başına bir öğe
+// değil, tek tarafta olan bir klasör öğesinin içinde.
+var ErrDiffScopeInsideItem = errors.New("seçim bir fark listesi klasörünün içinde")
+
+// diffScopeInsideItemError seçimin içinde kaldığı klasör öğesini söyler.
+type diffScopeInsideItemError struct {
+	scope, item string
+}
+
+func (e *diffScopeInsideItemError) Error() string {
+	return i18n.Tf("log_diff_023", "'%s' fark listesinde ayrı bir öğe değil; listedeki '%s' klasörünün parçası. İşlem için '%s' klasörünü seçin.", e.scope, e.item, e.item)
+}
+
+func (e *diffScopeInsideItemError) Unwrap() error { return ErrDiffScopeInsideItem }
 
 // Fark listesi iş kategorileri (onay penceresindeki onay kutuları).
 const (
@@ -194,12 +218,29 @@ func (m *Manager) planDiffJobLocked(req DiffJobRequest) (*diffPlan, error) {
 	}
 
 	var scopes []string
+	blockedOuter := map[string]bool{}
 	if len(req.ScopePaths) > 0 {
 		scopes = []string{}
 		for _, p := range req.ScopePaths {
 			sc, err := diffNormScope(p)
 			if err != nil {
 				return nil, err
+			}
+			// Bir kapsam yolu tek tarafta olan bir klasör öğesinin içindeyse
+			// seçim sessizce genişletilmez: kullanıcı klasörü seçmelidir.
+			// İşlem dışı bir öğenin içindeyse o öğe işlem dışı sayılır.
+			for a := diffParent(sc); sc != ""; a = diffParent(a) {
+				if i, ok := s.index[a]; ok {
+					it := &set.Items[i]
+					if it.Status.Actionable() {
+						return nil, &diffScopeInsideItemError{scope: sc, item: a}
+					}
+					blockedOuter[a] = true
+					break
+				}
+				if a == "" {
+					break
+				}
 			}
 			scopes = append(scopes, sc)
 		}
@@ -208,6 +249,9 @@ func (m *Manager) planDiffJobLocked(req DiffJobRequest) (*diffPlan, error) {
 	for i := range set.Items {
 		it := &set.Items[i]
 		if !diffInScope(it.RelPath, scopes) {
+			if blockedOuter[it.RelPath] {
+				plan.excludedBlocked++
+			}
 			continue
 		}
 		if !it.Status.Actionable() {
@@ -229,13 +273,25 @@ func (m *Manager) planDiffJobLocked(req DiffJobRequest) (*diffPlan, error) {
 		}
 	}
 
-	sameSide := req.Side
-	if plan.sync || (sameSide != DiffSideLeft && sameSide != DiffSideRight) {
-		sameSide = DiffSideLeft
-	}
-	for dir, n := range set.SameFilesPerDir[sameSide] {
-		if diffInScope(dir, scopes) {
+	if plan.sync {
+		// Eşitleme iki tarafa da yazar: her iki tarafın kapsamdaki
+		// klasörleri sayılır (aynı dosya iki tarafta bir kez).
+		perDir := map[string]int64{}
+		for _, side := range []DiffSide{DiffSideLeft, DiffSideRight} {
+			for dir, n := range set.SameFilesPerDir[side] {
+				if diffInScope(dir, scopes) && n > perDir[dir] {
+					perDir[dir] = n
+				}
+			}
+		}
+		for _, n := range perDir {
 			plan.sameUntouched += n
+		}
+	} else {
+		for dir, n := range set.SameFilesPerDir[req.Side] {
+			if diffInScope(dir, scopes) {
+				plan.sameUntouched += n
+			}
 		}
 	}
 	return plan, nil
@@ -325,9 +381,63 @@ func diffItemSnapshot(it *DiffItem, meta *DiffMeta) (*ItemSnapshot, error) {
 	return snap, nil
 }
 
+// diffTargetSide: iş hedefinin bilgileri (karşı kök).
+type diffTargetSide struct {
+	side DiffSide
+	kind FileSourceKind
+	root string
+}
+
+// diffRelUnder full'un root'a göre "/" ayraçlı göreli yolu.
+func diffRelUnder(kind FileSourceKind, root, full string) (string, error) {
+	rel, ok := relPathFor(kind, root, full)
+	if !ok {
+		return "", fmt.Errorf("%q, %q kökünün altında değil", full, root)
+	}
+	return rel, nil
+}
+
+// diffNewItemRelTarget karşıda olmayan bir öğenin hedefteki göreli üst
+// klasörü: hedef tarafta var olan en derin atanın gerçek (ham, ör. NFD) yolu
+// + kalan klasörlerin kaynak taraftaki ham adları. DirPaths yoksa NFC göreli
+// yol kullanılır.
+func diffNewItemRelTarget(set *DiffSet, from DiffSide, tgt diffTargetSide, rel string) (string, error) {
+	parent := diffParent(rel)
+	tgtDirs := set.DirPaths[tgt.side]
+	srcDirs := set.DirPaths[from]
+	a := parent
+	for a != "" && tgtDirs[a] == "" {
+		a = diffParent(a)
+	}
+	base := ""
+	if a != "" {
+		r, err := diffRelUnder(tgt.kind, tgt.root, tgtDirs[a])
+		if err != nil {
+			return "", err
+		}
+		base = r
+	}
+	var segs []string
+	for d := parent; d != a; d = diffParent(d) {
+		name := diffBase(d)
+		if full := srcDirs[d]; full != "" {
+			if n := extractBaseName(full); n != "" {
+				name = n
+			}
+		}
+		segs = append([]string{name}, segs...)
+	}
+	if base != "" {
+		segs = append([]string{base}, segs...)
+	}
+	return strings.Join(segs, "/"), nil
+}
+
 // diffJobDetail bir öğenin kuyruk ayrıntısı: kaynak yolu, hedefteki göreli
-// üst klasör (yapı korunur), anlık görüntüler ve tam ad eşleşmesi.
-func diffJobDetail(it *DiffItem, from DiffSide, overwrite bool) (QueueItemDetail, error) {
+// üst klasör (yapı korunur, hedefteki ham klasör adlarıyla), anlık
+// görüntüler ve tam ad eşleşmesi. Üzerine yazılacak dosyanın hedef klasörü
+// ve adı hedef taraftaki dosyanın kendi yolundan alınır.
+func diffJobDetail(set *DiffSet, it *DiffItem, from DiffSide, tgt diffTargetSide, overwrite bool) (QueueItemDetail, error) {
 	sm := diffMetaFor(it, from)
 	snap, err := diffItemSnapshot(it, sm)
 	if err != nil {
@@ -337,12 +447,12 @@ func diffJobDetail(it *DiffItem, from DiffSide, overwrite bool) (QueueItemDetail
 		Path:      sm.FullPath,
 		Name:      extractBaseName(sm.FullPath),
 		IsDir:     it.IsDir,
-		RelTarget: diffParent(it.RelPath),
 		Snapshot:  snap,
 		ExactName: true,
 	}
-	if !validRelTarget(d.RelTarget) {
-		return QueueItemDetail{}, fmt.Errorf("geçersiz göreli yol: %q", it.RelPath)
+	if tgt.root == "" && tgt.kind == "" {
+		// Silme: hedef yok.
+		return d, nil
 	}
 	if overwrite {
 		tm := diffMetaFor(it, from.Other())
@@ -354,6 +464,21 @@ func diffJobDetail(it *DiffItem, from DiffSide, overwrite bool) (QueueItemDetail
 			return QueueItemDetail{}, err
 		}
 		d.TargetSnapshot = ts
+		relFile, err := diffRelUnder(tgt.kind, tgt.root, tm.FullPath)
+		if err != nil {
+			return QueueItemDetail{}, err
+		}
+		d.RelTarget = diffParent(relFile)
+		d.TargetName = diffBase(relFile)
+	} else {
+		rt, err := diffNewItemRelTarget(set, from, tgt, it.RelPath)
+		if err != nil {
+			return QueueItemDetail{}, err
+		}
+		d.RelTarget = rt
+	}
+	if !validRelTarget(d.RelTarget) {
+		return QueueItemDetail{}, fmt.Errorf("geçersiz göreli hedef yolu: %q (%s)", d.RelTarget, it.RelPath)
 	}
 	return d, nil
 }
@@ -494,7 +619,7 @@ func (m *Manager) StartDiffJob(ctx context.Context, req DiffJobRequest) ([]strin
 		if plan.op == OpDelete {
 			sp := diffJobSpec{op: OpDelete, from: dir.from}
 			for _, i := range dir.idx {
-				d, err := diffJobDetail(&set.Items[i], dir.from, false)
+				d, err := diffJobDetail(set, &set.Items[i], dir.from, diffTargetSide{}, false)
 				if err != nil {
 					return nil, fmt.Errorf("fark listesi işi kurulamadı: %w", err)
 				}
@@ -504,12 +629,13 @@ func (m *Manager) StartDiffJob(ctx context.Context, req DiffJobRequest) ([]strin
 			specs = append(specs, sp)
 			continue
 		}
+		tgt := diffTargetSide{side: dir.from.Other(), kind: s.kinds[diffSideIndex(dir.from.Other())], root: diffRootOf(set, dir.from.Other()).RootPath}
 		fresh := diffJobSpec{op: plan.op, from: dir.from, conflict: ConflictSmartSkip}
 		over := diffJobSpec{op: plan.op, from: dir.from, conflict: ConflictOverwrite}
 		for _, i := range dir.idx {
 			it := &set.Items[i]
 			overwrite := it.Status == DiffModified || it.Status == DiffConflict
-			d, err := diffJobDetail(it, dir.from, overwrite)
+			d, err := diffJobDetail(set, it, dir.from, tgt, overwrite)
 			if err != nil {
 				return nil, fmt.Errorf("fark listesi işi kurulamadı: %w", err)
 			}
@@ -589,7 +715,11 @@ func (m *Manager) registerDiffJobLocked(id string, sp diffJobSpec, srcRoot, tgtR
 		j.items = append(j.items, diffJobItem{rel: rel, path: d.Path, isDir: d.IsDir})
 		j.srcPaths = append(j.srcPaths, d.Path)
 		if sp.op != OpDelete {
-			j.tgtPaths = append(j.tgtPaths, joinPath(tgtKind, itemTargetDir(tgtKind, tgtRoot.RootPath, d.RelTarget), targetChildName(tgtKind, diffBase(rel))))
+			name := d.TargetName
+			if name == "" {
+				name = d.Name
+			}
+			j.tgtPaths = append(j.tgtPaths, joinPath(tgtKind, itemTargetDir(tgtKind, tgtRoot.RootPath, d.RelTarget), targetChildName(tgtKind, name)))
 		}
 		s.locks[rel] = id
 	}
