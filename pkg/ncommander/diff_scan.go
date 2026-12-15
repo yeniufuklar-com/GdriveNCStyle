@@ -55,8 +55,9 @@ type TreeScanner interface {
 func NewTreeScanner(src FileSource) TreeScanner {
 	switch src.Kind() {
 	case SourceGDrive, SourceGDriveLink:
-		// Geçici: GDriveFileSource List'i uyguladığı için genel tarayıcı
-		// çalışır. Görev 3 bu dalı Drive'a özgü tarayıcıyla değiştirecek.
+		if gd, ok := src.(*GDriveFileSource); ok {
+			return newGDriveTreeScanner(gd)
+		}
 		return &genericScanner{src: src}
 	default:
 		return &genericScanner{src: src}
@@ -161,8 +162,9 @@ type genericScanner struct {
 }
 
 type scanDirJob struct {
-	full string // kaynağın klasör yolu
+	full string // kaynağın klasör yolu (Drive: sanal yol)
 	rel  string // NFC göreli yol ("" = kök)
+	id   string // Drive klasör kimliği (yalnızca Drive tarayıcısı)
 }
 
 type scanDirResult struct {
@@ -180,35 +182,53 @@ type listOutcome struct {
 
 var errDiffDirTimeout = errors.New("klasör listeleme zaman aşımına uğradı")
 
-// listDir klasörü zaman aşımıyla listeler. List ctx'e uymasa bile çağıran
-// zaman aşımında ya da iptalde döner (List goroutine'i arka planda biter).
-func (g *genericScanner) listDir(ctx context.Context, dir string) ([]FileEntry, map[int]bool, error) {
-	timeout := diffDirTimeout(g.src.Kind())
+// listWithTimeout fn'i klasör başına zaman aşımıyla çalıştırır. fn ctx'e uymasa
+// bile çağıran zaman aşımında ya da iptalde döner (fn goroutine'i arka planda
+// biter). Süresi dolmuş bir listeleme hata dönmese de eksik olabilir (ctx'i
+// yutan List): bu durumda da zaman aşımı hatası döner.
+func listWithTimeout[T any](ctx context.Context, timeout time.Duration, fn func(context.Context) (T, error)) (T, error) {
+	var zero T
 	lctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	deadline, _ := lctx.Deadline()
 
-	ch := make(chan listOutcome, 1)
+	type outcome struct {
+		v   T
+		err error
+	}
+	ch := make(chan outcome, 1)
 	go func() {
-		ch <- g.listNow(lctx, dir)
+		v, err := fn(lctx)
+		ch <- outcome{v, err}
 	}()
 
+	timedOut := func() (T, error) {
+		if err := ctx.Err(); err != nil {
+			return zero, err
+		}
+		return zero, fmt.Errorf("%w (%s)", errDiffDirTimeout, timeout)
+	}
 	select {
 	case out := <-ch:
-		if out.err != nil {
-			if ctx.Err() != nil {
-				return nil, nil, ctx.Err()
-			}
-			if errors.Is(lctx.Err(), context.DeadlineExceeded) {
-				return nil, nil, fmt.Errorf("%w (%s)", errDiffDirTimeout, timeout)
-			}
+		if ctx.Err() != nil || lctx.Err() != nil || !time.Now().Before(deadline) {
+			return timedOut()
 		}
-		return out.entries, out.special, out.err
+		return out.v, out.err
 	case <-lctx.Done():
-		if ctx.Err() != nil {
-			return nil, nil, ctx.Err()
-		}
-		return nil, nil, fmt.Errorf("%w (%s)", errDiffDirTimeout, timeout)
+		return timedOut()
 	}
+}
+
+// listDir klasörü zaman aşımıyla listeler (bkz. listWithTimeout).
+func (g *genericScanner) listDir(ctx context.Context, dir string) ([]FileEntry, map[int]bool, error) {
+	out, err := listWithTimeout(ctx, diffDirTimeout(g.src.Kind()), func(lctx context.Context) (listOutcome, error) {
+		o := g.listNow(lctx, dir)
+		return o, o.err
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return out.entries, out.special, nil
 }
 
 func (g *genericScanner) listNow(ctx context.Context, dir string) listOutcome {
@@ -316,7 +336,33 @@ func (g *genericScanner) Scan(ctx context.Context, rootPath string, progress Sca
 		return nil, fmt.Errorf("kök klasör okunamadı: %s: %w", rootPath, err)
 	}
 	first := record(rootEntries, rootSpecial)
-	var dirs, files int64 = first.dirs, first.files
+
+	visit := func(job scanDirJob) scanDirResult {
+		entries, special, lErr := g.listDir(ctx, job.full)
+		switch {
+		case lErr != nil && ctx.Err() != nil:
+			return scanDirResult{err: ctx.Err()}
+		case lErr != nil:
+			mu.Lock()
+			res.Unreadable[job.rel] = lErr.Error()
+			mu.Unlock()
+			return scanDirResult{}
+		default:
+			return record(entries, special)
+		}
+	}
+	if err := runScanPool(ctx, diffScanConcurrency(kind), first, visit, progress); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// runScanPool kökün sonucundan (first) başlayarak alt klasörleri workers
+// işçiyle gezer. visit bir klasörü listeler ve sonuca yazar (okunamayanlar
+// dahil); r.err yalnızca ctx iptalidir ve taramayı bitirir. progress tek
+// goroutine'den (çağırandan), sırayla çağrılır.
+func runScanPool(ctx context.Context, workers int, first scanDirResult, visit func(scanDirJob) scanDirResult, progress ScanProgress) error {
+	dirs, files := first.dirs, first.files
 	if progress != nil {
 		progress(dirs, files)
 	}
@@ -325,24 +371,12 @@ func (g *genericScanner) Scan(ctx context.Context, rootPath string, progress Sca
 	jobs := make(chan scanDirJob)
 	results := make(chan scanDirResult)
 	var wg sync.WaitGroup
-	workers := diffScanConcurrency(kind)
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for job := range jobs {
-				var r scanDirResult
-				entries, special, lErr := g.listDir(ctx, job.full)
-				switch {
-				case lErr != nil && ctx.Err() != nil:
-					r.err = ctx.Err()
-				case lErr != nil:
-					mu.Lock()
-					res.Unreadable[job.rel] = lErr.Error()
-					mu.Unlock()
-				default:
-					r = record(entries, special)
-				}
+				r := visit(job)
 				select {
 				case results <- r:
 				case <-ctx.Done():
@@ -386,10 +420,7 @@ func (g *genericScanner) Scan(ctx context.Context, rootPath string, progress Sca
 	wg.Wait()
 
 	if scanErr != nil {
-		return nil, scanErr
+		return scanErr
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return res, nil
+	return ctx.Err()
 }

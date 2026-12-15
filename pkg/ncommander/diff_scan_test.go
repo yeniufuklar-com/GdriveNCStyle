@@ -358,3 +358,111 @@ func TestGenericScannerSkipsSpecialFiles(t *testing.T) {
 		t.Fatal("FIFO must be skipped")
 	}
 }
+
+// ctxDeafSource is a FileSource whose List ignores ctx entirely, like a driver
+// stuck in a syscall. Paths in hang block until release is closed; paths in
+// spin busy-wait until the caller's deadline has passed and then report
+// success (a List that swallows the deadline and returns a nil error).
+type ctxDeafSource struct {
+	FileSource
+	kind    FileSourceKind
+	tree    map[string][]FileEntry
+	hang    map[string]bool
+	spin    map[string]bool
+	release chan struct{}
+}
+
+func (s *ctxDeafSource) Kind() FileSourceKind { return s.kind }
+
+func (s *ctxDeafSource) List(ctx context.Context, p string) ([]FileEntry, error) {
+	if s.hang[p] {
+		<-s.release
+	}
+	if s.spin[p] {
+		if dl, ok := ctx.Deadline(); ok {
+			for time.Now().Before(dl) {
+			}
+		}
+	}
+	children, ok := s.tree[p]
+	if !ok {
+		return nil, errors.New("no such dir: " + p)
+	}
+	return children, nil
+}
+
+func TestGenericScannerTimeoutListIgnoresCtx(t *testing.T) {
+	old := diffDirTimeoutOverride
+	diffDirTimeoutOverride = 100 * time.Millisecond
+	t.Cleanup(func() { diffDirTimeoutOverride = old })
+
+	src := &ctxDeafSource{
+		kind: SourceSFTP,
+		tree: map[string][]FileEntry{
+			"/root":       {fakeDir("/root", "stuck"), fakeFile("/root", "f.txt", 1)},
+			"/root/stuck": {fakeFile("/root/stuck", "late.txt", 1)},
+		},
+		hang:    map[string]bool{"/root/stuck": true},
+		release: make(chan struct{}),
+	}
+	t.Cleanup(func() { close(src.release) })
+
+	done := make(chan struct{})
+	var res *ScanResult
+	var err error
+	go func() {
+		defer close(done)
+		res, err = NewTreeScanner(src).Scan(context.Background(), "/root", nil)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("scan did not finish while List ignored ctx")
+	}
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if msg, ok := res.Unreadable["stuck"]; !ok || !strings.Contains(msg, errDiffDirTimeout.Error()) {
+		t.Fatalf("Unreadable = %v, want stuck marked as timed out", res.Unreadable)
+	}
+	if _, ok := res.Entries["stuck"]; !ok {
+		t.Fatalf("the timed-out folder itself should still be listed: %v", sortedKeys(res.Entries))
+	}
+	if _, ok := res.Entries["stuck/late.txt"]; ok {
+		t.Fatal("nothing under the timed-out folder may be recorded")
+	}
+	if _, ok := res.Entries["f.txt"]; !ok {
+		t.Fatalf("f.txt missing: %v", sortedKeys(res.Entries))
+	}
+}
+
+func TestGenericScannerExpiredListWithNilErrorIsUnreadable(t *testing.T) {
+	old := diffDirTimeoutOverride
+	diffDirTimeoutOverride = 30 * time.Millisecond
+	t.Cleanup(func() { diffDirTimeoutOverride = old })
+
+	tree := map[string][]FileEntry{"/root": nil}
+	spin := map[string]bool{}
+	for i := 0; i < 12; i++ {
+		name := "s" + string(rune('a'+i))
+		dir := "/root/" + name
+		tree["/root"] = append(tree["/root"], fakeDir("/root", name))
+		tree[dir] = []FileEntry{fakeFile(dir, "x.txt", 1)}
+		spin[dir] = true
+	}
+	src := &ctxDeafSource{kind: SourceSFTP, tree: tree, spin: spin}
+
+	res, err := NewTreeScanner(src).Scan(context.Background(), "/root", nil)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	for i := 0; i < 12; i++ {
+		name := "s" + string(rune('a'+i))
+		if _, ok := res.Unreadable[name]; !ok {
+			t.Errorf("%s: a List that returned after its deadline must be Unreadable, got Unreadable=%v", name, res.Unreadable)
+		}
+		if _, ok := res.Entries[name+"/x.txt"]; ok {
+			t.Errorf("%s/x.txt must not be recorded from an expired listing", name)
+		}
+	}
+}
