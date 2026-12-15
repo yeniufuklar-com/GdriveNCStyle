@@ -230,9 +230,20 @@ func TestNCShareIntegration_FileSourceContract(t *testing.T) {
 		t.Errorf("12. Delete(renamed.bin) file still exists after deletion")
 	}
 
-	// 13. OpenDefault()
+	// 13. OpenDefault() — the OS opener is replaced so the test never opens a
+	// real window on the developer's desktop.
+	origLaunch := launchDefaultApp
+	var launched string
+	launchDefaultApp = func(localPath string) error {
+		launched = localPath
+		return nil
+	}
+	t.Cleanup(func() { launchDefaultApp = origLaunch })
 	if err := src.OpenDefault(ctx, "readme.txt"); err != nil {
-		t.Logf("13. OpenDefault returned: %v (expected in headless test environment)", err)
+		t.Errorf("13. OpenDefault(readme.txt) failed: %v", err)
+	}
+	if filepath.Base(launched) != "readme.txt" {
+		t.Errorf("13. OpenDefault launched %q, want a downloaded readme.txt", launched)
 	}
 
 	_ = info
