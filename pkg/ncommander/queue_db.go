@@ -162,7 +162,7 @@ type QueueItemRecord struct {
 	SrcPath  string `json:"src_path"`
 	TgtDir   string `json:"tgt_dir"`
 	Size     int64  `json:"size"`
-	Status   string `json:"status"` // PENDING, COMPLETED, FAILED, CANCELLED
+	Status   string `json:"status"` // PENDING, COMPLETED, FAILED, CANCELLED, SKIPPED (ErrorMsg = reason code)
 	ErrorMsg string `json:"error_msg"`
 }
 
@@ -707,7 +707,10 @@ func (q *QueueDB) RecordItem(jobID string, srcPath, tgtDir string, size int64, s
 	return err
 }
 
-// GetFailedItems returns all failed items for a specific job, or all failed items if jobID is empty
+// GetFailedItems returns all failed items for a specific job, or all failed items if jobID is empty.
+// SKIPPED items (diff list items left untouched by the re-verification,
+// error_msg = reason code) are listed too: they are offered for retry the
+// same way (§12.6).
 func (q *QueueDB) GetFailedItems(jobID string) ([]QueueItemRecord, error) {
 	if q == nil {
 		return nil, nil
@@ -725,7 +728,7 @@ func (q *QueueDB) GetFailedItems(jobID string) ([]QueueItemRecord, error) {
 		query := `
 		SELECT id, job_id, src_path, tgt_dir, size, status, COALESCE(error_msg, '')
 		FROM queue_items
-		WHERE job_id = ? AND status = 'FAILED'
+		WHERE job_id = ? AND status IN ('FAILED', 'SKIPPED')
 		ORDER BY id ASC;
 		`
 		rows, err = q.db.Query(query, jobID)
@@ -733,7 +736,7 @@ func (q *QueueDB) GetFailedItems(jobID string) ([]QueueItemRecord, error) {
 		query := `
 		SELECT id, job_id, src_path, tgt_dir, size, status, COALESCE(error_msg, '')
 		FROM queue_items
-		WHERE status = 'FAILED'
+		WHERE status IN ('FAILED', 'SKIPPED')
 		ORDER BY id ASC;
 		`
 		rows, err = q.db.Query(query)

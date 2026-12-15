@@ -182,6 +182,15 @@ type TransferTask struct {
 	ModTime      *time.Time
 	IsDir        bool
 	Op           OperationType
+	// Diff list jobs only (§12.3; nil otherwise): Snapshot is verified
+	// before a move deletes (or moves) the source, TargetSnapshot before an
+	// existing target is overwritten.
+	Snapshot       *ItemSnapshot
+	TargetSnapshot *ItemSnapshot
+	// skipReason: set by the scanner for an item that failed its snapshot
+	// check before any work (a folder item, a vanished item); the worker
+	// records it SKIPPED and runs nothing.
+	skipReason string
 }
 
 // TransferScanEvent represents pre-transfer scanning status
@@ -238,6 +247,10 @@ type TransferFinishEvent struct {
 	HaltPaused     bool   `json:"halt_paused,omitempty"`
 	HaltDailyUsed  int64  `json:"halt_daily_used,omitempty"`
 	HaltDailyLimit int64  `json:"halt_daily_limit,omitempty"`
+	// Skipped: items of the (last) job that failed their re-verification
+	// against the diff list snapshot and were left untouched (§12.3). They
+	// are not errors.
+	Skipped int64 `json:"skipped,omitempty"`
 }
 
 // JobHaltedEvent is emitted as "nc:job_halted" when a permanent error class
