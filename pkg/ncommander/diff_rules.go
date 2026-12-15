@@ -66,6 +66,21 @@ func hourShifted(d time.Duration) bool {
 	return math.Abs(float64(d)-k*float64(time.Hour)) <= float64(DiffFTPMtimeTolerance)
 }
 
+// splitModified içeriği/boyutu farklı bilinen çifti conflict/modified olarak ayırır:
+// boyut farklı ve tarih farkı DiffConflictWindow'dan küçük (veya tarih yok) -> conflict.
+func splitModified(l, r FileFacts) (DiffStatus, string) {
+	newer := newerOf(l, r)
+	if l.Size != r.Size {
+		if l.Mtime == nil || r.Mtime == nil {
+			return DiffConflict, newer
+		}
+		if time.Duration(math.Abs(float64(l.Mtime.Sub(*r.Mtime)))) < DiffConflictWindow {
+			return DiffConflict, newer
+		}
+	}
+	return DiffModified, newer
+}
+
 // ClassifyFile iki dosyayı karşılaştırır. status=="" "aynı" demektir.
 // needMd5=true ise çağıran yerel MD5'i hesaplayıp ResolveWithMd5 çağırmalıdır.
 func ClassifyFile(l, r FileFacts, p CompareProfile) (DiffStatus, string, bool) {
@@ -73,7 +88,8 @@ func ClassifyFile(l, r FileFacts, p CompareProfile) (DiffStatus, string, bool) {
 		if strings.EqualFold(l.Md5, r.Md5) {
 			return "", "equal", false
 		}
-		return DiffModified, newerOf(l, r), false
+		st, newer := splitModified(l, r)
+		return st, newer, false
 	}
 
 	if l.Mtime == nil || r.Mtime == nil {
@@ -83,16 +99,12 @@ func ClassifyFile(l, r FileFacts, p CompareProfile) (DiffStatus, string, bool) {
 		return DiffConflict, "unknown", false
 	}
 
-	d := l.Mtime.Sub(*r.Mtime)
-	abs := time.Duration(math.Abs(float64(d)))
-	newer := newerOf(l, r)
-
 	if l.Size != r.Size {
-		if abs < DiffConflictWindow {
-			return DiffConflict, newer, false
-		}
-		return DiffModified, newer, false
+		st, newer := splitModified(l, r)
+		return st, newer, false
 	}
+	newer := newerOf(l, r)
+	abs := time.Duration(math.Abs(float64(l.Mtime.Sub(*r.Mtime))))
 
 	if abs <= p.MtimeTolerance {
 		return "", "equal", false
