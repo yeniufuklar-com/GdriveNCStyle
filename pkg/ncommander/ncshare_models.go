@@ -116,18 +116,18 @@ const (
 )
 
 const (
-	NCShareErrUnauthorized         = "UNAUTHORIZED"
-	NCShareErrInvalidPIN           = "INVALID_PIN"
-	NCShareErrPINLocked            = "PIN_LOCKED"
-	NCShareErrSessionRevoked       = "SESSION_REVOKED"
-	NCShareErrShareExpired         = "SHARE_EXPIRED"
+	NCShareErrUnauthorized          = "UNAUTHORIZED"
+	NCShareErrInvalidPIN            = "INVALID_PIN"
+	NCShareErrPINLocked             = "PIN_LOCKED"
+	NCShareErrSessionRevoked        = "SESSION_REVOKED"
+	NCShareErrShareExpired          = "SHARE_EXPIRED"
 	NCShareErrPathTraversalDetected = "PATH_TRAVERSAL_DETECTED"
-	NCShareErrPermissionDenied     = "PERMISSION_DENIED"
-	NCShareErrNotFound             = "NOT_FOUND"
-	NCShareErrConflictExists       = "CONFLICT_EXISTS"
-	NCShareErrDirectoryNotEmpty    = "DIRECTORY_NOT_EMPTY"
-	NCShareErrPayloadTooLarge      = "PAYLOAD_TOO_LARGE"
-	NCShareErrDownloadLimitReached = "DOWNLOAD_LIMIT_REACHED"
+	NCShareErrPermissionDenied      = "PERMISSION_DENIED"
+	NCShareErrNotFound              = "NOT_FOUND"
+	NCShareErrConflictExists        = "CONFLICT_EXISTS"
+	NCShareErrDirectoryNotEmpty     = "DIRECTORY_NOT_EMPTY"
+	NCShareErrPayloadTooLarge       = "PAYLOAD_TOO_LARGE"
+	NCShareErrDownloadLimitReached  = "DOWNLOAD_LIMIT_REACHED"
 )
 
 // ---------------------------------------------------------
@@ -138,7 +138,7 @@ var (
 	ErrInvalidMagnetScheme    = errors.New("invalid magnet scheme: must start with ncshare://v1/")
 	ErrCorruptedMagnetPayload = errors.New("corrupted magnet payload: base64 decode failed")
 	ErrInvalidMagnetJSON      = fmt.Errorf("%w: json unmarshal failed", ErrCorruptedMagnetPayload)
-	ErrMissingRequiredFields = errors.New("missing required fields in magnet payload")
+	ErrMissingRequiredFields  = errors.New("missing required fields in magnet payload")
 	ErrMissingShareID         = fmt.Errorf("%w: missing share ID (sid)", ErrMissingRequiredFields)
 	ErrMissingToken           = fmt.Errorf("%w: missing bearer token (tok)", ErrMissingRequiredFields)
 	ErrMissingEndpoints       = fmt.Errorf("%w: missing reachability endpoints (ep)", ErrMissingRequiredFields)
@@ -210,7 +210,7 @@ type NCShareCreateRequest struct {
 // NCShareUpdateRequest contains mutable settings for an active share.
 type NCShareUpdateRequest struct {
 	Permission   string  `json:"permission,omitempty"`
-	PIN          *string `json:"pin,omitempty"`          // If non-nil and empty string, clears PIN.
+	PIN          *string `json:"pin,omitempty"` // If non-nil and empty string, clears PIN.
 	HasPIN       *bool   `json:"has_pin,omitempty"`
 	EnableTunnel *bool   `json:"enable_tunnel,omitempty"` // If non-nil, toggles cloud tunnel.
 	Persistent   *bool   `json:"persistent,omitempty"`
@@ -225,21 +225,21 @@ type NCShareUpdateRequest struct {
 
 // NCShareInfo represents the authoritative public descriptor of an active or persistent share.
 type NCShareInfo struct {
-	ShareID       string     `json:"share_id"`
-	LocalPath     string     `json:"local_path"`
-	Name          string     `json:"name"`
-	HostName      string     `json:"host_name,omitempty"`
-	ShareKind     string     `json:"share_kind,omitempty"`
-	IsFile        bool       `json:"is_file,omitempty"`
-	MagnetURI     string     `json:"magnet_uri"`
-	WebURL        string     `json:"web_url,omitempty"`
-	Permission    string     `json:"permission"`
-	ActiveGuests  int        `json:"active_guests"`
-	TunnelActive  bool       `json:"tunnel_active"`
-	TunnelURL     string     `json:"tunnel_url,omitempty"`
-	DirectURL     string     `json:"direct_url,omitempty"`
-	Persistent    bool       `json:"persistent"`
-	HasPIN        bool       `json:"has_pin"`
+	ShareID         string                   `json:"share_id"`
+	LocalPath       string                   `json:"local_path"`
+	Name            string                   `json:"name"`
+	HostName        string                   `json:"host_name,omitempty"`
+	ShareKind       string                   `json:"share_kind,omitempty"`
+	IsFile          bool                     `json:"is_file,omitempty"`
+	MagnetURI       string                   `json:"magnet_uri"`
+	WebURL          string                   `json:"web_url,omitempty"`
+	Permission      string                   `json:"permission"`
+	ActiveGuests    int                      `json:"active_guests"`
+	TunnelActive    bool                     `json:"tunnel_active"`
+	TunnelURL       string                   `json:"tunnel_url,omitempty"`
+	DirectURL       string                   `json:"direct_url,omitempty"`
+	Persistent      bool                     `json:"persistent"`
+	HasPIN          bool                     `json:"has_pin"`
 	CreatedAt       time.Time                `json:"created_at"`
 	ExpiresAt       *time.Time               `json:"expires_at,omitempty"`
 	ActivePassUntil *time.Time               `json:"active_pass_until,omitempty"`
@@ -361,27 +361,27 @@ type NCShareStorageFile struct {
 
 // NCShareState represents the persistent state of a single share on disk.
 type NCShareState struct {
-	ID            string     `json:"id"`
-	LocalPath     string     `json:"local_path"`
-	Name          string     `json:"name"`
-	HostName      string     `json:"host_name,omitempty"`
-	ShareKind     string     `json:"share_kind,omitempty"`
-	IsFile        bool       `json:"is_file,omitempty"`
-	Token         string     `json:"token"`
-	Permission    string     `json:"permission"`
-	PINHash       string     `json:"pin_hash,omitempty"`
-	PINSalt       string     `json:"pin_salt,omitempty"`
-	PINRequired   bool       `json:"pin_required"`
-	Port          int        `json:"port"`
-	UseTunnel     bool       `json:"use_tunnel"`
-	Persistent    bool       `json:"persistent"`
-	CreatedAt     time.Time  `json:"created_at"`
-	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
-	MaxDownloads  int                        `json:"max_downloads,omitempty"`
-	DownloadCount int                        `json:"download_count,omitempty"`
+	ID            string                   `json:"id"`
+	LocalPath     string                   `json:"local_path"`
+	Name          string                   `json:"name"`
+	HostName      string                   `json:"host_name,omitempty"`
+	ShareKind     string                   `json:"share_kind,omitempty"`
+	IsFile        bool                     `json:"is_file,omitempty"`
+	Token         string                   `json:"token"`
+	Permission    string                   `json:"permission"`
+	PINHash       string                   `json:"pin_hash,omitempty"`
+	PINSalt       string                   `json:"pin_salt,omitempty"`
+	PINRequired   bool                     `json:"pin_required"`
+	Port          int                      `json:"port"`
+	UseTunnel     bool                     `json:"use_tunnel"`
+	Persistent    bool                     `json:"persistent"`
+	CreatedAt     time.Time                `json:"created_at"`
+	ExpiresAt     *time.Time               `json:"expires_at,omitempty"`
+	MaxDownloads  int                      `json:"max_downloads,omitempty"`
+	DownloadCount int                      `json:"download_count,omitempty"`
 	Downloads     []NCWebLinkDownloadEvent `json:"downloads,omitempty"`
-	SessionPasses map[string]time.Time       `json:"session_passes,omitempty"`
-	MaxUploadMB   int                        `json:"max_upload_mb,omitempty"`
+	SessionPasses map[string]time.Time     `json:"session_passes,omitempty"`
+	MaxUploadMB   int                      `json:"max_upload_mb,omitempty"`
 }
 
 // ---------------------------------------------------------

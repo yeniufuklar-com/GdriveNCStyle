@@ -1188,6 +1188,8 @@ func TestNCShareListNilMtime(t *testing.T) {
 		raw, _ := io.ReadAll(resp.Body)
 		var v map[string]any
 		if json.Unmarshal(raw, &v) == nil {
+			delete(v, "modified_utc") // stat: tek girdi
+			delete(v, "mod_time_str")
 			if list, ok := v["entries"].([]any); ok {
 				for _, e := range list {
 					if m, ok := e.(map[string]any); ok {
@@ -1195,8 +1197,8 @@ func TestNCShareListNilMtime(t *testing.T) {
 						delete(m, "mod_time_str")
 					}
 				}
-				raw, _ = json.Marshal(v)
 			}
+			raw, _ = json.Marshal(v)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(resp.StatusCode)
@@ -1218,5 +1220,13 @@ func TestNCShareListNilMtime(t *testing.T) {
 		if e.ModifiedUtc != nil || e.ModTimeStr != "" {
 			t.Fatalf("%s: tarih uydurulmamalı: %v %q", e.Name, e.ModifiedUtc, e.ModTimeStr)
 		}
+	}
+
+	st, err := src.Stat(ctx, "/welcome.txt")
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if st.ModifiedUtc != nil || st.ModTimeStr != "" {
+		t.Fatalf("stat: tarih uydurulmamalı: %v %q", st.ModifiedUtc, st.ModTimeStr)
 	}
 }

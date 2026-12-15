@@ -1,9 +1,9 @@
 package ncommander
 
 import (
-	cryptorand "crypto/rand"
 	"bytes"
 	"context"
+	cryptorand "crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -1036,11 +1036,13 @@ func (s *NCShareFileSource) Stat(ctx context.Context, pathStr string) (*FileEntr
 		fe.Name = path.Base(full)
 	}
 
-	modUtc := time.Now().UTC()
+	var modPtr *time.Time
+	modStr := ""
 	if fe.ModifiedUtc != nil {
-		modUtc = fe.ModifiedUtc.UTC()
+		modUtc := fe.ModifiedUtc.UTC()
+		modPtr = &modUtc
+		modStr = modUtc.Format("02.01.2006 15:04")
 	}
-	modStr := modUtc.Format("02.01.2006 15:04")
 
 	return &FileEntry{
 		Name:        fe.Name,
@@ -1049,7 +1051,7 @@ func (s *NCShareFileSource) Stat(ctx context.Context, pathStr string) (*FileEntr
 		Size:        fe.Size,
 		SizeDisplay: FormatSizeDisplay(fe.Size, fe.IsDir),
 		TypeLabel:   ComputeTypeLabel(fe.Name, fe.IsDir),
-		ModifiedUtc: &modUtc,
+		ModifiedUtc: modPtr,
 		ModTimeStr:  modStr,
 		Extension:   strings.TrimPrefix(path.Ext(fe.Name), "."),
 	}, nil

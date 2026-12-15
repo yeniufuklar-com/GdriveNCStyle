@@ -2468,3 +2468,34 @@ func TestNCShareScanIDSingleActivity(t *testing.T) {
 		t.Fatalf("başlıksız 2 liste: toplam 4 etkinlik beklenir, %d", got)
 	}
 }
+
+func TestNCShareScanIDBounded(t *testing.T) {
+	m := &NCShareHostManager{}
+	long := strings.Repeat("a", 65)
+	for i := 0; i < 3; i++ {
+		if !m.firstRequestForScan("s", long) {
+			t.Fatal("aşırı uzun kimlik başlıksız gibi davranmalı")
+		}
+	}
+	if !m.firstRequestForScan("s", "bad id!") || !m.firstRequestForScan("s", "bad id!") {
+		t.Fatal("geçersiz karakterli kimlik başlıksız gibi davranmalı")
+	}
+	if len(m.scanSeen) != 0 {
+		t.Fatalf("geçersiz kimlikler saklanmamalı: %d", len(m.scanSeen))
+	}
+	for i := 0; i < ncShareScanIDMax+50; i++ {
+		if !m.firstRequestForScan("s", fmt.Sprintf("id-%d", i)) {
+			t.Fatalf("yeni kimlik ilk istek sayılmalı: %d", i)
+		}
+	}
+	if len(m.scanSeen) != ncShareScanIDMax {
+		t.Fatalf("üst sınır %d olmalı, %d", ncShareScanIDMax, len(m.scanSeen))
+	}
+	// Saklanmayan kimlik her seferinde kaydedilir; saklanan bastırılır.
+	if !m.firstRequestForScan("s", "id-5000") || !m.firstRequestForScan("s", "id-5000") {
+		t.Fatal("saklanmayan kimlik her istekte kaydedilmeli")
+	}
+	if m.firstRequestForScan("s", "id-0") {
+		t.Fatal("saklanan kimlik ikinci kez kaydedilmemeli")
+	}
+}

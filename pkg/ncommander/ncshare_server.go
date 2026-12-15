@@ -226,32 +226,32 @@ func (b *ActivityRingBuffer) GetRecent(shareID string, limit int) []NCShareActiv
 // NCShareHostInstance represents a single hosted folder or file share.
 type NCShareHostInstance struct {
 	mu            sync.RWMutex
-	ShareID       string     `json:"share_id"`
-	LocalPath     string     `json:"local_path"`
-	Name          string     `json:"name"`
-	HostName      string     `json:"host_name,omitempty"`
-	ShareKind     string     `json:"share_kind,omitempty"`
-	IsFile        bool       `json:"is_file,omitempty"`
-	Token         string     `json:"token"`
-	Permission    string     `json:"permission"`
-	PIN           string     `json:"pin,omitempty"`
-	PINHash       string     `json:"pin_hash,omitempty"`
-	PINSalt       string     `json:"pin_salt,omitempty"`
-	PINRequired   bool       `json:"pin_required"`
-	Port          int        `json:"port"`
-	UseTunnel     bool       `json:"use_tunnel"`
-	Persistent    bool       `json:"persistent"`
-	CreatedAt     time.Time  `json:"created_at"`
-	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
-	MaxDownloads    int                        `json:"max_downloads,omitempty"`
-	DownloadCount   int                        `json:"download_count,omitempty"`
-	Downloads       []NCWebLinkDownloadEvent `json:"downloads,omitempty"`
-	SessionPasses   map[string]time.Time       `json:"session_passes,omitempty"`
-	MaxUploadMB     int                        `json:"max_upload_mb,omitempty"`
-	MagnetURI       string                     `json:"magnet_uri"`
-	WebURL          string                     `json:"web_url,omitempty"`
-	DirectURL       string                     `json:"direct_url,omitempty"`
-	TunnelURL       string                     `json:"tunnel_url,omitempty"`
+	ShareID       string                   `json:"share_id"`
+	LocalPath     string                   `json:"local_path"`
+	Name          string                   `json:"name"`
+	HostName      string                   `json:"host_name,omitempty"`
+	ShareKind     string                   `json:"share_kind,omitempty"`
+	IsFile        bool                     `json:"is_file,omitempty"`
+	Token         string                   `json:"token"`
+	Permission    string                   `json:"permission"`
+	PIN           string                   `json:"pin,omitempty"`
+	PINHash       string                   `json:"pin_hash,omitempty"`
+	PINSalt       string                   `json:"pin_salt,omitempty"`
+	PINRequired   bool                     `json:"pin_required"`
+	Port          int                      `json:"port"`
+	UseTunnel     bool                     `json:"use_tunnel"`
+	Persistent    bool                     `json:"persistent"`
+	CreatedAt     time.Time                `json:"created_at"`
+	ExpiresAt     *time.Time               `json:"expires_at,omitempty"`
+	MaxDownloads  int                      `json:"max_downloads,omitempty"`
+	DownloadCount int                      `json:"download_count,omitempty"`
+	Downloads     []NCWebLinkDownloadEvent `json:"downloads,omitempty"`
+	SessionPasses map[string]time.Time     `json:"session_passes,omitempty"`
+	MaxUploadMB   int                      `json:"max_upload_mb,omitempty"`
+	MagnetURI     string                   `json:"magnet_uri"`
+	WebURL        string                   `json:"web_url,omitempty"`
+	DirectURL     string                   `json:"direct_url,omitempty"`
+	TunnelURL     string                   `json:"tunnel_url,omitempty"`
 
 	activeDownloads int                        `json:"-"`
 	TunnelMgr       *TunnelManager             `json:"-"`
@@ -369,7 +369,6 @@ func (inst *NCShareHostInstance) GetPINSettings() (required bool, pinHash string
 	return inst.PINRequired, inst.PINHash, inst.PINSalt
 }
 
-
 // ---------------------------------------------------------
 // NCShare Host Manager
 // ---------------------------------------------------------
@@ -409,8 +408,8 @@ func normalizeNetworkConfig(cfg NCShareNetworkConfig) NCShareNetworkConfig {
 // persistent storage, rate limiting, and activity broadcasting.
 type NCShareHostManager struct {
 	mu                   sync.RWMutex
-	closeMu              sync.Mutex // serializes Close() calls; lock order: closeMu -> m.mu
-	upnpMu               sync.Mutex // lock order: upnpMu -> m.mu (never acquire upnpMu while holding m.mu)
+	closeMu              sync.Mutex                      // serializes Close() calls; lock order: closeMu -> m.mu
+	upnpMu               sync.Mutex                      // lock order: upnpMu -> m.mu (never acquire upnpMu while holding m.mu)
 	shares               map[string]*NCShareHostInstance // shareID -> instance
 	sharesByPath         map[string]string               // localPath -> shareID
 	sharesByToken        map[string]string               // token -> shareID
@@ -434,6 +433,7 @@ type NCShareHostManager struct {
 	activityBuffer       *ActivityRingBuffer
 	scanSeenMu           sync.Mutex
 	scanSeen             map[string]time.Time // tarama kimliği -> ilk görülme
+	scanPrunedAt         time.Time
 	limiter              *PINRateLimiter
 	storagePath          string
 	weblinkArchive       []NCWebLinkArchiveEntry
@@ -1685,7 +1685,7 @@ func (m *NCShareHostManager) CreateShare(req NCShareCreateRequest) (*NCShareInfo
 	m.mu.RUnlock()
 
 	shareID := "nc-" + randHex(6) // 16-char identifier
-	token := randHex(32)         // 256-bit entropy
+	token := randHex(32)          // 256-bit entropy
 
 	name := req.Name
 	if name == "" {
@@ -1783,28 +1783,28 @@ func (m *NCShareHostManager) CreateShare(req NCShareCreateRequest) (*NCShareInfo
 	}
 
 	inst := &NCShareHostInstance{
-		ShareID:      shareID,
-		LocalPath:    canonicalPath,
-		Name:         name,
-		HostName:     hostName,
-		ShareKind:    shareKind,
-		IsFile:       isFile,
-		Token:        token,
-		Permission:   perm,
-		PIN:          req.PIN,
-		PINHash:      pinHash,
-		PINSalt:      pinSalt,
-		PINRequired:  hasPIN,
-		Port:         port,
-		UseTunnel:    req.EnableTunnel,
-		Persistent:   req.Persistent,
-		CreatedAt:    time.Now(),
-		ExpiresAt:    expiresAt,
-		MaxDownloads: maxDownloads,
-		MaxUploadMB:  req.MaxUploadMB,
-		MagnetURI:    magnetURI,
-		WebURL:       webURL,
-		DirectURL:    netRes.directURL,
+		ShareID:       shareID,
+		LocalPath:     canonicalPath,
+		Name:          name,
+		HostName:      hostName,
+		ShareKind:     shareKind,
+		IsFile:        isFile,
+		Token:         token,
+		Permission:    perm,
+		PIN:           req.PIN,
+		PINHash:       pinHash,
+		PINSalt:       pinSalt,
+		PINRequired:   hasPIN,
+		Port:          port,
+		UseTunnel:     req.EnableTunnel,
+		Persistent:    req.Persistent,
+		CreatedAt:     time.Now(),
+		ExpiresAt:     expiresAt,
+		MaxDownloads:  maxDownloads,
+		MaxUploadMB:   req.MaxUploadMB,
+		MagnetURI:     magnetURI,
+		WebURL:        webURL,
+		DirectURL:     netRes.directURL,
 		TunnelURL:     netRes.tunnelURL,
 		TunnelMgr:     netRes.tunnelMgr,
 		SessionPasses: make(map[string]time.Time),
@@ -2174,7 +2174,6 @@ func (m *NCShareHostManager) AnnotateEntries(entries []FileEntry) []FileEntry {
 	}
 	return AnnotateEntriesFromShares(entries, m.GetShares())
 }
-
 
 // KickSession revokes a guest session, cancels ongoing transfers, and blocks subsequent requests.
 func (m *NCShareHostManager) KickSession(shareID string, sessionID string) error {
@@ -2861,12 +2860,39 @@ func (m *NCShareHostManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // Endpoint Handlers
 // ---------------------------------------------------------
 
-const ncShareScanIDTTL = 10 * time.Minute
+const (
+	ncShareScanIDTTL      = 10 * time.Minute
+	ncShareScanIDMax      = 4096
+	ncShareScanIDMaxLen   = 64
+	ncShareScanIDPruneGap = time.Minute
+)
 
-// firstRequestForScan, başlıksız isteklerde her zaman true döner; tarama
-// kimliği varsa yalnızca o kimliğin ilk isteğinde true döner (10 dk TTL).
+func validNCShareScanID(id string) bool {
+	if id == "" || len(id) > ncShareScanIDMaxLen {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *NCShareHostManager) pruneScanSeenLocked(now time.Time) {
+	for k, t := range m.scanSeen {
+		if now.Sub(t) > ncShareScanIDTTL {
+			delete(m.scanSeen, k)
+		}
+	}
+	m.scanPrunedAt = now
+}
+
+// firstRequestForScan: başlıksız/geçersiz kimlikte her zaman true; geçerli
+// kimlikte yalnızca ilk istekte true (10 dk TTL, en çok 4096 kayıt).
 func (m *NCShareHostManager) firstRequestForScan(shareID, scanID string) bool {
-	if scanID == "" {
+	if !validNCShareScanID(scanID) {
 		return true
 	}
 	now := time.Now()
@@ -2875,14 +2901,18 @@ func (m *NCShareHostManager) firstRequestForScan(shareID, scanID string) bool {
 	if m.scanSeen == nil {
 		m.scanSeen = make(map[string]time.Time)
 	}
-	for k, t := range m.scanSeen {
-		if now.Sub(t) > ncShareScanIDTTL {
-			delete(m.scanSeen, k)
-		}
+	if now.Sub(m.scanPrunedAt) >= ncShareScanIDPruneGap {
+		m.pruneScanSeenLocked(now)
 	}
 	key := shareID + "|" + scanID
-	if _, ok := m.scanSeen[key]; ok {
+	if t, ok := m.scanSeen[key]; ok && now.Sub(t) <= ncShareScanIDTTL {
 		return false
+	}
+	if len(m.scanSeen) >= ncShareScanIDMax {
+		m.pruneScanSeenLocked(now)
+		if len(m.scanSeen) >= ncShareScanIDMax {
+			return true // dolu: saklama, eskisi gibi kaydet
+		}
 	}
 	m.scanSeen[key] = now
 	return true
