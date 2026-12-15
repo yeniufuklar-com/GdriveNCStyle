@@ -127,6 +127,9 @@ func TestGenericScannerSkipsSymlink(t *testing.T) {
 	if res.Skipped != 1 {
 		t.Fatalf("Skipped = %d, want 1", res.Skipped)
 	}
+	if got := res.SkippedPaths; len(got) != 1 || got["link"] != "symlink" {
+		t.Fatalf("SkippedPaths = %v, want {link: symlink}", got)
+	}
 	for k := range res.Entries {
 		if k == "link" || strings.HasPrefix(k, "link/") {
 			t.Fatalf("symlink entry %q must not be scanned", k)
@@ -262,6 +265,10 @@ func TestGenericScannerSkipsVirtualAndForeignPaths(t *testing.T) {
 	if res.Skipped != 2 || res.Files != 1 || res.Dirs != 0 {
 		t.Fatalf("Skipped=%d Files=%d Dirs=%d, want 2/1/0", res.Skipped, res.Files, res.Dirs)
 	}
+	// The foreign path has no rel path: counter only.
+	if got := res.SkippedPaths; len(got) != 1 || got["__shared__"] != "virtual" {
+		t.Fatalf("SkippedPaths = %v, want {__shared__: virtual}", got)
+	}
 	if got := sortedKeys(res.Entries); strings.Join(got, ",") != "ok.txt" {
 		t.Fatalf("keys = %v", got)
 	}
@@ -353,6 +360,9 @@ func TestGenericScannerSkipsSpecialFiles(t *testing.T) {
 	}
 	if res.Skipped != 1 || res.Files != 1 {
 		t.Fatalf("Skipped=%d Files=%d, want 1/1", res.Skipped, res.Files)
+	}
+	if got := res.SkippedPaths; len(got) != 1 || got["pipe"] != "special" {
+		t.Fatalf("SkippedPaths = %v, want {pipe: special}", got)
 	}
 	if _, ok := res.Entries["pipe"]; ok {
 		t.Fatal("FIFO must be skipped")

@@ -112,8 +112,9 @@ func (g *gdriveScanner) Scan(ctx context.Context, rootPath string, progress Scan
 	rootVirtual := normalizeVirtualPath(rootPath)
 
 	res := &ScanResult{
-		Entries:    make(map[string][]ScanEntry),
-		Unreadable: make(map[string]string),
+		Entries:      make(map[string][]ScanEntry),
+		Unreadable:   make(map[string]string),
+		SkippedPaths: make(map[string]string),
 	}
 	var mu sync.Mutex // res için tek kilit
 
@@ -131,6 +132,21 @@ func (g *gdriveScanner) Scan(ctx context.Context, rootPath string, progress Scan
 		items := make([]item, 0, len(files))
 		count := make(map[string]int, len(files))
 
+		// skip atlanan öğeyi sayar; adı kökte adreslenebilir bir göreli yol
+		// oluşturuyorsa ("/" içermeyen, "." / ".." olmayan) yolu da kaydeder.
+		// "/" içeren bir ad başka bir kaynakta aynı yolu gösteremez.
+		skip := func(name, reason string) {
+			res.Skipped++
+			if name == "" || name == "." || name == ".." || strings.Contains(name, "/") {
+				return
+			}
+			key := normName(name)
+			if parent.rel != "" {
+				key = parent.rel + "/" + key
+			}
+			res.SkippedPaths[key] = reason
+		}
+
 		mu.Lock()
 		defer mu.Unlock()
 		for _, f := range files {
@@ -138,13 +154,13 @@ func (g *gdriveScanner) Scan(ctx context.Context, rootPath string, progress Scan
 				continue
 			}
 			if f.MimeType == driveShortcutMimeType || f.ShortcutDetails != nil {
-				res.Skipped++
+				skip(f.Name, SkipReasonShortcut)
 				continue
 			}
 			name := getVirtualDisplayName(f.Name, f.MimeType)
 			// Ayraç içeren ya da özel adlar sanal yol olarak adreslenemez.
 			if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
-				res.Skipped++
+				skip(name, SkipReasonUnaddressable)
 				continue
 			}
 			key := normName(name)

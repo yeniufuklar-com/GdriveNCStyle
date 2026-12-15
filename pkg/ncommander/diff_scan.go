@@ -34,13 +34,27 @@ type ScanEntry struct {
 // göreli yoldur; dilim birden fazla elemanlıysa o yol mükerrerdir.
 // Unreadable: okunamayan/zaman aşımına uğrayan klasörün göreli yolu → mesaj
 // (alt ağacı taranmamıştır). Files/Dirs yalnızca kaydedilen öğeleri sayar.
+// Skipped atlanan her öğeyi sayar; SkippedPaths bunlardan kök altında
+// adreslenebilen göreli yolu olanları (NFC) nedeniyle tutar: "symlink",
+// "special", "virtual", "shortcut", "unaddressable_name". BuildDiff karşı
+// taraftaki aynı yolu bunlara göre işlem dışı bırakır.
 type ScanResult struct {
-	Entries    map[string][]ScanEntry
-	Unreadable map[string]string
-	Skipped    int64
-	Files      int64
-	Dirs       int64
+	Entries      map[string][]ScanEntry
+	Unreadable   map[string]string
+	SkippedPaths map[string]string
+	Skipped      int64
+	Files        int64
+	Dirs         int64
 }
+
+// Atlanan öğe nedenleri (ScanResult.SkippedPaths değerleri).
+const (
+	SkipReasonSymlink       = "symlink"
+	SkipReasonSpecial       = "special"
+	SkipReasonVirtual       = "virtual"
+	SkipReasonShortcut      = "shortcut"
+	SkipReasonUnaddressable = "unaddressable_name"
+)
 
 // ScanProgress tarama ilerlemesini bildirir (taranan klasör ve dosya sayısı).
 // Tek bir goroutine'den, sırayla çağrılır.
@@ -276,8 +290,9 @@ func (g *genericScanner) Scan(ctx context.Context, rootPath string, progress Sca
 		return nil, err
 	}
 	res := &ScanResult{
-		Entries:    make(map[string][]ScanEntry),
-		Unreadable: make(map[string]string),
+		Entries:      make(map[string][]ScanEntry),
+		Unreadable:   make(map[string]string),
+		SkippedPaths: make(map[string]string),
 	}
 	var mu sync.Mutex // res için tek kilit
 
@@ -291,6 +306,16 @@ func (g *genericScanner) Scan(ctx context.Context, rootPath string, progress Sca
 		for i, e := range entries {
 			if e.IsSymlink || e.IsVirtual || special[i] {
 				res.Skipped++
+				if rel, ok := relPathFor(kind, rootPath, e.FullPath); ok && rel != "" {
+					reason := SkipReasonVirtual
+					switch {
+					case e.IsSymlink:
+						reason = SkipReasonSymlink
+					case special[i]:
+						reason = SkipReasonSpecial
+					}
+					res.SkippedPaths[normName(rel)] = reason
+				}
 				continue
 			}
 			rel, ok := relPathFor(kind, rootPath, e.FullPath)

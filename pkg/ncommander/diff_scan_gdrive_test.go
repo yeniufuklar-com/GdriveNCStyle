@@ -308,6 +308,9 @@ func TestGDriveScannerGoogleDocAndShortcut(t *testing.T) {
 	if res.Skipped != 1 {
 		t.Fatalf("Skipped = %d, want 1 (the shortcut)", res.Skipped)
 	}
+	if got := res.SkippedPaths; len(got) != 1 || got["Kısayol"] != "shortcut" {
+		t.Fatalf("SkippedPaths = %v, want {Kısayol: shortcut}", got)
+	}
 	if _, ok := res.Entries["Kısayol"]; ok {
 		t.Fatal("a shortcut must not be recorded")
 	}
@@ -401,4 +404,43 @@ func TestGDriveScannerRootErrorAndCancel(t *testing.T) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 	fd.check()
+}
+
+func TestGDriveScannerSkippedPaths(t *testing.T) {
+	fd := &scanFakeDrive{
+		t: t,
+		children: map[string][]map[string]any{
+			"root": {driveFolder("idA", "A")},
+			"idA": {
+				{"id": "sc1", "name": "S", "mimeType": driveShortcutMimeType,
+					"shortcutDetails": map[string]any{"targetId": "idT", "targetMimeType": FolderMimeType}},
+				driveFile("f1", `a\b`, 1, "m1"),
+				driveFile("f2", "x/y", 1, "m2"),
+				driveFile("f3", "..", 1, "m3"),
+				driveFile("f4", "ok.txt", 1, "m4"),
+			},
+		},
+	}
+	res, err := NewTreeScanner(NewGDriveFileSource(fd.service())).Scan(context.Background(), "/", nil)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	fd.check()
+	if res.Skipped != 4 {
+		t.Fatalf("Skipped = %d, want 4", res.Skipped)
+	}
+	// A name containing "/" or a "." / ".." name has no rel path that could
+	// match an item on the other side: counter only.
+	want := map[string]string{"A/S": "shortcut", `A/a\b`: "unaddressable_name"}
+	if len(res.SkippedPaths) != len(want) {
+		t.Fatalf("SkippedPaths = %v, want %v", res.SkippedPaths, want)
+	}
+	for k, v := range want {
+		if res.SkippedPaths[k] != v {
+			t.Fatalf("SkippedPaths = %v, want %v", res.SkippedPaths, want)
+		}
+	}
+	if got := strings.Join(sortedKeys(res.Entries), ","); got != "A,A/ok.txt" {
+		t.Fatalf("keys = %s", got)
+	}
 }
