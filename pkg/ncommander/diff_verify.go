@@ -78,17 +78,17 @@ func verifySnapshot(ctx context.Context, fs FileSource, p string, snap *ItemSnap
 		}
 		return false, VerifyReasonChanged, nil
 	}
-	ok, reason, _, err = verifyDirScan(ctx, fs, p, snap, true)
+	ok, reason, _, err = verifyDirScan(ctx, fs, p, snap, folderCompare{})
 	return ok, reason, err
 }
 
 // verifyFolder is verifySnapshot for a folder item that also returns the
 // verifying scan: a diff move enqueues the folder's children from it, so
-// nothing that appears after the check is moved. compareCounts=false skips
+// nothing that appears after the check is moved. cmp.relaxed skips
 // only the count/bytes comparison (a resumed job that already moved some of
 // the folder's files); existence, type, the size limit, unreadable
 // subfolders and duplicate names are still checked.
-func verifyFolder(ctx context.Context, fs FileSource, p string, snap *ItemSnapshot, compareCounts bool) (bool, string, *ScanResult, error) {
+func verifyFolder(ctx context.Context, fs FileSource, p string, snap *ItemSnapshot, cmp folderCompare) (bool, string, *ScanResult, error) {
 	if err := ctx.Err(); err != nil {
 		return false, "", nil, err
 	}
@@ -105,7 +105,10 @@ func verifyFolder(ctx context.Context, fs FileSource, p string, snap *ItemSnapsh
 	if !entry.IsDir || (snap != nil && !snap.IsDir) {
 		return false, VerifyReasonChanged, nil, nil
 	}
-	return verifyDirScan(ctx, fs, p, snap, compareCounts && snap != nil)
+	if snap == nil {
+		cmp.relaxed = true
+	}
+	return verifyDirScan(ctx, fs, p, snap, cmp)
 }
 
 // fileMatchesSnapshot bir dosya girdisinin anlık görüntüyle aynı olup
@@ -133,7 +136,17 @@ func fileMatchesSnapshot(kind FileSourceKind, e *FileEntry, snap *ItemSnapshot, 
 // errVerifyLimit tarama sınırı aşıldığında taramayı durdurmak için.
 var errVerifyLimit = errors.New("verify limit exceeded")
 
-func verifyDirScan(ctx context.Context, fs FileSource, p string, snap *ItemSnapshot, compareCounts bool) (bool, string, *ScanResult, error) {
+// folderCompare says how a folder's scan is compared with its snapshot.
+// moved: files an earlier run of a resumed job already moved out of the
+// folder (NFC relative path → recorded size); those no longer in the folder
+// are added back before the comparison. relaxed: no count/bytes comparison
+// (a resumed job whose moved sizes are unknown).
+type folderCompare struct {
+	moved   map[string]int64
+	relaxed bool
+}
+
+func verifyDirScan(ctx context.Context, fs FileSource, p string, snap *ItemSnapshot, cmp folderCompare) (bool, string, *ScanResult, error) {
 	sctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	limit := diffVerifyMaxEntries
@@ -173,8 +186,20 @@ func verifyDirScan(ctx context.Context, fs FileSource, p string, snap *ItemSnaps
 			}
 		}
 	}
-	if compareCounts && (res.Files != snap.SubtreeFiles || res.Dirs != snap.SubtreeDirs || bytes != snap.SubtreeBytes) {
-		return false, VerifyReasonChanged, nil, nil
+	if !cmp.relaxed {
+		files := res.Files
+		for rel, size := range cmp.moved {
+			// Still in the folder: completed without leaving the source
+			// (a folder task, a kept source); already counted by the scan.
+			if _, still := res.Entries[rel]; still {
+				continue
+			}
+			files++
+			bytes += size
+		}
+		if files != snap.SubtreeFiles || res.Dirs != snap.SubtreeDirs || bytes != snap.SubtreeBytes {
+			return false, VerifyReasonChanged, nil, nil
+		}
 	}
 	return true, "", res, nil
 }
@@ -412,11 +437,35 @@ func (e *TransferEngine) planVerifiedFolder(op OperationType, srcFs FileSource, 
 	return plan, true
 }
 
-// anyCompletedUnder reports whether a path an earlier run of this job
-// already transferred lies inside folder.
-func anyCompletedUnder(kind FileSourceKind, folder string, done map[string]struct{}) bool {
+// completedFolderCompare builds the folder comparison of a resumed job:
+// every path an earlier run already transferred inside folder, keyed by its
+// NFC path relative to folder, with its recorded size. If any size is
+// unknown the comparison is relaxed. any=false: nothing inside folder was
+// completed (the plain comparison applies).
+func completedFolderCompare(kind FileSourceKind, folder string, done map[string]struct{}, sizes map[string]int64) (cmp folderCompare, any bool) {
 	for p := range done {
-		if isSubPath(kind, folder, p) && !samePath(kind, folder, p) {
+		rel, ok := relUnder(kind, folder, p)
+		if !ok || rel == "" {
+			continue
+		}
+		any = true
+		size, known := sizes[p]
+		if !known {
+			return folderCompare{relaxed: true}, true
+		}
+		if cmp.moved == nil {
+			cmp.moved = make(map[string]int64)
+		}
+		cmp.moved[normName(rel)] = size
+	}
+	return cmp, any
+}
+
+// anyExactName reports whether a job's items must match exact names (a
+// retry of diff list items).
+func anyExactName(details []QueueItemDetail) bool {
+	for _, d := range details {
+		if d.ExactName {
 			return true
 		}
 	}

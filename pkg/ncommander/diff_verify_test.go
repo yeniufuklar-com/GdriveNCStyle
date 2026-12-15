@@ -709,8 +709,15 @@ func captureLogs(m *Manager) func() []string {
 }
 
 func TestDiffFolderMoveResumesAfterPartial(t *testing.T) {
-	// 1. çalıştırma F'nin bir dosyasını taşıdıktan sonra durdu (kota vb.);
-	// sürdürülen iş klasörün kalanını taşır, hiçbir şey atlanmaz.
+	// 1. çalıştırma F'nin bir dosyasını taşıdıktan sonra durdu (kota vb.).
+	// Sürdürülen iş, taşınanları kayıtlı boyutlarıyla geri sayarak klasörü
+	// anlık görüntüyle karşılaştırır.
+	t.Run("unchanged", func(t *testing.T) { resumePartialFolderMove(t, false) })
+	// Sürdürmeden önce F'ye dosya eklendi: değişmiş, hiçbir şey silinmez.
+	t.Run("file added before resume", func(t *testing.T) { resumePartialFolderMove(t, true) })
+}
+
+func resumePartialFolderMove(t *testing.T, addFile bool) {
 	f := newDiffJobFixture(t)
 	dbPath := filepath.Join(f.Base, "resume.db")
 	F := filepath.Join(f.Src, "F")
@@ -736,6 +743,10 @@ func TestDiffFolderMoveResumesAfterPartial(t *testing.T) {
 	if err := m1.GetQueueDB().Close(); err != nil {
 		t.Fatal(err)
 	}
+	added := filepath.Join(F, "sub", "added.txt")
+	if addFile {
+		writeTestFile(t, added, "added while paused")
+	}
 
 	m2, finished := newDetailedManager(t, dbPath)
 	t.Cleanup(func() { _ = m2.GetQueueDB().Close() })
@@ -743,15 +754,49 @@ func TestDiffFolderMoveResumesAfterPartial(t *testing.T) {
 		t.Fatal(err)
 	}
 	fe := waitFinished(t, m2, finished)
-	if len(fe.Errors) > 0 || fe.Skipped != 0 {
-		t.Fatalf("errors=%v skipped=%d", fe.Errors, fe.Skipped)
+	if len(fe.Errors) > 0 {
+		t.Fatalf("errors=%v", fe.Errors)
 	}
 	assertFile(t, filepath.Join(f.Tgt, "F", "x.txt"), "x")
+	items, _ := m2.GetFailedItems("")
+
+	if addFile {
+		if fe.Skipped != 1 || len(items) != 1 || items[0].SrcPath != F || items[0].Status != QueueItemStatusSkipped || items[0].ErrorMsg != VerifyReasonChanged {
+			t.Fatalf("skipped=%d items=%+v, want F SKIPPED changed", fe.Skipped, items)
+		}
+		assertFile(t, filepath.Join(F, "sub", "y.txt"), "y")
+		assertFile(t, filepath.Join(F, "z.txt"), "z")
+		assertFile(t, added, "added while paused")
+		assertMissing(t, filepath.Join(f.Tgt, "F", "z.txt"))
+		return
+	}
+	if fe.Skipped != 0 || len(items) != 0 {
+		t.Fatalf("skipped=%d items=%+v, want none", fe.Skipped, items)
+	}
 	assertFile(t, filepath.Join(f.Tgt, "F", "sub", "y.txt"), "y")
 	assertFile(t, filepath.Join(f.Tgt, "F", "z.txt"), "z")
 	assertMissing(t, F)
-	if items, _ := m2.GetFailedItems(""); len(items) != 0 {
-		t.Fatalf("no failed/skipped items expected: %+v", items)
+}
+
+func TestCompletedFolderCompare(t *testing.T) {
+	F := filepath.Join("/s", "F")
+	done := map[string]struct{}{
+		filepath.Join(F, "x.txt"):        {},
+		filepath.Join(F, "sub", "y.txt"): {},
+		filepath.Join("/s", "other.txt"): {},
+	}
+	sizes := map[string]int64{filepath.Join(F, "x.txt"): 3, filepath.Join(F, "sub", "y.txt"): 4}
+	cmp, any := completedFolderCompare(SourceLocal, F, done, sizes)
+	if !any || cmp.relaxed || len(cmp.moved) != 2 || cmp.moved["x.txt"] != 3 || cmp.moved["sub/y.txt"] != 4 {
+		t.Fatalf("cmp=%+v any=%v", cmp, any)
+	}
+	// Bir boyut bilinmiyor: gevşek karşılaştırma.
+	delete(sizes, filepath.Join(F, "x.txt"))
+	if cmp, _ := completedFolderCompare(SourceLocal, F, done, sizes); !cmp.relaxed {
+		t.Fatalf("unknown size must relax: %+v", cmp)
+	}
+	if cmp, any := completedFolderCompare(SourceLocal, filepath.Join("/s", "G"), done, nil); any || cmp.relaxed || cmp.moved != nil {
+		t.Fatalf("nothing completed inside G: %+v %v", cmp, any)
 	}
 }
 
@@ -841,6 +886,21 @@ func TestDiffRetryKeepsExactName(t *testing.T) {
 	}
 	if fe := waitFinished(t, f.Manager, f.Finished); len(fe.Errors) > 0 || fe.Skipped != 1 {
 		t.Fatalf("retry errors=%v skipped=%d", fe.Errors, fe.Skipped)
+	}
+	assertFile(t, lower, "a different file")
+	assertMissing(t, filepath.Join(f.Tgt, "a.txt"))
+	assertMissing(t, filepath.Join(f.Tgt, "A.txt"))
+
+	// Yeniden denemenin yeniden denemesi de tam adı korur.
+	var retryID string
+	if err := f.Manager.GetQueueDB().db.QueryRow(`SELECT id FROM queue_jobs WHERE id != ? ORDER BY created_at DESC LIMIT 1`, jobID).Scan(&retryID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Manager.RetryFailedItems(retryID); err != nil {
+		t.Fatal(err)
+	}
+	if fe := waitFinished(t, f.Manager, f.Finished); len(fe.Errors) > 0 || fe.Skipped != 1 {
+		t.Fatalf("second retry errors=%v skipped=%d", fe.Errors, fe.Skipped)
 	}
 	assertFile(t, lower, "a different file")
 	assertMissing(t, filepath.Join(f.Tgt, "a.txt"))

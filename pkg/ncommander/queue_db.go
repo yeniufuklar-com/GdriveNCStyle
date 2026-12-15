@@ -798,6 +798,35 @@ func (q *QueueDB) GetCompletedItemPaths(jobID string) (map[string]struct{}, erro
 	return out, rows.Err()
 }
 
+// GetCompletedItemSizes returns the recorded size of every source path
+// recorded COMPLETED for jobID (a resumed diff folder move uses them to
+// check the folder against its snapshot, the moved files included).
+func (q *QueueDB) GetCompletedItemSizes(jobID string) (map[string]int64, error) {
+	out := make(map[string]int64)
+	if q == nil || jobID == "" {
+		return out, nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.db == nil {
+		return out, nil
+	}
+	rows, err := q.db.Query(`SELECT src_path, MAX(size) FROM queue_items WHERE job_id = ? AND status = 'COMPLETED' GROUP BY src_path;`, jobID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p string
+		var size int64
+		if err := rows.Scan(&p, &size); err != nil {
+			return nil, err
+		}
+		out[p] = size
+	}
+	return out, rows.Err()
+}
+
 // ClaimJobForResume atomically moves jobID from one of the from statuses to
 // RESUMING. Exactly one concurrent caller gets true.
 func (q *QueueDB) ClaimJobForResume(jobID string, from []string) (bool, error) {

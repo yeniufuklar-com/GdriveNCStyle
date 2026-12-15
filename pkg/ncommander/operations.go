@@ -846,11 +846,11 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 
 	e.log("INFO", i18n.Tf("log_operations_009", "NCommander: %d adet başarısız dosya yeniden kuyruğa ekleniyor (Orijinal İş: %s)...", len(items), jobID))
 
-	if hasRelTarget(origDetails) || hasAnySnapshot(origDetails) {
+	if hasRelTarget(origDetails) || hasAnySnapshot(origDetails) || anyExactName(origDetails) {
 		// A retry never re-verifies snapshots (the user chose to retry the
 		// item, §12.6), not even when it is later resumed: they are not
 		// stored. A diff list item keeps its exact name (ExactName).
-		details := retryWithoutSnapshots(retryItemDetails(srcFs.Kind(), tgtFs.Kind(), targetDir, origDetails, failedItems), hasAnySnapshot(origDetails))
+		details := retryWithoutSnapshots(retryItemDetails(srcFs.Kind(), tgtFs.Kind(), targetDir, origDetails, failedItems), hasAnySnapshot(origDetails) || anyExactName(origDetails))
 		_, err := e.startTransferDetails(context.Background(), op, srcFs, details, tgtFs, targetDir, conflict, workers, maxSpeed, nil, "", "", nil)
 		return err
 	}
@@ -1766,6 +1766,12 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 		var scanOpts scanEnqueueOpts
 		if job.Resumed {
 			scanOpts.alreadyCompleted = job.AlreadyCompleted
+			// The carried COMPLETED items now belong to this job's record.
+			if job.CompletedCarried && e.queueDB != nil && job.ID != "" {
+				if sizes, sErr := e.queueDB.GetCompletedItemSizes(job.ID); sErr == nil {
+					scanOpts.completedSizes = sizes
+				}
+			}
 		}
 		err := e.streamScanAndEnqueueOpts(gateCtx, job.ID, op, srcFs, items, tgtFs, targetDir, taskChan, &sourceFolders, &sourceFoldersMu, scanOpts)
 		if err != nil && halter.IsHalted() && errors.Is(err, context.Canceled) {
@@ -2179,6 +2185,9 @@ type scanEnqueueOpts struct {
 	// verified without the count/bytes comparison (part of it is moved
 	// already); each remaining file keeps its own move checks.
 	alreadyCompleted map[string]struct{}
+	// completedSizes: recorded sizes of those paths (nil: unknown, the
+	// comparison is then relaxed for folders with completed paths).
+	completedSizes map[string]int64
 }
 
 func (e *TransferEngine) streamScanAndEnqueueOpts(
@@ -2361,11 +2370,11 @@ func (e *TransferEngine) streamScanAndEnqueueOpts(
 			if item.Snapshot.IsDir != matched.IsDir {
 				skipReason = VerifyReasonChanged
 			} else if matched.IsDir {
-				compareCounts := !anyCompletedUnder(srcFs.Kind(), matched.FullPath, opts.alreadyCompleted)
-				if !compareCounts {
+				cmp, _ := completedFolderCompare(srcFs.Kind(), matched.FullPath, opts.alreadyCompleted, opts.completedSizes)
+				if cmp.relaxed {
 					e.log("INFO", i18n.Tf("log_diff_005", "NCommander: Devam ettirilen işte '%s' klasörünün bir kısmı zaten taşınmıştı; klasör sayı/boyut karşılaştırması atlandı, kalan her dosya taşınırken ayrıca doğrulanır.", matched.FullPath))
 				}
-				ok, reason, res, verr := verifyFolder(ctx, srcFs, matched.FullPath, item.Snapshot, compareCounts)
+				ok, reason, res, verr := verifyFolder(ctx, srcFs, matched.FullPath, item.Snapshot, cmp)
 				if verr != nil && ctx.Err() != nil {
 					return ctx.Err()
 				}
