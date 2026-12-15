@@ -5356,3 +5356,67 @@ textarea.nc-share-input {
     border-color: #55ff55;
     color: #55ff55;
 }
+
+/* ---- Shared diff list (NCommander + Compare) ---- */
+.nc-diff-only { color: var(--primary, #2563eb); }
+.nc-diff-modified { color: var(--warning-hover, #d97706); }
+.nc-diff-conflict { color: var(--danger, #ef4444); font-weight: 600; }
+.nc-diff-contains { color: var(--text-muted, #64748b); font-style: italic; }
+.nc-diff-blocked { color: var(--text-muted, #64748b); opacity: 0.65; text-decoration: line-through dotted; }
+
+.nc-diff-dialog-overlay { z-index: 20000; }
+.nc-diff-dialog {
+    background: var(--bg-card, #ffffff);
+    color: var(--text-color, #1e293b);
+    border: 1px solid var(--border-color, #e2e8f0);
+    border-radius: var(--radius, 8px);
+    box-shadow: var(--shadow-md, 0 4px 6px -1px rgba(0, 0, 0, 0.1));
+    width: 620px;
+    max-width: 94vw;
+    max-height: 88vh;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 16px 18px;
+}
+.nc-diff-dlg-title { margin: 0 0 4px 0; font-size: 1.05rem; }
+.nc-diff-dlg-cats { display: flex; flex-direction: column; gap: 4px; }
+.nc-diff-dlg-cat, .nc-diff-dlg-legacy { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.nc-diff-dlg-summary { font-weight: 600; }
+.nc-diff-dlg-target, .nc-diff-dlg-excluded { color: var(--text-muted, #64748b); font-size: 0.9rem; }
+.nc-diff-dlg-list {
+    flex: 1 1 auto;
+    min-height: 80px;
+    max-height: 260px;
+    overflow-y: auto;
+    border: 1px solid var(--border-color, #e2e8f0);
+    border-radius: 6px;
+    padding: 4px 6px;
+    font-family: monospace;
+    font-size: 0.85rem;
+}
+.nc-diff-dlg-row { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nc-diff-dlg-more { color: var(--text-muted, #64748b); font-style: italic; }
+.nc-diff-dlg-warning:empty, .nc-diff-dlg-error:empty,
+.nc-diff-dlg-target:empty, .nc-diff-dlg-excluded:empty { display: none; }
+.nc-diff-dlg-warning { font-size: 0.9rem; }
+.nc-diff-dlg-danger {
+    color: #ffffff;
+    background: var(--danger, #ef4444);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-weight: 600;
+}
+.nc-diff-dlg-error { color: var(--danger, #ef4444); font-size: 0.9rem; }
+.nc-diff-dlg-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.nc-theme-retro .nc-diff-dialog {
+    background: var(--nc-window-bg, #000080);
+    color: var(--nc-panel-fg, #ffffff);
+    border-color: var(--nc-inactive-border, #00aaaa);
+}
+.nc-theme-retro .nc-diff-only,
+.nc-theme-retro .nc-diff-modified,
+.nc-theme-retro .nc-diff-contains,
+.nc-theme-retro .nc-diff-blocked { color: var(--nc-panel-fg, #ffffff); }
+.nc-theme-retro .nc-diff-dlg-target, .nc-theme-retro .nc-diff-dlg-excluded,
+.nc-theme-retro .nc-diff-dlg-more { color: var(--nc-panel-fg, #ffffff); }
