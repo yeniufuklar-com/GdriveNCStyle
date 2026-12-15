@@ -211,6 +211,8 @@ type deleteRecordingSource struct {
 	calls   []string
 	entries map[string][]FileEntry // üst klasör → içerik
 	stats   map[string]*FileEntry  // Stat yanıtı (varsa entries yerine)
+	// statSeq: art arda Stat yanıtları (ilk çağrı ilk öğe; tükenince stats).
+	statSeq map[string][]*FileEntry
 }
 
 func (s *deleteRecordingSource) record(c string) {
@@ -259,6 +261,14 @@ func (s *deleteRecordingSource) Exists(ctx context.Context, p string) (bool, err
 }
 func (s *deleteRecordingSource) Stat(ctx context.Context, p string) (*FileEntry, error) {
 	s.record("stat:" + p)
+	s.mu.Lock()
+	if seq := s.statSeq[p]; len(seq) > 0 {
+		e := *seq[0]
+		s.statSeq[p] = seq[1:]
+		s.mu.Unlock()
+		return &e, nil
+	}
+	s.mu.Unlock()
 	if e, ok := s.stats[p]; ok {
 		c := *e
 		return &c, nil
@@ -590,18 +600,24 @@ func TestDeleteJobDriveUsesExactItem(t *testing.T) {
 			{Name: "dup.txt", FullPath: "/F/dup.txt", DriveID: "ID3", Size: 3},
 			{Name: "dup.txt", FullPath: "/F/dup.txt", DriveID: "ID4", Size: 3},
 			{Name: "two.txt", FullPath: "/F/two.txt", DriveID: "ID5", Size: 3},
+			{Name: "noid.txt", FullPath: "/F/noid.txt", Size: 3},
+			{Name: "flip.txt", FullPath: "/F/flip.txt", DriveID: "ID7", Size: 3},
 		},
 	}, stats: map[string]*FileEntry{
 		// The path resolves to another item than the listed one.
-		"/F/two.txt": {Name: "two.txt", FullPath: "/F/two.txt", DriveID: "ID6", Size: 3},
+		"/F/two.txt":  {Name: "two.txt", FullPath: "/F/two.txt", DriveID: "ID6", Size: 3},
+		"/F/flip.txt": {Name: "flip.txt", FullPath: "/F/flip.txt", DriveID: "ID8", Size: 3},
+	}, statSeq: map[string][]*FileEntry{
+		// The listed item at first, another one right before the delete.
+		"/F/flip.txt": {{Name: "flip.txt", FullPath: "/F/flip.txt", DriveID: "ID7", Size: 3}},
 	}}
-	details := []QueueItemDetail{{Path: "/F/one.txt"}, {Path: "/F/dup.txt"}, {Path: "/F/two.txt"}}
+	details := []QueueItemDetail{{Path: "/F/one.txt"}, {Path: "/F/dup.txt"}, {Path: "/F/two.txt"}, {Path: "/F/noid.txt"}, {Path: "/F/flip.txt"}}
 	jobID, err := f.Manager.transferEngine.startDeleteJob(context.Background(), drive, details, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	fe := waitFinished(t, f.Manager, f.Finished)
-	if len(fe.Errors) > 0 || fe.Skipped != 2 {
+	if len(fe.Errors) > 0 || fe.Skipped != 4 {
 		t.Fatalf("errors=%v skipped=%d", fe.Errors, fe.Skipped)
 	}
 	var deletes []string
@@ -616,6 +632,8 @@ func TestDeleteJobDriveUsesExactItem(t *testing.T) {
 	items := itemsByPath(t, f.Manager, jobID)
 	assertSkipped(t, items, "/F/dup.txt", VerifyReasonChanged)
 	assertSkipped(t, items, "/F/two.txt", VerifyReasonChanged)
+	assertSkipped(t, items, "/F/noid.txt", VerifyReasonChanged)
+	assertSkipped(t, items, "/F/flip.txt", VerifyReasonChanged)
 }
 
 func TestDeleteJobIgnoresForeignListing(t *testing.T) {
@@ -642,4 +660,102 @@ func TestDeleteJobIgnoresForeignListing(t *testing.T) {
 		}
 	}
 	assertSkipped(t, itemsByPath(t, f.Manager, jobID), item, VerifyReasonNotFound)
+}
+
+func TestDeleteJobRefusesNonCanonicalPath(t *testing.T) {
+	// "/a/b/" path.Dir/Base ile "/a/b" + "b" olurdu: "/a/b/b" silinirdi.
+	// Kurallı olmayan yol kaynağa hiç çağrı yapılmadan reddedilir.
+	f := newDeleteFixture(t)
+	nonCanonical := []string{"/a/b/", "/a/./b", "/a/../b", " /a/b", "/a/b ", "/a//b"}
+	for _, kind := range []FileSourceKind{SourceFTP, SourceSFTP, SourceNCShare, SourceGDrive} {
+		src := &deleteRecordingSource{kind: kind, entries: map[string][]FileEntry{
+			"/a":   {{Name: "b", FullPath: "/a/b", IsDir: true, DriveID: "IDB"}},
+			"/a/b": {{Name: "b", FullPath: "/a/b/b", DriveID: "IDBB"}},
+		}}
+		details := make([]QueueItemDetail, 0, len(nonCanonical))
+		for _, p := range nonCanonical {
+			details = append(details, QueueItemDetail{Path: p})
+		}
+		jobID, err := f.Manager.transferEngine.startDeleteJob(context.Background(), src, details, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fe := waitFinished(t, f.Manager, f.Finished)
+		if len(fe.Errors) != len(nonCanonical) {
+			t.Fatalf("%s: errors = %v, want %d refusals", kind, fe.Errors, len(nonCanonical))
+		}
+		if got := src.Calls(); len(got) != 0 {
+			t.Fatalf("%s: source calls = %v, want none", kind, got)
+		}
+		items := itemsByPath(t, f.Manager, jobID)
+		for _, p := range nonCanonical {
+			if it, ok := items[p]; !ok || it.Status != "FAILED" {
+				t.Fatalf("%s %q = %+v, want FAILED", kind, p, it)
+			}
+		}
+	}
+
+	// Yerel: aynı kural (filepath.Clean).
+	okDir := filepath.Join(f.Base, "x")
+	local := &deleteRecordingSource{kind: SourceLocal, entries: map[string][]FileEntry{
+		okDir: {{Name: "y", FullPath: filepath.Join(okDir, "y"), IsDir: true}},
+	}}
+	sep := string(filepath.Separator)
+	localBad := []string{okDir + sep + "y" + sep, okDir + sep + "." + sep + "y", okDir + sep + "z" + sep + ".." + sep + "y", " " + filepath.Join(okDir, "y")}
+	details := make([]QueueItemDetail, 0, len(localBad))
+	for _, p := range localBad {
+		details = append(details, QueueItemDetail{Path: p})
+	}
+	if _, err := f.Manager.transferEngine.startDeleteJob(context.Background(), local, details, ""); err != nil {
+		t.Fatal(err)
+	}
+	if fe := waitFinished(t, f.Manager, f.Finished); len(fe.Errors) != len(localBad) {
+		t.Fatalf("local errors = %v", fe.Errors)
+	}
+	if got := local.Calls(); len(got) != 0 {
+		t.Fatalf("local source calls = %v, want none", got)
+	}
+}
+
+func TestStartDeleteJobRequiresSnapshotsForDiff(t *testing.T) {
+	f := newDeleteFixture(t)
+	a := filepath.Join(f.Src, "a.txt")
+	d := filepath.Join(f.Src, "D")
+	writeTestFile(t, a, "a")
+	writeTestFile(t, filepath.Join(d, "x.txt"), "x")
+	details := []QueueItemDetail{
+		{Path: a, Name: "a.txt", Snapshot: fileSnap(t, a)},
+		{Path: d, Name: "D", IsDir: true}, // anlık görüntüsü unutulmuş
+	}
+	if _, err := f.Manager.StartDeleteJob(context.Background(), "local", details, "diff_1"); err == nil {
+		t.Fatal("diff delete job without a snapshot accepted")
+	}
+	jobs, err := f.Manager.GetQueueDB().GetQueueJobs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 0 {
+		t.Fatalf("a refused job must not be queued: %+v", jobs)
+	}
+	assertExists(t, a)
+	assertFile(t, filepath.Join(d, "x.txt"), "x")
+}
+
+func TestDeleteJobVerifiesSnapshotWithoutDiffID(t *testing.T) {
+	// Verilen anlık görüntü her zaman doğrulanır (DiffID olmasa da; ilk
+	// çalıştırma ile sürdürme aynı davranır).
+	f := newDeleteFixture(t)
+	a := filepath.Join(f.Src, "a.txt")
+	writeTestFile(t, a, "a")
+	snap := fileSnap(t, a)
+	writeTestFile(t, a, "a changed")
+	jobID, err := f.Manager.StartDeleteJob(context.Background(), "local", []QueueItemDetail{{Path: a, Snapshot: snap}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fe := waitFinished(t, f.Manager, f.Finished); len(fe.Errors) > 0 || fe.Skipped != 1 {
+		t.Fatalf("errors=%v skipped=%d", fe.Errors, fe.Skipped)
+	}
+	assertFile(t, a, "a changed")
+	assertSkipped(t, itemsByPath(t, f.Manager, jobID), a, VerifyReasonChanged)
 }

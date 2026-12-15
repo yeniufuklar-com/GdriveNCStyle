@@ -36,9 +36,10 @@ type trasher interface {
 }
 
 // StartDeleteJob starts (or queues) a delete job for items of srcKind and
-// returns its job id. Items keep their Snapshot (verified right before each
-// delete while the job runs with diffID, or is resumed); RelTarget and
-// TargetSnapshot are dropped (a delete has no target).
+// returns its job id. An item's Snapshot, when present, is verified right
+// before it is deleted (first run and resume alike); with a diffID every item
+// must have one. RelTarget and TargetSnapshot are dropped (a delete has no
+// target).
 func (m *Manager) StartDeleteJob(ctx context.Context, srcKind string, details []QueueItemDetail, diffID string) (string, error) {
 	if len(details) == 0 {
 		return "", fmt.Errorf("silinecek öğe yok")
@@ -47,6 +48,12 @@ func (m *Manager) StartDeleteJob(ctx context.Context, srcKind string, details []
 	for i, d := range details {
 		if strings.TrimSpace(d.Path) == "" {
 			return "", fmt.Errorf("silinecek öğenin yolu boş (sıra %d)", i)
+		}
+		if diffID != "" && d.Snapshot == nil {
+			// A diff list delete is only ever done after re-verification:
+			// an item without its snapshot is a caller error, never an
+			// unverified delete.
+			return "", fmt.Errorf("fark listesi silme öğesinin anlık görüntüsü yok: %s", d.Path)
 		}
 		if d.Name == "" {
 			d.Name = extractBaseName(d.Path)
@@ -72,61 +79,79 @@ func (e *TransferEngine) startDeleteJob(ctx context.Context, srcFs FileSource, d
 }
 
 // deleteJobGuard refuses, before the source is called at all, every path a
-// queued delete must never touch: empty or relative paths, IDs, roots and
-// volumes, protected system folders (local), the Drive root and virtual
-// folders. The sources keep their own guards as well (validateLocalDeleteTarget
-// in LocalFileSource.Trash, GDriveFileSource.Delete's root checks).
+// queued delete must never touch: empty, relative or non-canonical paths,
+// IDs, roots and volumes, protected system folders (local), the Drive root
+// and virtual folders. A path must already be in its canonical form for its
+// kind (the string checked is the string used): "/a/b/" would otherwise be
+// split into the parent "/a/b" and the name "b". The sources keep their own
+// guards as well (validateLocalDeleteTarget in LocalFileSource.Trash,
+// GDriveFileSource.Delete's root checks).
 func deleteJobGuard(kind FileSourceKind, p string) error {
-	raw := strings.TrimSpace(p)
-	if raw == "" {
+	if strings.TrimSpace(p) == "" {
 		return fmt.Errorf("silinecek yol boş")
 	}
-	if strings.HasPrefix(raw, "id:") {
+	if strings.HasPrefix(strings.TrimSpace(p), "id:") {
 		return fmt.Errorf("kimlikle verilen öğe kuyrukta silinemez: %s", p)
 	}
+	if c := canonicalDeletePath(kind, p); c != p {
+		return fmt.Errorf("silinecek yol kurallı biçimde değil (%q, beklenen %q); silinmedi", p, c)
+	}
 	if kind == SourceLocal {
-		if !filepath.IsAbs(raw) {
+		if !filepath.IsAbs(p) {
 			return fmt.Errorf("göreli yerel yol silinemez: %s", p)
 		}
-		clean := filepath.Clean(raw)
-		if isRootOrVolume(clean) {
+		if isRootOrVolume(p) {
 			return fmt.Errorf("kök dizin silinemez: %s", p)
 		}
-		if isProtectedSystemPath(clean) {
+		if isProtectedSystemPath(p) {
 			return fmt.Errorf("korunan sistem klasörü silinemez: %s", p)
 		}
 		return nil
 	}
-	norm := normalizeVirtualPath(raw)
-	if norm == "/" || isDriveLetterRoot(norm) {
+	if p == "/" || isDriveLetterRoot(p) {
 		return fmt.Errorf("kök dizin silinemez: %s", p)
 	}
-	if kind == SourceGDrive {
-		if strings.EqualFold(raw, "root") || isSharedWithMeRoot(raw) || norm == SharedWithMeVirtualPath {
-			return fmt.Errorf("kök veya sanal klasör silinemez: %s", p)
-		}
+	if kind == SourceGDrive && (isSharedWithMeRoot(p) || p == SharedWithMeVirtualPath) {
+		return fmt.Errorf("kök veya sanal klasör silinemez: %s", p)
 	}
 	return nil
 }
 
-// isDriveLetterRoot: "/C:" (a normalized "C:\" or "C:/" of a Windows host).
-func isDriveLetterRoot(norm string) bool {
-	s := strings.TrimPrefix(norm, "/")
+// canonicalDeletePath is the canonical form of a delete item path: local
+// filepath.Clean; remote path.Clean with a leading "/" (no trailing "/",
+// no "." or ".." segments, no "//"); Drive also without "\" (the Drive
+// source reads it as a separator). Surrounding whitespace is never part of
+// it.
+func canonicalDeletePath(kind FileSourceKind, p string) string {
+	t := strings.TrimSpace(p)
+	if kind == SourceLocal {
+		return filepath.Clean(t)
+	}
+	if kind == SourceGDrive {
+		return normalizeVirtualPath(t)
+	}
+	c := path.Clean(t)
+	if !strings.HasPrefix(c, "/") {
+		c = "/" + c
+	}
+	return c
+}
+
+// isDriveLetterRoot: "/C:" (the "C:\" or "C:/" root of a Windows host).
+func isDriveLetterRoot(p string) bool {
+	s := strings.TrimPrefix(p, "/")
 	return len(s) == 2 && s[1] == ':' && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z'))
 }
 
 // deleteItemParent splits a delete item path into its parent folder and name
-// with the source's path rules (as the transfer scanner does).
+// with the source's path rules. Paths are canonical (deleteJobGuard), so the
+// split is exact.
 func deleteItemParent(kind FileSourceKind, p string) (string, string) {
-	switch kind {
-	case SourceLocal:
-		clean := filepath.Clean(p)
-		return filepath.Dir(clean), filepath.Base(clean)
-	case SourceGDrive:
-		norm := normalizeVirtualPath(p)
-		return path.Dir(norm), path.Base(norm)
+	c := canonicalDeletePath(kind, p)
+	if kind == SourceLocal {
+		return filepath.Dir(c), filepath.Base(c)
 	}
-	return path.Dir(p), path.Base(p)
+	return path.Dir(c), path.Base(c)
 }
 
 // locateDeleteItem finds the item in its parent listing under exactly its
@@ -209,22 +234,33 @@ func (e *TransferEngine) deleteJobItem(ctx context.Context, srcFs FileSource, it
 		return deleteOutcome{err: err}
 	}
 
-	if kind == SourceGDrive && matched.DriveID != "" {
-		// The path GDriveFileSource resolves (for the verification and the
-		// delete) must be the listed item, never a same-named other one.
+	// Drive: the path GDriveFileSource resolves (for the verification and
+	// the delete) must be the listed item, never a same-named other one. An
+	// entry without an ID cannot be told apart: changed.
+	driveIdentity := func() *deleteOutcome {
+		if kind != SourceGDrive {
+			return nil
+		}
+		if matched.DriveID == "" {
+			return &deleteOutcome{skipReason: VerifyReasonChanged}
+		}
 		st, sErr := srcFs.Stat(ctx, target)
 		if sErr != nil {
 			if ctx.Err() != nil {
-				return deleteOutcome{stopped: true}
+				return &deleteOutcome{stopped: true}
 			}
 			if errors.Is(sErr, os.ErrNotExist) {
-				return deleteOutcome{skipReason: VerifyReasonNotFound}
+				return &deleteOutcome{skipReason: VerifyReasonNotFound}
 			}
-			return deleteOutcome{err: sErr}
+			return &deleteOutcome{err: sErr}
 		}
 		if st == nil || st.DriveID != matched.DriveID {
-			return deleteOutcome{skipReason: VerifyReasonChanged}
+			return &deleteOutcome{skipReason: VerifyReasonChanged}
 		}
+		return nil
+	}
+	if o := driveIdentity(); o != nil {
+		return *o
 	}
 
 	if item.Snapshot != nil {
@@ -247,11 +283,18 @@ func (e *TransferEngine) deleteJobItem(ctx context.Context, srcFs FileSource, it
 			if ctx.Err() != nil {
 				return deleteOutcome{stopped: true}
 			}
-			e.log("WARNING", i18n.Tf("log_diff_011", "NCommander: '%s' silinmeden önce yeniden doğrulanamadı: %v", target, verr))
 			return deleteOutcome{err: fmt.Errorf("silinmeden önce yeniden doğrulanamadı (%s): %w", target, verr)}
 		}
 		if !ok {
 			return deleteOutcome{skipReason: why}
+		}
+	}
+
+	// Drive: checked again right before the delete (the verification of a
+	// large folder takes time).
+	if kind == SourceGDrive {
+		if o := driveIdentity(); o != nil {
+			return *o
 		}
 	}
 
@@ -271,8 +314,8 @@ func (e *TransferEngine) deleteJobItem(ctx context.Context, srcFs FileSource, it
 		out.trashed = true
 	case SourceGDrive:
 		// GDriveFileSource.Delete moves the item to the Drive trash (and
-		// keeps its folder caches right). The path was checked above to
-		// resolve to the listed item.
+		// keeps its folder caches right). The path was checked just above
+		// to resolve to the listed item.
 		out.err = srcFs.Delete(ctx, target)
 		out.trashed = true
 		if out.err == nil && matched.IsDir && e.afterDriveTrash != nil {
@@ -311,12 +354,9 @@ func (e *TransferEngine) executeDeleteJob(job TransferJob) (bool, []string, *Job
 		e.log("ERROR", msg)
 		return false, []string{msg}, nil
 	}
+	// Every stored snapshot is verified, first run and resume alike (a
+	// retry stores none: the user chose to delete those items again).
 	items := jobItemDetails(job)
-	if job.DiffID == "" && !job.Resumed {
-		// As for transfers: only diff list jobs and their resumed runs
-		// re-verify snapshots; a retry deletes what the user chose again.
-		items = withoutSnapshots(items)
-	}
 	srcLabel := getSourceKindLabel(srcFs)
 
 	e.totalTasks.Store(int64(len(items)))
@@ -493,6 +533,9 @@ func (e *TransferEngine) withoutDeleteJobItems(items []QueueItemRecord) []QueueI
 		del, known := isDelete[it.JobID]
 		if !known {
 			rec, err := e.queueDB.GetJob(it.JobID)
+			if err != nil {
+				e.log("WARNING", i18n.Tf("log_diff_015", "NCommander: İş kaydı okunamadı (İş ID: %s), öğeleri toplu yeniden denemeye alınmadı: %v", it.JobID, err))
+			}
 			del = err != nil || (rec != nil && strings.EqualFold(strings.TrimSpace(rec.OpType), string(OpDelete)))
 			isDelete[it.JobID] = del
 		}
