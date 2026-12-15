@@ -1,0 +1,395 @@
+package ncommander
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/text/unicode/norm"
+)
+
+// ScanEntry bir taramada bulunan tek öğe. RelPath ve Name NFC'ye
+// normalize edilmiştir; FullPath kaynağın döndürdüğü özgün yoldur (işlemler
+// bu yol üzerinden yapılır).
+type ScanEntry struct {
+	RelPath      string
+	Name         string
+	IsDir        bool
+	Size         int64
+	Mtime        *time.Time
+	Md5          string
+	DriveID      string
+	MimeType     string
+	FullPath     string
+	Uncomparable bool
+}
+
+// ScanResult bir kökün tarama sonucu. Entries anahtarı NFC-normalize edilmiş
+// göreli yoldur; dilim birden fazla elemanlıysa o yol mükerrerdir.
+// Unreadable: okunamayan/zaman aşımına uğrayan klasörün göreli yolu → mesaj
+// (alt ağacı taranmamıştır). Files/Dirs yalnızca kaydedilen öğeleri sayar.
+type ScanResult struct {
+	Entries    map[string][]ScanEntry
+	Unreadable map[string]string
+	Skipped    int64
+	Files      int64
+	Dirs       int64
+}
+
+// ScanProgress tarama ilerlemesini bildirir (taranan klasör ve dosya sayısı).
+// Tek bir goroutine'den, sırayla çağrılır.
+type ScanProgress func(dirs, files int64)
+
+// TreeScanner bir kökü alt klasörleriyle birlikte tarar.
+type TreeScanner interface {
+	Scan(ctx context.Context, rootPath string, progress ScanProgress) (*ScanResult, error)
+}
+
+// NewTreeScanner kaynak türüne uygun tarayıcıyı döner.
+func NewTreeScanner(src FileSource) TreeScanner {
+	switch src.Kind() {
+	case SourceGDrive, SourceGDriveLink:
+		// Geçici: GDriveFileSource List'i uyguladığı için genel tarayıcı
+		// çalışır. Görev 3 bu dalı Drive'a özgü tarayıcıyla değiştirecek.
+		return &genericScanner{src: src}
+	default:
+		return &genericScanner{src: src}
+	}
+}
+
+// diffDirTimeoutOverride sıfırdan büyükse klasör başına zaman aşımının yerine
+// geçer (testler için).
+var diffDirTimeoutOverride time.Duration
+
+func diffScanConcurrency(kind FileSourceKind) int {
+	switch kind {
+	case SourceLocal:
+		return 8
+	case SourceFTP:
+		return 2
+	case SourceSFTP, SourceNCShare:
+		return 4
+	case SourceGDrive, SourceGDriveLink:
+		return 6
+	}
+	return 4
+}
+
+func diffDirTimeout(kind FileSourceKind) time.Duration {
+	if diffDirTimeoutOverride > 0 {
+		return diffDirTimeoutOverride
+	}
+	if kind == SourceLocal {
+		return 10 * time.Second
+	}
+	return 60 * time.Second
+}
+
+// normName bir adı (veya göreli yolu) Unicode NFC'ye normalize eder.
+func normName(s string) string {
+	return norm.NFC.String(s)
+}
+
+// isWindowsStylePath sürücü harfli (C:...) ya da UNC (\\sunucu) yolları tanır.
+func isWindowsStylePath(p string) bool {
+	if strings.HasPrefix(p, `\\`) {
+		return true
+	}
+	if len(p) >= 2 && p[1] == ':' {
+		c := p[0]
+		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+	}
+	return false
+}
+
+// relPathFor full yolunun root'a göre göreli yolunu "/" ayraçlı, baştaki ve
+// sondaki "/" olmadan döner; kökün kendisi için "". full root'un altında
+// değilse false döner. Yerel kaynakta Windows ayracı ve sürücü harfi
+// (çalışılan işletim sisteminden bağımsız olarak) işlenir; POSIX yollarında
+// "\" ad karakteridir ve korunur.
+func relPathFor(kind FileSourceKind, root, full string) (string, bool) {
+	windows := kind == SourceLocal && (runtime.GOOS == "windows" || isWindowsStylePath(root) || isWindowsStylePath(full))
+	if windows {
+		root = strings.ReplaceAll(root, `\`, "/")
+		full = strings.ReplaceAll(full, `\`, "/")
+	}
+	if root == "" {
+		root = "/"
+	}
+	root = path.Clean(root)
+	full = path.Clean(full)
+
+	equal := root == full
+	if windows {
+		equal = strings.EqualFold(root, full)
+	}
+	if equal {
+		return "", true
+	}
+	prefix := root
+	if !strings.HasSuffix(prefix, "/") {
+		prefix += "/"
+	}
+	if len(full) <= len(prefix) {
+		return "", false
+	}
+	head := full[:len(prefix)]
+	if windows {
+		if !strings.EqualFold(head, prefix) {
+			return "", false
+		}
+	} else if head != prefix {
+		return "", false
+	}
+	rel := strings.Trim(full[len(prefix):], "/")
+	if rel == "" || rel == ".." || strings.HasPrefix(rel, "../") {
+		return "", false
+	}
+	return rel, true
+}
+
+// genericScanner FileSource.List üzerinden yürüyen tarayıcı (Yerel, FTP,
+// SFTP, NCShare).
+type genericScanner struct {
+	src FileSource
+}
+
+type scanDirJob struct {
+	full string // kaynağın klasör yolu
+	rel  string // NFC göreli yol ("" = kök)
+}
+
+type scanDirResult struct {
+	subdirs []scanDirJob
+	files   int64
+	dirs    int64
+	err     error // yalnızca ctx iptali; diğer hatalar Unreadable'a yazılır
+}
+
+type listOutcome struct {
+	entries []FileEntry
+	special map[int]bool // yerel kaynakta aygıt/kanal/soket dosyaları
+	err     error
+}
+
+var errDiffDirTimeout = errors.New("klasör listeleme zaman aşımına uğradı")
+
+// listDir klasörü zaman aşımıyla listeler. List ctx'e uymasa bile çağıran
+// zaman aşımında ya da iptalde döner (List goroutine'i arka planda biter).
+func (g *genericScanner) listDir(ctx context.Context, dir string) ([]FileEntry, map[int]bool, error) {
+	timeout := diffDirTimeout(g.src.Kind())
+	lctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	ch := make(chan listOutcome, 1)
+	go func() {
+		ch <- g.listNow(lctx, dir)
+	}()
+
+	select {
+	case out := <-ch:
+		if out.err != nil {
+			if ctx.Err() != nil {
+				return nil, nil, ctx.Err()
+			}
+			if errors.Is(lctx.Err(), context.DeadlineExceeded) {
+				return nil, nil, fmt.Errorf("%w (%s)", errDiffDirTimeout, timeout)
+			}
+		}
+		return out.entries, out.special, out.err
+	case <-lctx.Done():
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+		return nil, nil, fmt.Errorf("%w (%s)", errDiffDirTimeout, timeout)
+	}
+}
+
+func (g *genericScanner) listNow(ctx context.Context, dir string) listOutcome {
+	local := g.src.Kind() == SourceLocal
+	if local {
+		// LocalFileSource.List olmayan yolda sürücü listesine düşer; bu,
+		// boş bir klasör gibi görünüp karşı tarafta silme adayı üretirdi.
+		info, err := os.Stat(dir)
+		if err != nil {
+			return listOutcome{err: err}
+		}
+		if !info.IsDir() {
+			return listOutcome{err: fmt.Errorf("klasör değil: %s", dir)}
+		}
+	}
+	entries, err := g.src.List(ctx, dir)
+	if err != nil {
+		return listOutcome{err: err}
+	}
+	var special map[int]bool
+	if local {
+		for i, e := range entries {
+			if e.IsDir || e.IsSymlink || e.IsVirtual {
+				continue
+			}
+			fi, lErr := os.Lstat(e.FullPath)
+			if lErr != nil {
+				continue
+			}
+			if fi.Mode()&(os.ModeDevice|os.ModeCharDevice|os.ModeNamedPipe|os.ModeSocket) != 0 {
+				if special == nil {
+					special = make(map[int]bool)
+				}
+				special[i] = true
+			}
+		}
+	}
+	return listOutcome{entries: entries, special: special}
+}
+
+// Scan kökü tarar. Kök okunamazsa hata döner; alt klasör hataları ve zaman
+// aşımları Unreadable'a yazılır ve tarama sürer. ctx iptalinde ctx.Err() döner.
+func (g *genericScanner) Scan(ctx context.Context, rootPath string, progress ScanProgress) (*ScanResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	res := &ScanResult{
+		Entries:    make(map[string][]ScanEntry),
+		Unreadable: make(map[string]string),
+	}
+	var mu sync.Mutex // res için tek kilit
+
+	kind := g.src.Kind()
+
+	// record bir klasörün içeriğini sonuca yazar ve alt klasörleri döner.
+	record := func(entries []FileEntry, special map[int]bool) scanDirResult {
+		var out scanDirResult
+		mu.Lock()
+		defer mu.Unlock()
+		for i, e := range entries {
+			if e.IsSymlink || e.IsVirtual || special[i] {
+				res.Skipped++
+				continue
+			}
+			rel, ok := relPathFor(kind, rootPath, e.FullPath)
+			if !ok || rel == "" {
+				res.Skipped++
+				continue
+			}
+			key := normName(rel)
+			var mt *time.Time
+			if e.ModifiedUtc != nil {
+				t := *e.ModifiedUtc
+				mt = &t
+			}
+			res.Entries[key] = append(res.Entries[key], ScanEntry{
+				RelPath:  key,
+				Name:     normName(e.Name),
+				IsDir:    e.IsDir,
+				Size:     e.Size,
+				Mtime:    mt,
+				Md5:      e.Md5Checksum,
+				DriveID:  e.DriveID,
+				MimeType: e.MimeType,
+				FullPath: e.FullPath,
+			})
+			if e.IsDir {
+				res.Dirs++
+				out.dirs++
+				out.subdirs = append(out.subdirs, scanDirJob{full: e.FullPath, rel: key})
+			} else {
+				res.Files++
+				out.files++
+			}
+		}
+		return out
+	}
+
+	// Kök: hata taramayı bitirir.
+	rootEntries, rootSpecial, err := g.listDir(ctx, rootPath)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("kök klasör okunamadı: %s: %w", rootPath, err)
+	}
+	first := record(rootEntries, rootSpecial)
+	var dirs, files int64 = first.dirs, first.files
+	if progress != nil {
+		progress(dirs, files)
+	}
+
+	// İş havuzu: koordinatör kuyruğu tutar, işçiler klasörleri listeler.
+	jobs := make(chan scanDirJob)
+	results := make(chan scanDirResult)
+	var wg sync.WaitGroup
+	workers := diffScanConcurrency(kind)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for job := range jobs {
+				var r scanDirResult
+				entries, special, lErr := g.listDir(ctx, job.full)
+				switch {
+				case lErr != nil && ctx.Err() != nil:
+					r.err = ctx.Err()
+				case lErr != nil:
+					mu.Lock()
+					res.Unreadable[job.rel] = lErr.Error()
+					mu.Unlock()
+				default:
+					r = record(entries, special)
+				}
+				select {
+				case results <- r:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
+
+	queue := first.subdirs
+	inflight := 0
+	var scanErr error
+	for scanErr == nil && (len(queue) > 0 || inflight > 0) {
+		var send chan scanDirJob
+		var next scanDirJob
+		if len(queue) > 0 {
+			send = jobs
+			next = queue[len(queue)-1]
+		}
+		select {
+		case send <- next:
+			queue = queue[:len(queue)-1]
+			inflight++
+		case r := <-results:
+			inflight--
+			if r.err != nil {
+				scanErr = r.err
+				break
+			}
+			queue = append(queue, r.subdirs...)
+			dirs += r.dirs
+			files += r.files
+			if progress != nil {
+				progress(dirs, files)
+			}
+		case <-ctx.Done():
+			scanErr = ctx.Err()
+		}
+	}
+	close(jobs)
+	wg.Wait()
+
+	if scanErr != nil {
+		return nil, scanErr
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
