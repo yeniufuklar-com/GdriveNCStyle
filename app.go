@@ -2621,6 +2621,8 @@ func (a *App) NCStartCopy(srcKind string, items []string, targetKind string, tar
 	if !a.ensureSourceAuthenticated(srcKind) || !a.ensureSourceAuthenticated(targetKind) {
 		return fmt.Errorf("kaynak veya hedef bağlantısı doğrulanamadı")
 	}
+	// Elle yapılan işlem: karşılaştırılan köklere dokunuyorsa fark listesi eskir.
+	a.ncManager.NoteTransferMutation(ncommander.OpCopy, srcKind, items, targetKind, targetDir)
 
 	return a.ncManager.StartTransfer(
 		a.opCtx(),
@@ -2640,6 +2642,7 @@ func (a *App) NCStartMove(srcKind string, items []string, targetKind string, tar
 	if !a.ensureSourceAuthenticated(srcKind) || !a.ensureSourceAuthenticated(targetKind) {
 		return fmt.Errorf("kaynak veya hedef bağlantısı doğrulanamadı")
 	}
+	a.ncManager.NoteTransferMutation(ncommander.OpMove, srcKind, items, targetKind, targetDir)
 
 	return a.ncManager.StartTransfer(
 		a.opCtx(),
@@ -2987,6 +2990,7 @@ func (a *App) NCDelete(sourceKind string, items []string) error {
 	} else {
 		a.LogToUI("INFO", i18n.Tf("log_app_053", "NCommander: Siliniyor (%s, %d öğe)...", sourceKind, len(items)))
 	}
+	a.noteNCMutations(sourceKind, items)
 	err := a.ncManager.DeleteWithOptions(ctx, sourceKind, items, false)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -3013,6 +3017,7 @@ func (a *App) NCDeletePermanent(sourceKind string, items []string) error {
 	defer cleanup()
 
 	a.LogToUI("INFO", i18n.Tf("log_app_057", "NCommander: Kalıcı olarak siliniyor (%s, %d öğe)...", sourceKind, len(items)))
+	a.noteNCMutations(sourceKind, items)
 	err := a.ncManager.DeleteWithOptions(ctx, sourceKind, items, true)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -3048,6 +3053,7 @@ func (a *App) NCCreateFolder(sourceKind string, parentPath string, name string) 
 		return fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
 	}
 	a.LogToUI("INFO", i18n.Tf("log_app_061", "NCommander: Klasör oluşturuluyor: '%s' (%s, %s)...", name, sourceKind, parentPath))
+	a.ncManager.NoteMutationChild(sourceKind, parentPath, name)
 	err := a.ncManager.CreateFolder(a.opCtx(), sourceKind, parentPath, name)
 	if err != nil {
 		a.LogToUI("ERROR", i18n.Tf("log_app_062", "NCommander klasör oluşturma hatası: %v", err))
@@ -3069,6 +3075,7 @@ func (a *App) NCRename(sourceKind string, oldPath string, newName string) error 
 	if trimmed == "" {
 		return fmt.Errorf("yeni isim boş olamaz")
 	}
+	a.ncManager.NoteMutation(sourceKind, oldPath)
 	return a.ncManager.Rename(a.opCtx(), sourceKind, oldPath, trimmed)
 }
 
@@ -3101,6 +3108,7 @@ func (a *App) NCSaveContent(sourceKind string, itemPath string, content string) 
 	if !a.ensureSourceAuthenticated(sourceKind) {
 		return fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
 	}
+	a.ncManager.NoteMutation(sourceKind, itemPath)
 	return a.ncManager.SaveContent(a.opCtx(), sourceKind, itemPath, content)
 }
 
@@ -3113,6 +3121,7 @@ func (a *App) NCMergeDuplicateFolders(sourceKind string, currentPath string, sel
 		return nil, fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
 	}
 	a.LogToUI("INFO", i18n.Tf("log_app_064", "NCommander: Klasörleri Birleştir başlatılıyor (%s)...", sourceKind))
+	a.noteNCMutations(sourceKind, append([]string{currentPath}, selectedPaths...))
 	res, err := a.ncManager.MergeDuplicateFolders(a.opCtx(), sourceKind, currentPath, selectedPaths)
 	if err != nil {
 		a.LogToUI("ERROR", i18n.Tf("log_app_065", "NCommander Klasörleri Birleştir hatası: %v", err))
@@ -3132,6 +3141,7 @@ func (a *App) NCDeduplicateFiles(sourceKind string, currentPath string, selected
 		return nil, fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
 	}
 	a.LogToUI("INFO", i18n.Tf("log_app_067", "NCommander: Mükerrer Dosyaları Birleştir/Temizle başlatılıyor (%s)...", sourceKind))
+	a.noteNCMutations(sourceKind, append([]string{currentPath}, selectedPaths...))
 	res, err := a.ncManager.DeduplicateFiles(a.opCtx(), sourceKind, currentPath, selectedPaths)
 	if err != nil {
 		a.LogToUI("ERROR", i18n.Tf("log_app_068", "NCommander Mükerrer Dosya Temizleme hatası: %v", err))

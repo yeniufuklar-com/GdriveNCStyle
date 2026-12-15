@@ -35,6 +35,9 @@ type Manager struct {
 	// already resumed (replaced), so a late duplicate request is a no-op.
 	resumeMu   sync.Mutex
 	resumedIDs map[string]bool
+	// diff: the single active diff list (DiffSet), its item locks and the
+	// jobs holding them (diff_store.go).
+	diff diffStore
 }
 
 func NewManager(driveSrv *drive.Service, logger func(string, string), eventEmitter func(string, interface{})) *Manager {
@@ -62,6 +65,9 @@ func NewManager(driveSrv *drive.Service, logger func(string, string), eventEmitt
 	// WP7 review: a trashed orphan folder may be cached by another Drive
 	// source instance of the same account (default source vs. per account).
 	m.transferEngine.afterDriveTrash = m.InvalidateAllGDriveCaches
+	// Diff list store: locks follow the queue jobs (§12.5, §10.3).
+	m.transferEngine.SetJobQueuedHook(m.diffJobQueued)
+	m.transferEngine.SetJobFinishedHook(m.diffJobFinished)
 	return m
 }
 
@@ -819,7 +825,10 @@ func (m *Manager) ClearUnfinishedJobs() error {
 	if qdb == nil {
 		return nil
 	}
-	return qdb.ClearJobsExceptScheduled(m.clock())
+	err := qdb.ClearJobsExceptScheduled(m.clock())
+	// Cleared jobs never finish: release the diff list locks they held.
+	m.diffQueueCleared()
+	return err
 }
 
 // ResumeUnfinishedJobs resumes the unfinished jobs found in SQLite (the user

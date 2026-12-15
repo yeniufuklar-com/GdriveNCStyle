@@ -936,6 +936,329 @@ export namespace ncommander {
 		    return a;
 		}
 	}
+	export class DiffCompareRequest {
+	    left_kind: string;
+	    left_path: string;
+	    right_kind: string;
+	    right_path: string;
+	    content_verify: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiffCompareRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.left_kind = source["left_kind"];
+	        this.left_path = source["left_path"];
+	        this.right_kind = source["right_kind"];
+	        this.right_path = source["right_path"];
+	        this.content_verify = source["content_verify"];
+	    }
+	}
+	export class DiffMeta {
+	    full_path: string;
+	    is_dir: boolean;
+	    size: number;
+	    // Go type: time
+	    mtime?: any;
+	    md5: string;
+	    drive_id: string;
+	    mime_type: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiffMeta(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.full_path = source["full_path"];
+	        this.is_dir = source["is_dir"];
+	        this.size = source["size"];
+	        this.mtime = this.convertValues(source["mtime"], null);
+	        this.md5 = source["md5"];
+	        this.drive_id = source["drive_id"];
+	        this.mime_type = source["mime_type"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class DiffItem {
+	    rel_path: string;
+	    name: string;
+	    is_dir: boolean;
+	    status: string;
+	    newer_side: string;
+	    left?: DiffMeta;
+	    right?: DiffMeta;
+	    subtree_files: number;
+	    subtree_dirs: number;
+	    subtree_bytes: number;
+	    locked_by?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiffItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.rel_path = source["rel_path"];
+	        this.name = source["name"];
+	        this.is_dir = source["is_dir"];
+	        this.status = source["status"];
+	        this.newer_side = source["newer_side"];
+	        this.left = this.convertValues(source["left"], DiffMeta);
+	        this.right = this.convertValues(source["right"], DiffMeta);
+	        this.subtree_files = source["subtree_files"];
+	        this.subtree_dirs = source["subtree_dirs"];
+	        this.subtree_bytes = source["subtree_bytes"];
+	        this.locked_by = source["locked_by"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class DiffItemsPage {
+	    items: DiffItem[];
+	    total: number;
+	    offset: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiffItemsPage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.items = this.convertValues(source["items"], DiffItem);
+	        this.total = source["total"];
+	        this.offset = source["offset"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class DiffRoot {
+	    source_kind: string;
+	    root_path: string;
+	    display: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiffRoot(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.source_kind = source["source_kind"];
+	        this.root_path = source["root_path"];
+	        this.display = source["display"];
+	    }
+	}
+	export class DiffJobPreview {
+	    items: DiffItem[];
+	    total_items: number;
+	    files: number;
+	    dirs: number;
+	    bytes: number;
+	    same_files_untouched: number;
+	    excluded_blocked: number;
+	    excluded_locked: number;
+	    source: DiffRoot;
+	    target: DiffRoot;
+	    permanent_delete: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiffJobPreview(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.items = this.convertValues(source["items"], DiffItem);
+	        this.total_items = source["total_items"];
+	        this.files = source["files"];
+	        this.dirs = source["dirs"];
+	        this.bytes = source["bytes"];
+	        this.same_files_untouched = source["same_files_untouched"];
+	        this.excluded_blocked = source["excluded_blocked"];
+	        this.excluded_locked = source["excluded_locked"];
+	        this.source = this.convertValues(source["source"], DiffRoot);
+	        this.target = this.convertValues(source["target"], DiffRoot);
+	        this.permanent_delete = source["permanent_delete"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class DiffJobRequest {
+	    diff_id: string;
+	    op: string;
+	    side: string;
+	    categories: string[];
+	    scope_paths: string[];
+	    worker_count: number;
+	    max_speed_mbps: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiffJobRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.diff_id = source["diff_id"];
+	        this.op = source["op"];
+	        this.side = source["side"];
+	        this.categories = source["categories"];
+	        this.scope_paths = source["scope_paths"];
+	        this.worker_count = source["worker_count"];
+	        this.max_speed_mbps = source["max_speed_mbps"];
+	    }
+	}
+	
+	
+	export class ScanError {
+	    side: string;
+	    rel_path: string;
+	    message: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ScanError(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.side = source["side"];
+	        this.rel_path = source["rel_path"];
+	        this.message = source["message"];
+	    }
+	}
+	export class DiffSummary {
+	    counts: Record<string, number>;
+	    bytes: Record<string, number>;
+	    same_files: number;
+	    same_dirs: number;
+	    skipped: number;
+	    unreadable_dirs: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiffSummary(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.counts = source["counts"];
+	        this.bytes = source["bytes"];
+	        this.same_files = source["same_files"];
+	        this.same_dirs = source["same_dirs"];
+	        this.skipped = source["skipped"];
+	        this.unreadable_dirs = source["unreadable_dirs"];
+	    }
+	}
+	export class DiffSetView {
+	    id: string;
+	    // Go type: time
+	    created_at: any;
+	    left: DiffRoot;
+	    right: DiffRoot;
+	    profile_name: string;
+	    state: string;
+	    summary: DiffSummary;
+	    scan_errors: ScanError[];
+	
+	    static createFrom(source: any = {}) {
+	        return new DiffSetView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.created_at = this.convertValues(source["created_at"], null);
+	        this.left = this.convertValues(source["left"], DiffRoot);
+	        this.right = this.convertValues(source["right"], DiffRoot);
+	        this.profile_name = source["profile_name"];
+	        this.state = source["state"];
+	        this.summary = this.convertValues(source["summary"], DiffSummary);
+	        this.scan_errors = this.convertValues(source["scan_errors"], ScanError);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
 	export class FileEntry {
 	    name: string;
 	    full_path: string;
@@ -1846,6 +2169,7 @@ export namespace ncommander {
 		    return a;
 		}
 	}
+	
 	export class ShareAddRequest {
 	    emails: string[];
 	    role: string;

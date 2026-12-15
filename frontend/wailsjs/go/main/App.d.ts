@@ -105,6 +105,22 @@ export function NCDeleteSummary(arg1:string,arg2:Array<string>):Promise<ncommand
 
 export function NCDeleteWebLinkArchiveEntry(arg1:string):Promise<void>;
 
+export function NCDiffCancel():Promise<void>;
+
+export function NCDiffClear():Promise<void>;
+
+export function NCDiffCompare(arg1:ncommander.DiffCompareRequest):Promise<ncommander.DiffSetView>;
+
+export function NCDiffCurrent():Promise<ncommander.DiffSetView>;
+
+export function NCDiffDirMarks(arg1:string,arg2:string):Promise<Record<string, string>>;
+
+export function NCDiffItems(arg1:string,arg2:number,arg3:number):Promise<ncommander.DiffItemsPage>;
+
+export function NCDiffPreview(arg1:ncommander.DiffJobRequest):Promise<ncommander.DiffJobPreview>;
+
+export function NCDiffStartJob(arg1:ncommander.DiffJobRequest):Promise<Array<string>>;
+
 export function NCEnableTailscaleFunnel():Promise<string>;
 
 export function NCExtendWebLink(arg1:string,arg2:ncommander.NCWebLinkExtendRequest):Promise<ncommander.NCShareInfo>;

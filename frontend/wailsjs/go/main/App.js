@@ -198,6 +198,38 @@ export function NCDeleteWebLinkArchiveEntry(arg1) {
   return window['go']['main']['App']['NCDeleteWebLinkArchiveEntry'](arg1);
 }
 
+export function NCDiffCancel() {
+  return window['go']['main']['App']['NCDiffCancel']();
+}
+
+export function NCDiffClear() {
+  return window['go']['main']['App']['NCDiffClear']();
+}
+
+export function NCDiffCompare(arg1) {
+  return window['go']['main']['App']['NCDiffCompare'](arg1);
+}
+
+export function NCDiffCurrent() {
+  return window['go']['main']['App']['NCDiffCurrent']();
+}
+
+export function NCDiffDirMarks(arg1, arg2) {
+  return window['go']['main']['App']['NCDiffDirMarks'](arg1, arg2);
+}
+
+export function NCDiffItems(arg1, arg2, arg3) {
+  return window['go']['main']['App']['NCDiffItems'](arg1, arg2, arg3);
+}
+
+export function NCDiffPreview(arg1) {
+  return window['go']['main']['App']['NCDiffPreview'](arg1);
+}
+
+export function NCDiffStartJob(arg1) {
+  return window['go']['main']['App']['NCDiffStartJob'](arg1);
+}
+
 export function NCEnableTailscaleFunnel() {
   return window['go']['main']['App']['NCEnableTailscaleFunnel']();
 }

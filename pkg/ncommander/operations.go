@@ -136,6 +136,62 @@ type TransferEngine struct {
 
 	Logger       func(level string, msg string)
 	EventEmitter func(event string, data interface{})
+
+	// activeJob: the running job (guarded by mu; nil when idle).
+	activeJob *TransferJob
+	// jobQueuedHook / jobFinishedHook (optional, see SetJobQueuedHook and
+	// SetJobFinishedHook): the Manager's diff list store follows the jobs.
+	jobQueuedHook   atomic.Pointer[func(job TransferJob, replacesJobID string)]
+	jobFinishedHook atomic.Pointer[func(jobID, status string)]
+}
+
+// SetJobQueuedHook sets fn, called for every job the engine accepts (started
+// or queued), right after its record is written and before it can run.
+// replacesJobID is the record a resumed job replaces ("" otherwise). fn runs
+// with no engine lock held, on the caller's goroutine.
+func (e *TransferEngine) SetJobQueuedHook(fn func(job TransferJob, replacesJobID string)) {
+	if fn == nil {
+		e.jobQueuedHook.Store(nil)
+		return
+	}
+	e.jobQueuedHook.Store(&fn)
+}
+
+// SetJobFinishedHook sets fn, called once a job has ended for good: status
+// COMPLETED, FAILED or CANCELLED (a queued job cancelled before it ran
+// included). A halted job that stays resumable (PENDING after a permanent
+// error class, PAUSED_QUOTA) has not finished. fn runs with no engine lock
+// held, before the job's nc:job_completed / nc:finished event.
+func (e *TransferEngine) SetJobFinishedHook(fn func(jobID, status string)) {
+	if fn == nil {
+		e.jobFinishedHook.Store(nil)
+		return
+	}
+	e.jobFinishedHook.Store(&fn)
+}
+
+func (e *TransferEngine) fireJobFinished(jobID, status string) {
+	if jobID == "" {
+		return
+	}
+	if fn := e.jobFinishedHook.Load(); fn != nil {
+		(*fn)(jobID, status)
+	}
+}
+
+// unfinishedJobs returns copies of the running job and of the jobs waiting
+// in the in-memory queue.
+func (e *TransferEngine) unfinishedJobs() []TransferJob {
+	if e == nil {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make([]TransferJob, 0, len(e.jobQueue)+1)
+	if e.activeJob != nil && e.activeJob.ID == e.activeJobID {
+		out = append(out, *e.activeJob)
+	}
+	return append(out, e.jobQueue...)
 }
 
 // NewTransferEngine creates a new TransferEngine
@@ -285,6 +341,10 @@ func (e *TransferEngine) CancelAllJobs() {
 				_ = e.queueDB.UpdateJobStatus(j.ID, "CANCELLED")
 			}
 		}
+		// The active job's own goroutine reports its end; queued jobs never run.
+		for _, j := range remaining {
+			e.fireJobFinished(j.ID, "CANCELLED")
+		}
 
 		if cancelFn != nil {
 			cancelFn()
@@ -313,6 +373,9 @@ func (e *TransferEngine) CancelAllJobs() {
 			for _, j := range remaining {
 				_ = e.queueDB.UpdateJobStatus(j.ID, "CANCELLED")
 			}
+		}
+		for _, j := range remaining {
+			e.fireJobFinished(j.ID, "CANCELLED")
 		}
 	}
 
@@ -358,6 +421,7 @@ func (e *TransferEngine) CancelQueueJob(jobID string) error {
 		if e.queueDB != nil {
 			_ = e.queueDB.UpdateJobStatus(jobID, "CANCELLED")
 		}
+		e.fireJobFinished(jobID, "CANCELLED")
 		e.log("INFO", i18n.Tf("log_operations_007", "NCommander: Kuyruktaki bekleyen iş iptal edildi ve çıkarıldı (İş ID: %s)", jobID))
 		return nil
 	}
@@ -367,6 +431,8 @@ func (e *TransferEngine) CancelQueueJob(jobID string) error {
 	if e.queueDB != nil {
 		_ = e.queueDB.UpdateJobStatus(jobID, "CANCELLED")
 	}
+	// A paused or halted job (record only) is no longer resumable.
+	e.fireJobFinished(jobID, "CANCELLED")
 	return nil
 }
 
@@ -1176,6 +1242,7 @@ func (e *TransferEngine) finishLocked() {
 	e.scanningDone.Store(true)
 	e.activeCancel = nil
 	e.activeJobID = ""
+	e.activeJob = nil
 }
 
 // StartTransfer starts concurrent transfer in a background goroutine, or queues it in FIFO order if a transfer is already running
@@ -1389,6 +1456,9 @@ func (e *TransferEngine) startTransferDetails(
 		CleanupDirs:      cleanupDirs,
 		Resumed:          replacesJobID != "",
 	}
+	if fn := e.jobQueuedHook.Load(); fn != nil {
+		(*fn)(job, replacesJobID)
+	}
 
 	opTitle := i18n.T("log_op_title_copy", "Kopyalama")
 	if op == OpMove {
@@ -1417,6 +1487,8 @@ func (e *TransferEngine) startTransferDetails(
 	e.isPaused.Store(false)
 	e.stopRequested.Store(false)
 	e.activeJobID = jobID
+	activeCopy := job
+	e.activeJob = &activeCopy
 	e.mu.Unlock()
 
 	if e.queueDB != nil {
@@ -1442,6 +1514,7 @@ func (e *TransferEngine) startTransferDetails(
 				e.streamPreviewMu.Unlock()
 
 				e.log("ERROR", i18n.Tf("log_operations_011", "[TransferEngine] PANIC in transfer goroutine: %v", r))
+				e.fireJobFinished(currentJob.ID, "FAILED")
 			}
 		}()
 
@@ -1480,6 +1553,10 @@ func (e *TransferEngine) startTransferDetails(
 					_ = e.queueDB.UpdateJobStatus(currentJob.ID, jobFinalStatus)
 				}
 			}
+			switch jobFinalStatus {
+			case "COMPLETED", "FAILED", "CANCELLED":
+				e.fireJobFinished(currentJob.ID, jobFinalStatus)
+			}
 
 			e.mu.Lock()
 			if e.stopRequested.Load() {
@@ -1499,6 +1576,9 @@ func (e *TransferEngine) startTransferDetails(
 					for _, j := range remaining {
 						_ = e.queueDB.UpdateJobStatus(j.ID, "CANCELLED")
 					}
+				}
+				for _, j := range remaining {
+					e.fireJobFinished(j.ID, "CANCELLED")
 				}
 
 				finalProcessed := e.processedCount.Load()
@@ -1555,6 +1635,8 @@ func (e *TransferEngine) startTransferDetails(
 			remainingQueue := len(e.jobQueue)
 			e.activeCancel = nil
 			e.activeJobID = nextJob.ID
+			nextCopy := nextJob
+			e.activeJob = &nextCopy
 			e.mu.Unlock()
 
 			e.emit("nc:job_completed", withHaltFields(TransferFinishEvent{
