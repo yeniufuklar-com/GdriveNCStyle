@@ -35,7 +35,7 @@ function ensureSubscribed() {
             } catch (_) { /* keep previous state */ }
             listeners.forEach((cb) => { try { cb(diffState.current, data); } catch (_) { /* ignore */ } });
         });
-    } catch (_) { /* no Wails runtime (tests) */ }
+    } catch (e) { console.warn('diffList: nc:diff_changed subscription failed', e); }
 }
 ensureSubscribed();
 
@@ -191,7 +191,8 @@ export function openDiffJobDialog({ op, side, scopePaths = [] }) {
             const exEl = q('.nc-diff-dlg-excluded');
             const warnEl = q('.nc-diff-dlg-warning');
             if (!p) {
-                sumEl.textContent = t('diff_dlg_loading', 'Yükleniyor...');
+                sumEl.textContent = q('.nc-diff-dlg-error').textContent
+                    ? '' : t('diff_dlg_loading', 'Yükleniyor...');
                 listEl.innerHTML = ''; tgtEl.textContent = ''; exEl.textContent = ''; warnEl.textContent = '';
                 btnOk.disabled = true;
                 return;
@@ -282,12 +283,15 @@ export function openDiffJobDialog({ op, side, scopePaths = [] }) {
         }
 
         function onKey(e) {
-            if (e.key === 'Escape') { e.stopPropagation(); close(null); }
+            if (e.key === 'Escape') {
+                e.stopPropagation();
+                if (!busy) close(null);
+            }
         }
 
         legacyCb.addEventListener('change', renderPreview);
-        btnCancel.addEventListener('click', () => close(null));
-        overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(null); });
+        btnCancel.addEventListener('click', () => { if (!busy) close(null); });
+        overlay.addEventListener('mousedown', (e) => { if (e.target === overlay && !busy) close(null); });
         btnOk.addEventListener('click', async () => {
             if (busy) return;
             if (legacyCb.checked) { close({ legacy: true }); return; }
@@ -302,6 +306,7 @@ export function openDiffJobDialog({ op, side, scopePaths = [] }) {
             }
             busy = true;
             btnOk.disabled = true;
+            btnCancel.disabled = true;
             try {
                 const res = await NCDiffStartJob(request());
                 const ids = (res && res.job_ids) || [];
@@ -310,6 +315,7 @@ export function openDiffJobDialog({ op, side, scopePaths = [] }) {
                     q('.nc-diff-dlg-error').textContent = err ||
                         t('diff_dlg_no_job', 'İş oluşturulamadı.');
                     busy = false;
+                    btnCancel.disabled = false;
                     renderPreview();
                     return;
                 }
@@ -325,6 +331,7 @@ export function openDiffJobDialog({ op, side, scopePaths = [] }) {
             } catch (e) {
                 q('.nc-diff-dlg-error').textContent = String((e && e.message) || e);
                 busy = false;
+                btnCancel.disabled = false;
                 renderPreview();
             }
         });
