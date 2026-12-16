@@ -5,6 +5,8 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [3.8.0] - 2026-12-16
+
 ### Added
 - **Ortak özyinelemeli fark listesi (NCommander F9 ve Karşılaştırma sekmesi):**
   - İki ekran da artık alt klasörler dahil tek bir arka uç fark motoru kullanır; sonuç tek etkin fark kümesinde tutulur ve iki sekme aynı listeyi/onay penceresini paylaşır.
