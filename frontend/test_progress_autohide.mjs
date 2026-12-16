@@ -44,3 +44,142 @@ assert.equal(isCleanFinish('gmail', { stopped: true }), true);
 assert.equal(isCleanFinish('dedup', { stopped: false }), true);
 assert.equal(isCleanFinish('dedup', { stopped: true }), false);
 console.log('progress autohide core OK');
+
+// Part 2: the timer controller (progressAutoHide.js) on a minimal fake DOM.
+class FakeEl {
+    constructor(tag = 'div') { this.tag = tag; this.children = []; this.listeners = {}; this.style = {}; this.parentNode = null; this.className = ''; this.textContent = ''; this.title = ''; this.clicks = 0; }
+    addEventListener(type, fn, opts) { (this.listeners[type] ||= []).push({ fn, once: !!(opts && opts.once) }); }
+    removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter(l => l.fn !== fn); }
+    dispatch(type) { for (const l of [...(this.listeners[type] || [])]) { if (l.once) this.removeEventListener(type, l.fn); l.fn({ type }); } }
+    click() { this.clicks++; this.dispatch('click'); }
+    insertBefore(child, ref) { child.parentNode = this; const i = this.children.indexOf(ref); this.children.splice(i < 0 ? this.children.length : i, 0, child); }
+    appendChild(child) { this.insertBefore(child, null); }
+    remove() { if (this.parentNode) { this.parentNode.children = this.parentNode.children.filter(c => c !== this); this.parentNode = null; } }
+    matches() { return false; }
+    querySelector(sel) {
+        const cls = sel.replace(/^\./, '');
+        for (const c of this.children) { if (c.className === cls) return c; const d = c.querySelector(sel); if (d) return d; }
+        return null;
+    }
+}
+const doc = new FakeEl('document');
+let focused = true;
+const secInput = new FakeEl('input'); secInput.value = '8';
+const modal = new FakeEl('div'); modal.style.display = 'none';
+doc.hasFocus = () => focused;
+doc.visibilityState = 'visible';
+doc.getElementById = (id) => ({ 'progress-autohide-sec-input': secInput, 'app-dialog-modal': modal }[id] || null);
+doc.createElement = (tag) => new FakeEl(tag);
+globalThis.document = doc;
+globalThis.setInterval = () => 1;   // ticks are driven by _tickForTest
+globalThis.clearInterval = () => {};
+
+const ah = await import('./src/modules/progressAutoHide.js');
+ah.initProgressAutoHide();
+
+function makeBar() {
+    const container = new FakeEl('section');
+    const header = new FakeEl('div');
+    const closeBtn = new FakeEl('button');
+    container.appendChild(header);
+    header.appendChild(closeBtn);
+    return { container, closeBtn };
+}
+const countdownOf = (bar) => bar.container.querySelector('.progress-autohide-countdown');
+
+// Attended: closes via ✕ after the full delay, shows the countdown meanwhile.
+{
+    const bar = makeBar();
+    doc.dispatch('pointermove');
+    ah.scheduleAutoHide('a', bar);
+    assert.ok(countdownOf(bar), 'countdown span shown');
+    assert.equal(countdownOf(bar).textContent, '8 sn');
+    ah._tickForTest(7000);
+    assert.equal(bar.closeBtn.clicks, 0);
+    assert.equal(countdownOf(bar).textContent, '1 sn');
+    ah._tickForTest(1000);
+    assert.equal(bar.closeBtn.clicks, 1);
+    assert.equal(countdownOf(bar), null, 'countdown removed after hide');
+    ah._tickForTest(10000);
+    assert.equal(bar.closeBtn.clicks, 1, 'no second click');
+}
+// Window not focused (minimised / tray / other app): never counts; starts once back.
+{
+    const bar = makeBar();
+    doc.dispatch('keydown');
+    ah.scheduleAutoHide('b', bar);
+    focused = false;
+    ah._tickForTest(20000);
+    assert.equal(bar.closeBtn.clicks, 0);
+    focused = true;
+    ah._tickForTest(7999);
+    assert.equal(bar.closeBtn.clicks, 0, 'full delay again after attention returns');
+    ah._tickForTest(1);
+    assert.equal(bar.closeBtn.clicks, 1);
+}
+// An app dialog open: waits for it.
+{
+    const bar = makeBar();
+    doc.dispatch('pointerdown');
+    ah.scheduleAutoHide('c', bar);
+    modal.style.display = 'flex';
+    ah._tickForTest(20000);
+    assert.equal(bar.closeBtn.clicks, 0);
+    modal.style.display = 'none';
+    ah._tickForTest(8000);
+    assert.equal(bar.closeBtn.clicks, 1);
+}
+// Pointer on the bar: waits.
+{
+    const bar = makeBar();
+    doc.dispatch('wheel');
+    ah.scheduleAutoHide('d', bar);
+    bar.container.dispatch('mouseenter');
+    ah._tickForTest(20000);
+    assert.equal(bar.closeBtn.clicks, 0);
+    bar.container.dispatch('mouseleave');
+    ah._tickForTest(8000);
+    assert.equal(bar.closeBtn.clicks, 1);
+}
+// cancelAutoHide: no click, countdown gone.
+{
+    const bar = makeBar();
+    doc.dispatch('pointermove');
+    ah.scheduleAutoHide('e', bar);
+    ah.cancelAutoHide('e');
+    ah._tickForTest(10000);
+    assert.equal(bar.closeBtn.clicks, 0);
+    assert.equal(countdownOf(bar), null);
+}
+// User presses ✕ first: timer drops, no extra click later.
+{
+    const bar = makeBar();
+    doc.dispatch('pointermove');
+    ah.scheduleAutoHide('f', bar);
+    bar.closeBtn.click();
+    assert.equal(countdownOf(bar), null);
+    ah._tickForTest(10000);
+    assert.equal(bar.closeBtn.clicks, 1);
+}
+// Setting -1: off, nothing shown.
+{
+    const bar = makeBar();
+    secInput.value = '-1';
+    doc.dispatch('pointermove');
+    ah.scheduleAutoHide('g', bar);
+    assert.equal(countdownOf(bar), null);
+    ah._tickForTest(10000);
+    assert.equal(bar.closeBtn.clicks, 0);
+    secInput.value = '8';
+}
+// Re-scheduling the same id replaces the old timer (one countdown, one click).
+{
+    const bar = makeBar();
+    doc.dispatch('pointermove');
+    ah.scheduleAutoHide('h', bar);
+    ah.scheduleAutoHide('h', bar);
+    assert.equal(bar.container.children[0].children.filter(c => c.className === 'progress-autohide-countdown').length, 1);
+    ah._tickForTest(8000);
+    assert.equal(bar.closeBtn.clicks, 1);
+}
+console.log('progress autohide controller OK');

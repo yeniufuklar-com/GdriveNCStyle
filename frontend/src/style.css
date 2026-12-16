@@ -781,6 +781,17 @@ body[dir="rtl"] .status-text {
     background: #fee2e2;
 }
 
+/* Seconds left before a finished bar closes by itself (progressAutoHide.js). */
+.progress-autohide-countdown {
+    font-size: 11px;
+    font-weight: 600;
+    opacity: 0.75;
+    margin-right: 6px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    cursor: default;
+}
+
 .progress-bar-container {
     width: 100%;
     height: 6px;
