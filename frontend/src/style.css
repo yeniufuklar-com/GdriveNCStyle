@@ -5548,22 +5548,40 @@ textarea.nc-share-input {
    variables on #tab-panel-ncommander; these bars suit all of them.) */
 
 .nc-diff-stale-banner {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     padding: 4px 10px;
     font-size: 0.82rem;
     font-weight: 600;
-    cursor: pointer;
     background: #fef3c7;
     color: #92400e;
     border-bottom: 1px solid #f59e0b;
 }
-.nc-diff-stale-banner:hover { background: #fde68a; }
+.nc-diff-stale-banner button {
+    background: none;
+    border: none;
+    padding: 0;
+    margin: 0;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+}
+.nc-diff-stale-action { flex: 1; text-align: start; }
+.nc-diff-stale-action:hover { text-decoration: underline; }
+.nc-diff-stale-clear {
+    flex: none;
+    min-width: 1.6em;
+    line-height: 1.4;
+    border-radius: 3px;
+}
+.nc-diff-stale-clear:hover { background: rgba(245, 158, 11, 0.3); }
 #tab-panel-ncommander .nc-diff-stale-banner {
     background: var(--nc-window-bg, #000080);
     color: var(--nc-window-fg, #00ffff);
     border-bottom-color: #f59e0b;
     box-shadow: inset 5px 0 0 #f59e0b;
 }
-#tab-panel-ncommander .nc-diff-stale-banner:hover { text-decoration: underline; }
 #btn-nc-compare.nc-compare-running {
     border-color: var(--warning, #f59e0b);
     color: var(--warning-hover, #d97706);

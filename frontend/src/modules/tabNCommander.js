@@ -4490,7 +4490,8 @@ function refreshPanelDiffMarks(panelId) {
 }
 
 // "Comparison is stale" strip above the table of a panel inside a stale
-// DiffSet's root; one click re-compares the DiffSet's own roots.
+// DiffSet's root: the text re-compares the DiffSet's own roots, the ✕ at its
+// end clears the diff list (same as the toolbar's Clear button).
 function updateDiffBanner(panelId) {
     const panelEl = document.getElementById(`nc-panel-${panelId}`);
     if (!panelEl) return;
@@ -4504,21 +4505,45 @@ function updateDiffBanner(panelId) {
     if (!el) {
         el = document.createElement('div');
         el.className = 'nc-diff-stale-banner';
-        el.setAttribute('role', 'button');
-        el.tabIndex = 0;
-        el.addEventListener('click', (e) => {
+        const action = document.createElement('button');
+        action.type = 'button';
+        action.className = 'nc-diff-stale-action';
+        action.addEventListener('click', (e) => {
             e.stopPropagation();
             const c = diffState.current;
             if (c && c.left && c.right) comparePanels({ left: c.left, right: c.right });
         });
+        const clear = document.createElement('button');
+        clear.type = 'button';
+        clear.className = 'nc-diff-stale-clear';
+        clear.textContent = '✕';
+        clear.addEventListener('click', (e) => {
+            e.stopPropagation();
+            clearDiffList();
+        });
+        el.append(action, clear);
         const container = panelEl.querySelector('.nc-table-container');
         panelEl.insertBefore(el, container || null);
     }
-    el.textContent = `⚠️ ${t('diff_nc_stale_banner', 'Karşılaştırma eski — yeniden karşılaştır (F9)')}`;
+    el.querySelector('.nc-diff-stale-action').textContent = `⚠️ ${t('diff_nc_stale_banner', 'Karşılaştırma eski — yeniden karşılaştır (F9)')}`;
+    const clearLabel = t('diff_nc_ctx_clear', '🧹 Karşılaştırmayı temizle');
+    const clearBtn = el.querySelector('.nc-diff-stale-clear');
+    clearBtn.title = clearLabel;
+    clearBtn.setAttribute('aria-label', clearLabel);
     el.style.display = '';
 }
 
+// Toolbar "Clear comparison" button: shown while a diff list exists and no
+// scan runs (a scan's own cancel lives on the F9 button).
+function updateDiffClearButton() {
+    const btn = document.getElementById('btn-nc-diff-clear');
+    if (!btn) return;
+    const cur = diffState.current;
+    btn.style.display = (cur && cur.state !== 'scanning' && !ncState.isComparing) ? '' : 'none';
+}
+
 function refreshAllDiffMarks() {
+    updateDiffClearButton();
     return Promise.all(['left', 'right'].map(id => refreshPanelDiffMarks(id)));
 }
 
@@ -4587,7 +4612,7 @@ export async function clearDiffList() {
         ncState.panels[id].diffMarks = null;
         applyDiffMarksToRows(id);
         updateDiffBanner(id);
-    });
+    });    updateDiffClearButton();
 }
 
 const diffCompareProgress = { left: null, right: null, cancelRequested: false };
@@ -4720,6 +4745,7 @@ export async function comparePanels(roots = null) {
     req.content_verify = contentVerify;
 
     ncState.isComparing = true;
+    updateDiffClearButton();
     diffCompareProgress.left = null;
     diffCompareProgress.right = null;
     diffCompareProgress.cancelRequested = false;
@@ -4755,6 +4781,7 @@ export async function comparePanels(roots = null) {
     } finally {
         ncState.isComparing = false;
         diffCompareProgress.cancelRequested = false;
+        updateDiffClearButton();
         if (btnCompare) {
             btnCompare.classList.remove('nc-compare-running');
             btnCompare.title = t('nc_compare_btn', 'İki Paneli Karşılaştır ve Farkları Seç (F9)');
@@ -6343,6 +6370,7 @@ function setupDOMListeners() {
         };
     }
     document.getElementById('btn-nc-compare')?.addEventListener('click', () => comparePanels());
+    document.getElementById('btn-nc-diff-clear')?.addEventListener('click', () => clearDiffList());
 
     // Mobile dual-panel switcher
     document.getElementById('btn-nc-mobile-left')?.addEventListener('click', () => setActivePanel('left'));

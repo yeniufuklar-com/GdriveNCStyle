@@ -5,6 +5,9 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+### Added
+- **NCommander fark listesini temizleme:** Araç çubuğunda "Karşılaştır (F9)" düğmesinin yanına, fark listesi varken görünen "🧹 Karşılaştırmayı temizle" düğmesi eklendi. "Karşılaştırma eski" uyarı şeridinin sağ ucundaki ✕ da listeyi temizler; şeridin yazısına tıklamak yine yeniden karşılaştırır.
+
 ## [3.8.0] - 2026-12-16
 
 ### Added
