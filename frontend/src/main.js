@@ -22,7 +22,10 @@ import {
 } from './modules/state.js';
 import { loadLanguage, setupLanguageSelector, t, tf } from './modules/i18n.js';
 import { setFilterTranslator } from './modules/filterUtils.js';
+import { scheduleAutoHide, cancelAutoHide, initProgressAutoHide, setAutoHideTranslator } from './modules/progressAutoHide.js';
+import { isCleanFinish, normalizeAutoHideSec } from './modules/progressAutoHideCore.js';
 setFilterTranslator(t);
+setAutoHideTranslator(tf);
 import { showAppAlert, showAppConfirm } from './modules/dialogs.js';
 import { logAction, renderLogToConsole, setupLogPanelResize } from './modules/logger.js';
 import { setupDriveContextMenuListeners } from './modules/driveTreeContextMenu.js';
@@ -156,6 +159,7 @@ function setupWailsEvents() {
 
     // --- DOWNLOAD EVENTS ---
     EventsOn('sync:start', (data) => {
+        cancelAutoHide('download');
         const syncProgressCard = document.getElementById('sync-progress-card');
         const downloadProgressSection = document.getElementById('download-progress-section');
         const downloadProgressBarFill = document.getElementById('download-progress-bar-fill');
@@ -175,6 +179,7 @@ function setupWailsEvents() {
     });
 
     EventsOn('sync:scan_progress', (data) => {
+        cancelAutoHide('download');
         const downloadProgressSection = document.getElementById('download-progress-section');
         const downloadProgressCurrentFile = document.getElementById('download-progress-current-file');
         const syncStatus = document.getElementById('sync-status');
@@ -187,6 +192,7 @@ function setupWailsEvents() {
     });
 
     EventsOn('sync:progress', (data) => {
+        cancelAutoHide('download');
         const downloadProgressSection = document.getElementById('download-progress-section');
         const downloadProgressBarFill = document.getElementById('download-progress-bar-fill');
         const downloadProgressPercent = document.getElementById('download-progress-percent');
@@ -229,6 +235,7 @@ function setupWailsEvents() {
         if (downloadProgressBarFill) downloadProgressBarFill.style.width = '100%';
         if (downloadProgressPercent) downloadProgressPercent.textContent = `100% (${data.processed || total} / ${total} ${t('unit_files', 'Dosya')})${bytesFormatted}`;
         if (btnCloseDownloadProgress) btnCloseDownloadProgress.style.display = 'inline-flex';
+        if (isCleanFinish('download', data)) scheduleAutoHide('download', { container: document.getElementById('download-progress-section'), closeBtn: btnCloseDownloadProgress });
         if (data.halt_code && !data.stopped) {
             // WP1: stopped by a permanent error (Drive full, daily limit...): show why (textContent only).
             showAppAlert(haltMessageFor({ code: data.halt_code, message_key: data.halt_message_key }), t('nc_halt_title'));
@@ -239,6 +246,7 @@ function setupWailsEvents() {
 
     // --- UPLOAD EVENTS ---
     EventsOn('upload:start', (data) => {
+        cancelAutoHide('upload');
         const syncProgressCard = document.getElementById('sync-progress-card');
         const uploadProgressSection = document.getElementById('upload-progress-section');
         const uploadProgressBarFill = document.getElementById('upload-progress-bar-fill');
@@ -258,6 +266,7 @@ function setupWailsEvents() {
     });
 
     EventsOn('upload:scan_progress', (data) => {
+        cancelAutoHide('upload');
         const uploadProgressSection = document.getElementById('upload-progress-section');
         const uploadProgressCurrentFile = document.getElementById('upload-progress-current-file');
         const syncStatus = document.getElementById('sync-status');
@@ -270,6 +279,7 @@ function setupWailsEvents() {
     });
 
     EventsOn('upload:progress', (data) => {
+        cancelAutoHide('upload');
         const uploadProgressSection = document.getElementById('upload-progress-section');
         const uploadProgressBarFill = document.getElementById('upload-progress-bar-fill');
         const uploadProgressPercent = document.getElementById('upload-progress-percent');
@@ -312,6 +322,7 @@ function setupWailsEvents() {
         if (uploadProgressBarFill) uploadProgressBarFill.style.width = '100%';
         if (uploadProgressPercent) uploadProgressPercent.textContent = `100% (${data.processed || total} / ${total} ${t('unit_files', 'Dosya')})${bytesFormatted}`;
         if (btnCloseUploadProgress) btnCloseUploadProgress.style.display = 'inline-flex';
+        if (isCleanFinish('upload', data)) scheduleAutoHide('upload', { container: document.getElementById('upload-progress-section'), closeBtn: btnCloseUploadProgress });
         if (data.halt_code && !data.stopped) {
             // WP1: stopped by a permanent error (Drive full, daily limit...): show why (textContent only).
             showAppAlert(haltMessageFor({ code: data.halt_code, message_key: data.halt_message_key }), t('nc_halt_title'));
@@ -322,6 +333,7 @@ function setupWailsEvents() {
 
     // --- GMAIL EVENTS ---
     EventsOn('gmail:start', (data) => {
+        cancelAutoHide('gmail');
         const syncProgressCard = document.getElementById('sync-progress-card');
         const gmailProgressSection = document.getElementById('gmail-progress-section');
         const gmailProgressBarFill = document.getElementById('gmail-progress-bar-fill');
@@ -342,6 +354,7 @@ function setupWailsEvents() {
     });
 
     EventsOn('gmail:progress', (data) => {
+        cancelAutoHide('gmail');
         if (data) {
             const gmailProgressSection = document.getElementById('gmail-progress-section');
             const gmailProgressBarFill = document.getElementById('gmail-progress-bar-fill');
@@ -378,11 +391,13 @@ function setupWailsEvents() {
         if (gmailProgressBarFill) gmailProgressBarFill.style.width = '100%';
         if (gmailProgressPercent) gmailProgressPercent.textContent = `100% (${processed} E-Posta, ${saved} Ek Kaydedildi)`;
         if (btnCloseGmailProgress) btnCloseGmailProgress.style.display = 'inline-flex';
+        if (isCleanFinish('gmail', data)) scheduleAutoHide('gmail', { container: document.getElementById('gmail-progress-section'), closeBtn: btnCloseGmailProgress });
         showAppAlert(msg);
     });
 
     // --- DEDUP (MÜKERRER KLASÖR BİRLEŞTİRME) EVENTS ---
     EventsOn('dedup:start', (data) => {
+        cancelAutoHide('dedup');
         const syncProgressCard = document.getElementById('sync-progress-card');
         const dedupProgressSection = document.getElementById('dedup-progress-section');
         const dedupProgressBarFill = document.getElementById('dedup-progress-bar-fill');
@@ -407,6 +422,7 @@ function setupWailsEvents() {
     });
 
     EventsOn('dedup:progress', (data) => {
+        cancelAutoHide('dedup');
         if (data) {
             const dedupProgressSection = document.getElementById('dedup-progress-section');
             const dedupProgressBarFill = document.getElementById('dedup-progress-bar-fill');
@@ -451,6 +467,7 @@ function setupWailsEvents() {
         if (dedupProgressPercent) dedupProgressPercent.textContent = data.stopped ? t('status_stopped_short', 'Durduruldu') : tf('dedup_prog_done', '100% ({groups} Grup, {moved} Dosya Taşındı)', { groups, moved });
         if (dedupProgressCurrentFolder) dedupProgressCurrentFolder.textContent = data.stopped ? t('op_stopped', 'İşlem durduruldu') : t('op_completed', 'İşlem Tamamlandı');
         if (btnCloseDedupProgress) btnCloseDedupProgress.style.display = 'inline-flex';
+        if (isCleanFinish('dedup', data)) scheduleAutoHide('dedup', { container: document.getElementById('dedup-progress-section'), closeBtn: btnCloseDedupProgress });
 
         showAppAlert(msg, data.stopped ? t('dialog_warning', 'Uyarı') : t('title_op_success', 'İşlem Başarılı'));
 
@@ -619,6 +636,8 @@ async function loadInitialData() {
             if (typeof cfg.enable_notifications !== 'undefined' && enableNotificationsCheckbox) {
                 enableNotificationsCheckbox.checked = cfg.enable_notifications;
             }
+            const autoHideInput = document.getElementById('progress-autohide-sec-input');
+            if (autoHideInput) autoHideInput.value = String(normalizeAutoHideSec(cfg.progress_auto_hide_sec));
             const ncPublicHostInp = document.getElementById('ncshare-public-host');
             if (ncPublicHostInp) ncPublicHostInp.value = cfg.ncshare_public_host || '';
             const ncFixedPortInp = document.getElementById('ncshare-fixed-port');
@@ -825,6 +844,7 @@ function initApp() {
 
     // Setup Wails backend push events
     setupWailsEvents();
+    initProgressAutoHide();
 
     // Load initial data and configuration
     loadInitialData();

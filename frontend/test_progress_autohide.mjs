@@ -183,3 +183,41 @@ const countdownOf = (bar) => bar.container.querySelector('.progress-autohide-cou
     assert.equal(bar.closeBtn.clicks, 1);
 }
 console.log('progress autohide controller OK');
+
+// Part 3: wiring, setting and translations (static checks on the sources).
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const readText = (rel) => fs.readFileSync(path.join(rootDir, rel), 'utf8');
+const fnBody = (src, name) => {
+    const start = src.indexOf(`export function ${name}(`);
+    assert.ok(start >= 0, `${name} not found`);
+    const next = src.indexOf('\nexport ', start + 1);
+    return src.slice(start, next < 0 ? undefined : next);
+};
+
+assert.match(readText('frontend/index.html'), /id="progress-autohide-sec-input"/);
+
+const AUTOHIDE_KEYS = ['label_progress_autohide_sec', 'hint_progress_autohide_sec', 'progress_autohide_countdown', 'progress_autohide_title'];
+for (const lang of ['tr', 'en', 'de', 'es', 'fr', 'ru', 'ar', 'el', 'fa']) {
+    const json = JSON.parse(readText(`lang/lang_${lang}.json`));
+    for (const key of AUTOHIDE_KEYS) assert.ok(json[key], `lang_${lang}.json missing ${key}`);
+    assert.match(json.progress_autohide_countdown, /\{sec\}/, `lang_${lang}.json countdown needs {sec}`);
+}
+const i18nSrc = readText('frontend/src/modules/i18n.js');
+for (const key of AUTOHIDE_KEYS) assert.ok(i18nSrc.includes(`${key}:`), `i18n.js TR fallback missing ${key}`);
+
+const ncSrc = readText('frontend/src/modules/tabNCommander.js');
+assert.ok(fnBody(ncSrc, 'showOperationProgress').includes("cancelAutoHide('nc')"), 'new NC job must cancel the timer');
+assert.ok(fnBody(ncSrc, 'onTransferFinished').includes("scheduleAutoHide('nc'"), 'finished NC job must arm the timer');
+
+const mainSrc = readText('frontend/src/main.js');
+for (const kind of ['download', 'upload', 'gmail', 'dedup']) {
+    assert.ok(mainSrc.includes(`scheduleAutoHide('${kind}'`), `main.js must arm ${kind}`);
+    assert.ok(mainSrc.includes(`cancelAutoHide('${kind}')`), `main.js must cancel ${kind}`);
+}
+assert.ok(mainSrc.includes('initProgressAutoHide()'), 'main.js must init the activity tracking');
+assert.ok(mainSrc.includes('setAutoHideTranslator(tf)'), 'main.js must inject the translator');
+assert.match(readText('frontend/src/modules/settings.js'), /progress_auto_hide_sec:/);
+console.log('progress autohide wiring OK');

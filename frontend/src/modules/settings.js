@@ -7,6 +7,7 @@ import { state } from './state.js';
 import { t, tf } from './i18n.js';
 import { showAppAlert } from './dialogs.js';
 import { logAction } from './logger.js';
+import { normalizeAutoHideSec } from './progressAutoHideCore.js';
 import {
     setupServiceSettingsUI,
     collectShareServiceConfigFromUI,
@@ -193,6 +194,9 @@ async function executeSaveConfig() {
     const enableLogging = enableLoggingCheckbox ? enableLoggingCheckbox.checked : true;
     const minimizeToTray = minimizeToTrayCheckbox ? minimizeToTrayCheckbox.checked : true;
     const enableNotifications = enableNotificationsCheckbox ? enableNotificationsCheckbox.checked : true;
+    const autoHideInput = document.getElementById('progress-autohide-sec-input');
+    const progressAutoHideSec = normalizeAutoHideSec(autoHideInput ? autoHideInput.value : undefined);
+    if (autoHideInput) autoHideInput.value = String(progressAutoHideSec);
     const uploadTargetDriveID = (uploadTargetDriveIDInput && uploadTargetDriveIDInput.value.trim()) || 'root';
 
     const groupingRadio = document.querySelector('input[name="gmail-grouping-type"]:checked');
@@ -207,6 +211,7 @@ async function executeSaveConfig() {
         log_level: logLevelSelect ? logLevelSelect.value : 'normal',
         minimize_to_tray: minimizeToTray,
         enable_notifications: enableNotifications,
+        progress_auto_hide_sec: progressAutoHideSec,
         upload_target_drive_id: uploadTargetDriveID,
         upload_target_drive_name: state.uploadTargetDriveName || 'Google Drive Kök (root)',
         upload_local_paths: state.uploadLocalPaths || [],
@@ -647,6 +652,10 @@ export function setupSettingsUI(switchTabFn = null) {
 
     if (minimizeToTrayCheckbox) {
         minimizeToTrayCheckbox.addEventListener('change', autoSaveConfig);
+    }
+    const progressAutoHideInput = document.getElementById('progress-autohide-sec-input');
+    if (progressAutoHideInput) {
+        progressAutoHideInput.addEventListener('change', autoSaveConfig);
     }
     if (enableNotificationsCheckbox) {
         enableNotificationsCheckbox.addEventListener('change', autoSaveConfig);

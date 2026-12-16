@@ -12,6 +12,8 @@ import {
     skipReasonText, compareFavoriteToDisk, failedListRetryState
 } from './diffList.js';
 import { logAction } from './logger.js';
+import { scheduleAutoHide, cancelAutoHide } from './progressAutoHide.js';
+import { isCleanFinish } from './progressAutoHideCore.js';
 import { matchWildcard } from './filterUtils.js';
 import { openShareDialog, copyShareLinks } from './shareDialog.js';
 import { formatQuotaTime, formatQuotaBytes, formatPausedJobStatus, quotaPreflightWarning, estimateSelectionBytes } from './quota.js';
@@ -4875,6 +4877,7 @@ function formatNCOperationTitle(meta) {
 
 export function showOperationProgress(opType, srcKind, tgtKind, workers, totalFiles, queuedJobs = 0) {
     ncState.isBusy = true;
+    cancelAutoHide('nc');
     ncState.activeOpMeta = {
         opType: opType || 'copy',
         srcKind: srcKind || 'local',
@@ -4929,6 +4932,7 @@ export function showOperationProgress(opType, srcKind, tgtKind, workers, totalFi
 
 export function updateOperationProgress(p) {
     if (!p) return;
+    cancelAutoHide('nc'); // a job is running: never close its card
     const tEl = document.getElementById('nc-op-title');
     const fEl = document.getElementById('nc-op-current-filename');
     const pEl = document.getElementById('nc-op-percent');
@@ -5035,6 +5039,12 @@ export function onTransferFinished(finishData) {
     if (bEl) bEl.style.width = `${view.percent}%`;
     if (pEl) pEl.textContent = `${view.percentText}${bytesFormatted}`;
     if (fEl) setNcStatusText(fEl, view.fileText, view.halted);
+
+    // A cleanly finished job's card closes by itself (see progressAutoHide.js);
+    // a halted job or one with errors keeps it until ✕.
+    if (isCleanFinish('nc', { view })) {
+        scheduleAutoHide('nc', { container: document.getElementById('nc-operation-progress-card'), closeBtn: btnClose });
+    }
 
     // Refresh both panels
     ['left', 'right'].forEach(pId => {

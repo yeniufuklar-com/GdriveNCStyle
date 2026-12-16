@@ -103,6 +103,11 @@ type AppConfig struct {
 	// Managed by the UI (settings panel, next to the worker slider). An old
 	// config.json without the key, or an unknown value, means "fixed".
 	ConcurrencyMode string `json:"concurrency_mode"`
+	// ProgressAutoHideSec: seconds after which a cleanly finished progress
+	// bar closes by itself (counted only while the window is attended). -1 =
+	// off (close with ✕ only). Managed and normalised by the UI
+	// (progressAutoHideCore.js); a stored 0 / missing key means the default 8.
+	ProgressAutoHideSec int `json:"progress_auto_hide_sec"`
 	// DailyUploadSoftLimitGB (WP4): per Google account, the GiB uploaded or
 	// copied to Drive in a rolling 24 h window after which Drive jobs pause
 	// (PAUSED_QUOTA) instead of running into Google's daily limit. Absent or
