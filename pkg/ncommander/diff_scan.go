@@ -199,6 +199,25 @@ type listOutcome struct {
 
 var errDiffDirTimeout = errors.New("klasör listeleme zaman aşımına uğradı")
 
+// errDiffForeignEntry: kaynak, listelenen klasörün altında olmayan bir yol
+// döndürdü (kök farklı biçimde adreslenmiş olabilir); tarama başarısız olur.
+var errDiffForeignEntry = errors.New("kaynak, taranan klasörün dışında bir yol döndürdü")
+
+// statRootDir kökü klasör başına zaman aşımıyla Stat eder; klasör değilse
+// hata döner.
+func (g *genericScanner) statRootDir(ctx context.Context, rootPath string) error {
+	st, err := listWithTimeout(ctx, diffDirTimeout(g.src.Kind()), func(lctx context.Context) (*FileEntry, error) {
+		return g.src.Stat(lctx, rootPath)
+	})
+	if err != nil {
+		return err
+	}
+	if st == nil || !st.IsDir {
+		return fmt.Errorf("klasör değil: %s", rootPath)
+	}
+	return nil
+}
+
 // listWithTimeout fn'i klasör başına zaman aşımıyla çalıştırır. fn ctx'e uymasa
 // bile çağıran zaman aşımında ya da iptalde döner (fn goroutine'i arka planda
 // biter). Süresi dolmuş bir listeleme hata dönmese de eksik olabilir (ctx'i
@@ -304,32 +323,34 @@ func (g *genericScanner) Scan(ctx context.Context, rootPath string, progress Sca
 
 	kind := g.src.Kind()
 
-	// record bir klasörün içeriğini sonuca yazar ve alt klasörleri döner.
-	record := func(entries []FileEntry, special map[int]bool) scanDirResult {
+	// record bir klasörün (göreli yolu parentRel) içeriğini sonuca yazar ve
+	// alt klasörleri döner. Listelenen klasörün doğrudan altında olmayan bir
+	// öğe (kökün dışı, kökün kendisi ya da başka bir klasör) kaynağın yolu
+	// farklı biçimlendirdiğini gösterir: tarama tümüyle başarısız olur
+	// (anti-hedef: yanlış adreslenen kök boş taranıp karşı tarafta silme
+	// adayı üretmesin).
+	record := func(parentRel string, entries []FileEntry, special map[int]bool) (scanDirResult, error) {
 		var out scanDirResult
 		mu.Lock()
 		defer mu.Unlock()
 		for i, e := range entries {
+			rel, ok := relPathFor(kind, rootPath, e.FullPath)
+			key := normName(rel)
+			if !ok || rel == "" || diffParent(key) != parentRel {
+				return scanDirResult{}, fmt.Errorf("%w: %q (kök %q, klasör %q)", errDiffForeignEntry, e.FullPath, rootPath, parentRel)
+			}
 			if e.IsSymlink || e.IsVirtual || special[i] {
 				res.Skipped++
-				if rel, ok := relPathFor(kind, rootPath, e.FullPath); ok && rel != "" {
-					reason := SkipReasonVirtual
-					switch {
-					case e.IsSymlink:
-						reason = SkipReasonSymlink
-					case special[i]:
-						reason = SkipReasonSpecial
-					}
-					res.SkippedPaths[normName(rel)] = reason
+				reason := SkipReasonVirtual
+				switch {
+				case e.IsSymlink:
+					reason = SkipReasonSymlink
+				case special[i]:
+					reason = SkipReasonSpecial
 				}
+				res.SkippedPaths[key] = reason
 				continue
 			}
-			rel, ok := relPathFor(kind, rootPath, e.FullPath)
-			if !ok || rel == "" {
-				res.Skipped++
-				continue
-			}
-			key := normName(rel)
 			var mt *time.Time
 			if e.ModifiedUtc != nil {
 				t := *e.ModifiedUtc
@@ -356,7 +377,18 @@ func (g *genericScanner) Scan(ctx context.Context, rootPath string, progress Sca
 				out.files++
 			}
 		}
-		return out
+		return out, nil
+	}
+
+	// Yerel olmayan kökler önce Stat ile doğrulanır: FTP'de olmayan bir
+	// klasörün LIST'i boş dönebilir ve boş bir kök gibi görünürdü.
+	if kind != SourceLocal {
+		if err := g.statRootDir(ctx, rootPath); err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, fmt.Errorf("kök klasör okunamadı: %s: %w", rootPath, err)
+		}
 	}
 
 	// Kök: hata taramayı bitirir.
@@ -367,7 +399,10 @@ func (g *genericScanner) Scan(ctx context.Context, rootPath string, progress Sca
 		}
 		return nil, fmt.Errorf("kök klasör okunamadı: %s: %w", rootPath, err)
 	}
-	first := record(rootEntries, rootSpecial)
+	first, err := record("", rootEntries, rootSpecial)
+	if err != nil {
+		return nil, err
+	}
 
 	visit := func(job scanDirJob) scanDirResult {
 		entries, special, lErr := g.listDir(ctx, job.full)
@@ -380,7 +415,11 @@ func (g *genericScanner) Scan(ctx context.Context, rootPath string, progress Sca
 			mu.Unlock()
 			return scanDirResult{}
 		default:
-			return record(entries, special)
+			r, rErr := record(job.rel, entries, special)
+			if rErr != nil {
+				return scanDirResult{err: rErr}
+			}
+			return r
 		}
 	}
 	if err := runScanPool(ctx, diffScanConcurrency(kind), first, visit, progress); err != nil {

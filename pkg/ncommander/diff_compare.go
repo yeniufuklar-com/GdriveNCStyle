@@ -5,6 +5,9 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"path"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -29,6 +32,73 @@ const diffProgressInterval = 250 * time.Millisecond
 
 var errDiffRootsNested = errors.New("kaynak ve hedef klasör aynı ya da iç içe olamaz")
 
+// errDiffBadLocalRoot: yerel kök tam bir klasör yolu değil (boş, göreli ya
+// da yalnızca sürücü harfi "C:" — Windows'ta bu, sürücünün o anki klasörüdür).
+var errDiffBadLocalRoot = errors.New(`yerel kök yolu geçersiz: tam bir klasör yolu gerekir (yalnızca sürücü harfi "C:" kabul edilmez, "C:\" kullanın)`)
+
+// errDiffBadDriveRoot: Drive kökü kimlikle ("id:…") verilmiş; işlerin
+// kullanacağı sanal bir yolu yok.
+var errDiffBadDriveRoot = errors.New("Drive kökü kimlikle değil, klasör yoluyla verilmelidir")
+
+// normalizeDiffRoot bir karşılaştırma kökünü kaynak türünün kurallarıyla
+// tek biçime getirir; DiffRoot bu değeri saklar (ön yüz ve işler onu
+// kullanır). Uzak türler (FTP, SFTP, NCShare, Drive): "\" → "/", baştaki
+// "/" ile path.Clean ("pub" → "/pub"; kaynakların List'i de böyle
+// normalize eder, aksi halde hiçbir girdi köke eşlenmez). Drive'da "root"
+// kök klasördür. Yerel: filepath.Clean ve tam yol; yalnızca sürücü harfi
+// ("C:") ya da sürücüye göreli yol ("C:veri") reddedilir.
+func normalizeDiffRoot(kind FileSourceKind, p string) (string, error) {
+	if kind == SourceLocal {
+		return normalizeLocalDiffRoot(runtime.GOOS, p)
+	}
+	if isDriveKind(kind) {
+		t := strings.TrimSpace(p)
+		if t == "root" {
+			return "/", nil
+		}
+		if strings.HasPrefix(t, "id:") {
+			return "", errDiffBadDriveRoot
+		}
+	}
+	return path.Clean("/" + strings.ReplaceAll(p, `\`, "/")), nil
+}
+
+func normalizeLocalDiffRoot(goos, p string) (string, error) {
+	if strings.TrimSpace(p) == "" {
+		return "", errDiffBadLocalRoot
+	}
+	if len(p) >= 2 && p[1] == ':' && isWindowsStylePath(p) {
+		if len(p) == 2 || (p[2] != '\\' && p[2] != '/') {
+			return "", errDiffBadLocalRoot
+		}
+	}
+	if goos != "windows" && isWindowsStylePath(p) {
+		// Windows yolu başka bir sistemde (yalnızca testler): relPathFor
+		// onu Windows kurallarıyla işler.
+		return p, nil
+	}
+	c := filepath.Clean(p)
+	if !filepath.IsAbs(c) {
+		return "", errDiffBadLocalRoot
+	}
+	return c, nil
+}
+
+// normalizeDiffRequest isteğin iki kökünü taraf türlerinin kurallarıyla
+// normalize eder (bkz. normalizeDiffRoot).
+func normalizeDiffRequest(req DiffCompareRequest, lk, rk FileSourceKind) (DiffCompareRequest, error) {
+	l, err := normalizeDiffRoot(lk, req.LeftPath)
+	if err != nil {
+		return req, fmt.Errorf("sol kök: %w", err)
+	}
+	r, err := normalizeDiffRoot(rk, req.RightPath)
+	if err != nil {
+		return req, fmt.Errorf("sağ kök: %w", err)
+	}
+	req.LeftPath, req.RightPath = l, r
+	return req, nil
+}
+
 // RunDiffCompare iki kökü paralel tarar, fark listesini üretir ve hazır
 // (State=ready) bir DiffSet döner. Tarama sırasında taraf başına en fazla
 // 4/sn "nc:diff_progress" {side, dirs, files} olayı yayınlanır; her tarafın
@@ -51,6 +121,9 @@ func (m *Manager) RunDiffCompare(ctx context.Context, req DiffCompareRequest) (*
 		return nil, errors.New("karşılaştırma kaynağı bulunamadı")
 	}
 	lk, rk := lsrc.Kind(), rsrc.Kind()
+	if req, err = normalizeDiffRequest(req, lk, rk); err != nil {
+		return nil, err
+	}
 
 	sameKind := strings.EqualFold(strings.TrimSpace(req.LeftKind), strings.TrimSpace(req.RightKind))
 	if (sameKind || m.sameSource(lsrc, rsrc)) && diffRootsNested(lk, req.LeftPath, req.RightPath) {
@@ -180,6 +253,15 @@ func diffContentVerifySupported(l, r FileSourceKind) bool {
 // sınırında) içeriyorsa true döner. Yerelde Windows ayracı ve sürücü harfi
 // relPathFor kurallarıyla işlenir.
 func diffRootsNested(kind FileSourceKind, a, b string) bool {
+	return diffRootsNestedOS(runtime.GOOS, kind, a, b)
+}
+
+// diffRootsNestedOS: diffRootsNested, goos'un dosya sistemi kurallarıyla.
+// Windows ve macOS'ta yerel yollar büyük/küçük harf duyarsızdır.
+func diffRootsNestedOS(goos string, kind FileSourceKind, a, b string) bool {
+	if kind == SourceLocal && (goos == "windows" || goos == "darwin") {
+		a, b = strings.ToLower(a), strings.ToLower(b)
+	}
 	if _, ok := relPathFor(kind, a, b); ok {
 		return true
 	}

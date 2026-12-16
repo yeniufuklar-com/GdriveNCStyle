@@ -245,6 +245,28 @@ func (s *FTPFileSource) normalizeFTPPath(p string) string {
 	return p
 }
 
+// ftpListEntry bir LIST satırını FileEntry'ye çevirir. Sunucu tarih
+// vermediyse (sıfır zaman) ModifiedUtc nil'dir: tarih bilinmiyor (fark
+// listesi bunu "bilinmiyor" sayar, 0001 yılı gibi eski bir tarih değil).
+func ftpListEntry(cleanPath string, entry *ftp.Entry) FileEntry {
+	isDir := (entry.Type == ftp.EntryTypeFolder)
+	fe := FileEntry{
+		Name:        entry.Name,
+		FullPath:    path.Join(cleanPath, entry.Name),
+		IsDir:       isDir,
+		Size:        int64(entry.Size),
+		SizeDisplay: FormatSizeDisplay(int64(entry.Size), isDir),
+		TypeLabel:   ComputeTypeLabel(entry.Name, isDir),
+		Extension:   strings.TrimPrefix(path.Ext(entry.Name), "."),
+	}
+	if !entry.Time.IsZero() {
+		modTime := entry.Time
+		fe.ModifiedUtc = &modTime
+		fe.ModTimeStr = modTime.Format("02.01.2006 15:04")
+	}
+	return fe
+}
+
 func (s *FTPFileSource) List(ctx context.Context, targetPath string) (results []FileEntry, err error) {
 	c, acqErr := s.acquireConn(ctx)
 	if acqErr != nil {
@@ -270,23 +292,7 @@ func (s *FTPFileSource) List(ctx context.Context, targetPath string) (results []
 			continue
 		}
 
-		isDir := (entry.Type == ftp.EntryTypeFolder)
-		full := path.Join(cleanPath, entry.Name)
-		modTime := entry.Time
-		modStr := modTime.Format("02.01.2006 15:04")
-		ext := strings.TrimPrefix(path.Ext(entry.Name), ".")
-
-		results = append(results, FileEntry{
-			Name:        entry.Name,
-			FullPath:    full,
-			IsDir:       isDir,
-			Size:        int64(entry.Size),
-			SizeDisplay: FormatSizeDisplay(int64(entry.Size), isDir),
-			TypeLabel:   ComputeTypeLabel(entry.Name, isDir),
-			ModifiedUtc: &modTime,
-			ModTimeStr:  modStr,
-			Extension:   ext,
-		})
+		results = append(results, ftpListEntry(cleanPath, entry))
 	}
 
 	sort.Slice(results, func(i, j int) bool {

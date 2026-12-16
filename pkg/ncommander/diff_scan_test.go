@@ -43,6 +43,21 @@ func (s *scanFakeSource) List(ctx context.Context, p string) ([]FileEntry, error
 	return children, nil
 }
 
+// Stat answers like a remote source: a listed (or blocked/failing) folder
+// is a directory; anything else does not exist.
+func (s *scanFakeSource) Stat(ctx context.Context, p string) (*FileEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.fail[p]; err != nil {
+		return nil, err
+	}
+	if _, ok := s.tree[p]; ok || s.block[p] {
+		return &FileEntry{Name: filepath.Base(p), FullPath: p, IsDir: true}, nil
+	}
+	return nil, os.ErrNotExist
+}
+
 func fakeDir(parent, name string) FileEntry {
 	return FileEntry{Name: name, FullPath: parent + "/" + name, IsDir: true}
 }
@@ -247,13 +262,13 @@ func TestGenericScannerCancelDuringScan(t *testing.T) {
 	}
 }
 
-func TestGenericScannerSkipsVirtualAndForeignPaths(t *testing.T) {
+func TestGenericScannerSkipsVirtualPaths(t *testing.T) {
+	// (A foreign path fails the whole scan: TestScannerFailsClosedOnForeignRootEntries.)
 	src := &scanFakeSource{
 		kind: SourceNCShare,
 		tree: map[string][]FileEntry{
 			"/root": {
 				{Name: "__shared__", FullPath: "/root/__shared__", IsDir: true, IsVirtual: true},
-				{Name: "x", FullPath: "/elsewhere/x"},
 				fakeFile("/root", "ok.txt", 1),
 			},
 		},
@@ -262,10 +277,9 @@ func TestGenericScannerSkipsVirtualAndForeignPaths(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Scan: %v", err)
 	}
-	if res.Skipped != 2 || res.Files != 1 || res.Dirs != 0 {
-		t.Fatalf("Skipped=%d Files=%d Dirs=%d, want 2/1/0", res.Skipped, res.Files, res.Dirs)
+	if res.Skipped != 1 || res.Files != 1 || res.Dirs != 0 {
+		t.Fatalf("Skipped=%d Files=%d Dirs=%d, want 1/1/0", res.Skipped, res.Files, res.Dirs)
 	}
-	// The foreign path has no rel path: counter only.
 	if got := res.SkippedPaths; len(got) != 1 || got["__shared__"] != "virtual" {
 		t.Fatalf("SkippedPaths = %v, want {__shared__: virtual}", got)
 	}
@@ -383,6 +397,13 @@ type ctxDeafSource struct {
 }
 
 func (s *ctxDeafSource) Kind() FileSourceKind { return s.kind }
+
+func (s *ctxDeafSource) Stat(ctx context.Context, p string) (*FileEntry, error) {
+	if _, ok := s.tree[p]; ok {
+		return &FileEntry{Name: filepath.Base(p), FullPath: p, IsDir: true}, nil
+	}
+	return nil, os.ErrNotExist
+}
 
 func (s *ctxDeafSource) List(ctx context.Context, p string) ([]FileEntry, error) {
 	if s.hang[p] {

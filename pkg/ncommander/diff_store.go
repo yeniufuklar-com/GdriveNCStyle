@@ -179,8 +179,14 @@ func (m *Manager) StartDiffCompare(ctx context.Context, req DiffCompareRequest) 
 	if err != nil {
 		return nil, err
 	}
-	lsrc, _ := m.resolveDiffSource(req.LeftKind)
-	rsrc, _ := m.resolveDiffSource(req.RightKind)
+	lsrc, lk := m.resolveDiffSource(req.LeftKind)
+	rsrc, rk := m.resolveDiffSource(req.RightKind)
+	// Kökler kaynak türünün kurallarıyla normalize edilir; DiffRoot (ön yüz,
+	// işler, eskime denetimi) bu değeri saklar. Geçersiz kök etkin listeye
+	// dokunmadan reddedilir.
+	if req, err = normalizeDiffRequest(req, lk, rk); err != nil {
+		return nil, err
+	}
 
 	s := &m.diff
 	s.mu.Lock()
