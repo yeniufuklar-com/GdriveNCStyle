@@ -89,6 +89,15 @@ Panel üstündeki filtre kutusu tüm karakterleri Türkçe kurallarına (`İ/ı/
 - **Çakışma Modları:** `smart_skip` (boyut ve tarih eşleşiyorsa atlar), `newer_only` (kaynak daha yeniyse günceller), `always_overwrite` (koşulsuz üzerine yazar), `keep_both` (hedefte `(1)` sonekiyle korur), `md5_verify` (MD5 karma doğrulaması yapar).
 - **Yerel Silme Garantisi:** Normal silme (`Del`/`F8`) Windows'ta `SHFileOperationW` (Geri Dönüşüm Kutusu), Linux'ta `gio trash` (veya Freedesktop `.trashinfo`) kullanır; Çöp Kutusu başarısız olursa sistem kesinlikle kalıcı silmeye düşmez. Çok öğeli yerel kalıcı silmede (`Shift+Del`) 700 ms sonra sağ üstte iptal düğmeli canlı sayaç hapı (`#nc-delete-status-pill`) belirir.
 
+### Fark Listesi: F9 ve Karşılaştırma Sekmesi
+Alt klasörler dahil karşılaştırma tek bir ortak motorla yapılır; NCommander (F9) ve **Karşılaştırma** sekmesi aynı listeyi ve aynı onay penceresini kullanır.
+- **F9:** İki panelin açık klasörlerini özyinelemeli karşılaştırır (F9 veya `Esc` ile iptal edilir). Panellerde yalnızca bir tarafta olanlar mavi, değişmiş olanlar turuncu, çakışanlar kırmızı, karşılaştırılamayanlar (bilinmiyor, ad çakışması, mükerrer) gri üstü noktalı çizgili görünür; alt öğeleri farklı olan klasörlerde işaret belirir. Aynı olan öğeler listeye girmez, yalnızca sayı olarak raporlanır.
+- **F5 / F6 / F8:** Kopyala, taşı ve sil yalnızca listelenen farklara uygulanır. Onay penceresinde kategorileri seçersiniz (yalnızca bir tarafta olanlar, değişmiş-burada yeni, değişmiş-diğer tarafta yeni, değişmiş, çakışma); pencere "aynı olan dosyalara dokunulmaz" bilgisini ve her kategorinin sayısını gösterir. Eşitleme (sync) yalnızca "tek tarafta olanlar" ve "yeni olan taraf kazanır" kategorilerini sunar. İşler transfer kuyruğuna girer ve yeniden başlatmada devam eder.
+- **Silme güvenliği:** Yerel ve Drive silme çöp kutusuna gider; FTP/SFTP/NCShare silme kalıcıdır ve pencerede kırmızı uyarı çıkar. Her yıkıcı adımdan önce öğe yeniden doğrulanır; değişen veya bulunamayan öğeler atlanır ve nedeni raporlanır.
+- **Eskime uyarısı:** Karşılaştırmadan sonra bir klasörün içeriği değişirse panelde "Karşılaştırma eski — yeniden karşılaştır (F9)" bandı çıkar; işlem yapmadan önce F9 ile yenileyin.
+- **Karşılaştırma sekmesi:** Sol ve sağ için herhangi bir kaynak (yerel, Drive hesabı, FTP/SFTP, NCShare) ve klasör seçilir; `⇄` yönü değiştirir. "İçerik doğrula" boyut/tarih yerine MD5 karşılaştırır (FTP/SFTP/NCShare'de kullanılamaz). Son karşılaştırmalar geçmişte, sık kullanılanlar **Favori Karşılaştırmalar** altında tutulur. Sonuçlar 500'lük sayfalarla okunur.
+- **Hiçbir zaman dokunulmayanlar:** Aynı olan dosyalar, `ad çakışması`, `bilinmiyor`, `karşılaştırılamayan` ve `mükerrer` öğeler (ve iki taraftaki alt ağaçları), korunan sistem yolları ile Drive kökü/sanal klasörler işleme girmez.
+
 ---
 
 ## 3. Çoklu Google Drive Hesapları, Benimle Paylaşılanlar ve Drive Link Bağlama

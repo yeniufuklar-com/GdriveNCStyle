@@ -5,6 +5,20 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+### Added
+- **Ortak özyinelemeli fark listesi (NCommander F9 ve Karşılaştırma sekmesi):**
+  - İki ekran da artık alt klasörler dahil tek bir arka uç fark motoru kullanır; sonuç tek etkin fark kümesinde tutulur ve iki sekme aynı listeyi/onay penceresini paylaşır.
+  - Herhangi iki kaynak (yerel, Google Drive, FTP/SFTP, NCShare) iki yönlü karşılaştırılabilir; Drive kısayolları, mükerrerler ve Google Doküman türleri güvenli biçimde işaretlenir.
+  - F5 (kopyala), F6 (taşı) ve F8 (sil) yalnızca listelenen farklara işler; onay penceresi "aynı olan dosyalara dokunulmaz" bilgisini ve kategori sayılarını gösterir.
+  - Yerel ve Drive silme çöp kutusuna gider; FTP/SFTP/NCShare silme kalıcıdır ve kırmızı uyarıyla gösterilir.
+  - Yıkıcı adımlardan önce kaynak ve hedef yeniden doğrulanır; değişen veya kaybolan öğeler atlanır ve nedeniyle raporlanır.
+  - Silme işleri transfer kuyruğunda (SQLite) çalışır, kalıcıdır ve uygulama yeniden açıldığında devam ettirilebilir.
+  - Ad karşılaştırmaları Unicode NFC ile yapılır (macOS/NCShare NFD adları ile Türkçe `İ/ı` büyük/küçük harf farkları doğru ele alınır); okunamayan klasörler "bilinmiyor" sayılır ve karşı taraf silme adayı olmaz.
+  - Karşılaştırma favorileri `favorites.json` içinde yeni çift alanlarıyla (`left_kind`, `left_path`, `right_kind`, `right_path`, `left_drive_id`, `right_drive_id`) saklanır; eski `label: "pair:{json}"` biçimi okunmaya devam eder.
+
+### Removed
+- Eski Karşılaştırma yolları kaldırıldı: `NCComparePanels`, `NCCompare`, `CompareFolders`, `SyncCompareUpload`, `SyncCompareDownload`, `pkg/gdrive/compare.go`, `pkg/ncommander/compare.go` ve 31 kullanılmayan dil anahtarı.
+
 ## [3.7.1] - 2026-12-15
 
 ### Changed
