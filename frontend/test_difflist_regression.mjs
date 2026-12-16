@@ -1,7 +1,9 @@
 // Pure-helper tests for the shared diff list module (no DOM, no Wails).
 import assert from 'node:assert/strict';
 import {
-    defaultCategories, buildSummaryText, statusClass, panelSideForDiff, relPathInRoot, skipReasonText
+    defaultCategories, buildSummaryText, statusClass, panelSideForDiff, relPathInRoot, skipReasonText,
+    migrateCompareHistoryEntry, compareHistoryKey, compareBadgeCounts, sourceKindClass,
+    contentVerifyAllowed, driveDedupSide, diffStatusLabel, encodeCompareFavorite
 } from './src/modules/diffListCore.js';
 
 assert.deepEqual(defaultCategories('delete'), ['only_here']);
@@ -89,5 +91,95 @@ assert.equal(skipReasonText('not_found'), 'bulunamadı');
 assert.equal(skipReasonText('too_large_to_verify'), 'doğrulanamayacak kadar büyük');
 assert.equal(skipReasonText('something_else'), 'something_else');
 assert.equal(skipReasonText('not_found', (k, fb) => 'T:' + k), 'T:diff_skip_not_found');
+
+// --- Task 12: Compare tab helpers ---
+// History / favorites: old Local↔Drive entries become the new pair format.
+assert.deepEqual(migrateCompareHistoryEntry({ localPath: '/a', drivePath: 'Drive', driveID: 'x' }),
+    { left_kind: 'local', left_path: '/a', right_kind: 'gdrive', right_path: 'Drive', right_drive_id: 'x' });
+assert.deepEqual(migrateCompareHistoryEntry({
+    localPath: '/a', drivePath: 'Google Drive Kök (root) / Yedek / 2024', driveID: 'id9', timestamp: 7
+}), { left_kind: 'local', left_path: '/a', right_kind: 'gdrive', right_path: '/Yedek/2024', right_drive_id: 'id9', timestamp: 7 });
+assert.deepEqual(migrateCompareHistoryEntry({ localPath: 'C:\\v', drivePath: 'Google Drive Kök (root)', driveID: 'root' }),
+    { left_kind: 'local', left_path: 'C:\\v', right_kind: 'gdrive', right_path: '/', right_drive_id: 'root' });
+assert.deepEqual(migrateCompareHistoryEntry({ localPath: '/a', driveID: 'root' }),
+    { left_kind: 'local', left_path: '/a', right_kind: 'gdrive', right_path: '/', right_drive_id: 'root' });
+// translated root label passed by the caller
+assert.equal(migrateCompareHistoryEntry({ localPath: '/a', drivePath: 'Drive Root / X', driveID: 'q' },
+    { rootLabels: ['Drive Root'] }).right_path, '/X');
+// old favorites (driveFolderName / driveFolderId, id, createdAt)
+assert.deepEqual(migrateCompareHistoryEntry({ id: 'fav_1', localPath: '/a', driveFolderName: 'X', driveFolderId: 'y', createdAt: 3 }),
+    { left_kind: 'local', left_path: '/a', right_kind: 'gdrive', right_path: 'X', right_drive_id: 'y', id: 'fav_1', createdAt: 3 });
+// already-new entries pass through unchanged
+const newEntry = { left_kind: 'ftp:1', left_path: '/pub', right_kind: 'gdrive:acc', right_path: '/Yedek', timestamp: 5 };
+assert.deepEqual(migrateCompareHistoryEntry(newEntry), newEntry);
+const newFav = { id: 'f2', left_kind: 'local', left_path: '/x', right_kind: 'local', right_path: '/y', createdAt: 1 };
+assert.deepEqual(migrateCompareHistoryEntry(newFav), newFav);
+// garbage → null
+for (const g of [null, undefined, 42, 'x', [], {}, { localPath: '' }, { localPath: 5 },
+    { left_kind: 'local' }, { left_kind: '', left_path: '/a', right_kind: 'gdrive', right_path: '/' },
+    { left_kind: 'local', left_path: '/a', right_kind: 'gdrive', right_path: 7 }]) {
+    assert.equal(migrateCompareHistoryEntry(g), null, JSON.stringify(g));
+}
+assert.equal(compareHistoryKey(newEntry), compareHistoryKey({ ...newEntry, timestamp: 9 }));
+// Favourites survive favorites.json (fixed old Go struct): the pair rides in `label`.
+const favPair = { id: 'f9', left_kind: 'p_sftp', left_path: '/srv', right_kind: 'gdrive:acc', right_path: '/Yedek', right_drive_id: 'd1', createdAt: 4 };
+const enc = encodeCompareFavorite(favPair);
+assert.deepEqual(migrateCompareHistoryEntry(enc), enc); // new format in localStorage
+const onDisk = { // what tabNCommander.syncFavoritesToFile writes / the Go struct keeps
+    id: enc.id, localPath: enc.localPath, driveFolderId: enc.driveID || 'root', driveFolderName: enc.drivePath,
+    driveID: enc.driveID || 'root', drivePath: enc.drivePath, label: enc.label, createdAt: enc.createdAt
+};
+assert.deepEqual(migrateCompareHistoryEntry(onDisk), favPair);
+const noDrive = encodeCompareFavorite({ left_kind: 'local', left_path: '/a', right_kind: 'local', right_path: '/b' });
+assert.deepEqual(migrateCompareHistoryEntry({ localPath: '/a', driveID: 'root', label: noDrive.label }),
+    { left_kind: 'local', left_path: '/a', right_kind: 'local', right_path: '/b' });
+// broken label → legacy conversion
+assert.equal(migrateCompareHistoryEntry({ localPath: '/a', driveID: 'root', label: 'pair:{oops' }).right_kind, 'gdrive');
+assert.notEqual(compareHistoryKey(newEntry), compareHistoryKey({ ...newEntry, right_path: '/Other' }));
+
+// Badge counts: identical items only as numbers; blocked = the four non-actionable kinds
+const bc = compareBadgeCounts({
+    counts: { left_only: 3, right_only: 2, modified: 4, conflict: 1, name_conflict: 1, unknown: 2, uncomparable: 1, duplicate: 1 },
+    same_files: 10, same_dirs: 2, unreadable_dirs: 3
+});
+assert.deepEqual(bc, { total: 27, same_files: 10, same_dirs: 2, left_only: 3, right_only: 2, modified: 4, conflict: 1, blocked: 5, unreadable: 3 });
+assert.deepEqual(compareBadgeCounts(null), { total: 0, same_files: 0, same_dirs: 0, left_only: 0, right_only: 0, modified: 0, conflict: 0, blocked: 0, unreadable: 0 });
+
+// Source kinds → class (content verify, dedup button)
+const profiles = [
+    { id: 'p_ftp', protocol: 'ftp' }, { id: 'p_sftp', protocol: 'SFTP' }, { id: 'p_old' },
+    { id: 'p_nc', protocol: 'ncshare' }, { id: 'p_mag', protocol: '', magnet_uri: 'ncshare://abc' },
+    { id: 'p_link', protocol: 'gdrive_link' }
+];
+assert.equal(sourceKindClass('local', profiles), 'local');
+assert.equal(sourceKindClass('gdrive', profiles), 'gdrive');
+assert.equal(sourceKindClass('gdrive:acc1', profiles), 'gdrive');
+assert.equal(sourceKindClass('gdrive_link:p_link', profiles), 'gdrive_link');
+assert.equal(sourceKindClass('p_link', profiles), 'gdrive_link');
+assert.equal(sourceKindClass('p_ftp', profiles), 'ftp');
+assert.equal(sourceKindClass('p_old', profiles), 'ftp');
+assert.equal(sourceKindClass('p_sftp', profiles), 'sftp');
+assert.equal(sourceKindClass('p_nc', profiles), 'ncshare');
+assert.equal(sourceKindClass('p_mag', profiles), 'ncshare');
+assert.equal(sourceKindClass('nope', profiles), 'unknown');
+assert.equal(sourceKindClass('', profiles), 'unknown');
+assert.equal(contentVerifyAllowed('local', 'gdrive'), true);
+assert.equal(contentVerifyAllowed('local', 'gdrive_link'), true);
+for (const k of ['ftp', 'sftp', 'ncshare', 'unknown']) {
+    assert.equal(contentVerifyAllowed('local', k), false, k);
+    assert.equal(contentVerifyAllowed(k, 'local'), false, k);
+}
+assert.equal(driveDedupSide('local', 'gdrive'), 'right');
+assert.equal(driveDedupSide('gdrive', 'sftp'), 'left');
+assert.equal(driveDedupSide('gdrive', 'gdrive'), null);
+assert.equal(driveDedupSide('local', 'local'), null);
+assert.equal(driveDedupSide('local', 'gdrive_link'), null);
+
+// Row status texts
+assert.equal(diffStatusLabel('left_only'), 'Yalnızca solda');
+assert.equal(diffStatusLabel('right_only'), 'Yalnızca sağda');
+assert.equal(diffStatusLabel('name_conflict'), 'Ad çakışması (elle çözülmeli)');
+assert.equal(diffStatusLabel('weird'), 'weird');
+assert.equal(diffStatusLabel('modified', (k, fb) => 'T:' + k), 'T:diff_st_modified');
 
 console.log('✅ diffList regression passed.');

@@ -10,10 +10,16 @@ import { t, tf } from './i18n.js';
 import { getEffectiveMaxSpeedMBps } from './settings.js';
 import {
     defaultCategories, buildSummaryText, statusClass, DIFF_CATEGORY_DEFS, makeSeq,
-    panelSideForDiff, relPathInRoot, skipReasonText
+    panelSideForDiff, relPathInRoot, skipReasonText,
+    migrateCompareHistoryEntry, compareHistoryKey, compareBadgeCounts, sourceKindClass,
+    contentVerifyAllowed, driveDedupSide, diffStatusLabel, encodeCompareFavorite
 } from './diffListCore.js';
 
-export { defaultCategories, buildSummaryText, statusClass, panelSideForDiff, relPathInRoot, skipReasonText };
+export {
+    defaultCategories, buildSummaryText, statusClass, panelSideForDiff, relPathInRoot, skipReasonText,
+    migrateCompareHistoryEntry, compareHistoryKey, compareBadgeCounts, sourceKindClass,
+    contentVerifyAllowed, driveDedupSide, diffStatusLabel, encodeCompareFavorite
+};
 
 export const diffState = { current: null };
 const listeners = new Set();
@@ -114,7 +120,10 @@ const OP_TITLES = {
 const MAX_LIST = 500;
 
 // Confirm dialog. Resolves job ids, {legacy:true} or null (cancel).
-export function openDiffJobDialog({ op, side, scopePaths = [] }) {
+// allowLegacy=false hides the "apply without the diff list" option (callers
+// with no legacy flow, e.g. the Compare tab); queuedText replaces the success
+// toast text.
+export function openDiffJobDialog({ op, side, scopePaths = [], allowLegacy = true, queuedText = '' }) {
     return new Promise((resolve) => {
         const diffId = diffState.current ? diffState.current.id : '';
         const selected = new Set(defaultCategories(op));
@@ -151,6 +160,7 @@ export function openDiffJobDialog({ op, side, scopePaths = [] }) {
         btnCancel.textContent = t('btn_cancel', 'İptal');
         btnOk.textContent = t('diff_dlg_confirm', 'Onayla');
         const legacyCb = q('.nc-diff-dlg-legacy input');
+        if (!allowLegacy) q('.nc-diff-dlg-legacy').remove();
 
         const summary = (diffState.current && diffState.current.summary) || {};
         const counts = summary.counts || {};
@@ -295,7 +305,7 @@ export function openDiffJobDialog({ op, side, scopePaths = [] }) {
         overlay.addEventListener('mousedown', (e) => { if (e.target === overlay && !busy) close(null); });
         btnOk.addEventListener('click', async () => {
             if (busy) return;
-            if (legacyCb.checked) { close({ legacy: true }); return; }
+            if (allowLegacy && legacyCb.checked) { close({ legacy: true }); return; }
             if (op === 'delete' && preview && preview.permanent_delete) {
                 const ok = await showAppConfirm(
                     tf('diff_dlg_permanent_confirm',
@@ -325,8 +335,8 @@ export function openDiffJobDialog({ op, side, scopePaths = [] }) {
                         '{n} iş kuyruğa eklendi, ancak hata oluştu: {err}',
                         { n: ids.length, err }), true, 8000);
                 } else {
-                    toast(tf('diff_dlg_queued',
-                        'İş kuyruğa eklendi ({n} iş).', { n: ids.length }));
+                    toast(queuedText || tf('diff_dlg_queued',
+                        'İş kuyruğa eklendi ({n} iş).', { n: ids.length }), false, queuedText ? 6000 : 3500);
                 }
                 close(ids);
             } catch (e) {

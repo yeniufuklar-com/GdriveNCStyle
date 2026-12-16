@@ -289,28 +289,46 @@ assert.ok(mainJs.includes('checkAndHideProgressCard'), 'checkAndHideProgressCard
 console.log('✅ Suite 6 passed: All UI updates, splitter handle, sliders, resize and progress dismiss contracts verified.');
 
 // =========================================================================
-// TEST SUITE 7: Compare & Diff Direct Synchronization Contract
+// TEST SUITE 7: Compare Tab on the Shared Diff Engine Contract (Task 12)
 // =========================================================================
-console.log('\n--- Suite 7: Compare & Diff Direct Synchronization Contract ---');
+console.log('\n--- Suite 7: Compare Tab on the Shared Diff Engine Contract ---');
 
 const tabCompareJsPath = path.join(__dirname, 'src', 'modules', 'tabCompare.js');
 assert.ok(fs.existsSync(tabCompareJsPath), 'tabCompare.js must exist');
 const tabCompareJs = fs.readFileSync(tabCompareJsPath, 'utf8');
 
-assert.ok(tabCompareJs.includes('SyncCompareUpload'), 'tabCompare.js must import and call SyncCompareUpload');
-assert.ok(tabCompareJs.includes('SyncCompareDownload'), 'tabCompare.js must import and call SyncCompareDownload');
+// The old Local↔Drive engines are gone from the whole frontend (Go side: Task 14).
+const srcDir = path.join(__dirname, 'src');
+const walkJs = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => (
+    d.isDirectory() ? walkJs(path.join(dir, d.name)) : (d.name.endsWith('.js') ? [path.join(dir, d.name)] : [])
+));
+for (const f of walkJs(srcDir)) {
+    const src = fs.readFileSync(f, 'utf8');
+    assert.ok(!/\b(SyncCompareUpload|SyncCompareDownload|CompareFolders)\b/.test(src),
+        `${path.relative(__dirname, f)} must not call SyncCompareUpload / SyncCompareDownload / CompareFolders`);
+}
 assert.ok(!tabCompareJs.includes('btnStartUpload.click()'), 'tabCompare.js must NOT fake clicks on manual upload button');
-assert.ok(tabCompareJs.includes('getTargetTreeNodeFullPath'), 'tabCompare.js must import and call getTargetTreeNodeFullPath');
 
-const appJsPath = path.join(__dirname, 'wailsjs', 'go', 'main', 'App.js');
-assert.ok(fs.existsSync(appJsPath), 'wailsjs App.js must exist');
-const appJs = fs.readFileSync(appJsPath, 'utf8');
-assert.ok(appJs.includes('export function SyncCompareUpload'), 'App.js must export SyncCompareUpload');
+// Same backend as NC F9; jobs go to the NC queue through the shared confirm dialog.
+assert.ok(/from '\.\/diffList\.js'/.test(tabCompareJs), 'tabCompare.js must use the shared diff list module');
+assert.ok(tabCompareJs.includes('runDiffCompare('), 'Compare must run the shared diff compare');
+assert.ok(tabCompareJs.includes('onDiffChanged('), 'Compare must follow the active DiffSet (also from NC F9)');
+assert.ok(/openDiffJobDialog\(\{[\s\S]*?allowLegacy:\s*false/.test(tabCompareJs), 'Compare actions must open the shared dialog without the legacy option');
+assert.ok(/NCDiffItems\(/.test(tabCompareJs) && /PAGE_SIZE\s*=\s*500\b/.test(tabCompareJs), 'Compare list must page NCDiffItems by 500');
+assert.ok(!/innerHTML[^;\n]*rel_path/.test(tabCompareJs), 'Diff rows must not put item names into innerHTML');
+assert.ok(tabCompareJs.includes("'diff_content_verify'"), 'Content verify must share localStorage diff_content_verify with NC F9');
+assert.ok(/buildSourceOptionsHtml\(\{\s*includeAddNew:\s*false\s*\}\)/.test(tabCompareJs), 'Compare must fill its source pickers from the NC source list');
+for (const [op, side] of [['copy', 'left'], ['copy', 'right'], ['move', 'left'], ['move', 'right'], ['delete', 'left'], ['delete', 'right'], ['sync', 'left']]) {
+    assert.ok(new RegExp(`data-op="${op}" data-side="${side}"`).test(indexHtml), `index.html must have the ${op}/${side} compare action`);
+}
+for (const id of ['compare-left-source', 'compare-right-source', 'compare-left-path-input', 'compare-right-path-input',
+    'btn-compare-swap', 'compare-content-verify', 'btn-compare-load-more', 'btn-compare-dedup-drive', 'btn-clear-compare', 'btn-run-compare']) {
+    assert.ok(indexHtml.includes(`id="${id}"`), `index.html must include ${id}`);
+}
 assert.ok(tabCompareJs.includes('export function clearCompareScreen()'), 'tabCompare.js must export clearCompareScreen');
-assert.ok(tabCompareJs.includes('clearCompareScreen();'), 'btnRunCompare and btnClearCompare must call clearCompareScreen');
-assert.ok(indexHtml.includes('id="btn-clear-compare"'), 'index.html must include btn-clear-compare');
+assert.ok(tabCompareJs.includes('clearCompareScreen();'), 'btnClearCompare must call clearCompareScreen');
 
-console.log('✅ Suite 7 passed: Compare & Diff direct sync & clear screen contract verified.');
+console.log('✅ Suite 7 passed: Compare tab shared diff engine contract verified.');
 
 // =========================================================================
 // TEST SUITE 8: NCommander F9 Deep Comparison & Compare Tab Alignment Contract

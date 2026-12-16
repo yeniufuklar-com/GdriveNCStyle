@@ -1327,54 +1327,56 @@ export async function handleAddNewGDriveAccountFromNC(panelId) {
     }
 }
 
-export function updateSourceSelects() {
-    ['left', 'right'].forEach(panelId => {
-        const sel = document.getElementById(`nc-${panelId}-source-select`);
-        if (!sel) return;
-        const curVal = sel.value || ncState.panels[panelId].source || 'local';
+// Options of the NC source picker (local, Drive accounts, Drive links, NCShare,
+// FTP/SFTP profiles). Also used by the Compare tab with includeAddNew=false.
+export function buildSourceOptionsHtml({ includeAddNew = true } = {}) {
+    const rawLocal = t('nc_source_local', '💻 Yerel Disk / Bu Bilgisayar');
+    const localLabel = rawLocal.replace(/^(?:💻\s*)+/, '💻 ').trim();
+    const rawGDrive = t('nc_source_gdrive', '☁️ Google Drive');
+    const gdriveLabel = rawGDrive.replace(/^(?:☁️\s*)+/, '☁️ ').trim();
 
-        const rawLocal = t('nc_source_local', '💻 Yerel Disk / Bu Bilgisayar');
-        const localLabel = rawLocal.replace(/^(?:💻\s*)+/, '💻 ').trim();
-        const rawGDrive = t('nc_source_gdrive', '☁️ Google Drive');
-        const gdriveLabel = rawGDrive.replace(/^(?:☁️\s*)+/, '☁️ ').trim();
+    let html = `
+        <option value="local">${escapeHtml(localLabel)}</option>
+    `;
 
-        let html = `
-            <option value="local">${escapeHtml(localLabel)}</option>
-        `;
+    if (ncState.gdriveAccounts && ncState.gdriveAccounts.length > 0) {
+        html += `<optgroup label="${escapeHtml(tf('nc_gdrive_accounts_group', '☁️ Google Drive ({count} Hesap)', { count: ncState.gdriveAccounts.length }))}">`;
+        ncState.gdriveAccounts.forEach(acc => {
+            const isDef = acc.is_default ? ' ★' : '';
+            const email = acc.email || acc.display_name || 'Google Drive';
+            const label = `☁️ ${email}${isDef}`;
+            html += `<option value="gdrive:${escapeHtml(acc.id)}">${escapeHtml(label)}</option>`;
+        });
+        if (includeAddNew) html += `<option value="gdrive:add_new">${escapeHtml(t('nc_add_gdrive_account', '➕ Yeni Google Hesabı Ekle...'))}</option>`;
+        html += `</optgroup>`;
+    } else {
+        html += `<option value="gdrive">${escapeHtml(gdriveLabel)}</option>`;
+        if (includeAddNew) html += `<option value="gdrive:add_new">${escapeHtml(t('nc_add_gdrive_account', '➕ Yeni Google Hesabı Ekle...'))}</option>`;
+    }
 
-        if (ncState.gdriveAccounts && ncState.gdriveAccounts.length > 0) {
-            html += `<optgroup label="${escapeHtml(tf('nc_gdrive_accounts_group', '☁️ Google Drive ({count} Hesap)', { count: ncState.gdriveAccounts.length }))}">`;
-            ncState.gdriveAccounts.forEach(acc => {
-                const isDef = acc.is_default ? ' ★' : '';
-                const email = acc.email || acc.display_name || 'Google Drive';
-                const label = `☁️ ${email}${isDef}`;
-                html += `<option value="gdrive:${escapeHtml(acc.id)}">${escapeHtml(label)}</option>`;
-            });
-            html += `<option value="gdrive:add_new">${escapeHtml(t('nc_add_gdrive_account', '➕ Yeni Google Hesabı Ekle...'))}</option>`;
-            html += `</optgroup>`;
-        } else {
-            html += `<option value="gdrive">${escapeHtml(gdriveLabel)}</option>`;
-            html += `<option value="gdrive:add_new">${escapeHtml(t('nc_add_gdrive_account', '➕ Yeni Google Hesabı Ekle...'))}</option>`;
-        }
+    const { gdriveLinkProfiles, ncshareProfiles, ftpServerProfiles } = partitionRemoteProfiles(ncState.remoteProfiles);
 
-        const { gdriveLinkProfiles, ncshareProfiles, ftpServerProfiles } = partitionRemoteProfiles(ncState.remoteProfiles);
-
+    if (includeAddNew || gdriveLinkProfiles.length > 0) {
         html += `<optgroup label="🔗 ${escapeHtml(t('nc_gdrive_links_group', 'Google Drive Paylaşım Bağlantıları'))}">`;
         gdriveLinkProfiles.forEach(p => {
             const label = `🔗 ${formatGDriveLinkDisplayName(p)}`;
             html += `<option value="${escapeHtml(p.id)}">${escapeHtml(label)}</option>`;
         });
-        html += `<option value="gdrive_link:add_new">➕ ${escapeHtml(t('nc_gdrive_link_add_new', 'Drive Paylaşım Bağlantısı Ekle...'))}</option>`;
+        if (includeAddNew) html += `<option value="gdrive_link:add_new">➕ ${escapeHtml(t('nc_gdrive_link_add_new', 'Drive Paylaşım Bağlantısı Ekle...'))}</option>`;
         html += `</optgroup>`;
+    }
 
+    if (includeAddNew || ncshareProfiles.length > 0) {
         html += `<optgroup label="🧲 ${escapeHtml(t('nc_ncshare_links_group', 'Magnet Paylaşımları (NCShare)'))}">`;
         ncshareProfiles.forEach(p => {
             const label = `🧲 ${formatNCShareDisplayName(p)}`;
             html += `<option value="${escapeHtml(p.id)}">${escapeHtml(label)}</option>`;
         });
-        html += `<option value="ncshare:add_new">➕ ${escapeHtml(t('nc_ncshare_add_new', 'Magnet Paylaşımı Ekle...'))}</option>`;
+        if (includeAddNew) html += `<option value="ncshare:add_new">➕ ${escapeHtml(t('nc_ncshare_add_new', 'Magnet Paylaşımı Ekle...'))}</option>`;
         html += `</optgroup>`;
+    }
 
+    if (includeAddNew || ftpServerProfiles.length > 0) {
         html += `<optgroup label="🌐 ${escapeHtml(t('nc_remote_servers', 'Uzak Sunucular (FTP / SFTP)'))}">`;
         ftpServerProfiles.forEach(p => {
             const protoLower = (p.protocol || 'ftp').toLowerCase();
@@ -1383,8 +1385,18 @@ export function updateSourceSelects() {
             const label = `${protoIcon} [${protoName}] ${p.name || p.host}`;
             html += `<option value="${escapeHtml(p.id)}">${escapeHtml(label)}</option>`;
         });
-        html += `<option value="remote:add_new">➕ ${escapeHtml(t('nc_remote_server_add_new', 'Uzak Sunucu (FTP / SFTP) Ekle...'))}</option>`;
+        if (includeAddNew) html += `<option value="remote:add_new">➕ ${escapeHtml(t('nc_remote_server_add_new', 'Uzak Sunucu (FTP / SFTP) Ekle...'))}</option>`;
         html += `</optgroup>`;
+    }
+    return html;
+}
+
+export function updateSourceSelects() {
+    ['left', 'right'].forEach(panelId => {
+        const sel = document.getElementById(`nc-${panelId}-source-select`);
+        if (!sel) return;
+        const curVal = sel.value || ncState.panels[panelId].source || 'local';
+        const html = buildSourceOptionsHtml();
 
         sel.innerHTML = html;
         const hasOption = Array.from(sel.options).some(opt => opt.value === curVal);

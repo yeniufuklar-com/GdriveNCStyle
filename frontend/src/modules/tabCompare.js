@@ -1,165 +1,287 @@
 // frontend/src/modules/tabCompare.js
-// Phase 3: Folder Comparison & Diff Engine module
+// Compare & Diff Analysis tab (Task 12): any two NC sources, the shared diff
+// engine (diffList.js) and "fire and forget" jobs in the NCommander queue.
+// The tab shows the single active DiffSet, whether it was made here or by F9
+// in NCommander. Identical items are counts only; filters affect the view.
 
 import {
     SelectFolderDialog,
-    CompareFolders,
     GetFolderDetails,
     GetSubfolders,
-    StartSync,
-    SyncCompareUpload,
-    SyncCompareDownload,
+    NCDiffItems,
+    NCGetItemProperties,
     ScanDuplicateFolders,
     StartDeduplicateDriveFolders
 } from '../../wailsjs/go/main/App.js';
-import {
-    state,
-    formatDisplayName,
-    formatBytesProgress,
-    sortDriveItems,
-    escapeHtml
-} from './state.js';
+import { EventsOn } from '../../wailsjs/runtime/runtime.js';
+import { sortDriveItems, escapeHtml, formatFileSize } from './state.js';
 import { t, tf } from './i18n.js';
 import { showAppAlert, showAppConfirm } from './dialogs.js';
 import { logAction } from './logger.js';
 import { openDriveContextMenu } from './driveTreeContextMenu.js';
-import { getTargetTreeNodeFullPath, resetUploadProgressBar, updateUploadButtonStates } from './tabUpload.js';
-import { resetDownloadProgressBar, updateDownloadButtonStates } from './tabDownload.js';
+import {
+    diffState, onDiffChanged, runDiffCompare, cancelDiffCompare, clearDiff, openDiffJobDialog
+} from './diffList.js';
+import {
+    statusClass, migrateCompareHistoryEntry, compareHistoryKey, compareBadgeCounts,
+    sourceKindClass, contentVerifyAllowed, driveDedupSide, diffStatusLabel, encodeCompareFavorite
+} from './diffListCore.js';
+import { ncState, buildSourceOptionsHtml, getSourceLabel } from './tabNCommander.js';
 
-let compareRawData = null;
-let compareCurrentFilter = 'all';
+const PAGE_SIZE = 500;
+const SIDES = ['left', 'right'];
+const STORAGE_KEY_HISTORY = 'compare_history_pairs';
+const STORAGE_KEY_FAVORITES = 'compare_favorite_pairs';
+const CONTENT_VERIFY_KEY = 'diff_content_verify'; // shared with NC F9
 
-function togglerText(nodeElement, text) {
-    const toggler = nodeElement.querySelector('.tree-toggler');
-    if (toggler) toggler.textContent = text;
+// Drive folder IDs picked in the tree, per side (for the duplicate cleanup).
+const pickedDriveIds = { left: '', right: '' };
+let treePickSide = 'right';
+
+// Compare run started from this tab.
+const run = { active: false, cancelRequested: false, progress: { left: null, right: null } };
+// Paged list state; seq invalidates in-flight pages after a reset.
+const list = { diffId: '', filter: 'all', loaded: 0, total: 0, seq: 0, inflight: 0 };
+let lastSeenDiffId = '';
+let refreshTimer = null;
+let sourceSignature = '';
+
+const el = (id) => document.getElementById(id);
+
+// ---------------------------------------------------------------------------
+// Side inputs
+// ---------------------------------------------------------------------------
+
+function sideKind(side) {
+    const sel = el(`compare-${side}-source`);
+    return sel ? String(sel.value || '').trim() : '';
 }
 
-export function setupCompareTabLogic(switchTabCallback) {
-    const tabBtnCompare = document.getElementById('tab-btn-compare');
-    const btnBrowseCompareLocal = document.getElementById('btn-browse-compare-local');
-    const compareLocalPathInput = document.getElementById('compare-local-path-input');
-    const btnBrowseCompareDrive = document.getElementById('btn-browse-compare-drive');
-    const compareDrivePathInput = document.getElementById('compare-drive-path-input');
-    const compareDriveFolderId = document.getElementById('compare-drive-folder-id');
-    const compareDriveTreePanel = document.getElementById('compare-drive-tree-panel');
-    const btnCloseCompareDriveTree = document.getElementById('btn-close-compare-drive-tree');
-    const btnClearCompare = document.getElementById('btn-clear-compare');
-    const btnRunCompare = document.getElementById('btn-run-compare');
-    const btnCompareFavorites = document.getElementById('btn-compare-favorites');
-    const btnCompareAddFavorite = document.getElementById('btn-compare-add-favorite');
-    const btnCloseCompareHistory = document.getElementById('btn-close-compare-history');
-    const btnCloseCompareFavorites = document.getElementById('btn-close-compare-favorites');
-    const btnCompareFavoritesCloseFooter = document.getElementById('btn-compare-favorites-close-footer');
-    const btnClearAllCompareFavorites = document.getElementById('btn-clear-all-compare-favorites');
-    const btnCompareUploadSelected = document.getElementById('btn-compare-upload-selected');
-    const btnCompareDownloadSelected = document.getElementById('btn-compare-download-selected');
-    const btnCompareAutoSync = document.getElementById('btn-compare-auto-sync');
-    const compareLocalContainer = document.getElementById('compare-local-container');
-    const compareDriveContainer = document.getElementById('compare-drive-container');
+function sidePath(side) {
+    const input = el(`compare-${side}-path-input`);
+    return input ? input.value.trim() : '';
+}
 
+function sideClass(side) {
+    return sourceKindClass(sideKind(side), ncState.remoteProfiles);
+}
+
+function defaultDriveAccountId() {
+    const accs = Array.isArray(ncState.gdriveAccounts) ? ncState.gdriveAccounts : [];
+    const def = accs.find(a => a && a.is_default) || accs[0];
+    return def ? String(def.id || '') : '';
+}
+
+// The Drive tree picker and the duplicate cleanup use the app's default
+// Drive account; other accounts are typed by path.
+function isDefaultDriveKind(kind) {
+    const k = String(kind || '').trim();
+    if (k === 'gdrive') return true;
+    if (!k.toLowerCase().startsWith('gdrive:')) return false;
+    const id = k.substring(7);
+    const def = defaultDriveAccountId();
+    return !def || id.toLowerCase() === def.toLowerCase() || id.toLowerCase() === 'default';
+}
+
+function ensureOption(sel, value) {
+    if (!value || Array.from(sel.options).some(o => o.value === value)) return;
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = getSourceLabel(value) || value;
+    sel.appendChild(opt);
+}
+
+function setSide(side, kind, path, driveId = '') {
+    const sel = el(`compare-${side}-source`);
+    const input = el(`compare-${side}-path-input`);
+    if (sel && kind) {
+        let k = kind;
+        // Old entries say "gdrive"; with accounts the picker lists gdrive:<id>.
+        if (k === 'gdrive' && !Array.from(sel.options).some(o => o.value === 'gdrive')) {
+            const def = defaultDriveAccountId();
+            if (def) k = `gdrive:${def}`;
+        }
+        ensureOption(sel, k);
+        sel.value = k;
+    }
+    if (input) input.value = path || '';
+    pickedDriveIds[side] = driveId || '';
+    updateSideControls();
+}
+
+function currentPair() {
+    const pair = {
+        left_kind: sideKind('left'), left_path: sidePath('left'),
+        right_kind: sideKind('right'), right_path: sidePath('right')
+    };
+    if (pickedDriveIds.right) pair.right_drive_id = pickedDriveIds.right;
+    if (pickedDriveIds.left) pair.left_drive_id = pickedDriveIds.left;
+    return pair;
+}
+
+function applyPair(entry) {
+    setSide('left', entry.left_kind, entry.left_path, entry.left_drive_id || '');
+    setSide('right', entry.right_kind, entry.right_path, entry.right_drive_id || '');
+}
+
+function sourcesSignature() {
+    const accs = (ncState.gdriveAccounts || []).map(a => `${a && a.id}:${a && a.is_default ? 1 : 0}`);
+    const profs = (ncState.remoteProfiles || []).map(p => `${p && p.id}:${p && p.protocol}:${p && p.name}`);
+    return accs.join(',') + '|' + profs.join(',');
+}
+
+// Fill both source pickers from the NC source list (keeps the selection).
+export function refreshCompareSourceSelects(force = false) {
+    const sig = sourcesSignature();
+    if (!force && sig === sourceSignature) return;
+    sourceSignature = sig;
+    const html = buildSourceOptionsHtml({ includeAddNew: false });
+    for (const side of SIDES) {
+        const sel = el(`compare-${side}-source`);
+        if (!sel) continue;
+        const cur = sel.value || (side === 'left' ? 'local' : (defaultDriveAccountId() ? `gdrive:${defaultDriveAccountId()}` : 'gdrive'));
+        sel.innerHTML = html;
+        if (Array.from(sel.options).some(o => o.value === cur)) {
+            sel.value = cur;
+        } else if (cur === 'gdrive' && defaultDriveAccountId()) {
+            sel.value = `gdrive:${defaultDriveAccountId()}`;
+        } else {
+            ensureOption(sel, cur);
+            sel.value = cur;
+        }
+    }
+    updateSideControls();
+}
+
+function updateSideControls() {
+    for (const side of SIDES) {
+        const btn = el(`btn-browse-compare-${side}`);
+        if (!btn) continue;
+        const cls = sideClass(side);
+        const tree = cls === 'gdrive' && isDefaultDriveKind(sideKind(side));
+        const ok = cls === 'local' || tree;
+        btn.disabled = !ok;
+        btn.title = ok ? '' : t('cmp_browse_manual', 'Bu kaynakta klasör yolunu elle yazın (ör. /klasör/alt).');
+    }
+    const cb = el('compare-content-verify');
+    if (cb) {
+        const allowed = contentVerifyAllowed(sideClass('left'), sideClass('right'));
+        cb.disabled = !allowed;
+        cb.checked = allowed && localStorage.getItem(CONTENT_VERIFY_KEY) === '1';
+        const label = el('compare-content-verify-label');
+        if (label) label.classList.toggle('is-disabled', !allowed);
+    }
+    const dedup = el('btn-compare-dedup-drive');
+    if (dedup && !dedup.dataset.busy) {
+        dedup.disabled = driveDedupSide(sideClass('left'), sideClass('right')) === null;
+    }
+}
+
+function contentVerifyRequested() {
+    return contentVerifyAllowed(sideClass('left'), sideClass('right')) &&
+        localStorage.getItem(CONTENT_VERIFY_KEY) === '1';
+}
+
+// ---------------------------------------------------------------------------
+// Setup
+// ---------------------------------------------------------------------------
+
+export function setupCompareTabLogic(switchTabCallback) {
+    const tabBtnCompare = el('tab-btn-compare');
     if (tabBtnCompare) {
         tabBtnCompare.addEventListener('click', () => {
-            if (typeof switchTabCallback === 'function') {
-                switchTabCallback('compare');
+            if (typeof switchTabCallback === 'function') switchTabCallback('compare');
+        });
+    }
+
+    // Refresh sources and the view whenever the tab becomes active.
+    const panel = el('tab-panel-compare');
+    if (panel && typeof MutationObserver !== 'undefined') {
+        new MutationObserver(() => {
+            if (panel.classList.contains('active')) {
+                refreshCompareSourceSelects();
+                scheduleRefresh(0);
             }
+        }).observe(panel, { attributes: true, attributeFilter: ['class'] });
+    }
+
+    refreshCompareSourceSelects(true);
+
+    for (const side of SIDES) {
+        const sel = el(`compare-${side}-source`);
+        const input = el(`compare-${side}-path-input`);
+        const btn = el(`btn-browse-compare-${side}`);
+        if (sel) {
+            // Profiles and accounts load asynchronously in the NC tab.
+            sel.addEventListener('mouseenter', () => refreshCompareSourceSelects());
+            sel.addEventListener('change', () => {
+                pickedDriveIds[side] = '';
+                const input2 = el(`compare-${side}-path-input`);
+                if (input2 && sideClass(side) !== 'local' && !input2.value.trim()) input2.value = '/';
+                hideDriveTree();
+                updateSideControls();
+            });
+        }
+        if (input) {
+            input.addEventListener('input', () => { pickedDriveIds[side] = ''; });
+            input.addEventListener('dblclick', () => toggleCompareHistoryDropdown());
+            input.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' && !scanningNow()) { e.preventDefault(); startCompareFromInputs(); }
+            });
+        }
+        if (btn) btn.addEventListener('click', () => browseSide(side));
+    }
+
+    const btnSwap = el('btn-compare-swap');
+    if (btnSwap) {
+        btnSwap.addEventListener('click', () => {
+            const l = { kind: sideKind('left'), path: sidePath('left'), id: pickedDriveIds.left };
+            const r = { kind: sideKind('right'), path: sidePath('right'), id: pickedDriveIds.right };
+            setSide('left', r.kind, r.path, r.id);
+            setSide('right', l.kind, l.path, l.id);
+            hideDriveTree();
         });
     }
 
-    if (btnBrowseCompareLocal) {
-        btnBrowseCompareLocal.addEventListener('click', async () => {
-            const path = await SelectFolderDialog();
-            if (path) {
-                const input = document.getElementById('compare-local-path-input');
-                if (input) input.value = path;
-                logAction('INFO', tf('log_ui_tabcompare_01', 'Karşılaştırma için yerel klasör seçildi: {p0}', { p0: path }));
-            }
+    const cb = el('compare-content-verify');
+    if (cb) {
+        cb.addEventListener('change', () => {
+            localStorage.setItem(CONTENT_VERIFY_KEY, cb.checked ? '1' : '0');
         });
     }
 
-    if (btnBrowseCompareDrive) {
-        btnBrowseCompareDrive.addEventListener('click', async () => {
-            const panel = document.getElementById('compare-drive-tree-panel');
-            if (panel) {
-                if (panel.style.display === 'none' || !panel.style.display) {
-                    panel.style.display = 'flex';
-                    loadCompareDriveFolderTree(state.configuredRootID || 'root');
-                } else {
-                    panel.style.display = 'none';
-                }
-            }
-        });
-    }
+    const btnCloseTree = el('btn-close-compare-drive-tree');
+    if (btnCloseTree) btnCloseTree.addEventListener('click', hideDriveTree);
 
-    if (btnCloseCompareDriveTree) {
-        btnCloseCompareDriveTree.addEventListener('click', () => {
-            const panel = document.getElementById('compare-drive-tree-panel');
-            if (panel) panel.style.display = 'none';
-        });
-    }
-
-    // Double-click on local or drive path inputs toggles last 10 history dropdown
-    if (compareLocalPathInput) {
-        compareLocalPathInput.addEventListener('dblclick', () => {
-            toggleCompareHistoryDropdown();
-        });
-    }
-    if (compareDrivePathInput) {
-        compareDrivePathInput.addEventListener('dblclick', () => {
-            toggleCompareHistoryDropdown();
-        });
-    }
-
-    if (btnCloseCompareHistory) {
-        btnCloseCompareHistory.addEventListener('click', () => {
-            toggleCompareHistoryDropdown(false);
-        });
-    }
+    const btnCloseHistory = el('btn-close-compare-history');
+    if (btnCloseHistory) btnCloseHistory.addEventListener('click', () => toggleCompareHistoryDropdown(false));
 
     // Close history dropdown on outside click
     document.addEventListener('click', (e) => {
-        const dropdown = document.getElementById('compare-history-dropdown');
+        const dropdown = el('compare-history-dropdown');
         if (!dropdown || dropdown.style.display === 'none') return;
-        if (!dropdown.contains(e.target) && e.target !== compareLocalPathInput && e.target !== compareDrivePathInput) {
-            dropdown.style.display = 'none';
-        }
+        const inputs = SIDES.map(s => el(`compare-${s}-path-input`));
+        if (!dropdown.contains(e.target) && !inputs.includes(e.target)) dropdown.style.display = 'none';
     });
 
-    // Favorites buttons
-    if (btnCompareAddFavorite) {
-        btnCompareAddFavorite.addEventListener('click', async () => {
-            await addCurrentToFavorites();
-        });
+    // Favorites
+    const btnAddFav = el('btn-compare-add-favorite');
+    if (btnAddFav) btnAddFav.addEventListener('click', () => addCurrentToFavorites());
+    const btnFavs = el('btn-compare-favorites');
+    if (btnFavs) btnFavs.addEventListener('click', () => openCompareFavoritesModal());
+    for (const id of ['btn-close-compare-favorites', 'btn-compare-favorites-close-footer']) {
+        const b = el(id);
+        if (b) b.addEventListener('click', () => closeCompareFavoritesModal());
     }
-
-    if (btnCompareFavorites) {
-        btnCompareFavorites.addEventListener('click', () => {
-            openCompareFavoritesModal();
-        });
-    }
-
-    if (btnCloseCompareFavorites) {
-        btnCloseCompareFavorites.addEventListener('click', () => {
-            closeCompareFavoritesModal();
-        });
-    }
-
-    if (btnCompareFavoritesCloseFooter) {
-        btnCompareFavoritesCloseFooter.addEventListener('click', () => {
-            closeCompareFavoritesModal();
-        });
-    }
-
-    const modalCompareFav = document.getElementById('compare-favorites-modal');
+    const modalCompareFav = el('compare-favorites-modal');
     if (modalCompareFav) {
         modalCompareFav.addEventListener('click', (e) => {
-            if (e.target === modalCompareFav) {
-                closeCompareFavoritesModal();
-            }
+            if (e.target === modalCompareFav) closeCompareFavoritesModal();
         });
     }
-
-    if (btnClearAllCompareFavorites) {
-        btnClearAllCompareFavorites.addEventListener('click', async () => {
+    const btnClearAllFavs = el('btn-clear-all-compare-favorites');
+    if (btnClearAllFavs) {
+        btnClearAllFavs.addEventListener('click', async () => {
             const ok = await showAppConfirm(t('compare_fav_confirm_clear_all', 'Tüm favori karşılaştırmalar silinsin mi?'));
             if (ok) {
                 saveCompareFavorites([]);
@@ -169,403 +291,590 @@ export function setupCompareTabLogic(switchTabCallback) {
         });
     }
 
-    if (btnClearCompare) {
-        btnClearCompare.addEventListener('click', () => {
-            const hadData = compareRawData !== null;
+    // Clear = remove the shared diff list (NC marks go too).
+    const btnClear = el('btn-clear-compare');
+    if (btnClear) {
+        btnClear.addEventListener('click', async () => {
+            if (run.active || (diffState.current && diffState.current.state === 'scanning')) return;
+            const had = !!diffState.current;
+            try { await clearDiff(); } catch (_) { /* event will resync */ }
             clearCompareScreen();
-            if (hadData) {
-                logAction('INFO', t('log_ui_tabcompare_03', 'Karşılaştırma ekranı ve analiz sonuçları temizlendi.'));
-            }
+            if (had) logAction('INFO', t('log_ui_tabcompare_03', 'Karşılaştırma ekranı ve analiz sonuçları temizlendi.'));
         });
     }
 
-    if (btnRunCompare) {
-        btnRunCompare.addEventListener('click', async () => {
-            const localInput = document.getElementById('compare-local-path-input');
-            const driveIdInput = document.getElementById('compare-drive-folder-id');
-            const drivePathInput = document.getElementById('compare-drive-path-input');
+    const btnRun = el('btn-run-compare');
+    if (btnRun) btnRun.addEventListener('click', () => startCompareFromInputs());
 
-            const localPath = localInput ? localInput.value.trim() : '';
-            const driveID = (driveIdInput && driveIdInput.value.trim()) || 'root';
-            const driveName = drivePathInput ? drivePathInput.value.trim() : '';
-
-            if (!localPath) {
-                await showAppAlert(t('compare_select_local_first', 'Lütfen karşılaştırılacak bir yerel klasör seçin.'));
-                return;
-            }
-
-            // Save pair to history (last 10)
-            saveCompareHistory(localPath, driveName, driveID);
-
-            // Ekranda daha önceden kalan analiz sonuçları varsa temizle ve sıfırdan başla
-            clearCompareScreen();
-
-            btnRunCompare.disabled = true;
-            btnRunCompare.textContent = t('cmp_running', '⏳ Karşılaştırılıyor...');
-            logAction('INFO', tf('log_ui_tabcompare_04', 'Karşılaştırma başlatılıyor: \'{p0}\' ↔ Drive (\'{p1}\')', { p0: localPath, p1: driveName }));
-
-            try {
-                const res = await CompareFolders(localPath, driveID);
-                compareRawData = res;
-                renderCompareResults(res);
-                logAction('INFO', tf('log_ui_tabcompare_05', 'Karşılaştırma tamamlandı. Toplam {p0} öğe analiz edildi.', { p0: res.summary.total_items }));
-            } catch (err) {
-                logAction('ERROR', tf('log_ui_tabcompare_06', 'Karşılaştırma hatası: {p0}', { p0: err }));
-                await showAppAlert(`${t('cmp_error', 'Karşılaştırma hatası')}: ${err}`);
-            } finally {
-                btnRunCompare.disabled = false;
-                btnRunCompare.textContent = t('btn_run_compare', '🔍 Karşılaştır & Fark Bul');
-            }
-        });
-    }
-
-    const filterRadios = document.querySelectorAll('input[name="compare-filter"]');
-    filterRadios.forEach(radio => {
+    document.querySelectorAll('input[name="compare-filter"]').forEach(radio => {
         radio.addEventListener('change', (e) => {
-            compareCurrentFilter = e.target.value;
-            if (compareRawData) {
-                renderCompareTrees(compareRawData.items);
-            }
+            if (!e.target.checked) return;
+            list.filter = e.target.value;
+            reloadList();
         });
     });
-
-    // Synchronized scroll between Local and Drive compare columns
-    let isSyncingScroll = false;
-    if (compareLocalContainer && compareDriveContainer) {
-        compareLocalContainer.addEventListener('scroll', () => {
-            if (!isSyncingScroll) {
-                isSyncingScroll = true;
-                const driveC = document.getElementById('compare-drive-container');
-                if (driveC) driveC.scrollTop = compareLocalContainer.scrollTop;
-                setTimeout(() => { isSyncingScroll = false; }, 20);
-            }
-        });
-        compareDriveContainer.addEventListener('scroll', () => {
-            if (!isSyncingScroll) {
-                isSyncingScroll = true;
-                const localC = document.getElementById('compare-local-container');
-                if (localC) localC.scrollTop = compareDriveContainer.scrollTop;
-                setTimeout(() => { isSyncingScroll = false; }, 20);
-            }
-        });
+    // Badges are shortcuts for the filters.
+    const badgeFilters = {
+        'badge-cmp-total': 'all', 'badge-cmp-left': 'left_only', 'badge-cmp-right': 'right_only',
+        'badge-cmp-modified': 'modified', 'badge-cmp-conflict': 'conflict', 'badge-cmp-blocked': 'blocked'
+    };
+    for (const [id, f] of Object.entries(badgeFilters)) {
+        const b = el(id);
+        if (b) b.addEventListener('click', () => setFilter(f));
     }
 
-    if (btnCompareUploadSelected) {
-        btnCompareUploadSelected.addEventListener('click', async () => {
-            if (!compareRawData || !compareRawData.items) return;
-            const localInput = document.getElementById('compare-local-path-input');
-            const driveIdInput = document.getElementById('compare-drive-folder-id');
+    const btnMore = el('btn-compare-load-more');
+    if (btnMore) btnMore.addEventListener('click', () => loadMore());
 
-            const localRoot = localInput ? localInput.value.trim() : '';
-            const targetDriveID = (driveIdInput && driveIdInput.value.trim()) || 'root';
+    document.querySelectorAll('#compare-action-bar button[data-op]').forEach(btn => {
+        btn.addEventListener('click', () => runAction(btn.dataset.op, btn.dataset.side));
+    });
 
-            // Filter diff items that need to be uploaded to Drive (both files and folders)
-            const uploadItems = compareRawData.items.filter(item => 
-                item.status === 'local_only' || (item.status === 'modified' && item.newer_side === 'local')
-            );
+    const btnDedup = el('btn-compare-dedup-drive');
+    if (btnDedup) btnDedup.addEventListener('click', () => runDriveDedup(btnDedup));
 
-            if (uploadItems.length === 0) {
-                await showAppAlert(t('cmp_nothing_to_upload', 'Yüklenecek farklı veya güncel yerel dosya/klasör bulunamadı.'));
-                return;
-            }
-
-            const ok = await showAppConfirm(tf('cmp_confirm_upload', "{count} adet farklı yerel öğe (dosya ve klasör) doğrudan Google Drive'a yüklensin mi?", { count: uploadItems.length }));
-            if (ok) {
-                resetUploadProgressBar();
-                updateUploadButtonStates(true, false);
-                logAction('INFO', tf('log_ui_tabcompare_07', 'Karşılaştırma sonucundaki {p0} öğe için doğrudan Drive yüklemesi başlatılıyor... Hedef ID: \'{p1}\'', { p0: uploadItems.length, p1: targetDriveID }));
-                const res = await SyncCompareUpload(localRoot, targetDriveID, uploadItems);
-                if (res !== 'OK') {
-                    updateUploadButtonStates(false, false);
-                    await showAppAlert(res);
-                }
-            }
+    try {
+        EventsOn('nc:diff_progress', (data) => {
+            if (!data || (data.side !== 'left' && data.side !== 'right')) return;
+            run.progress[data.side] = { files: Number(data.files) || 0, dirs: Number(data.dirs) || 0 };
+            renderStatusLine();
+            renderRunButton();
         });
+    } catch (e) { console.warn('tabCompare: nc:diff_progress subscription failed', e); }
+
+    onDiffChanged((cur, data) => {
+        // A compare started in NC (F9): forget the previous run's numbers.
+        if (data && data.state === 'scanning' && !run.active) run.progress = { left: null, right: null };
+        scheduleRefresh();
+    });
+
+    updateSideControls();
+    renderView();
+}
+
+// ---------------------------------------------------------------------------
+// Browse
+// ---------------------------------------------------------------------------
+
+async function browseSide(side) {
+    const cls = sideClass(side);
+    if (cls === 'local') {
+        hideDriveTree();
+        const p = await SelectFolderDialog();
+        if (p) {
+            setSide(side, sideKind(side), p);
+            logAction('INFO', tf('log_ui_tabcompare_01', 'Karşılaştırma için yerel klasör seçildi: {p0}', { p0: p }));
+        }
+        return;
     }
+    if (cls === 'gdrive' && isDefaultDriveKind(sideKind(side))) {
+        const panel = el('compare-drive-tree-panel');
+        if (!panel) return;
+        if (panel.style.display === 'flex' && treePickSide === side) {
+            hideDriveTree();
+            return;
+        }
+        treePickSide = side;
+        panel.style.display = 'flex';
+        // NC Drive paths start at My Drive ('/'), so the picker does too.
+        loadCompareDriveFolderTree('root');
+    }
+}
 
-    if (btnCompareDownloadSelected) {
-        btnCompareDownloadSelected.addEventListener('click', async () => {
-            if (!compareRawData || !compareRawData.items) return;
-            const localInput = document.getElementById('compare-local-path-input');
-            const driveIdInput = document.getElementById('compare-drive-folder-id');
+function hideDriveTree() {
+    const panel = el('compare-drive-tree-panel');
+    if (panel) panel.style.display = 'none';
+}
 
-            const localRoot = localInput ? localInput.value.trim() : '';
-            const targetDriveID = (driveIdInput && driveIdInput.value.trim()) || 'root';
+// NC virtual path of a node of the Drive tree: names below the tree root,
+// '/'-joined ("Benimle Paylaşılanlar" is the virtual /__shared_with_me__).
+export function compareTreeNodeVirtualPath(node) {
+    const segs = [];
+    let cur = node;
+    while (cur && cur.classList && cur.classList.contains('tree-node')) {
+        const parentChildren = cur.parentElement;
+        const isRoot = !(parentChildren && parentChildren.classList && parentChildren.classList.contains('tree-children'));
+        if (isRoot) break;
+        segs.unshift(cur.dataset.id === '__shared_with_me__' ? '__shared_with_me__' : (cur.dataset.name || ''));
+        cur = parentChildren.parentElement;
+    }
+    return '/' + segs.filter(Boolean).join('/');
+}
 
-            // Filter diff items that need to be downloaded from Drive (both files and folders)
-            const downloadItems = compareRawData.items.filter(item =>
-                item.status === 'drive_only' || (item.status === 'modified' && item.newer_side === 'drive')
-            );
+function onDriveTreePick(node, id) {
+    const side = treePickSide;
+    const vpath = compareTreeNodeVirtualPath(node);
+    setSide(side, sideKind(side), vpath, id);
+    hideDriveTree();
+    logAction('INFO', tf('log_ui_tabcompare_14', 'Karşılaştırma için Drive klasörü seçildi: {p0}', { p0: vpath }));
+}
 
-            if (downloadItems.length === 0) {
-                await showAppAlert(t('cmp_nothing_to_download', 'İndirilecek farklı veya güncel Drive dosyası/klasörü bulunamadı.'));
-                return;
-            }
+// ---------------------------------------------------------------------------
+// Compare
+// ---------------------------------------------------------------------------
 
-            const ok = await showAppConfirm(tf('cmp_confirm_download', '{count} adet farklı Drive öğesi (dosya ve klasör) doğrudan bilgisayarınıza indirilsin mi?', { count: downloadItems.length }));
-            if (ok) {
-                resetDownloadProgressBar();
-                updateDownloadButtonStates(true, false);
-                logAction('INFO', tf('log_ui_tabcompare_08', 'Karşılaştırma sonucundaki {p0} öğe için doğrudan Drive\'dan indirme başlatılıyor... Hedef: \'{p1}\'', { p0: downloadItems.length, p1: localRoot }));
-                const res = await SyncCompareDownload(localRoot, targetDriveID, downloadItems);
-                if (res !== 'OK') {
-                    updateDownloadButtonStates(false, false);
-                    await showAppAlert(res);
-                }
-            }
+function isCancelError(err) {
+    const msg = String((err && err.message) || err || '');
+    return /(^|:\s*)context canceled$/.test(msg);
+}
+
+function scanningNow() {
+    return run.active || (diffState.current && diffState.current.state === 'scanning');
+}
+
+async function startCompareFromInputs() {
+    if (scanningNow()) {
+        run.cancelRequested = true;
+        renderRunButton();
+        Promise.resolve(cancelDiffCompare()).catch(() => {});
+        return;
+    }
+    const pair = currentPair();
+    for (const side of SIDES) {
+        const kind = pair[`${side}_kind`];
+        if (!kind || kind.endsWith(':add_new')) {
+            await showAppAlert(t('cmp_pick_source', 'Lütfen her iki taraf için bir kaynak seçin.'));
+            return;
+        }
+        if (!pair[`${side}_path`]) {
+            await showAppAlert(t('cmp_pick_paths', 'Lütfen her iki taraf için karşılaştırılacak klasörü seçin veya yazın.'));
+            return;
+        }
+    }
+    saveCompareHistory(pair);
+    hideDriveTree();
+
+    run.active = true;
+    run.cancelRequested = false;
+    run.progress = { left: null, right: null };
+    renderRunButton();
+    renderStatusLine();
+    logAction('INFO', tf('cmp_log_start', 'Karşılaştırma başlatılıyor: {left} ↔ {right}', {
+        left: `${getSourceLabel(pair.left_kind)} › ${pair.left_path}`,
+        right: `${getSourceLabel(pair.right_kind)} › ${pair.right_path}`
+    }));
+    try {
+        const view = await runDiffCompare({
+            left_kind: pair.left_kind, left_path: pair.left_path,
+            right_kind: pair.right_kind, right_path: pair.right_path,
+            content_verify: contentVerifyRequested()
         });
+        lastSeenDiffId = view ? view.id : '';
+        const c = compareBadgeCounts(view && view.summary);
+        logAction('INFO', tf('cmp_log_done', 'Karşılaştırma tamamlandı: {diffs} fark, {same} aynı dosya.', {
+            diffs: c.left_only + c.right_only + c.modified + c.conflict + c.blocked, same: c.same_files
+        }));
+    } catch (err) {
+        if (run.cancelRequested || isCancelError(err)) {
+            logAction('INFO', t('cmp_log_cancelled', 'Karşılaştırma iptal edildi.'));
+        } else {
+            const msg = String((err && err.message) || err);
+            logAction('ERROR', tf('log_ui_tabcompare_06', 'Karşılaştırma hatası: {p0}', { p0: msg }));
+            await showAppAlert(`${t('cmp_error', 'Karşılaştırma hatası')}: ${msg}`);
+        }
+    } finally {
+        run.active = false;
+        run.cancelRequested = false;
+        renderRunButton();
+        scheduleRefresh(0);
     }
+}
 
-    if (btnCompareAutoSync) {
-        btnCompareAutoSync.addEventListener('click', async () => {
-            if (!compareRawData || !compareRawData.items) return;
-            const localInput = document.getElementById('compare-local-path-input');
-            const driveIdInput = document.getElementById('compare-drive-folder-id');
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
 
-            const localRoot = localInput ? localInput.value.trim() : '';
-            const targetDriveID = (driveIdInput && driveIdInput.value.trim()) || 'root';
+function scheduleRefresh(ms = 120) {
+    if (refreshTimer) clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => { refreshTimer = null; renderView(); }, ms);
+}
 
-            const uploadItems = compareRawData.items.filter(item => 
-                item.status === 'local_only' || (item.status === 'modified' && item.newer_side === 'local')
-            );
-            const downloadItems = compareRawData.items.filter(item =>
-                item.status === 'drive_only' || (item.status === 'modified' && item.newer_side === 'drive')
-            );
+function show(id, on, display = 'flex') {
+    const e = el(id);
+    if (e) e.style.display = on ? display : 'none';
+}
 
-            const totalDiffCount = uploadItems.length + downloadItems.length;
-            if (totalDiffCount === 0) {
-                await showAppAlert(t('cmp_all_synced', 'Tüm dosyalar zaten birebir güncel! Aksiyon gerekmiyor.'));
-                return;
-            }
+function progressText() {
+    const p = run.progress;
+    const files = (p.left ? p.left.files : 0) + (p.right ? p.right.files : 0);
+    const dirs = (p.left ? p.left.dirs : 0) + (p.right ? p.right.dirs : 0);
+    return tf('cmp_scanning_progress', '{files} dosya, {dirs} klasör tarandı', { files, dirs });
+}
 
-            const ok = await showAppConfirm(tf('cmp_confirm_sync', "Akıllı İki Yönlü Eşitleme Başlatılsın mı?\n\n- {up} Yerel öğe Drive'a yüklenecek\n- {down} Drive öğesi Lokale indirilecek\n(Değişen dosyalarda her zaman yeni olan korunur)", { up: uploadItems.length, down: downloadItems.length }));
-            if (ok) {
-                if (uploadItems.length > 0) {
-                    resetUploadProgressBar();
-                    updateUploadButtonStates(true, false);
-                    logAction('INFO', tf('log_ui_tabcompare_09', '[İki Yönlü Eşitleme] 1/2: {p0} öğe Drive\'a yükleniyor...', { p0: uploadItems.length }));
-                    const res = await SyncCompareUpload(localRoot, targetDriveID, uploadItems);
-                    if (res !== 'OK') {
-                        updateUploadButtonStates(false, false);
-                        await showAppAlert(`${t('err_upload', 'Yükleme hatası')}: ${res}`);
-                        return;
-                    }
-                }
-                if (downloadItems.length > 0) {
-                    resetDownloadProgressBar();
-                    updateDownloadButtonStates(true, false);
-                    logAction('INFO', tf('log_ui_tabcompare_10', '[İki Yönlü Eşitleme] 2/2: {p0} öğe Drive\'dan indiriliyor...', { p0: downloadItems.length }));
-                    const res = await SyncCompareDownload(localRoot, targetDriveID, downloadItems);
-                    if (res !== 'OK') {
-                        updateDownloadButtonStates(false, false);
-                        await showAppAlert(`${t('err_download', 'İndirme hatası')}: ${res}`);
-                        return;
-                    }
-                }
-            }
+function renderRunButton() {
+    const btn = el('btn-run-compare');
+    if (!btn) return;
+    if (scanningNow()) {
+        btn.classList.add('is-running');
+        btn.textContent = run.cancelRequested
+            ? t('cmp_cancelling', '⏳ İptal ediliyor...')
+            : `⏳ ${progressText()} — ${t('cmp_click_to_cancel', 'iptal için tıklayın')}`;
+    } else {
+        btn.classList.remove('is-running');
+        btn.textContent = t('btn_run_compare', '🔍 Karşılaştır & Fark Bul');
+    }
+}
+
+function renderStatusLine() {
+    const line = el('compare-status-line');
+    if (!line) return;
+    const cur = diffState.current;
+    line.className = 'compare-status-line';
+    line.textContent = '';
+    let text = '';
+    if (scanningNow()) {
+        text = `⏳ ${t('cmp_status_scanning', 'Karşılaştırılıyor…')} ${progressText()}`;
+    } else if (cur && cur.state === 'cancelled') {
+        text = t('cmp_status_cancelled', 'Karşılaştırma iptal edildi.');
+        line.classList.add('is-warning');
+    } else if (cur && cur.state === 'failed') {
+        text = t('cmp_status_failed', 'Karşılaştırma başarısız oldu. Ayrıntılar log panelinde.');
+        line.classList.add('is-error');
+    } else if (cur && cur.state === 'stale') {
+        line.classList.add('is-warning');
+        const span = document.createElement('span');
+        span.textContent = t('cmp_status_stale', '⚠️ Karşılaştırma eski: karşılaştırılan klasörlerde liste dışında değişiklik yapıldı. İşlem yapmadan önce yeniden karşılaştırın.');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-sm btn-secondary';
+        btn.textContent = t('cmp_recompare', 'Yeniden karşılaştır');
+        btn.addEventListener('click', () => {
+            const d = diffState.current;
+            if (!d) return;
+            setSide('left', d.left.source_kind, d.left.root_path);
+            setSide('right', d.right.source_kind, d.right.root_path);
+            startCompareFromInputs();
         });
+        line.append(span, btn);
+        line.style.display = 'flex';
+        return;
     }
+    line.textContent = text;
+    line.style.display = text ? 'flex' : 'none';
+}
 
-    const btnCompareDedupDrive = document.getElementById('btn-compare-dedup-drive');
-    if (btnCompareDedupDrive) {
-        btnCompareDedupDrive.addEventListener('click', async () => {
-            const driveIdInput = document.getElementById('compare-drive-folder-id');
-            const targetDriveID = (driveIdInput && driveIdInput.value.trim()) || 'root';
+function rootLabel(root) {
+    if (!root) return '-';
+    const src = getSourceLabel(root.source_kind) || root.source_kind || '';
+    return `${src} › ${root.display || root.root_path || '/'}`;
+}
 
-            logAction('INFO', tf('log_ui_tabcompare_11', 'Hedef Drive klasöründe (\'{p0}\') mükerrer klasörler taranıyor...', { p0: targetDriveID }));
-            btnCompareDedupDrive.disabled = true;
-            btnCompareDedupDrive.textContent = t('scanning_hourglass', '⏳ Taranıyor...');
+function renderBadges(cur) {
+    const c = compareBadgeCounts(cur.summary);
+    const set = (id, text, title = '') => {
+        const b = el(id);
+        if (!b) return;
+        b.textContent = text;
+        b.title = title;
+    };
+    set('badge-cmp-total', tf('cmp_badge_total_n', 'Toplam: {n}', { n: c.total }));
+    set('badge-cmp-same', tf('cmp_badge_same_n', '🟢 Aynı: {n}', { n: c.same_files }),
+        tf('cmp_badge_same_title', 'İki tarafta aynı olan {files} dosya ve {dirs} klasör (listede gösterilmez).', { files: c.same_files, dirs: c.same_dirs }));
+    set('badge-cmp-left', tf('cmp_badge_left_n', '🔵 Yalnızca solda: {n}', { n: c.left_only }));
+    set('badge-cmp-right', tf('cmp_badge_right_n', '🟠 Yalnızca sağda: {n}', { n: c.right_only }));
+    set('badge-cmp-modified', tf('cmp_badge_modified_n', '🟡 Değişmiş: {n}', { n: c.modified }));
+    set('badge-cmp-conflict', tf('cmp_badge_conflict_n', '🔴 Çakışan: {n}', { n: c.conflict }));
+    set('badge-cmp-blocked', tf('cmp_badge_blocked_n', '⚪ İşlem dışı: {n}', { n: c.blocked }),
+        t('cmp_badge_blocked_title', 'Ad çakışması, bilinmiyor, karşılaştırılamaz ve mükerrer öğeler hiçbir işleme girmez.'));
+    const errs = Array.isArray(cur.scan_errors) ? cur.scan_errors : [];
+    const errTitle = errs.slice(0, 10).map(e => `${e.side}: ${e.rel_path || '/'} — ${e.message}`).join('\n');
+    set('badge-cmp-unreadable', tf('cmp_badge_unreadable_n', '⚠️ Okunamayan klasör: {n}', { n: c.unreadable }), errTitle);
+    const unreadable = el('badge-cmp-unreadable');
+    if (unreadable) unreadable.style.display = c.unreadable > 0 ? '' : 'none';
+}
 
-            try {
-                const preview = await ScanDuplicateFolders(targetDriveID);
-                if (!preview || preview.duplicate_groups === 0) {
-                    await showAppAlert(t('cmp_dedup_none', 'Hedef Google Drive klasöründe aynı isimli hiçbir mükerrer klasör bulunamadı. Klasörleriniz zaten temiz!'), t('title_info', 'Bilgi'));
-                    return;
-                }
+function renderActions(cur) {
+    const ready = !!cur && cur.state === 'ready' && !scanningNow();
+    document.querySelectorAll('#compare-action-bar button[data-op]').forEach(btn => {
+        btn.disabled = !ready;
+    });
+    updateSideControls();
+}
 
-                let detailMsg = t('cmp_dedup_found_header', '🔍 Tespit Edilen Mükerrer Klasörler:') + '\n';
-                for (const g of (preview.details || []).slice(0, 8)) {
-                    detailMsg += `• ${g.folder_name} (${tf('cmp_dedup_copies', '{count} adet kopya', { count: g.total_duplicates })})\n`;
-                }
-                if ((preview.details || []).length > 8) {
-                    detailMsg += tf('cmp_dedup_more', '... ve {count} klasör grubu daha.', { count: preview.details.length - 8 }) + '\n';
-                }
-
-                const confirmText = tf('cmp_dedup_summary', 'Hedef Drive klasöründe toplam {groups} adet mükerrer klasör grubu tespit edildi ({extra} adet fazla klasör).', { groups: preview.duplicate_groups, extra: preview.merged_folders })
-                    + `\n\n${detailMsg}\n`
-                    + t('cmp_dedup_question', 'Bu klasörlerin içindeki tüm dosyalar en eski ana klasöre taşınıp boş kalan mükerrer kopyalar Drive çöp kutusuna taşınsın mı?')
-                    + '\n\n' + t('cmp_dedup_track_hint', '(İşlemi üstteki işlem çubuğundan canlı olarak takip edebilir, duraklatabilir veya durdurabilirsiniz)');
-                const ok = await showAppConfirm(confirmText, t('cmp_dedup_confirm_title', 'Mükerrer Klasörleri Birleştir'));
-                if (!ok) return;
-
-                logAction('INFO', t('log_ui_tabcompare_12', 'Drive mükerrer klasör birleştirmesi arka planda başlatılıyor...'));
-                const res = await StartDeduplicateDriveFolders(targetDriveID);
-                if (res !== 'OK') {
-                    await showAppAlert(`${t('err_start_failed', 'Başlatılamadı')}: ${res}`, t('title_error', 'Hata'));
-                }
-            } catch (err) {
-                logAction('ERROR', tf('log_ui_tabcompare_13', 'Mükerrer klasör birleştirme hatası: {p0}', { p0: err.message || String(err) }));
-                await showAppAlert(`${t('err_occurred', 'Hata oluştu')}: ${err.message || String(err)}`, t('title_error', 'Hata'));
-            } finally {
-                btnCompareDedupDrive.disabled = false;
-                btnCompareDedupDrive.textContent = t('cmp_btn_dedup', '🧹 Mükerrer Klasörleri Birleştir & Temizle');
+// Re-render everything from diffState.current (also for DiffSets made by F9).
+export function renderView() {
+    const cur = diffState.current;
+    renderRunButton();
+    renderStatusLine();
+    const hasResult = !!cur && (cur.state === 'ready' || cur.state === 'stale');
+    show('compare-summary-bar', hasResult);
+    show('compare-filter-bar', hasResult);
+    show('compare-action-bar', hasResult || !!cur);
+    show('compare-list-view', hasResult);
+    renderActions(cur);
+    if (!hasResult) {
+        if (!cur) resetListDom();
+        return;
+    }
+    // A DiffSet made elsewhere (NC F9): show its roots in the inputs.
+    if (cur.id !== lastSeenDiffId) {
+        lastSeenDiffId = cur.id;
+        if (!run.active) {
+            const sameInputs = sideKind('left') === cur.left.source_kind && sidePath('left') === cur.left.root_path &&
+                sideKind('right') === cur.right.source_kind && sidePath('right') === cur.right.root_path;
+            if (!sameInputs) {
+                setSide('left', cur.left.source_kind, cur.left.root_path);
+                setSide('right', cur.right.source_kind, cur.right.root_path);
             }
-        });
+        }
     }
+    renderBadges(cur);
+    const colL = el('compare-col-left');
+    const colR = el('compare-col-right');
+    if (colL) { colL.textContent = rootLabel(cur.left); colL.title = colL.textContent; }
+    if (colR) { colR.textContent = rootLabel(cur.right); colR.title = colR.textContent; }
+    reloadList();
 }
 
 export function clearCompareScreen() {
-    compareRawData = null;
-    compareCurrentFilter = 'all';
-
-    const compareSummaryBar = document.getElementById('compare-summary-bar');
-    const compareFilterBar = document.getElementById('compare-filter-bar');
-    const compareActionBar = document.getElementById('compare-action-bar');
-    const compareSplitView = document.getElementById('compare-split-view');
-    const compareDriveTreePanel = document.getElementById('compare-drive-tree-panel');
-    const compareLocalContainer = document.getElementById('compare-local-container');
-    const compareDriveContainer = document.getElementById('compare-drive-container');
-    const compareLocalSubtitle = document.getElementById('compare-local-subtitle');
-    const compareDriveSubtitle = document.getElementById('compare-drive-subtitle');
-
-    if (compareSummaryBar) compareSummaryBar.style.display = 'none';
-    if (compareFilterBar) compareFilterBar.style.display = 'none';
-    if (compareActionBar) compareActionBar.style.display = 'none';
-    if (compareSplitView) compareSplitView.style.display = 'none';
-    if (compareDriveTreePanel) compareDriveTreePanel.style.display = 'none';
-
-    if (compareLocalContainer) compareLocalContainer.innerHTML = `<div class="tree-loading">${escapeHtml(t('cmp_not_yet', 'Henüz karşılaştırma yapılmadı.'))}</div>`;
-    if (compareDriveContainer) compareDriveContainer.innerHTML = `<div class="tree-loading">${escapeHtml(t('cmp_not_yet', 'Henüz karşılaştırma yapılmadı.'))}</div>`;
-    if (compareLocalSubtitle) compareLocalSubtitle.textContent = '-';
-    if (compareDriveSubtitle) compareDriveSubtitle.textContent = '-';
-
+    resetListDom();
+    list.filter = 'all';
     const radioAll = document.querySelector('input[name="compare-filter"][value="all"]');
     if (radioAll) radioAll.checked = true;
+    hideDriveTree();
+    renderView();
 }
 
-export function renderCompareResults(result) {
-    if (!result || !result.summary) return;
-    compareRawData = result;
-
-    const compareSummaryBar = document.getElementById('compare-summary-bar');
-    const compareFilterBar = document.getElementById('compare-filter-bar');
-    const compareActionBar = document.getElementById('compare-action-bar');
-    const compareSplitView = document.getElementById('compare-split-view');
-
-    const badgeSummaryTotal = document.getElementById('badge-summary-total');
-    const badgeSummarySynced = document.getElementById('badge-summary-synced');
-    const badgeSummaryModified = document.getElementById('badge-summary-modified');
-    const badgeSummaryLocal = document.getElementById('badge-summary-local');
-    const badgeSummaryDrive = document.getElementById('badge-summary-drive');
-    const badgeSummaryConflict = document.getElementById('badge-summary-conflict');
-
-    const compareLocalSubtitle = document.getElementById('compare-local-subtitle');
-    const compareDriveSubtitle = document.getElementById('compare-drive-subtitle');
-    const compareLocalPathInput = document.getElementById('compare-local-path-input');
-    const compareDrivePathInput = document.getElementById('compare-drive-path-input');
-
-    if (compareSummaryBar) compareSummaryBar.style.display = 'flex';
-    if (compareFilterBar) compareFilterBar.style.display = 'flex';
-    if (compareActionBar) compareActionBar.style.display = 'flex';
-    if (compareSplitView) compareSplitView.style.display = 'flex';
-
-    const s = result.summary;
-    if (badgeSummaryTotal) badgeSummaryTotal.textContent = `${t('cmp_badge_total', 'Toplam:')} ${s.total_items}`;
-    if (badgeSummarySynced) badgeSummarySynced.textContent = `${t('cmp_badge_synced', '🟢 Birebir Aynı:')} ${s.synced_count}`;
-    if (badgeSummaryModified) badgeSummaryModified.textContent = `${t('cmp_badge_modified', '🟡 Değişmiş:')} ${s.modified_count}`;
-    if (badgeSummaryLocal) badgeSummaryLocal.textContent = `${t('cmp_badge_local', '🔵 Sadece Lokalde:')} ${s.local_only_count}`;
-    if (badgeSummaryDrive) badgeSummaryDrive.textContent = `${t('cmp_badge_drive', "🟠 Sadece Drive'da:")} ${s.drive_only_count}`;
-    if (badgeSummaryConflict) badgeSummaryConflict.textContent = `${t('cmp_badge_conflict', '🔴 Çakışan:')} ${s.conflict_count}`;
-
-    if (compareLocalSubtitle) compareLocalSubtitle.textContent = `${compareLocalPathInput ? compareLocalPathInput.value : ''} (${formatBytesProgress(s.total_local_bytes, s.total_local_bytes)})`;
-    if (compareDriveSubtitle) compareDriveSubtitle.textContent = `${compareDrivePathInput ? compareDrivePathInput.value : ''} (${formatBytesProgress(s.total_drive_bytes, s.total_drive_bytes)})`;
-
-    renderCompareTrees(result.items);
+function setFilter(f) {
+    const radio = document.querySelector(`input[name="compare-filter"][value="${f}"]`);
+    if (radio) radio.checked = true;
+    list.filter = f;
+    reloadList();
 }
 
-export function renderCompareTrees(items) {
-    const compareLocalContainer = document.getElementById('compare-local-container');
-    const compareDriveContainer = document.getElementById('compare-drive-container');
-    if (!compareLocalContainer || !compareDriveContainer) return;
+// ---------------------------------------------------------------------------
+// Paged list (NCDiffItems, 500 per page; only loaded pages are rendered)
+// ---------------------------------------------------------------------------
 
-    compareLocalContainer.innerHTML = '';
-    compareDriveContainer.innerHTML = '';
+function resetListDom() {
+    list.seq++;
+    list.inflight = 0;
+    list.loaded = 0;
+    list.total = 0;
+    const body = el('compare-list-body');
+    if (body) body.textContent = '';
+    updateListFooter();
+}
 
-    if (!items || items.length === 0) {
-        compareLocalContainer.innerHTML = `<div class="tree-loading">${escapeHtml(t('cmp_no_items', 'Hiç öğe bulunamadı.'))}</div>`;
-        compareDriveContainer.innerHTML = `<div class="tree-loading">${escapeHtml(t('cmp_no_items', 'Hiç öğe bulunamadı.'))}</div>`;
+function reloadList() {
+    resetListDom();
+    const cur = diffState.current;
+    list.diffId = cur ? cur.id : '';
+    if (!cur || (cur.state !== 'ready' && cur.state !== 'stale')) return;
+    loadMore();
+}
+
+async function loadMore() {
+    const my = list.seq;
+    if (list.inflight === my) return;
+    list.inflight = my;
+    updateListFooter();
+    try {
+        const page = await NCDiffItems(list.filter, list.loaded, PAGE_SIZE);
+        if (my !== list.seq) return; // reset meanwhile
+        const items = (page && page.items) || [];
+        appendRows(items);
+        list.loaded += items.length;
+        list.total = Number(page && page.total) || 0;
+        if (items.length === 0) list.total = Math.min(list.total, list.loaded);
+    } catch (err) {
+        if (my !== list.seq) return;
+        logAction('ERROR', tf('cmp_log_list_failed', 'Fark listesi okunamadı: {err}', { err: String((err && err.message) || err) }));
+    } finally {
+        if (list.inflight === my) list.inflight = 0;
+        if (my === list.seq) updateListFooter();
+    }
+}
+
+function updateListFooter() {
+    const more = el('btn-compare-load-more');
+    const count = el('compare-list-count');
+    const loading = list.inflight !== 0 && list.inflight === list.seq;
+    if (more) {
+        more.style.display = list.loaded < list.total ? '' : 'none';
+        more.disabled = loading;
+        more.textContent = loading ? t('diff_dlg_loading', 'Yükleniyor...') : t('cmp_load_more', 'Daha fazla yükle');
+    }
+    if (count) {
+        if (loading && list.loaded === 0) count.textContent = t('diff_dlg_loading', 'Yükleniyor...');
+        else if (list.total === 0) count.textContent = t('cmp_no_filter_match', 'Filtre kriterine uygun öğe yok.');
+        else count.textContent = tf('cmp_list_count', '{shown} / {total} fark gösteriliyor', { shown: list.loaded, total: list.total });
+    }
+}
+
+function fmtTime(v) {
+    if (!v) return '';
+    const d = new Date(v);
+    if (isNaN(d.getTime()) || d.getFullYear() < 1971) return '';
+    return d.toLocaleString(undefined, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+function metaText(it, m) {
+    if (!m) return '—';
+    if (m.is_dir) {
+        const oneSided = it.status === 'left_only' || it.status === 'right_only';
+        if (oneSided && (it.subtree_files || it.subtree_dirs)) {
+            return tf('cmp_dir_subtree', 'Klasör · {files} dosya, {size}', {
+                files: it.subtree_files || 0, size: formatFileSize(it.subtree_bytes || 0)
+            });
+        }
+        return t('nc_type_folder', 'Klasör');
+    }
+    const parts = [formatFileSize(m.size || 0)];
+    const ts = fmtTime(m.mtime);
+    if (ts) parts.push(ts);
+    return parts.join(' · ');
+}
+
+function appendRows(items) {
+    const body = el('compare-list-body');
+    if (!body || !items.length) return;
+    const frag = document.createDocumentFragment();
+    for (const it of items) {
+        const row = document.createElement('div');
+        row.className = `compare-list-row compare-item ${statusClass(it.status)} cmp-st-${String(it.status || '').replace(/[^a-z_]/g, '')}`;
+
+        const pathEl = document.createElement('span');
+        pathEl.className = 'cmp-col-path';
+        pathEl.textContent = `${it.is_dir ? '📁' : '📄'} ${it.rel_path}`;
+        pathEl.title = it.rel_path;
+
+        const stEl = document.createElement('span');
+        stEl.className = 'cmp-col-status';
+        let st = diffStatusLabel(it.status, tf);
+        if (it.locked_by) st += ' 🔒';
+        stEl.textContent = st;
+        if (it.locked_by) stEl.title = t('cmp_locked_title', 'Kuyruktaki bir işte; o iş bitene kadar başka işe girmez.');
+
+        const mk = (side) => {
+            const s = document.createElement('span');
+            s.className = 'cmp-col-side';
+            s.textContent = metaText(it, it[side]);
+            if (it.status === 'modified' && it.newer_side === side) {
+                s.classList.add('cmp-newer');
+                s.textContent += ` ${t('cmp_newer_mark', '(daha yeni)')}`;
+            }
+            if (it[side] && it[side].full_path) s.title = it[side].full_path;
+            return s;
+        };
+        row.append(pathEl, stEl, mk('left'), mk('right'));
+        frag.appendChild(row);
+    }
+    body.appendChild(frag);
+}
+
+// ---------------------------------------------------------------------------
+// Actions (all go to the NC queue through the shared confirm dialog)
+// ---------------------------------------------------------------------------
+
+async function runAction(op, side) {
+    const cur = diffState.current;
+    if (!cur || cur.state !== 'ready') {
+        await showAppAlert(cur && cur.state === 'stale'
+            ? t('cmp_action_stale', 'Karşılaştırma eski. Lütfen önce yeniden karşılaştırın.')
+            : t('cmp_action_no_diff', 'Önce bir karşılaştırma yapın.'));
         return;
     }
-
-    const filtered = items.filter(item => {
-        if (compareCurrentFilter === 'all') return true;
-        if (compareCurrentFilter === 'diffs_only') return item.status !== 'synced';
-        if (compareCurrentFilter === 'local_only') return item.status === 'local_only';
-        if (compareCurrentFilter === 'drive_only') return item.status === 'drive_only';
-        if (compareCurrentFilter === 'modified') return item.status === 'modified';
-        return true;
+    const res = await openDiffJobDialog({
+        op, side: side === 'right' ? 'right' : 'left', scopePaths: [], allowLegacy: false,
+        queuedText: t('cmp_job_queued', "İş kuyruğa eklendi. NCommander'da çalışmaya devam edebilirsiniz; ilerleme kuyruk panelinde.")
     });
-
-    if (filtered.length === 0) {
-        compareLocalContainer.innerHTML = `<div class="tree-loading">${escapeHtml(t('cmp_no_filter_match', 'Filtre kriterine uygun öğe yok.'))}</div>`;
-        compareDriveContainer.innerHTML = `<div class="tree-loading">${escapeHtml(t('cmp_no_filter_match', 'Filtre kriterine uygun öğe yok.'))}</div>`;
+    if (res && res.legacy) {
+        // allowLegacy:false hides the option; keep a guard anyway.
+        await showAppAlert(t('cmp_legacy_nc_only', 'Bu seçenek yalnızca NCommander\'da kullanılabilir.'));
         return;
     }
+    if (Array.isArray(res) && res.length > 0) {
+        logAction('INFO', tf('cmp_log_jobs_queued', 'Karşılaştırma sekmesinden {n} iş NCommander kuyruğuna eklendi ({op}).', { n: res.length, op }));
+    }
+}
 
-    const localFragment = document.createDocumentFragment();
-    const driveFragment = document.createDocumentFragment();
+async function resolveDedupFolderId(side) {
+    if (pickedDriveIds[side]) return pickedDriveIds[side];
+    const p = sidePath(side);
+    if (p === '' || p === '/') return 'root';
+    try {
+        const props = await NCGetItemProperties(sideKind(side), [p]);
+        if (props && props.drive_id) return props.drive_id;
+    } catch (_) { /* reported below */ }
+    return '';
+}
 
-    filtered.forEach(item => {
-        const rowClass = `row-status-${item.status}`;
-        const icon = item.is_dir ? '📁' : '📄';
-
-        const localRow = document.createElement('div');
-        localRow.className = `compare-row ${rowClass}`;
-        if (item.status === 'drive_only') {
-            localRow.innerHTML = `<span class="compare-row-info" style="color:var(--text-muted); font-style:italic;">- (Sadece Drive'da var) -</span>`;
-        } else {
-            const sizeStr = item.is_dir ? t('nc_type_folder', 'Klasör') : formatBytesProgress(item.local_size, item.local_size);
-            const safeRelPath = escapeHtml(item.relative_path);
-            const safeLocalPath = escapeHtml(item.local_path);
-            localRow.innerHTML = `
-                <span class="compare-row-info" title="${safeLocalPath}">${icon} ${safeRelPath}</span>
-                <span class="compare-row-meta"><span>${sizeStr}</span></span>
-            `;
+async function runDriveDedup(btn) {
+    const side = driveDedupSide(sideClass('left'), sideClass('right'));
+    if (!side) return;
+    if (!isDefaultDriveKind(sideKind(side))) {
+        await showAppAlert(t('cmp_dedup_default_only', 'Mükerrer klasör temizleme yalnızca varsayılan Google Drive hesabında çalışır.'), t('title_info', 'Bilgi'));
+        return;
+    }
+    btn.dataset.busy = '1';
+    btn.disabled = true;
+    btn.textContent = t('scanning_hourglass', '⏳ Taranıyor...');
+    try {
+        const targetDriveID = await resolveDedupFolderId(side);
+        if (!targetDriveID) {
+            await showAppAlert(t('cmp_dedup_no_id', 'Drive klasörü bulunamadı. Klasörü "Gözat" ile seçin.'), t('title_error', 'Hata'));
+            return;
         }
-        localFragment.appendChild(localRow);
-
-        const driveRow = document.createElement('div');
-        driveRow.className = `compare-row ${rowClass}`;
-        if (item.status === 'local_only') {
-            driveRow.innerHTML = `<span class="compare-row-info" style="color:var(--text-muted); font-style:italic;">- (Sadece Lokalde var) -</span>`;
-        } else {
-            const sizeStr = item.is_dir ? t('nc_type_folder', 'Klasör') : formatBytesProgress(item.drive_size, item.drive_size);
-            const safeRelPath = escapeHtml(item.relative_path);
-            driveRow.innerHTML = `
-                <span class="compare-row-info" title="${safeRelPath}">${icon} ${safeRelPath}</span>
-                <span class="compare-row-meta"><span>${sizeStr}</span></span>
-            `;
+        logAction('INFO', tf('log_ui_tabcompare_11', 'Hedef Drive klasöründe (\'{p0}\') mükerrer klasörler taranıyor...', { p0: targetDriveID }));
+        const preview = await ScanDuplicateFolders(targetDriveID);
+        if (!preview || preview.duplicate_groups === 0) {
+            await showAppAlert(t('cmp_dedup_none', 'Hedef Google Drive klasöründe aynı isimli hiçbir mükerrer klasör bulunamadı. Klasörleriniz zaten temiz!'), t('title_info', 'Bilgi'));
+            return;
         }
-        driveFragment.appendChild(driveRow);
-    });
 
-    compareLocalContainer.appendChild(localFragment);
-    compareDriveContainer.appendChild(driveFragment);
+        let detailMsg = t('cmp_dedup_found_header', '🔍 Tespit Edilen Mükerrer Klasörler:') + '\n';
+        for (const g of (preview.details || []).slice(0, 8)) {
+            detailMsg += `• ${g.folder_name} (${tf('cmp_dedup_copies', '{count} adet kopya', { count: g.total_duplicates })})\n`;
+        }
+        if ((preview.details || []).length > 8) {
+            detailMsg += tf('cmp_dedup_more', '... ve {count} klasör grubu daha.', { count: preview.details.length - 8 }) + '\n';
+        }
+
+        const confirmText = tf('cmp_dedup_summary', 'Hedef Drive klasöründe toplam {groups} adet mükerrer klasör grubu tespit edildi ({extra} adet fazla klasör).', { groups: preview.duplicate_groups, extra: preview.merged_folders })
+            + `\n\n${detailMsg}\n`
+            + t('cmp_dedup_question', 'Bu klasörlerin içindeki tüm dosyalar en eski ana klasöre taşınıp boş kalan mükerrer kopyalar Drive çöp kutusuna taşınsın mı?')
+            + '\n\n' + t('cmp_dedup_track_hint', '(İşlemi üstteki işlem çubuğundan canlı olarak takip edebilir, duraklatabilir veya durdurabilirsiniz)');
+        const ok = await showAppConfirm(confirmText, t('cmp_dedup_confirm_title', 'Mükerrer Klasörleri Birleştir'));
+        if (!ok) return;
+
+        logAction('INFO', t('log_ui_tabcompare_12', 'Drive mükerrer klasör birleştirmesi arka planda başlatılıyor...'));
+        const res = await StartDeduplicateDriveFolders(targetDriveID);
+        if (res !== 'OK') {
+            await showAppAlert(`${t('err_start_failed', 'Başlatılamadı')}: ${res}`, t('title_error', 'Hata'));
+        }
+    } catch (err) {
+        logAction('ERROR', tf('log_ui_tabcompare_13', 'Mükerrer klasör birleştirme hatası: {p0}', { p0: err.message || String(err) }));
+        await showAppAlert(`${t('err_occurred', 'Hata oluştu')}: ${err.message || String(err)}`, t('title_error', 'Hata'));
+    } finally {
+        delete btn.dataset.busy;
+        btn.textContent = t('cmp_btn_dedup', '🧹 Mükerrer Klasörleri Birleştir & Temizle');
+        updateSideControls();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Drive folder tree picker (default account, rooted at My Drive)
+// ---------------------------------------------------------------------------
+
+function togglerText(nodeElement, text) {
+    const toggler = nodeElement.querySelector('.tree-toggler');
+    if (toggler) toggler.textContent = text;
 }
 
 export async function loadCompareDriveFolderTree(rootID) {
-    const compareDriveTreeContainer = document.getElementById('compare-drive-tree-container');
-    if (!compareDriveTreeContainer) return;
+    const container = el('compare-drive-tree-container');
+    if (!container) return;
 
-    compareDriveTreeContainer.innerHTML = `<div class="tree-loading">${t('status_loading_folders')}</div>`;
+    container.innerHTML = `<div class="tree-loading">${escapeHtml(t('status_loading_folders', 'Klasörler yükleniyor...'))}</div>`;
     try {
         const rootDetails = await GetFolderDetails(rootID);
         const rootNode = createCompareTargetTreeNode(rootDetails.id, rootDetails.name, true, rootDetails.shared_by || '', !!rootDetails.is_virtual);
-        compareDriveTreeContainer.innerHTML = '';
-        compareDriveTreeContainer.appendChild(rootNode);
+        container.innerHTML = '';
+        container.appendChild(rootNode);
         await expandCompareTargetFolderNode(rootNode, rootDetails.id);
     } catch (err) {
-        compareDriveTreeContainer.innerHTML = `<div class="tree-loading" style="color:var(--danger)">${escapeHtml(t('tree_load_failed', 'Klasörler yüklenemedi'))}: ${escapeHtml(err)}</div>`;
+        container.innerHTML = `<div class="tree-loading" style="color:var(--danger)">${escapeHtml(t('tree_load_failed', 'Klasörler yüklenemedi'))}: ${escapeHtml(err)}</div>`;
     }
 }
 
@@ -600,15 +909,7 @@ export function createCompareTargetTreeNode(id, name, isExpanded = false, shared
     }
     content.addEventListener('click', (e) => {
         e.stopPropagation();
-        const compareDriveFolderId = document.getElementById('compare-drive-folder-id');
-        const compareDrivePathInput = document.getElementById('compare-drive-path-input');
-        const compareDriveTreePanel = document.getElementById('compare-drive-tree-panel');
-
-        if (compareDriveFolderId) compareDriveFolderId.value = id;
-        const fullDrivePath = getTargetTreeNodeFullPath(node);
-        if (compareDrivePathInput) compareDrivePathInput.value = fullDrivePath;
-        if (compareDriveTreePanel) compareDriveTreePanel.style.display = 'none';
-        logAction('INFO', tf('log_ui_tabcompare_14', 'Karşılaştırma için Drive klasörü seçildi: {p0}', { p0: fullDrivePath }));
+        onDriveTreePick(node, id);
     });
 
     content.addEventListener('contextmenu', (e) => {
@@ -670,32 +971,56 @@ export async function expandCompareTargetFolderNode(nodeElement, parentID) {
     }
 }
 
-const STORAGE_KEY_HISTORY = 'compare_history_pairs';
-const STORAGE_KEY_FAVORITES = 'compare_favorite_pairs';
+// ---------------------------------------------------------------------------
+// History (last 10 pairs) and favorites — pair format
+// {left_kind, left_path, right_kind, right_path[, right_drive_id]}; old
+// Local↔Drive entries are converted on read.
+// ---------------------------------------------------------------------------
 
-export function getCompareHistory() {
+function driveRootLabels() {
+    return [t('drive_root_name', 'Google Drive Kök (root)')];
+}
+
+function readPairs(key) {
     try {
-        const data = localStorage.getItem(STORAGE_KEY_HISTORY);
-        return data ? JSON.parse(data) : [];
+        const raw = localStorage.getItem(key);
+        const parsed = raw ? JSON.parse(raw) : [];
+        if (!Array.isArray(parsed)) return { list: [], changed: true };
+        let changed = false;
+        const out = [];
+        for (const e of parsed) {
+            const m = migrateCompareHistoryEntry(e, { rootLabels: driveRootLabels() });
+            if (m !== e) changed = true;
+            if (m) out.push(m);
+        }
+        return { list: out, changed };
     } catch (e) {
-        return [];
+        return { list: [], changed: false };
     }
 }
 
-export function saveCompareHistory(localPath, drivePath, driveID) {
-    if (!localPath) return;
+export function getCompareHistory() {
+    const { list: hist, changed } = readPairs(STORAGE_KEY_HISTORY);
+    if (changed) {
+        try { localStorage.setItem(STORAGE_KEY_HISTORY, JSON.stringify(hist)); } catch (_) { /* ignore */ }
+    }
+    return hist;
+}
+
+export function saveCompareHistory(pair) {
+    if (!pair || !pair.left_kind || !pair.right_kind) return;
     try {
-        let history = getCompareHistory();
-        history = history.filter(item => !(item.localPath === localPath && item.drivePath === drivePath));
-        history.unshift({
-            localPath,
-            drivePath: drivePath || 'Google Drive Kök (root)',
-            driveID: driveID || 'root',
+        const entry = {
+            left_kind: pair.left_kind, left_path: pair.left_path || '',
+            right_kind: pair.right_kind, right_path: pair.right_path || '',
             timestamp: Date.now()
-        });
-        if (history.length > 10) {
-            history = history.slice(0, 10);
-        }
+        };
+        if (pair.left_drive_id) entry.left_drive_id = pair.left_drive_id;
+        if (pair.right_drive_id) entry.right_drive_id = pair.right_drive_id;
+        const key = compareHistoryKey(entry);
+        let history = getCompareHistory().filter(h => compareHistoryKey(h) !== key);
+        history.unshift(entry);
+        if (history.length > 10) history = history.slice(0, 10);
         localStorage.setItem(STORAGE_KEY_HISTORY, JSON.stringify(history));
     } catch (e) {
         console.error('Failed to save compare history:', e);
@@ -703,40 +1028,29 @@ export function saveCompareHistory(localPath, drivePath, driveID) {
 }
 
 export function getCompareFavorites() {
-    try {
-        const data = localStorage.getItem(STORAGE_KEY_FAVORITES);
-        if (!data) return [];
-        const parsed = JSON.parse(data);
-        if (Array.isArray(parsed)) {
-            let modified = false;
-            parsed.forEach((item, idx) => {
-                if (!item.id) {
-                    item.id = 'fav_comp_' + (item.createdAt || Date.now()) + '_' + idx + '_' + Math.random().toString(36).substring(2, 7);
-                    modified = true;
-                }
-                if (!item.drivePath && item.driveFolderName) {
-                    item.drivePath = item.driveFolderName;
-                    modified = true;
-                }
-                if (!item.driveID && item.driveFolderId) {
-                    item.driveID = item.driveFolderId;
-                    modified = true;
-                }
-            });
-            if (modified) {
-                localStorage.setItem(STORAGE_KEY_FAVORITES, JSON.stringify(parsed));
-            }
-            return parsed;
+    const { list: favs, changed } = readPairs(STORAGE_KEY_FAVORITES);
+    let dirty = changed;
+    const out = favs.map((f, idx) => {
+        let x = f;
+        if (!x.id) {
+            x = { ...x, id: 'fav_comp_' + (x.createdAt || Date.now()) + '_' + idx + '_' + Math.random().toString(36).substring(2, 7) };
+            dirty = true;
         }
-        return [];
-    } catch (e) {
-        return [];
+        if (typeof x.label !== 'string' || !x.label.startsWith('pair:')) {
+            x = encodeCompareFavorite(x);
+            dirty = true;
+        }
+        return x;
+    });
+    if (dirty) {
+        try { localStorage.setItem(STORAGE_KEY_FAVORITES, JSON.stringify(out)); } catch (_) { /* ignore */ }
     }
+    return out;
 }
 
 export function saveCompareFavorites(favs) {
     try {
-        localStorage.setItem(STORAGE_KEY_FAVORITES, JSON.stringify(favs));
+        localStorage.setItem(STORAGE_KEY_FAVORITES, JSON.stringify((favs || []).map(encodeCompareFavorite)));
         if (typeof window !== 'undefined' && typeof window.ncSyncFavoritesToFile === 'function') {
             window.ncSyncFavoritesToFile();
         }
@@ -746,7 +1060,7 @@ export function saveCompareFavorites(favs) {
 }
 
 export function toggleCompareHistoryDropdown(forceShow = null) {
-    const dropdown = document.getElementById('compare-history-dropdown');
+    const dropdown = el('compare-history-dropdown');
     if (!dropdown) return;
     const isCurrentlyOpen = dropdown.style.display !== 'none' && dropdown.style.display !== '';
     const shouldShow = forceShow !== null ? forceShow : !isCurrentlyOpen;
@@ -758,71 +1072,84 @@ export function toggleCompareHistoryDropdown(forceShow = null) {
     }
 }
 
+// Two "badge + path" lines of a pair (textContent only).
+function buildPairPaths(entry, bold = false) {
+    const box = document.createElement('div');
+    box.className = 'compare-history-paths';
+    for (const side of SIDES) {
+        const kind = entry[`${side}_kind`];
+        const p = entry[`${side}_path`];
+        const row = document.createElement('div');
+        row.className = 'compare-history-path-row';
+        const badge = document.createElement('span');
+        const cls = sourceKindClass(kind, ncState.remoteProfiles);
+        badge.className = `compare-path-badge ${cls === 'local' ? 'compare-path-badge-local' : 'compare-path-badge-drive'}`;
+        badge.textContent = side === 'left' ? t('cmp_side_left_short', 'Sol') : t('cmp_side_right_short', 'Sağ');
+        const text = document.createElement('span');
+        text.className = 'compare-history-text';
+        if (bold) text.style.fontWeight = '600';
+        text.textContent = `${getSourceLabel(kind) || kind} › ${p || '/'}`;
+        text.title = text.textContent;
+        row.append(badge, text);
+        box.appendChild(row);
+    }
+    return box;
+}
+
+function pairSummary(entry) {
+    return `${getSourceLabel(entry.left_kind)} › ${entry.left_path} ↔ ${getSourceLabel(entry.right_kind)} › ${entry.right_path}`;
+}
+
 export function renderCompareHistoryDropdown() {
-    const list = document.getElementById('compare-history-list');
-    if (!list) return;
-    list.innerHTML = '';
+    const listEl = el('compare-history-list');
+    if (!listEl) return;
+    listEl.textContent = '';
 
     const history = getCompareHistory();
     if (history.length === 0) {
-        list.innerHTML = `<div style="padding: 12px; font-size: 12px; color: var(--text-muted); text-align: center;">${escapeHtml(t('compare_history_empty', 'Henüz karşılaştırma geçmişi kaydedilmedi.'))}</div>`;
+        const empty = document.createElement('div');
+        empty.style.cssText = 'padding: 12px; font-size: 12px; color: var(--text-muted); text-align: center;';
+        empty.textContent = t('compare_history_empty', 'Henüz karşılaştırma geçmişi kaydedilmedi.');
+        listEl.appendChild(empty);
         return;
     }
 
     history.forEach(item => {
         const row = document.createElement('div');
         row.className = 'compare-history-item';
-        
-        const dateStr = item.timestamp ? new Date(item.timestamp).toLocaleDateString(undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
-        
-        row.innerHTML = `
-            <div class="compare-history-paths">
-                <div class="compare-history-path-row">
-                    <span class="compare-path-badge compare-path-badge-local">${escapeHtml(t('badge_local', 'Lokal'))}</span>
-                    <span class="compare-history-text" title="${escapeHtml(item.localPath)}">${escapeHtml(item.localPath)}</span>
-                </div>
-                <div class="compare-history-path-row">
-                    <span class="compare-path-badge compare-path-badge-drive">Drive</span>
-                    <span class="compare-history-text" title="${escapeHtml(item.drivePath)}">${escapeHtml(item.drivePath)}</span>
-                </div>
-            </div>
-            ${dateStr ? `<span class="compare-history-time">${escapeHtml(dateStr)}</span>` : ''}
-        `;
-
+        row.appendChild(buildPairPaths(item));
+        if (item.timestamp) {
+            const time = document.createElement('span');
+            time.className = 'compare-history-time';
+            time.textContent = new Date(item.timestamp).toLocaleDateString(undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+            row.appendChild(time);
+        }
         row.addEventListener('click', () => {
-            const localInput = document.getElementById('compare-local-path-input');
-            const driveInput = document.getElementById('compare-drive-path-input');
-            const driveIdInput = document.getElementById('compare-drive-folder-id');
-
-            if (localInput) localInput.value = item.localPath;
-            if (driveInput) driveInput.value = item.drivePath;
-            if (driveIdInput) driveIdInput.value = item.driveID || 'root';
-
+            applyPair(item);
             toggleCompareHistoryDropdown(false);
-            logAction('INFO', tf('log_ui_tabcompare_15', 'Geçmişten klasör çifti yüklendi: {p0} ↔ {p1}', { p0: item.localPath, p1: item.drivePath }));
+            logAction('INFO', tf('log_ui_tabcompare_15', 'Geçmişten klasör çifti yüklendi: {p0} ↔ {p1}', { p0: item.left_path, p1: item.right_path }));
         });
-
-        list.appendChild(row);
+        listEl.appendChild(row);
     });
 }
 
 export function openCompareFavoritesModal() {
-    const modal = document.getElementById('compare-favorites-modal');
+    const modal = el('compare-favorites-modal');
     if (!modal) return;
     renderCompareFavoritesList();
     modal.style.display = 'flex';
 }
 
 export function closeCompareFavoritesModal() {
-    const modal = document.getElementById('compare-favorites-modal');
+    const modal = el('compare-favorites-modal');
     if (modal) modal.style.display = 'none';
 }
 
 export function renderCompareFavoritesList() {
-    const list = document.getElementById('compare-favorites-list');
-    const emptyMsg = document.getElementById('compare-favorites-empty');
-    if (!list) return;
-    list.innerHTML = '';
+    const listEl = el('compare-favorites-list');
+    const emptyMsg = el('compare-favorites-empty');
+    if (!listEl) return;
+    listEl.textContent = '';
 
     const favs = getCompareFavorites();
     if (favs.length === 0) {
@@ -834,100 +1161,64 @@ export function renderCompareFavoritesList() {
     favs.forEach((fav) => {
         const item = document.createElement('div');
         item.className = 'compare-fav-item';
+        const paths = buildPairPaths(fav, true);
+        paths.style.flex = '1';
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'compare-fav-delete-btn';
+        del.title = t('cmp_fav_delete_title', 'Favorilerden Sil');
+        del.textContent = '🗑️';
+        item.append(paths, del);
 
-        item.innerHTML = `
-            <div class="compare-history-paths" style="flex: 1;">
-                <div class="compare-history-path-row">
-                    <span class="compare-path-badge compare-path-badge-local">${escapeHtml(t('badge_local', 'Lokal'))}</span>
-                    <span class="compare-history-text" style="font-weight: 600;" title="${escapeHtml(fav.localPath)}">${escapeHtml(fav.localPath)}</span>
-                </div>
-                <div class="compare-history-path-row">
-                    <span class="compare-path-badge compare-path-badge-drive">Drive</span>
-                    <span class="compare-history-text" style="font-weight: 600;" title="${escapeHtml(fav.drivePath)}">${escapeHtml(fav.drivePath)}</span>
-                </div>
-            </div>
-            <button type="button" class="compare-fav-delete-btn" title="${escapeHtml(t('cmp_fav_delete_title', 'Favorilerden Sil'))}">🗑️</button>
-        `;
+        const confirmDelete = async () => {
+            const ok = await showAppConfirm(`${t('compare_fav_confirm_delete', 'Bu favori karşılaştırma çifti silinsin mi?')}\n\n${pairSummary(fav)}`);
+            if (ok) removeCompareFavorite(fav.id);
+        };
 
-        // Left click to select and apply
         item.addEventListener('click', (e) => {
-            if (e.target.closest('.compare-fav-delete-btn')) return;
-            const localInput = document.getElementById('compare-local-path-input');
-            const driveInput = document.getElementById('compare-drive-path-input');
-            const driveIdInput = document.getElementById('compare-drive-folder-id');
-
-            if (localInput) localInput.value = fav.localPath;
-            if (driveInput) driveInput.value = fav.drivePath;
-            if (driveIdInput) driveIdInput.value = fav.driveID || 'root';
-
+            if (e.target.closest && e.target.closest('.compare-fav-delete-btn')) return;
+            applyPair(fav);
             closeCompareFavoritesModal();
-            logAction('INFO', tf('log_ui_tabcompare_16', 'Favorilerden klasör çifti yüklendi: {p0} ↔ {p1}', { p0: fav.localPath, p1: fav.drivePath }));
+            logAction('INFO', tf('log_ui_tabcompare_16', 'Favorilerden klasör çifti yüklendi: {p0} ↔ {p1}', { p0: fav.left_path, p1: fav.right_path }));
         });
-
-        // Right click to delete from favorites
-        item.addEventListener('contextmenu', async (e) => {
+        item.addEventListener('contextmenu', (e) => {
             e.preventDefault();
             e.stopPropagation();
-            const ok = await showAppConfirm(`${t('compare_fav_confirm_delete', 'Bu favori karşılaştırma çifti silinsin mi?')}\n\n📁 Lokal: ${fav.localPath}\n☁️ Drive: ${fav.drivePath}`);
-            if (ok) {
-                removeCompareFavorite(fav.id);
-            }
+            confirmDelete();
+        });
+        del.addEventListener('click', (e) => {
+            e.stopPropagation();
+            confirmDelete();
         });
 
-        // Delete button click
-        const delBtn = item.querySelector('.compare-fav-delete-btn');
-        if (delBtn) {
-            delBtn.addEventListener('click', async (e) => {
-                e.stopPropagation();
-                const ok = await showAppConfirm(`${t('compare_fav_confirm_delete', 'Bu favori karşılaştırma çifti silinsin mi?')}\n\n📁 Lokal: ${fav.localPath}\n☁️ Drive: ${fav.drivePath}`);
-                if (ok) {
-                    removeCompareFavorite(fav.id);
-                }
-            });
-        }
-
-        list.appendChild(item);
+        listEl.appendChild(item);
     });
 }
 
 export function removeCompareFavorite(favId) {
-    let favs = getCompareFavorites();
-    favs = favs.filter(f => f.id !== favId);
-    saveCompareFavorites(favs);
+    saveCompareFavorites(getCompareFavorites().filter(f => f.id !== favId));
     renderCompareFavoritesList();
     logAction('INFO', t('log_ui_tabcompare_17', 'Favori karşılaştırma çifti silindi.'));
 }
 
 export async function addCurrentToFavorites() {
-    const localInput = document.getElementById('compare-local-path-input');
-    const driveInput = document.getElementById('compare-drive-path-input');
-    const driveIdInput = document.getElementById('compare-drive-folder-id');
-
-    const localPath = localInput ? localInput.value.trim() : '';
-    const drivePath = (driveInput && driveInput.value.trim()) || 'Google Drive Kök (root)';
-    const driveID = (driveIdInput && driveIdInput.value.trim()) || 'root';
-
-    if (!localPath) {
-        await showAppAlert(t('compare_select_local_first', 'Lütfen önce bir yerel klasör seçin.'));
+    const pair = currentPair();
+    if (!pair.left_kind || !pair.right_kind || !pair.left_path || !pair.right_path) {
+        await showAppAlert(t('cmp_pick_paths', 'Lütfen her iki taraf için karşılaştırılacak klasörü seçin veya yazın.'));
         return;
     }
-
     const favs = getCompareFavorites();
-    const exists = favs.some(f => f.localPath === localPath && f.drivePath === drivePath && f.driveID === driveID);
-    if (exists) {
+    const key = compareHistoryKey(pair);
+    if (favs.some(f => compareHistoryKey(f) === key)) {
         await showAppAlert(t('compare_fav_already_exists', 'Bu klasör çifti zaten favorilerinizde ekli.'));
         return;
     }
-
     favs.unshift({
+        ...pair,
         id: 'fav_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
-        localPath,
-        drivePath,
-        driveID,
         createdAt: Date.now()
     });
-
     saveCompareFavorites(favs);
-    logAction('INFO', tf('log_ui_tabcompare_18', 'Klasör çifti favorilere eklendi: {p0} ↔ {p1}', { p0: localPath, p1: drivePath }));
+    logAction('INFO', tf('log_ui_tabcompare_18', 'Klasör çifti favorilere eklendi: {p0} ↔ {p1}', { p0: pair.left_path, p1: pair.right_path }));
     await showAppAlert(t('compare_fav_added_success', '⭐ Klasör çifti favorilere eklendi.'));
 }

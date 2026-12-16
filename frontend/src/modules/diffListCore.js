@@ -175,3 +175,183 @@ export function skipReasonText(code, tfn = fallbackTf) {
     const def = SKIP_REASONS[c];
     return def ? tfn(def[0], def[1]) : c;
 }
+
+// ---------------------------------------------------------------------------
+// Compare tab helpers (Task 12)
+
+const LEGACY_DRIVE_ROOT_LABELS = ['Google Drive Kök (root)', 'root'];
+
+// Old Drive display path ("Google Drive Kök (root) / A / B") → NC virtual
+// path ("/A/B"). Paths that do not start with a known root label are kept.
+function legacyDrivePathToVirtual(display, driveID, rootLabels) {
+    const id = String(driveID || '').trim();
+    const d = String(display || '').trim();
+    const labels = LEGACY_DRIVE_ROOT_LABELS.concat(Array.isArray(rootLabels) ? rootLabels : [])
+        .map((l) => String(l || '').trim()).filter(Boolean);
+    if (id === 'root' || d === '' || labels.includes(d)) return '/';
+    for (const l of labels) {
+        const prefix = l + ' / ';
+        if (d.startsWith(prefix)) {
+            const segs = d.slice(prefix.length).split(' / ').map((s) => s.trim()).filter(Boolean);
+            return '/' + segs.join('/');
+        }
+    }
+    return d;
+}
+
+function isNonEmptyString(v) {
+    return typeof v === 'string' && v.trim() !== '';
+}
+
+const PAIR_LABEL_PREFIX = 'pair:';
+
+function validNewPair(e) {
+    return isNonEmptyString(e.left_kind) && isNonEmptyString(e.right_kind) &&
+        typeof e.left_path === 'string' && typeof e.right_path === 'string';
+}
+
+function copyMeta(from, to) {
+    for (const k of ['id', 'timestamp', 'createdAt']) {
+        if (from[k] !== undefined) to[k] = from[k];
+    }
+    return to;
+}
+
+// History / favourite entry → new pair format
+// {left_kind, left_path, right_kind, right_path[, right_drive_id]} plus its
+// id / timestamp / createdAt. New-format entries pass through unchanged; a
+// favourite that went through favorites.json (old fixed struct, the pair is
+// kept in its label, see encodeCompareFavorite) is decoded; the old
+// Local↔Drive format ({localPath, drivePath, driveID}) is converted;
+// anything else → null. opts.rootLabels: extra (translated) Drive root labels.
+export function migrateCompareHistoryEntry(entry, opts = {}) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+    if ('left_kind' in entry || 'right_kind' in entry) {
+        return validNewPair(entry) ? entry : null;
+    }
+    if (typeof entry.label === 'string' && entry.label.startsWith(PAIR_LABEL_PREFIX)) {
+        try {
+            const p = JSON.parse(entry.label.slice(PAIR_LABEL_PREFIX.length));
+            if (p && typeof p === 'object' && validNewPair(p)) {
+                const out = {
+                    left_kind: p.left_kind, left_path: p.left_path,
+                    right_kind: p.right_kind, right_path: p.right_path
+                };
+                if (isNonEmptyString(p.right_drive_id)) out.right_drive_id = p.right_drive_id;
+                return copyMeta(entry, out);
+            }
+        } catch (_) { /* fall through to the legacy format */ }
+    }
+    if (!isNonEmptyString(entry.localPath)) return null;
+    const driveID = entry.driveID || entry.driveFolderId || '';
+    const drivePath = entry.drivePath || entry.driveFolderName || '';
+    const out = {
+        left_kind: 'local',
+        left_path: entry.localPath,
+        right_kind: 'gdrive',
+        right_path: legacyDrivePathToVirtual(drivePath, driveID, (opts || {}).rootLabels)
+    };
+    if (isNonEmptyString(driveID)) out.right_drive_id = driveID;
+    return copyMeta(entry, out);
+}
+
+// A favourite in the new pair format plus the old fields, so that it survives
+// favorites.json (whose Go struct only knows localPath/drivePath/driveID/
+// label/...): the pair itself rides in `label`.
+export function encodeCompareFavorite(pair) {
+    const p = pair || {};
+    const core = {
+        left_kind: p.left_kind, left_path: p.left_path,
+        right_kind: p.right_kind, right_path: p.right_path
+    };
+    if (isNonEmptyString(p.right_drive_id)) core.right_drive_id = p.right_drive_id;
+    const out = { ...core };
+    copyMeta(p, out);
+    out.localPath = String(p.left_path || '');
+    out.drivePath = String(p.right_path || '');
+    if (core.right_drive_id) out.driveID = core.right_drive_id;
+    out.label = PAIR_LABEL_PREFIX + JSON.stringify(core);
+    return out;
+}
+
+// Identity of a pair (for de-duplicating history / favourites).
+export function compareHistoryKey(e) {
+    const x = e || {};
+    return [x.left_kind, x.left_path, x.right_kind, x.right_path].map((v) => String(v || '')).join('\u0000');
+}
+
+const ACTIONABLE_STATUSES = ['left_only', 'right_only', 'modified', 'conflict'];
+
+// Badge numbers of a DiffSummary. Identical items are counts only (they are
+// not list rows); blocked = every non-actionable status.
+export function compareBadgeCounts(summary) {
+    const s = summary || {};
+    const counts = s.counts || {};
+    const out = {
+        total: 0,
+        same_files: Number(s.same_files) || 0,
+        same_dirs: Number(s.same_dirs) || 0,
+        left_only: 0, right_only: 0, modified: 0, conflict: 0, blocked: 0,
+        unreadable: Number(s.unreadable_dirs) || 0
+    };
+    for (const [st, n] of Object.entries(counts)) {
+        const v = Number(n) || 0;
+        if (ACTIONABLE_STATUSES.includes(st)) out[st] += v;
+        else out.blocked += v;
+    }
+    out.total = out.left_only + out.right_only + out.modified + out.conflict + out.blocked +
+        out.same_files + out.same_dirs;
+    return out;
+}
+
+// NC source key → 'local' | 'gdrive' | 'gdrive_link' | 'ftp' | 'sftp' |
+// 'ncshare' | 'unknown' (profiles = ncState.remoteProfiles).
+export function sourceKindClass(kind, profiles) {
+    const k = String(kind || '').trim();
+    const lower = k.toLowerCase();
+    if (!k) return 'unknown';
+    if (lower === 'local') return 'local';
+    if (lower === 'gdrive' || lower.startsWith('gdrive:')) return 'gdrive';
+    if (lower.startsWith('gdrive_link:')) return 'gdrive_link';
+    const list = Array.isArray(profiles) ? profiles : [];
+    const p = list.find((x) => x && (x.id === k || String(x.id || '').toLowerCase() === lower));
+    if (!p) return 'unknown';
+    const proto = String(p.protocol || '').trim().toLowerCase();
+    if (proto === 'gdrive_link') return 'gdrive_link';
+    if (proto === 'ncshare' || String(p.magnet_uri || '').trim().toLowerCase().startsWith('ncshare://')) return 'ncshare';
+    if (proto === 'sftp') return 'sftp';
+    return 'ftp';
+}
+
+// Content verification (MD5) is only offered when both sides can give it.
+export function contentVerifyAllowed(leftClass, rightClass) {
+    const ok = (c) => c === 'local' || c === 'gdrive' || c === 'gdrive_link';
+    return ok(leftClass) && ok(rightClass);
+}
+
+// The Drive duplicate-folder cleanup works on exactly one Drive account side.
+export function driveDedupSide(leftClass, rightClass) {
+    const l = leftClass === 'gdrive';
+    const r = rightClass === 'gdrive';
+    if (l === r) return null;
+    return l ? 'left' : 'right';
+}
+
+// Same keys and Turkish texts as the NC row titles (tabNCommander.js).
+const STATUS_LABELS = {
+    left_only: ['diff_st_left_only', 'Yalnızca solda'],
+    right_only: ['diff_st_right_only', 'Yalnızca sağda'],
+    modified: ['diff_st_modified', 'Değişmiş'],
+    conflict: ['diff_st_conflict', 'Çakışma'],
+    contains: ['diff_st_contains', 'İçinde fark var'],
+    name_conflict: ['diff_st_name_conflict', 'Ad çakışması (elle çözülmeli)'],
+    unknown: ['diff_st_unknown', 'Bilinmiyor (okunamadı)'],
+    uncomparable: ['diff_st_uncomparable', 'Karşılaştırılamaz'],
+    duplicate: ['diff_st_duplicate', 'Mükerrer ad']
+};
+
+// Short status text of a diff item (tfn = t/tf-style translator).
+export function diffStatusLabel(status, tfn = fallbackTf) {
+    const def = STATUS_LABELS[String(status || '')];
+    return def ? tfn(def[0], def[1]) : String(status || '');
+}

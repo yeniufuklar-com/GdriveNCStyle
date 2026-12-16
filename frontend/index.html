@@ -237,23 +237,25 @@
                 </div>
             </div>
 
-            <!-- TAB 3: Karşılaştırma & Fark Analizi (Lokal ↔ Drive Compare) -->
+            <!-- TAB 3: Karşılaştırma & Fark Analizi (any two NC sources; shared diff engine, jobs go to the NC queue) -->
             <div id="tab-panel-compare" class="tab-panel">
                 <div class="controls-card" style="position: relative;">
                     <div class="compare-toolbar-row">
-                        <div class="form-group flex-1" style="position: relative;">
-                            <label data-i18n="label_compare_local_path">Yerel Klasör:</label>
-                            <div class="input-with-button">
-                                <input type="text" id="compare-local-path-input" placeholder="Bilgisayarınızdaki yerel klasör..." data-i18n-placeholder="cmp_local_path_ph" data-i18n-title="tooltip_compare_input_history" title="Geçmiş 10 karşılaştırmayı açmak için çift tıklayın" readonly style="cursor: pointer;" />
-                                <button id="btn-browse-compare-local" class="btn btn-secondary" data-i18n="btn_browse">Gözat...</button>
+                        <div class="form-group flex-1 compare-side" data-side="left">
+                            <label for="compare-left-path-input" data-i18n="cmp_label_left">Sol taraf:</label>
+                            <div class="input-with-button compare-side-inputs">
+                                <select id="compare-left-source" class="form-control compare-source-select" title="Kaynak" data-i18n-title="cmp_source_title"></select>
+                                <input type="text" id="compare-left-path-input" class="compare-path-input" placeholder="Klasör yolu..." data-i18n-placeholder="cmp_path_ph" data-i18n-title="tooltip_compare_input_history" title="Geçmiş 10 karşılaştırmayı açmak için çift tıklayın" spellcheck="false" autocomplete="off" />
+                                <button id="btn-browse-compare-left" class="btn btn-secondary" data-i18n="btn_browse">Gözat...</button>
                             </div>
                         </div>
-                        <div class="form-group flex-1" style="position: relative;">
-                            <label data-i18n="label_compare_drive_folder">Google Drive Klasörü:</label>
-                            <div class="input-with-button">
-                                <input type="text" id="compare-drive-path-input" value="Google Drive Kök (root)" data-i18n-title="tooltip_compare_input_history" title="Geçmiş 10 karşılaştırmayı açmak için çift tıklayın" readonly style="cursor: pointer;" />
-                                <input type="hidden" id="compare-drive-folder-id" value="root" />
-                                <button id="btn-browse-compare-drive" class="btn btn-secondary" data-i18n="btn_browse">Gözat...</button>
+                        <button id="btn-compare-swap" type="button" class="btn btn-secondary compare-swap-btn" title="Yönü değiştir (sol ve sağ yer değiştirir)" data-i18n-title="cmp_swap_title">⇄</button>
+                        <div class="form-group flex-1 compare-side" data-side="right">
+                            <label for="compare-right-path-input" data-i18n="cmp_label_right">Sağ taraf:</label>
+                            <div class="input-with-button compare-side-inputs">
+                                <select id="compare-right-source" class="form-control compare-source-select" title="Kaynak" data-i18n-title="cmp_source_title"></select>
+                                <input type="text" id="compare-right-path-input" class="compare-path-input" placeholder="Klasör yolu..." data-i18n-placeholder="cmp_path_ph" data-i18n-title="tooltip_compare_input_history" title="Geçmiş 10 karşılaştırmayı açmak için çift tıklayın" spellcheck="false" autocomplete="off" />
+                                <button id="btn-browse-compare-right" class="btn btn-secondary" data-i18n="btn_browse">Gözat...</button>
                             </div>
                         </div>
                     </div>
@@ -266,14 +268,19 @@
                         <div id="compare-history-list" class="compare-history-list"></div>
                     </div>
                     <div class="compare-toolbar-actions-row">
+                        <label class="compare-verify-label" id="compare-content-verify-label" title="Boyut ve tarih yerine dosya içeriğini (MD5) de karşılaştırır. FTP/SFTP/NCShare kaynaklarında kullanılamaz." data-i18n-title="cmp_content_verify_title">
+                            <input type="checkbox" id="compare-content-verify" />
+                            <span data-i18n="cmp_content_verify">İçerik doğrula (yavaş)</span>
+                        </label>
+                        <span class="compare-toolbar-spacer"></span>
                         <button id="btn-compare-favorites" class="btn btn-secondary" data-i18n="btn_compare_favorites" title="Kaydedilen favori klasör çiftlerini listele" data-i18n-title="cmp_fav_list_title">⭐ Favori Karşılaştırmalar</button>
                         <button id="btn-compare-add-favorite" class="btn btn-secondary" data-i18n="btn_compare_add_favorite" title="Mevcut klasör çiftini favorilere ekle" data-i18n-title="cmp_fav_add_title">➕ Favorilere Ekle</button>
-                        <button id="btn-clear-compare" class="btn btn-secondary" data-i18n="btn_clear_compare" title="Karşılaştırma ekranını ve sonuçlarını temizle" data-i18n-title="cmp_clear_title">🧹 Ekranı Temizle</button>
+                        <button id="btn-clear-compare" class="btn btn-secondary" data-i18n="cmp_btn_clear_diff" title="Fark listesini kaldırır (NCommander'daki işaretler de kalkar)" data-i18n-title="cmp_btn_clear_diff_title">🧹 Karşılaştırmayı Temizle</button>
                         <button id="btn-run-compare" class="btn btn-primary btn-run-compare" data-i18n="btn_run_compare">🔍 Karşılaştır & Fark Bul</button>
                     </div>
                 </div>
 
-                <!-- Live Target Drive Folder Selector for Compare Tab -->
+                <!-- Drive folder picker (default Drive account) for the Compare tab -->
                 <div id="compare-drive-tree-panel" class="tree-panel target-tree-panel" style="display: none;">
                     <div class="panel-header" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
                         <span data-i18n="panel_header_compare_tree">Drive Klasör Yapısı (Karşılaştırılacak hedef klasörü seçin)</span>
@@ -295,52 +302,56 @@
                     </div>
                 </div>
 
+                <!-- Scan progress / state notes (scanning, cancelled, failed, stale) -->
+                <div id="compare-status-line" class="compare-status-line" style="display: none;" role="status"></div>
+
                 <!-- Summary Badge Cards -->
                 <div id="compare-summary-bar" class="compare-summary-bar" style="display: none;">
-                    <span class="summary-badge badge-total" id="badge-summary-total" data-i18n="cmp_badge_total0">Toplam: 0</span>
-                    <span class="summary-badge badge-synced" id="badge-summary-synced" data-i18n="cmp_badge_synced0">🟢 Birebir Aynı: 0</span>
-                    <span class="summary-badge badge-modified" id="badge-summary-modified" data-i18n="cmp_badge_modified0">🟡 Değişmiş: 0</span>
-                    <span class="summary-badge badge-local-only" id="badge-summary-local" data-i18n="cmp_badge_local0">🔵 Sadece Lokalde: 0</span>
-                    <span class="summary-badge badge-drive-only" id="badge-summary-drive" data-i18n="cmp_badge_drive0">🟠 Sadece Drive'da: 0</span>
-                    <span class="summary-badge badge-conflict" id="badge-summary-conflict" data-i18n="cmp_badge_conflict0">🔴 Çakışan: 0</span>
+                    <span class="summary-badge badge-total" id="badge-cmp-total">Toplam: 0</span>
+                    <span class="summary-badge badge-synced" id="badge-cmp-same">🟢 Aynı: 0</span>
+                    <span class="summary-badge badge-local-only" id="badge-cmp-left">🔵 Yalnızca solda: 0</span>
+                    <span class="summary-badge badge-drive-only" id="badge-cmp-right">🟠 Yalnızca sağda: 0</span>
+                    <span class="summary-badge badge-modified" id="badge-cmp-modified">🟡 Değişmiş: 0</span>
+                    <span class="summary-badge badge-conflict" id="badge-cmp-conflict">🔴 Çakışan: 0</span>
+                    <span class="summary-badge badge-blocked" id="badge-cmp-blocked">⚪ İşlem dışı: 0</span>
+                    <span class="summary-badge badge-unreadable" id="badge-cmp-unreadable">⚠️ Okunamayan klasör: 0</span>
                 </div>
 
-                <!-- Filter Bar -->
+                <!-- Filter Bar (view only; the confirm dialog decides what is processed) -->
                 <div id="compare-filter-bar" class="compare-filter-bar" style="display: none;">
-                    <label class="filter-chip"><input type="radio" name="compare-filter" value="all" checked /> <span data-i18n="settings_svc_logs_all">Tümü</span></label>
-                    <label class="filter-chip"><input type="radio" name="compare-filter" value="diffs_only" /> <span data-i18n="cmp_filter_diffs">⚠️ Sadece Farklı Olanlar</span></label>
-                    <label class="filter-chip"><input type="radio" name="compare-filter" value="local_only" /> <span data-i18n="cmp_filter_local">🔵 Sadece Lokalde</span></label>
-                    <label class="filter-chip"><input type="radio" name="compare-filter" value="drive_only" /> <span data-i18n="cmp_filter_drive">🟠 Sadece Drive'da</span></label>
+                    <label class="filter-chip"><input type="radio" name="compare-filter" value="all" checked /> <span data-i18n="cmp_filter_all_diffs">Tüm farklar</span></label>
+                    <label class="filter-chip"><input type="radio" name="compare-filter" value="left_only" /> <span data-i18n="cmp_filter_left_only">🔵 Yalnızca solda</span></label>
+                    <label class="filter-chip"><input type="radio" name="compare-filter" value="right_only" /> <span data-i18n="cmp_filter_right_only">🟠 Yalnızca sağda</span></label>
                     <label class="filter-chip"><input type="radio" name="compare-filter" value="modified" /> <span data-i18n="cmp_filter_modified">🟡 Değişenler</span></label>
+                    <label class="filter-chip"><input type="radio" name="compare-filter" value="conflict" /> <span data-i18n="cmp_filter_conflict">🔴 Çakışanlar</span></label>
+                    <label class="filter-chip"><input type="radio" name="compare-filter" value="blocked" /> <span data-i18n="cmp_filter_blocked">⚪ İşlem dışı</span></label>
+                    <span class="compare-filter-hint" data-i18n="cmp_filter_hint">Filtreler yalnızca görünümü değiştirir; işlenecek öğeleri onay penceresi belirler.</span>
                 </div>
 
-                <!-- Quick Sync Action Toolbar -->
+                <!-- Actions: every action opens the shared confirm dialog and queues a job in NCommander -->
                 <div id="compare-action-bar" class="compare-action-bar" style="display: none;">
-                    <button id="btn-compare-upload-selected" class="btn btn-success btn-sm" data-i18n="cmp_btn_upload_sel">⬆️ Seçilenleri Drive'a Yükle</button>
-                    <button id="btn-compare-download-selected" class="btn btn-primary btn-sm" data-i18n="cmp_btn_download_sel">⬇️ Seçilenleri Lokale İndir</button>
-                    <button id="btn-compare-auto-sync" class="btn btn-warning btn-sm" data-i18n="cmp_btn_auto_sync">🔄 Akıllı İki Yönlü Eşitle (Yeni Olan Ezer)</button>
-                    <button id="btn-compare-dedup-drive" class="btn btn-secondary btn-sm" title="Hedef Drive klasöründeki aynı isimli mükerrer klasörleri birleştirip fazlalıkları temizler" data-i18n-title="cmp_btn_dedup_title" data-i18n="cmp_btn_dedup">🧹 Mükerrer Klasörleri Birleştir & Temizle</button>
+                    <button id="btn-cmp-copy-lr" class="btn btn-success btn-sm" data-op="copy" data-side="left" data-i18n="cmp_btn_copy_lr">➡️ Sol → Sağ kopyala</button>
+                    <button id="btn-cmp-copy-rl" class="btn btn-success btn-sm" data-op="copy" data-side="right" data-i18n="cmp_btn_copy_rl">⬅️ Sağ → Sol kopyala</button>
+                    <button id="btn-cmp-move-lr" class="btn btn-primary btn-sm" data-op="move" data-side="left" data-i18n="cmp_btn_move_lr">⏩ Sol → Sağ taşı</button>
+                    <button id="btn-cmp-move-rl" class="btn btn-primary btn-sm" data-op="move" data-side="right" data-i18n="cmp_btn_move_rl">⏪ Sağ → Sol taşı</button>
+                    <button id="btn-cmp-delete-left" class="btn btn-danger btn-sm" data-op="delete" data-side="left" data-i18n="cmp_btn_delete_left">🗑️ Solda sil</button>
+                    <button id="btn-cmp-delete-right" class="btn btn-danger btn-sm" data-op="delete" data-side="right" data-i18n="cmp_btn_delete_right">🗑️ Sağda sil</button>
+                    <button id="btn-cmp-sync" class="btn btn-warning btn-sm" data-op="sync" data-side="left" data-i18n="cmp_btn_sync">🔄 İki yönlü eşitle</button>
+                    <button id="btn-compare-dedup-drive" class="btn btn-secondary btn-sm" title="Drive tarafındaki aynı isimli mükerrer klasörleri birleştirip fazlalıkları temizler (yalnızca bir taraf Drive ise)" data-i18n-title="cmp_btn_dedup_title2" data-i18n="cmp_btn_dedup">🧹 Mükerrer Klasörleri Birleştir & Temizle</button>
                 </div>
 
-                <!-- Dual Split View Tree Panes -->
-                <div id="compare-split-view" class="compare-split-view" style="display: none;">
-                    <div class="compare-pane compare-pane-left">
-                        <div class="panel-header">
-                            <span data-i18n="cmp_local_header">💻 Yerel Klasör (Bilgisayarınız)</span>
-                            <span class="pane-subtitle" id="compare-local-subtitle">-</span>
-                        </div>
-                        <div id="compare-local-container" class="compare-tree-container">
-                            <div class="tree-loading" data-i18n="cmp_not_yet">Henüz karşılaştırma yapılmadı.</div>
-                        </div>
+                <!-- Paged diff list (500 rows per page; identical items are counts only) -->
+                <div id="compare-list-view" class="compare-list-view" style="display: none;">
+                    <div class="compare-list-header compare-list-row">
+                        <span class="cmp-col-path" data-i18n="cmp_col_path">Göreli yol</span>
+                        <span class="cmp-col-status" data-i18n="cmp_col_status">Durum</span>
+                        <span class="cmp-col-side" id="compare-col-left">Sol</span>
+                        <span class="cmp-col-side" id="compare-col-right">Sağ</span>
                     </div>
-                    <div class="compare-pane compare-pane-right">
-                        <div class="panel-header">
-                            <span data-i18n="cmp_drive_header">☁️ Google Drive Klasörü</span>
-                            <span class="pane-subtitle" id="compare-drive-subtitle">-</span>
-                        </div>
-                        <div id="compare-drive-container" class="compare-tree-container">
-                            <div class="tree-loading" data-i18n="cmp_not_yet">Henüz karşılaştırma yapılmadı.</div>
-                        </div>
+                    <div id="compare-list-body" class="compare-list-body"></div>
+                    <div class="compare-list-footer">
+                        <span id="compare-list-count" class="compare-list-count"></span>
+                        <button id="btn-compare-load-more" type="button" class="btn btn-secondary btn-sm" style="display: none;" data-i18n="cmp_load_more">Daha fazla yükle</button>
                     </div>
                 </div>
             </div>
