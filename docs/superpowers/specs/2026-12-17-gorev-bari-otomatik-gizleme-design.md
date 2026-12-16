@@ -49,8 +49,8 @@ kaybolsun. Kullanıcı pencereyi küçültmüş veya tepsiye gizlemişse süre i
   alanı her kayıtta gönderdiği için işaretçiye gerek yok; saklanan 0 = alan yok.
   Normalizasyon ön yüzde: 0, boş veya geçersiz değer → 8 (Atlassian'ın otomatik kapanan mesaj süresi;
   Material snackbar için 4–10 sn öneriyor). Kısa süre, ancak 2. kuraldaki hareket
-  şartıyla güvenli hale geliyor. Değer -1 ise kapalı. -1 dışındaki 5'ten küçük
-  değerler 5'e yükseltilir.
+  şartıyla güvenli hale geliyor. Eksi her değer (-1, -7...) kapalı demektir.
+  1–4 arası değerler 5'e yükseltilir, 3600'den büyükler 3600'e indirilir.
 - Arayüz: Genel ayarlara, bildirim satırının yanına sayı kutusu, tr/en çevirileri.
 
 ## Kurucuya kalanlar

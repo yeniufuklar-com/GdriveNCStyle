@@ -7,7 +7,7 @@
 //
 // i18n.js pulls in the Wails runtime, so the translator is injected (see
 // main.js) to keep this module importable in Node tests.
-import { normalizeAutoHideSec, hasAttention, stepCountdown } from './progressAutoHideCore.js';
+import { normalizeAutoHideSec, hasAttention, stepCountdown, clampTickDt } from './progressAutoHideCore.js';
 
 const TICK_MS = 250;
 const COUNTDOWN_CLASS = 'progress-autohide-countdown';
@@ -48,12 +48,25 @@ function renderCountdown(entry) {
     entry.span.textContent = tf('progress_autohide_countdown', '{sec} sn', { sec: Math.ceil(entry.remainingMs / 1000) });
 }
 
+function isRendered(el) {
+    return !!el && typeof el.getClientRects === 'function' && el.getClientRects().length > 0;
+}
+
+// Any modal overlay on screen (app dialog, settings, viewer, properties...).
+function anyModalOpen() {
+    const overlays = typeof document.querySelectorAll === 'function' ? document.querySelectorAll('.modal-overlay') : [];
+    for (const m of overlays) {
+        if (isRendered(m)) return true;
+    }
+    return false;
+}
+
 function attentionFor(entry) {
-    const modal = document.getElementById('app-dialog-modal');
     return hasAttention({
         focused: typeof document.hasFocus === 'function' ? document.hasFocus() : true,
         visible: document.visibilityState !== 'hidden',
-        modalOpen: !!(modal && modal.style && modal.style.display === 'flex'),
+        rendered: isRendered(entry.container),
+        modalOpen: anyModalOpen(),
         hovered: entry.hovered,
         lastActivityAt,
         finishedAt: entry.finishedAt,
@@ -69,8 +82,18 @@ function tick(dtMs) {
         }
         const closeBtn = entry.closeBtn;
         cancelAutoHide(id);
-        closeBtn.click();
+        pressClose(closeBtn);
     }
+}
+
+// Runs the ✕ button's own handlers only: a bubbling click (closeBtn.click())
+// would also reach window/document "click outside" handlers and close any
+// context menu or dropdown the user has open.
+function pressClose(closeBtn) {
+    const ev = typeof MouseEvent === 'function'
+        ? new MouseEvent('click', { bubbles: false, cancelable: true })
+        : new Event('click', { bubbles: false, cancelable: true });
+    closeBtn.dispatchEvent(ev);
 }
 
 function ensureTicker() {
@@ -78,7 +101,7 @@ function ensureTicker() {
     lastTickAt = Date.now();
     intervalId = setInterval(() => {
         const now = Date.now();
-        const dt = Math.max(0, now - lastTickAt);
+        const dt = clampTickDt(now - lastTickAt, TICK_MS);
         lastTickAt = now;
         tick(dt);
     }, TICK_MS);

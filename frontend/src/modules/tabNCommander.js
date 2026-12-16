@@ -5094,6 +5094,8 @@ export function describeTransferFinish(finishData) {
     const percent = (stopped || halted) ? Math.round((processed / (total || 1)) * 100) : 100;
     let label;
     let fileText;
+    // Items skipped by a diff-list job: a warning the card must keep showing.
+    let warning = false;
     if (halted) {
         // WP4: a paused job (daily limit / Drive full) is resumable: "İş
         // duraklatıldı" with the pause reason, not "kalıcı hata".
@@ -5115,6 +5117,7 @@ export function describeTransferFinish(finishData) {
     } else if ((Number(d.skipped) || 0) > 0) {
         // Diff-list job: items that changed since the compare were left
         // untouched (SKIPPED); they are listed under "Hatalı Aktarımlar".
+        warning = true;
         label = '100%';
         fileText = `⚠️ ${t('nc_op_completed_skipped', 'İşlem tamamlandı; karşılaştırmadan sonra değişen {n} öğe atlandı (Kuyruk → Hatalı Aktarımlar).')
             .split('{n}').join(String(Number(d.skipped)))}`;
@@ -5131,7 +5134,8 @@ export function describeTransferFinish(finishData) {
         percent,
         percentText: `${label} (${processed} / ${total})`,
         fileText,
-        showErrorsAlert: !halted && errors.length > 0
+        showErrorsAlert: !halted && errors.length > 0,
+        warning
     };
 }
 

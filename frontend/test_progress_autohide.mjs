@@ -2,7 +2,7 @@
 // Part 1: pure rules (progressAutoHideCore.js, no DOM, no Wails).
 import assert from 'node:assert/strict';
 import {
-    DEFAULT_AUTO_HIDE_SEC, normalizeAutoHideSec, hasAttention, stepCountdown, isCleanFinish
+    DEFAULT_AUTO_HIDE_SEC, normalizeAutoHideSec, hasAttention, stepCountdown, isCleanFinish, clampTickDt
 } from './src/modules/progressAutoHideCore.js';
 
 // --- normalizeAutoHideSec: stored 0 / missing / junk → default 8 ---
@@ -17,8 +17,9 @@ assert.equal(normalizeAutoHideSec(12.6), 13);
 assert.equal(normalizeAutoHideSec(99999), 3600);
 
 // --- hasAttention: focused + visible + no modal + not hovered + recent input ---
-const base = { focused: true, visible: true, modalOpen: false, hovered: false, finishedAt: 10000, lastActivityAt: 10001 };
+const base = { focused: true, visible: true, rendered: true, modalOpen: false, hovered: false, finishedAt: 10000, lastActivityAt: 10001 };
 assert.equal(hasAttention(base), true);
+assert.equal(hasAttention({ ...base, rendered: false }), false);  // bar on an inactive tab
 assert.equal(hasAttention({ ...base, focused: false }), false);
 assert.equal(hasAttention({ ...base, visible: false }), false);
 assert.equal(hasAttention({ ...base, modalOpen: true }), false);
@@ -31,11 +32,16 @@ assert.equal(hasAttention({ ...base, lastActivityAt: 0 }), false);
 assert.equal(stepCountdown(8000, 8000, 250, true), 7750);
 assert.equal(stepCountdown(100, 8000, 250, true), 0);
 assert.equal(stepCountdown(3000, 8000, 250, false), 8000);
+// clampTickDt: a throttled / asleep page must not eat the countdown in one tick
+assert.equal(clampTickDt(3600000, 250), 500);
+assert.equal(clampTickDt(260, 250), 260);
+assert.equal(clampTickDt(-5, 250), 0);
 
 // --- isCleanFinish: failed / halted / paused bars stay open ---
 assert.equal(isCleanFinish('nc', { view: { halted: false, showErrorsAlert: false } }), true);
 assert.equal(isCleanFinish('nc', { view: { halted: true, showErrorsAlert: false } }), false);
 assert.equal(isCleanFinish('nc', { view: { halted: false, showErrorsAlert: true } }), false);
+assert.equal(isCleanFinish('nc', { view: { halted: false, showErrorsAlert: false, warning: true } }), false); // skipped items
 assert.equal(isCleanFinish('download', { stopped: false }), true);
 assert.equal(isCleanFinish('download', { stopped: true }), true);
 assert.equal(isCleanFinish('download', { halt_code: 'drive_full' }), false);
@@ -50,8 +56,15 @@ class FakeEl {
     constructor(tag = 'div') { this.tag = tag; this.children = []; this.listeners = {}; this.style = {}; this.parentNode = null; this.className = ''; this.textContent = ''; this.title = ''; this.clicks = 0; }
     addEventListener(type, fn, opts) { (this.listeners[type] ||= []).push({ fn, once: !!(opts && opts.once) }); }
     removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter(l => l.fn !== fn); }
-    dispatch(type) { for (const l of [...(this.listeners[type] || [])]) { if (l.once) this.removeEventListener(type, l.fn); l.fn({ type }); } }
-    click() { this.clicks++; this.dispatch('click'); }
+    dispatch(type) { this.dispatchEvent({ type, bubbles: false }); }
+    dispatchEvent(ev) {
+        if (ev.type === 'click') this.clicks++;
+        for (const l of [...(this.listeners[ev.type] || [])]) { if (l.once) this.removeEventListener(ev.type, l.fn); l.fn(ev); }
+        if (ev.bubbles && this.parentNode) this.parentNode.dispatchEvent(ev);
+        return true;
+    }
+    click() { this.dispatchEvent({ type: 'click', bubbles: true }); }
+    getClientRects() { return (this.rendered === false || this.style.display === 'none') ? [] : [{}]; }
     insertBefore(child, ref) { child.parentNode = this; const i = this.children.indexOf(ref); this.children.splice(i < 0 ? this.children.length : i, 0, child); }
     appendChild(child) { this.insertBefore(child, null); }
     remove() { if (this.parentNode) { this.parentNode.children = this.parentNode.children.filter(c => c !== this); this.parentNode = null; } }
@@ -66,12 +79,15 @@ const doc = new FakeEl('document');
 let focused = true;
 const secInput = new FakeEl('input'); secInput.value = '8';
 const modal = new FakeEl('div'); modal.style.display = 'none';
+const settingsModal = new FakeEl('div'); settingsModal.style.display = 'none';
 doc.hasFocus = () => focused;
 doc.visibilityState = 'visible';
 doc.getElementById = (id) => ({ 'progress-autohide-sec-input': secInput, 'app-dialog-modal': modal }[id] || null);
 doc.createElement = (tag) => new FakeEl(tag);
+doc.querySelectorAll = (sel) => (sel === '.modal-overlay' ? [modal, settingsModal] : []);
 globalThis.document = doc;
-globalThis.setInterval = () => 1;   // ticks are driven by _tickForTest
+let intervalCb = null;
+globalThis.setInterval = (cb) => { intervalCb = cb; return 1; };   // ticks are driven by _tickForTest
 globalThis.clearInterval = () => {};
 
 const ah = await import('./src/modules/progressAutoHide.js');
@@ -181,6 +197,57 @@ const countdownOf = (bar) => bar.container.querySelector('.progress-autohide-cou
     assert.equal(bar.container.children[0].children.filter(c => c.className === 'progress-autohide-countdown').length, 1);
     ah._tickForTest(8000);
     assert.equal(bar.closeBtn.clicks, 1);
+}
+// Bar not rendered (its tab is inactive): waits until it is shown again.
+{
+    const bar = makeBar();
+    doc.dispatch('pointermove');
+    ah.scheduleAutoHide('i', bar);
+    bar.container.rendered = false;
+    ah._tickForTest(20000);
+    assert.equal(bar.closeBtn.clicks, 0, 'hidden tab must not count');
+    bar.container.rendered = true;
+    ah._tickForTest(8000);
+    assert.equal(bar.closeBtn.clicks, 1);
+}
+// Any other modal overlay (settings, viewer...) open: waits.
+{
+    const bar = makeBar();
+    doc.dispatch('pointermove');
+    ah.scheduleAutoHide('j', bar);
+    settingsModal.style.display = 'flex';
+    ah._tickForTest(20000);
+    assert.equal(bar.closeBtn.clicks, 0, 'open settings modal must not count');
+    settingsModal.style.display = 'none';
+    ah._tickForTest(8000);
+    assert.equal(bar.closeBtn.clicks, 1);
+}
+// The expiry click must not bubble (window "click outside" handlers close open menus).
+{
+    const bar = makeBar();
+    doc.dispatch('pointermove');
+    ah.scheduleAutoHide('k', bar);
+    ah._tickForTest(8000);
+    assert.equal(bar.closeBtn.clicks, 1, '✕ handler ran');
+    assert.equal(bar.container.clicks, 0, 'click must not bubble out of ✕');
+}
+// A huge gap between real ticks (page throttled / system asleep) restarts nothing in one go.
+{
+    const realNow = Date.now;
+    let now = 1_000_000;
+    Date.now = () => now;
+    try {
+        const bar = makeBar();
+        doc.dispatch('pointermove');
+        ah.scheduleAutoHide('l', bar);
+        assert.ok(typeof intervalCb === 'function', 'ticker started');
+        now += 3_600_000;
+        intervalCb();
+        assert.equal(bar.closeBtn.clicks, 0, 'one hour gap must not expire the bar at once');
+        ah.cancelAutoHide('l');
+    } finally {
+        Date.now = realNow;
+    }
 }
 console.log('progress autohide controller OK');
 

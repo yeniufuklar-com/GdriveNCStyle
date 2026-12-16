@@ -1000,6 +1000,8 @@ for (const lang of supportedLangs) {
     assert.ok(String(dict.nc_op_completed_skipped || '').includes('{n}'), `lang_${lang}.json nc_op_completed_skipped must carry {n}`);
 }
 assert.equal(skipView.showErrorsAlert, false, 'skipped items are not errors');
+assert.equal(skipView.warning, true, 'skipped items are a warning: the card must not auto-hide');
+assert.equal(okView.warning, false, 'a clean finish is no warning');
 const errView = describeTransferFinish(fakeT, hm, { stopped: false, processed: 10, total: 10, errors: ['x'] });
 assert.equal(errView.showErrorsAlert, true, 'a normal job with errors still shows the errors alert');
 const stopView = describeTransferFinish(fakeT, hm, { stopped: true, halt_code: 'storage_full', processed: 2, total: 10 });

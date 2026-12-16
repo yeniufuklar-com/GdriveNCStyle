@@ -22,13 +22,14 @@ export function normalizeAutoHideSec(raw) {
 
 /**
  * Whether the user can be expected to see the bar right now: the window is in
- * front and visible, no app dialog covers it, the pointer is not resting on
+ * front and visible, the bar itself is rendered (its tab is the active one),
+ * no modal dialog covers it, the pointer is not resting on
  * the bar (reading it), and there was keyboard/mouse input since shortly
  * before the job finished (a focused window alone does not mean someone is
  * at the desk).
  */
-export function hasAttention({ focused, visible, modalOpen, hovered, lastActivityAt, finishedAt }) {
-    if (!focused || !visible || modalOpen || hovered) return false;
+export function hasAttention({ focused, visible, rendered, modalOpen, hovered, lastActivityAt, finishedAt }) {
+    if (!focused || !visible || !rendered || modalOpen || hovered) return false;
     return Number(lastActivityAt) >= Number(finishedAt) - RECENT_ACTIVITY_MS;
 }
 
@@ -39,9 +40,19 @@ export function stepCountdown(remainingMs, fullMs, dtMs, attention) {
 }
 
 /**
+ * Real time between two ticks, capped at two ticks: after the page was
+ * throttled (hidden) or the system slept, the first tick back must not take
+ * the whole gap off the countdown.
+ */
+export function clampTickDt(dtMs, tickMs) {
+    return Math.min(Math.max(0, dtMs), 2 * tickMs);
+}
+
+/**
  * Whether a finished bar may close by itself. Failed, halted or paused jobs
  * keep their bar until ✕ so the reason stays readable.
- * - nc: data.view is describeTransferFinish()'s result.
+ * - nc: data.view is describeTransferFinish()'s result; a warning (items
+ *   skipped, listed under failed transfers) keeps the bar too.
  * - download/upload: the same halt test main.js uses for its alert.
  * - gmail: its finish event carries no failure signal.
  * - dedup: the backend reports errors with stopped=true too, which cannot be
@@ -52,7 +63,7 @@ export function isCleanFinish(kind, data) {
     switch (kind) {
         case 'nc': {
             const v = d.view || {};
-            return !v.halted && !v.showErrorsAlert;
+            return !v.halted && !v.showErrorsAlert && !v.warning;
         }
         case 'download':
         case 'upload':
