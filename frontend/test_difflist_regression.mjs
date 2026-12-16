@@ -3,13 +3,27 @@ import assert from 'node:assert/strict';
 import {
     defaultCategories, buildSummaryText, statusClass, panelSideForDiff, relPathInRoot, skipReasonText,
     migrateCompareHistoryEntry, compareHistoryKey, compareBadgeCounts, sourceKindClass,
-    contentVerifyAllowed, driveDedupSide, diffStatusLabel, encodeCompareFavorite
+    contentVerifyAllowed, driveDedupSide, diffStatusLabel, encodeCompareFavorite, categoryDefsFor, categoryCountFor
 } from './src/modules/diffListCore.js';
 
 assert.deepEqual(defaultCategories('delete'), ['only_here']);
 assert.deepEqual(defaultCategories('copy'), ['only_here', 'modified_newer_here']);
 assert.deepEqual(defaultCategories('move'), ['only_here', 'modified_newer_here']);
-assert.deepEqual(defaultCategories('sync'), []);
+assert.deepEqual(defaultCategories('sync'), ['only_here', 'modified_newer_here']);
+// Sync dialog: only the two categories the backend accepts, both directions
+assert.deepEqual(categoryDefsFor('sync').map((d) => d[0]), ['only_here', 'modified_newer_here']);
+assert.deepEqual(categoryDefsFor('sync').map((d) => d[2]), ['Yalnızca bir tarafta olanlar', 'Değişmiş — yeni olan taraf kazanır']);
+assert.equal(categoryDefsFor('copy').length, 5);
+const cnts = { left_only: 3, right_only: 2, modified: 4, conflict: 1 };
+assert.equal(categoryCountFor('sync', 'left', 'only_here', cnts), 5);
+assert.equal(categoryCountFor('sync', 'right', 'only_here', cnts), 5);
+assert.equal(categoryCountFor('copy', 'left', 'only_here', cnts), 3);
+assert.equal(categoryCountFor('delete', 'right', 'only_here', cnts), 2);
+assert.equal(categoryCountFor('copy', 'left', 'modified', cnts), 4);
+assert.equal(categoryCountFor('copy', 'left', 'conflict', cnts), 1);
+assert.equal(categoryCountFor('copy', 'left', 'modified_newer_here', cnts), null);
+assert.equal(categoryCountFor('sync', 'left', 'modified_newer_here', cnts), null);
+assert.equal(categoryCountFor('sync', 'left', 'only_here', null), 0);
 
 const p = { files: 12, dirs: 3, same_files_untouched: 840 };
 const del = buildSummaryText(p, 'delete');
@@ -103,6 +117,21 @@ assert.deepEqual(migrateCompareHistoryEntry({ localPath: 'C:\\v', drivePath: 'Go
     { left_kind: 'local', left_path: 'C:\\v', right_kind: 'gdrive', right_path: '/', right_drive_id: 'root' });
 assert.deepEqual(migrateCompareHistoryEntry({ localPath: '/a', driveID: 'root' }),
     { left_kind: 'local', left_path: '/a', right_kind: 'gdrive', right_path: '/', right_drive_id: 'root' });
+// Real old format: the tree root's name from GetFolderDetails('root') is "Google Drive Kök"
+assert.deepEqual(migrateCompareHistoryEntry({ localPath: '/a', drivePath: 'Google Drive Kök / A / B', driveID: 'idB', timestamp: 1 }),
+    { left_kind: 'local', left_path: '/a', right_kind: 'gdrive', right_path: '/A/B', right_drive_id: 'idB', timestamp: 1 });
+assert.equal(migrateCompareHistoryEntry({ localPath: '/a', drivePath: 'Google Drive Kök', driveID: 'whatever' }).right_path, '/');
+assert.equal(migrateCompareHistoryEntry({ localPath: '/a', drivePath: 'Google Drive Kök / Yedek', driveID: 'q' }).right_path, '/Yedek');
+// "shared with me" node → NC virtual /__shared_with_me__
+assert.equal(migrateCompareHistoryEntry({ localPath: '/a', drivePath: 'Google Drive Kök / Benimle Paylaşılanlar / Proje / X', driveID: 's1' }).right_path,
+    '/__shared_with_me__/Proje/X');
+assert.equal(migrateCompareHistoryEntry({ localPath: '/a', drivePath: 'Google Drive Kök / Shared with me / P', driveID: 's2' },
+    { sharedLabels: ['Shared with me'] }).right_path, '/__shared_with_me__/P');
+// a folder merely named like the shared node deeper in the tree is not mapped
+assert.equal(migrateCompareHistoryEntry({ localPath: '/a', drivePath: 'Google Drive Kök / A / Benimle Paylaşılanlar', driveID: 's3' }).right_path,
+    '/A/Benimle Paylaşılanlar');
+// tree rooted at a non-root configuredRootID: cannot be mapped, kept as is
+assert.equal(migrateCompareHistoryEntry({ localPath: '/a', drivePath: 'Arşiv / 2024', driveID: 'c1' }).right_path, 'Arşiv / 2024');
 // translated root label passed by the caller
 assert.equal(migrateCompareHistoryEntry({ localPath: '/a', drivePath: 'Drive Root / X', driveID: 'q' },
     { rootLabels: ['Drive Root'] }).right_path, '/X');

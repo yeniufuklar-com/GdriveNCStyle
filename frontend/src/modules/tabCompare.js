@@ -80,7 +80,8 @@ function isDefaultDriveKind(kind) {
     if (!k.toLowerCase().startsWith('gdrive:')) return false;
     const id = k.substring(7);
     const def = defaultDriveAccountId();
-    return !def || id.toLowerCase() === def.toLowerCase() || id.toLowerCase() === 'default';
+    if (!def) return false; // accounts not loaded yet: cannot tell
+    return id.toLowerCase() === def.toLowerCase() || id.toLowerCase() === 'default';
 }
 
 function ensureOption(sel, value) {
@@ -214,6 +215,7 @@ export function setupCompareTabLogic(switchTabCallback) {
         if (sel) {
             // Profiles and accounts load asynchronously in the NC tab.
             sel.addEventListener('mouseenter', () => refreshCompareSourceSelects());
+            sel.addEventListener('focus', () => refreshCompareSourceSelects());
             sel.addEventListener('change', () => {
                 pickedDriveIds[side] = '';
                 const input2 = el(`compare-${side}-path-input`);
@@ -981,6 +983,10 @@ function driveRootLabels() {
     return [t('drive_root_name', 'Google Drive Kök (root)')];
 }
 
+function sharedWithMeLabels() {
+    return [t('shared_with_me_folder', 'Benimle Paylaşılanlar')];
+}
+
 function readPairs(key) {
     try {
         const raw = localStorage.getItem(key);
@@ -989,7 +995,7 @@ function readPairs(key) {
         let changed = false;
         const out = [];
         for (const e of parsed) {
-            const m = migrateCompareHistoryEntry(e, { rootLabels: driveRootLabels() });
+            const m = migrateCompareHistoryEntry(e, { rootLabels: driveRootLabels(), sharedLabels: sharedWithMeLabels() });
             if (m !== e) changed = true;
             if (m) out.push(m);
         }

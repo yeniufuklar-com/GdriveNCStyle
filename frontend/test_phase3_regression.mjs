@@ -318,8 +318,15 @@ assert.ok(/NCDiffItems\(/.test(tabCompareJs) && /PAGE_SIZE\s*=\s*500\b/.test(tab
 assert.ok(!/innerHTML[^;\n]*rel_path/.test(tabCompareJs), 'Diff rows must not put item names into innerHTML');
 assert.ok(tabCompareJs.includes("'diff_content_verify'"), 'Content verify must share localStorage diff_content_verify with NC F9');
 assert.ok(/buildSourceOptionsHtml\(\{\s*includeAddNew:\s*false\s*\}\)/.test(tabCompareJs), 'Compare must fill its source pickers from the NC source list');
-for (const [op, side] of [['copy', 'left'], ['copy', 'right'], ['move', 'left'], ['move', 'right'], ['delete', 'left'], ['delete', 'right'], ['sync', 'left']]) {
-    assert.ok(new RegExp(`data-op="${op}" data-side="${side}"`).test(indexHtml), `index.html must have the ${op}/${side} compare action`);
+for (const [id, op, side] of [
+    ['btn-cmp-copy-lr', 'copy', 'left'], ['btn-cmp-copy-rl', 'copy', 'right'],
+    ['btn-cmp-move-lr', 'move', 'left'], ['btn-cmp-move-rl', 'move', 'right'],
+    ['btn-cmp-delete-left', 'delete', 'left'], ['btn-cmp-delete-right', 'delete', 'right'],
+    ['btn-cmp-sync', 'sync', 'left']
+]) {
+    const tag = (indexHtml.match(new RegExp(`<button[^>]*\\bid="${id}"[^>]*>`)) || [])[0] || '';
+    assert.ok(tag, `index.html must have compare action button #${id}`);
+    assert.ok(tag.includes(`data-op="${op}"`) && tag.includes(`data-side="${side}"`), `#${id} must carry data-op="${op}" data-side="${side}"`);
 }
 for (const id of ['compare-left-source', 'compare-right-source', 'compare-left-path-input', 'compare-right-path-input',
     'btn-compare-swap', 'compare-content-verify', 'btn-compare-load-more', 'btn-compare-dedup-drive', 'btn-clear-compare', 'btn-run-compare']) {

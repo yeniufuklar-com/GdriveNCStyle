@@ -15,7 +15,9 @@ export function defaultCategories(op) {
     switch (op) {
         case 'delete': return ['only_here'];
         case 'copy':
-        case 'move': return ['only_here', 'modified_newer_here'];
+        case 'move':
+        // sync: the backend allows only these two (each side → the other).
+        case 'sync': return ['only_here', 'modified_newer_here'];
         default: return [];
     }
 }
@@ -60,6 +62,32 @@ export const DIFF_CATEGORY_DEFS = [
     ['modified', 'diff_cat_modified', 'Değişmiş (tarih fark etmeksizin)'],
     ['conflict', 'diff_cat_conflict', 'Çakışma (iki tarafta da değişmiş)']
 ];
+
+// Two-way sync: only the two categories the backend accepts, worded for
+// both directions.
+export const DIFF_SYNC_CATEGORY_DEFS = [
+    ['only_here', 'diff_cat_sync_only_one_side', 'Yalnızca bir tarafta olanlar'],
+    ['modified_newer_here', 'diff_cat_sync_newer_wins', 'Değişmiş — yeni olan taraf kazanır']
+];
+
+// Category checkboxes of the confirm dialog for an operation.
+export function categoryDefsFor(op) {
+    return op === 'sync' ? DIFF_SYNC_CATEGORY_DEFS : DIFF_CATEGORY_DEFS;
+}
+
+// Count shown next to a category (null = not known from the summary).
+// For sync, "only here" means only on either side.
+export function categoryCountFor(op, side, key, counts) {
+    const c = counts || {};
+    if (key === 'only_here') {
+        if (op === 'sync') return (c.left_only || 0) + (c.right_only || 0);
+        return c[side === 'right' ? 'right_only' : 'left_only'] || 0;
+    }
+    if (op === 'sync') return null;
+    if (key === 'modified') return c.modified || 0;
+    if (key === 'conflict') return c.conflict || 0;
+    return null;
+}
 
 // Last-writer-wins guard: a response is current only if its sequence number
 // is still the latest issued.
@@ -179,20 +207,35 @@ export function skipReasonText(code, tfn = fallbackTf) {
 // ---------------------------------------------------------------------------
 // Compare tab helpers (Task 12)
 
-const LEGACY_DRIVE_ROOT_LABELS = ['Google Drive Kök (root)', 'root'];
+// Root names the old compare tab wrote in front of Drive display paths: the
+// tree root's name from GetFolderDetails('root') ("Google Drive Kök",
+// pkg/gdrive/client.go), the default text of the Drive input and the tree's
+// translated root label (passed by the caller as opts.rootLabels).
+const LEGACY_DRIVE_ROOT_LABELS = ['Google Drive Kök', 'Google Drive Kök (root)', 'root'];
+// The "shared with me" tree node's name and its NC virtual path segment
+// (gdrive.SharedWithMeVirtualItem / ncommander.SharedWithMeVirtualPath).
+const LEGACY_SHARED_WITH_ME_NAMES = ['Benimle Paylaşılanlar'];
+const NC_SHARED_WITH_ME_SEGMENT = '__shared_with_me__';
 
-// Old Drive display path ("Google Drive Kök (root) / A / B") → NC virtual
-// path ("/A/B"). Paths that do not start with a known root label are kept.
-function legacyDrivePathToVirtual(display, driveID, rootLabels) {
+// Old Drive display path ("Google Drive Kök / A / B") → NC Drive virtual path
+// ("/A/B"); "Google Drive Kök / Benimle Paylaşılanlar / X" →
+// "/__shared_with_me__/X". Paths that do not start with a known root label
+// are kept as they are: entries made from a tree rooted at a non-root
+// configuredRootID start with that folder's name and cannot be mapped to a
+// path below My Drive (the user re-picks the folder).
+function legacyDrivePathToVirtual(display, driveID, rootLabels, sharedLabels) {
     const id = String(driveID || '').trim();
     const d = String(display || '').trim();
-    const labels = LEGACY_DRIVE_ROOT_LABELS.concat(Array.isArray(rootLabels) ? rootLabels : [])
-        .map((l) => String(l || '').trim()).filter(Boolean);
+    const clean = (arr) => arr.map((l) => String(l || '').trim()).filter(Boolean);
+    const labels = clean(LEGACY_DRIVE_ROOT_LABELS.concat(Array.isArray(rootLabels) ? rootLabels : []));
+    const shared = clean(LEGACY_SHARED_WITH_ME_NAMES.concat(Array.isArray(sharedLabels) ? sharedLabels : []));
     if (id === 'root' || d === '' || labels.includes(d)) return '/';
-    for (const l of labels) {
+    // Longest label first ("Google Drive Kök (root)" before "Google Drive Kök").
+    for (const l of labels.slice().sort((a, b) => b.length - a.length)) {
         const prefix = l + ' / ';
         if (d.startsWith(prefix)) {
             const segs = d.slice(prefix.length).split(' / ').map((s) => s.trim()).filter(Boolean);
+            if (segs.length > 0 && shared.includes(segs[0])) segs[0] = NC_SHARED_WITH_ME_SEGMENT;
             return '/' + segs.join('/');
         }
     }
@@ -223,7 +266,8 @@ function copyMeta(from, to) {
 // favourite that went through favorites.json (old fixed struct, the pair is
 // kept in its label, see encodeCompareFavorite) is decoded; the old
 // Local↔Drive format ({localPath, drivePath, driveID}) is converted;
-// anything else → null. opts.rootLabels: extra (translated) Drive root labels.
+// anything else → null. opts.rootLabels / opts.sharedLabels: extra
+// (translated) Drive root and "shared with me" names.
 export function migrateCompareHistoryEntry(entry, opts = {}) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
     if ('left_kind' in entry || 'right_kind' in entry) {
@@ -249,7 +293,7 @@ export function migrateCompareHistoryEntry(entry, opts = {}) {
         left_kind: 'local',
         left_path: entry.localPath,
         right_kind: 'gdrive',
-        right_path: legacyDrivePathToVirtual(drivePath, driveID, (opts || {}).rootLabels)
+        right_path: legacyDrivePathToVirtual(drivePath, driveID, (opts || {}).rootLabels, (opts || {}).sharedLabels)
     };
     if (isNonEmptyString(driveID)) out.right_drive_id = driveID;
     return copyMeta(entry, out);

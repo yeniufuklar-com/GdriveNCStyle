@@ -9,7 +9,7 @@ import { showAppConfirm } from './dialogs.js';
 import { t, tf } from './i18n.js';
 import { getEffectiveMaxSpeedMBps } from './settings.js';
 import {
-    defaultCategories, buildSummaryText, statusClass, DIFF_CATEGORY_DEFS, makeSeq,
+    defaultCategories, buildSummaryText, statusClass, categoryDefsFor, categoryCountFor, makeSeq,
     panelSideForDiff, relPathInRoot, skipReasonText,
     migrateCompareHistoryEntry, compareHistoryKey, compareBadgeCounts, sourceKindClass,
     contentVerifyAllowed, driveDedupSide, diffStatusLabel, encodeCompareFavorite
@@ -167,16 +167,13 @@ export function openDiffJobDialog({ op, side, scopePaths = [], allowLegacy = tru
 
         // Counts from the diff summary; only categories it can answer exactly.
         function categoryCount(key) {
-            if (key === 'only_here') return counts[side === 'right' ? 'right_only' : 'left_only'] || 0;
-            if (key === 'modified') return counts.modified || 0;
-            if (key === 'conflict') return counts.conflict || 0;
-            return null;
+            return categoryCountFor(op, side, key, counts);
         }
 
         function renderCats() {
             const box = q('.nc-diff-dlg-cats');
             box.innerHTML = '';
-            for (const [key, tkey, fb] of DIFF_CATEGORY_DEFS) {
+            for (const [key, tkey, fb] of categoryDefsFor(op)) {
                 const lab = document.createElement('label');
                 lab.className = 'nc-diff-dlg-cat';
                 const cb = document.createElement('input');
