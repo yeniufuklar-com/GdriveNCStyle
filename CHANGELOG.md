@@ -5,6 +5,11 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [3.8.2] - 2026-12-17
+
+### Added
+- **Biten görev barı kendiliğinden kapanır:** NCommander, İndirme, Yükleme, Gmail ve Mükerrer Temizleme barları, iş hatasız bittiyse ayarlanan süre sonunda (varsayılan 8 sn) kendi ✕ düğmesiyle kapanır; kalan süre ✕'in yanında görünür. Sayaç yalnızca kullanıcı barı görebiliyorken işler: pencere öndeyken, bar etkin sekmedeyken, açık bir pencere (uyarı, ayarlar, görüntüleyici) yokken, fare barın üzerinde değilken ve iş bittiğinden beri fare/klavye kullanıldıysa. Pencere küçültülür veya başka bir yere geçilirse sayaç durur ve dönüşte tam süreden başlar. Hatalı, kalıcı hatayla durmuş, kota nedeniyle duraklatılmış veya atlanan öğesi olan işlerin barı açık kalır. Ayarlar → Genel: "Biten görev barını otomatik gizle (saniye)"; -1 = kapalı (eskisi gibi yalnızca ✕ ile kapanır). 9 dil.
+
 ### Fixed
 - Diff list confirm dialog (F5/F6/F8) now says when the job is limited to the selected item or the current folder, shows the category counts for that scope, and offers a "Whole difference list" button. When the scope has nothing to process it says so, and the disabled Confirm button now looks disabled.
 - Windows installer no longer prints `ERROR: The process "GDriveTools.exe" not found.` when the app is not running; it logs that the close step was skipped instead.
