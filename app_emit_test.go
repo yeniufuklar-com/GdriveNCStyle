@@ -126,53 +126,6 @@ func TestContext_ConcurrentSetAndEmit_NoRace(t *testing.T) {
 	wg.Wait()
 }
 
-// Task 7: skipped unsafe items are logged as WARNING.
-func TestSyncCompareDownload_UnsafeItemsLoggedAsWarning(t *testing.T) {
-	get := captureEvents(t)
-	app := isolateApp(t, NewApp())
-	app.setContext(context.Background())
-	api := newFakeDriveAPI(t)
-	app.driveServiceFactory = func(context.Context, string, func(string, string)) (*drive.Service, error) {
-		return api.driveService(t), nil
-	}
-	root := t.TempDir()
-	res := app.SyncCompareDownload(root, "root", []gdrive.CompareItem{
-		{RelativePath: "../evil.txt", FileName: "evil.txt", DriveID: "e", DriveSize: 1},
-		{RelativePath: "../evildir", IsDir: true},
-	})
-	if res == "OK" {
-		t.Errorf("only unsafe items were given; nothing should have started, got %q", res)
-	}
-	warns := warningLogs(get())
-	if len(warns) != 2 {
-		t.Fatalf("expected 2 WARNING logs for skipped items, got %d: %v", len(warns), warns)
-	}
-	for _, w := range warns {
-		if !strings.Contains(w, "Güvensiz") {
-			t.Errorf("unexpected warning text: %q", w)
-		}
-	}
-}
-
-func TestResolveUnderRoot(t *testing.T) {
-	root := t.TempDir()
-	ok := []string{"a.txt", "a/b.txt", "a/../b.txt", "./c.txt", "dir/"}
-	for _, rel := range ok {
-		if _, err := resolveUnderRoot(root, rel, false); err != nil {
-			t.Errorf("resolveUnderRoot(%q) rejected: %v", rel, err)
-		}
-	}
-	bad := []string{"..", "../x", "a/../../x", "/etc/passwd", "\\x", "", "."}
-	for _, rel := range bad {
-		if p, err := resolveUnderRoot(root, rel, false); err == nil {
-			t.Errorf("resolveUnderRoot(%q) accepted -> %s", rel, p)
-		}
-	}
-	if _, err := resolveUnderRoot(root, "", true); err != nil {
-		t.Errorf("root itself must be allowed for directories: %v", err)
-	}
-}
-
 // Task 2/3: a running engine keeps its service (UpdateService refuses) and the
 // error is reported; once idle it is switched to the current service.
 func TestEnsureEngines_RunningEngineUpdatedWhenIdle(t *testing.T) {
@@ -185,8 +138,8 @@ func TestEnsureEngines_RunningEngineUpdatedWhenIdle(t *testing.T) {
 	if !app.EnsureDriveAuthenticated() {
 		t.Fatalf("EnsureDriveAuthenticated failed")
 	}
-	if res := app.SyncCompareDownload(t.TempDir(), "root", []gdrive.CompareItem{{RelativePath: "f", FileName: "f", DriveID: "f", DriveSize: 1}}); res != "OK" {
-		t.Fatalf("SyncCompareDownload: %s", res)
+	if res := startTestDownload(app, t.TempDir(), "f", 1); res != "OK" {
+		t.Fatalf("startTestDownload: %s", res)
 	}
 	a.waitFirstHit(t)
 	se := app.getSyncEngine()
@@ -205,8 +158,8 @@ func TestEnsureEngines_RunningEngineUpdatedWhenIdle(t *testing.T) {
 		t.Errorf("idle engines must accept the new service: %v", err)
 	}
 	before := b.hits.Load()
-	if res := app.SyncCompareDownload(t.TempDir(), "root", []gdrive.CompareItem{{RelativePath: "g", FileName: "g", DriveID: "g", DriveSize: 1}}); res != "OK" {
-		t.Fatalf("SyncCompareDownload: %s", res)
+	if res := startTestDownload(app, t.TempDir(), "g", 1); res != "OK" {
+		t.Fatalf("startTestDownload: %s", res)
 	}
 	waitUntil(t, "second download", func() bool { return !se.IsRunning() })
 	if b.hits.Load() == before {
@@ -234,8 +187,8 @@ func TestSetDefaultGDriveAccount_ServiceFailureDropsOldServices(t *testing.T) {
 	}
 	// The next operation authenticates with the new default account's token.
 	before := fakes.a.hits.Load()
-	if res := app.SyncCompareDownload(t.TempDir(), "root", []gdrive.CompareItem{{RelativePath: "x", FileName: "x", DriveID: "x", DriveSize: 1}}); res != "OK" {
-		t.Fatalf("SyncCompareDownload: %s", res)
+	if res := startTestDownload(app, t.TempDir(), "x", 1); res != "OK" {
+		t.Fatalf("startTestDownload: %s", res)
 	}
 	waitUntil(t, "download", func() bool { return !app.getSyncEngine().IsRunning() })
 	if fakes.a.hits.Load() != before {

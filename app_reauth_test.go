@@ -68,8 +68,8 @@ func TestAddNewGDriveAccount_ReauthorizedDefault_SwitchesServices(t *testing.T) 
 		t.Errorf("existing engine was replaced instead of updated")
 	}
 	beforeNew = newAPI.hits.Load()
-	if res := app.SyncCompareDownload(t.TempDir(), "root", []gdrive.CompareItem{{RelativePath: "x", FileName: "x", DriveID: "x", DriveSize: 1}}); res != "OK" {
-		t.Fatalf("SyncCompareDownload: %s", res)
+	if res := startTestDownload(app, t.TempDir(), "x", 1); res != "OK" {
+		t.Fatalf("startTestDownload: %s", res)
 	}
 	waitUntil(t, "download", func() bool { return !oldEngine.IsRunning() })
 	if newAPI.hits.Load() == beforeNew {

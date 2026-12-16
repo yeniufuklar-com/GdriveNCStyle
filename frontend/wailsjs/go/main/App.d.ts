@@ -11,8 +11,6 @@ export function AddNewGDriveAccount():Promise<gdrive.GDriveAccountProfile>;
 
 export function BootstrapEnvironment():Promise<void>;
 
-export function CompareFolders(arg1:string,arg2:string):Promise<gdrive.CompareResult>;
-
 export function CreateDriveFolder(arg1:string,arg2:string):Promise<gdrive.DriveItem>;
 
 export function EnsureAuthenticated():Promise<boolean>;
@@ -78,10 +76,6 @@ export function NCCancelQueueJob(arg1:string):Promise<void>;
 export function NCClearUnfinishedJobs():Promise<void>;
 
 export function NCClearWebLinkArchive():Promise<void>;
-
-export function NCCompare(arg1:Array<ncommander.FileEntry>,arg2:Array<ncommander.FileEntry>):Promise<Record<string, Array<ncommander.FileEntry>>>;
-
-export function NCComparePanels(arg1:string,arg2:string,arg3:Array<ncommander.FileEntry>,arg4:string,arg5:string,arg6:Array<ncommander.FileEntry>):Promise<ncommander.NCCompareResult>;
 
 export function NCConnectRemote(arg1:config.RemoteServerProfile):Promise<string>;
 
@@ -316,10 +310,6 @@ export function StopShareService():Promise<shareservice.StatusInfo>;
 export function StopSync():Promise<void>;
 
 export function StopUpload():Promise<void>;
-
-export function SyncCompareDownload(arg1:string,arg2:string,arg3:Array<gdrive.CompareItem>):Promise<string>;
-
-export function SyncCompareUpload(arg1:string,arg2:string,arg3:Array<gdrive.CompareItem>):Promise<string>;
 
 export function TestShareServiceMail(arg1:config.ShareServiceConfig):Promise<void>;
 

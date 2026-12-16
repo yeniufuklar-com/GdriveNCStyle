@@ -82,8 +82,8 @@ func TestSetDefaultGDriveAccount_AllEnginesUseNewAccount(t *testing.T) {
 
 	// Download
 	beforeB := fakes.b.hits.Load()
-	if res := app.SyncCompareDownload(t.TempDir(), "root", []gdrive.CompareItem{{RelativePath: "x.txt", FileName: "x.txt", DriveID: "id-x", DriveSize: 1}}); res != "OK" {
-		t.Fatalf("SyncCompareDownload: %s", res)
+	if res := startTestDownload(app, t.TempDir(), "id-x", 1); res != "OK" {
+		t.Fatalf("startTestDownload: %s", res)
 	}
 	waitUntil(t, "download", func() bool { return !app.getSyncEngine().IsRunning() })
 	check("download")
@@ -97,8 +97,8 @@ func TestSetDefaultGDriveAccount_AllEnginesUseNewAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	beforeB = fakes.b.hits.Load()
-	if res := app.SyncCompareUpload(filepath.Dir(local), "root", []gdrive.CompareItem{{RelativePath: "u.txt", FileName: "u.txt", LocalPath: local}}); res != "OK" {
-		t.Fatalf("SyncCompareUpload: %s", res)
+	if res := startTestUpload(app, local); res != "OK" {
+		t.Fatalf("startTestUpload: %s", res)
 	}
 	waitUntil(t, "upload", func() bool { return !app.getUploadEngine().IsRunning() })
 	check("upload")
@@ -145,8 +145,8 @@ func TestEnsureAuthenticated_DoesNotReplaceRunningEngine(t *testing.T) {
 	if !app.EnsureDriveAuthenticated() {
 		t.Fatalf("EnsureDriveAuthenticated failed")
 	}
-	if res := app.SyncCompareDownload(t.TempDir(), "root", []gdrive.CompareItem{{RelativePath: "big.bin", FileName: "big.bin", DriveID: "id-big", DriveSize: 1}}); res != "OK" {
-		t.Fatalf("SyncCompareDownload: %s", res)
+	if res := startTestDownload(app, t.TempDir(), "id-big", 1); res != "OK" {
+		t.Fatalf("startTestDownload: %s", res)
 	}
 	api.waitFirstHit(t)
 	running := app.getSyncEngine()
@@ -542,54 +542,6 @@ func TestGetLanguageFile_RejectsInvalidCodes(t *testing.T) {
 	}
 	if _, err := app.GetLanguageFile("pt-BR"); err != nil && strings.Contains(err.Error(), "geçersiz dil kodu") {
 		t.Errorf("valid code pt-BR rejected by validation: %v", err)
-	}
-}
-
-// Task 7: SyncCompareDownload must keep every target under localRootPath.
-func TestSyncCompareDownload_RejectsPathTraversal(t *testing.T) {
-	app := isolateApp(t, NewApp())
-	api := newFakeDriveAPI(t)
-	app.driveServiceFactory = func(context.Context, string, func(string, string)) (*drive.Service, error) {
-		return api.driveService(t), nil
-	}
-
-	base := t.TempDir()
-	root := filepath.Join(base, "root")
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	items := []gdrive.CompareItem{
-		{RelativePath: "../escape.txt", FileName: "escape.txt", DriveID: "e1", DriveSize: 1},
-		{RelativePath: "sub/../../escape2.txt", FileName: "escape2.txt", DriveID: "e2", DriveSize: 1},
-		{RelativePath: filepath.ToSlash(filepath.Join(base, "abs.txt")), FileName: "abs.txt", DriveID: "e3", DriveSize: 1},
-		{RelativePath: "/abs/evil.txt", FileName: "evil.txt", DriveID: "e4", DriveSize: 1},
-		{RelativePath: "../escdir", IsDir: true},
-		{RelativePath: "/absdir", IsDir: true},
-		{RelativePath: "ok/good.txt", FileName: "good.txt", DriveID: "g1", DriveSize: 1},
-		{RelativePath: "okdir", IsDir: true},
-	}
-	if res := app.SyncCompareDownload(root, "root", items); res != "OK" {
-		t.Fatalf("SyncCompareDownload: %s", res)
-	}
-	waitUntil(t, "download", func() bool { return !app.getSyncEngine().IsRunning() })
-
-	for _, p := range []string{
-		filepath.Join(base, "escape.txt"),
-		filepath.Join(base, "escape2.txt"),
-		filepath.Join(base, "escdir"),
-		filepath.Join(root, "abs", "evil.txt"),
-		filepath.Join(root, "absdir"),
-		filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(filepath.ToSlash(base), "/")), "abs.txt"),
-	} {
-		if _, err := os.Stat(p); err == nil {
-			t.Errorf("unsafe item was written: %s", p)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(root, "ok", "good.txt")); err != nil {
-		t.Errorf("valid item was not downloaded: %v", err)
-	}
-	if fi, err := os.Stat(filepath.Join(root, "okdir")); err != nil || !fi.IsDir() {
-		t.Errorf("valid directory was not created: %v", err)
 	}
 }
 

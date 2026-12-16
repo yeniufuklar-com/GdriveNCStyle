@@ -9,7 +9,7 @@ import { autoSaveConfig, getEffectiveMaxSpeedMBps, formatConcurrencyStatus } fro
 import {
     diffState, onDiffChanged, runDiffCompare, cancelDiffCompare, clearDiff, getDirMarks,
     openDiffJobDialog, statusClass, setDiffWorkerCountProvider, panelSideForDiff, relPathInRoot,
-    skipReasonText
+    skipReasonText, compareFavoriteToDisk
 } from './diffList.js';
 import { logAction } from './logger.js';
 import { matchWildcard } from './filterUtils.js';
@@ -7894,16 +7894,7 @@ export async function syncFavoritesToFile() {
             if (rawComp) {
                 const list = JSON.parse(rawComp);
                 if (Array.isArray(list)) {
-                    compareFavs = list.map(item => ({
-                        id: item.id,
-                        localPath: item.localPath,
-                        driveFolderId: item.driveID || item.driveFolderId || 'root',
-                        driveFolderName: item.drivePath || item.driveFolderName || '',
-                        driveID: item.driveID || item.driveFolderId || 'root',
-                        drivePath: item.drivePath || item.driveFolderName || '',
-                        label: item.label || '',
-                        createdAt: item.createdAt || 0
-                    }));
+                    compareFavs = list.map(compareFavoriteToDisk);
                 }
             }
         } catch (_) {}

@@ -53,3 +53,36 @@ func TestFavoritesSaveAndLoad(t *testing.T) {
 		t.Errorf("Expected 'drive-123', got '%s'", loaded.CompareFavorites[0].DriveFolderID)
 	}
 }
+
+func TestCompareFavoritePair_NewFieldsRoundTrip(t *testing.T) {
+	in := CompareFavoritePair{ID: "f1", LocalPath: "/srv", LeftKind: "p_sftp", LeftPath: "/srv",
+		RightKind: "gdrive:acc", RightPath: "/Yedek", RightDriveID: "d1"}
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(b, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := raw["left_drive_id"]; ok {
+		t.Errorf("empty left_drive_id must be omitted: %s", b)
+	}
+	for _, k := range []string{"left_kind", "left_path", "right_kind", "right_path", "right_drive_id"} {
+		if _, ok := raw[k]; !ok {
+			t.Errorf("missing json key %s: %s", k, b)
+		}
+	}
+	var out CompareFavoritePair
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out != in {
+		t.Errorf("round trip mismatch: %+v != %+v", out, in)
+	}
+	// legacy entry (pair in label) still loads and has empty new fields
+	var legacy CompareFavoritePair
+	if err := json.Unmarshal([]byte(`{"localPath":"/a","label":"pair:{}"}`), &legacy); err != nil || legacy.LeftKind != "" || legacy.Label != "pair:{}" {
+		t.Errorf("legacy decode: %+v %v", legacy, err)
+	}
+}

@@ -281,6 +281,7 @@ export function migrateCompareHistoryEntry(entry, opts = {}) {
                     left_kind: p.left_kind, left_path: p.left_path,
                     right_kind: p.right_kind, right_path: p.right_path
                 };
+                if (isNonEmptyString(p.left_drive_id)) out.left_drive_id = p.left_drive_id;
                 if (isNonEmptyString(p.right_drive_id)) out.right_drive_id = p.right_drive_id;
                 return copyMeta(entry, out);
             }
@@ -299,22 +300,47 @@ export function migrateCompareHistoryEntry(entry, opts = {}) {
     return copyMeta(entry, out);
 }
 
-// A favourite in the new pair format plus the old fields, so that it survives
-// favorites.json (whose Go struct only knows localPath/drivePath/driveID/
-// label/...): the pair itself rides in `label`.
+// A favourite in the new pair format plus the old fields (localPath /
+// drivePath / driveID) kept for older readers. favorites.json (Go struct
+// config.CompareFavoritePair) has first-class left_kind/left_path/right_kind/
+// right_path/left_drive_id/right_drive_id fields, so the pair no longer rides
+// in `label`; decoding the old `label: "pair:{json}"` form stays in
+// migrateCompareHistoryEntry as a read fallback.
+const PAIR_FIELDS = ['left_kind', 'left_path', 'right_kind', 'right_path', 'left_drive_id', 'right_drive_id'];
+
 export function encodeCompareFavorite(pair) {
     const p = pair || {};
-    const core = {
+    const out = {
         left_kind: p.left_kind, left_path: p.left_path,
         right_kind: p.right_kind, right_path: p.right_path
     };
-    if (isNonEmptyString(p.right_drive_id)) core.right_drive_id = p.right_drive_id;
-    const out = { ...core };
+    if (isNonEmptyString(p.left_drive_id)) out.left_drive_id = p.left_drive_id;
+    if (isNonEmptyString(p.right_drive_id)) out.right_drive_id = p.right_drive_id;
     copyMeta(p, out);
     out.localPath = String(p.left_path || '');
     out.drivePath = String(p.right_path || '');
-    if (core.right_drive_id) out.driveID = core.right_drive_id;
-    out.label = PAIR_LABEL_PREFIX + JSON.stringify(core);
+    if (out.right_drive_id) out.driveID = out.right_drive_id;
+    if (typeof p.label === 'string' && p.label !== '' && !p.label.startsWith(PAIR_LABEL_PREFIX)) out.label = p.label;
+    return out;
+}
+
+// A localStorage favourite → the object written to favorites.json
+// (config.CompareFavoritePair, JSON names as in the Go struct).
+export function compareFavoriteToDisk(item) {
+    const it = item || {};
+    const out = {
+        id: it.id,
+        localPath: it.localPath || it.left_path || '',
+        driveFolderId: it.driveID || it.driveFolderId || it.right_drive_id || 'root',
+        driveFolderName: it.drivePath || it.driveFolderName || it.right_path || '',
+        driveID: it.driveID || it.driveFolderId || it.right_drive_id || 'root',
+        drivePath: it.drivePath || it.driveFolderName || it.right_path || '',
+        label: (typeof it.label === 'string' && !it.label.startsWith(PAIR_LABEL_PREFIX)) ? it.label : '',
+        createdAt: it.createdAt || 0
+    };
+    for (const k of PAIR_FIELDS) {
+        if (isNonEmptyString(it[k]) || (typeof it[k] === 'string' && (k === 'left_path' || k === 'right_path'))) out[k] = it[k];
+    }
     return out;
 }
 

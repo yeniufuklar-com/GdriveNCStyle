@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"gdrive_mirror_wails/pkg/gdrive"
 )
 
 // FileSourceKind represents the type of file source backend
@@ -335,19 +334,6 @@ type CompareDiffItem struct {
 	Entry  FileEntry `json:"entry"`
 	Side   string    `json:"side"`   // "left" or "right"
 	Reason string    `json:"reason"` // "missing", "size", "date"
-}
-
-// NCCompareResult represents the unified deep comparison result between two panels
-type NCCompareResult struct {
-	Summary        *gdrive.CompareSummary `json:"summary,omitempty"`
-	Items          []gdrive.CompareItem   `json:"items,omitempty"`
-	LeftDiffering  []FileEntry            `json:"left_differing"`
-	RightDiffering []FileEntry            `json:"right_differing"`
-	IsDeepCompare  bool                   `json:"is_deep_compare"`
-	DriveFolderID  string                 `json:"drive_folder_id,omitempty"`
-	DrivePath      string                 `json:"drive_path,omitempty"`
-	LocalPath      string                 `json:"local_path,omitempty"`
-	Message        string                 `json:"message,omitempty"`
 }
 
 type countingReader struct {

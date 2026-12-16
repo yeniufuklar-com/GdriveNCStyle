@@ -10,10 +10,6 @@ export function BootstrapEnvironment() {
   return window['go']['main']['App']['BootstrapEnvironment']();
 }
 
-export function CompareFolders(arg1, arg2) {
-  return window['go']['main']['App']['CompareFolders'](arg1, arg2);
-}
-
 export function CreateDriveFolder(arg1, arg2) {
   return window['go']['main']['App']['CreateDriveFolder'](arg1, arg2);
 }
@@ -144,14 +140,6 @@ export function NCClearUnfinishedJobs() {
 
 export function NCClearWebLinkArchive() {
   return window['go']['main']['App']['NCClearWebLinkArchive']();
-}
-
-export function NCCompare(arg1, arg2) {
-  return window['go']['main']['App']['NCCompare'](arg1, arg2);
-}
-
-export function NCComparePanels(arg1, arg2, arg3, arg4, arg5, arg6) {
-  return window['go']['main']['App']['NCComparePanels'](arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
 export function NCConnectRemote(arg1) {
@@ -620,14 +608,6 @@ export function StopSync() {
 
 export function StopUpload() {
   return window['go']['main']['App']['StopUpload']();
-}
-
-export function SyncCompareDownload(arg1, arg2, arg3) {
-  return window['go']['main']['App']['SyncCompareDownload'](arg1, arg2, arg3);
-}
-
-export function SyncCompareUpload(arg1, arg2, arg3) {
-  return window['go']['main']['App']['SyncCompareUpload'](arg1, arg2, arg3);
 }
 
 export function TestShareServiceMail(arg1) {

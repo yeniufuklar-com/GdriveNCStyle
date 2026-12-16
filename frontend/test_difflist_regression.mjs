@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
     defaultCategories, buildSummaryText, statusClass, panelSideForDiff, relPathInRoot, skipReasonText,
     migrateCompareHistoryEntry, compareHistoryKey, compareBadgeCounts, sourceKindClass,
-    contentVerifyAllowed, driveDedupSide, diffStatusLabel, encodeCompareFavorite, categoryDefsFor, categoryCountFor
+    contentVerifyAllowed, driveDedupSide, diffStatusLabel, encodeCompareFavorite, compareFavoriteToDisk, categoryDefsFor, categoryCountFor
 } from './src/modules/diffListCore.js';
 
 assert.deepEqual(defaultCategories('delete'), ['only_here']);
@@ -150,17 +150,27 @@ for (const g of [null, undefined, 42, 'x', [], {}, { localPath: '' }, { localPat
     assert.equal(migrateCompareHistoryEntry(g), null, JSON.stringify(g));
 }
 assert.equal(compareHistoryKey(newEntry), compareHistoryKey({ ...newEntry, timestamp: 9 }));
-// Favourites survive favorites.json (fixed old Go struct): the pair rides in `label`.
-const favPair = { id: 'f9', left_kind: 'p_sftp', left_path: '/srv', right_kind: 'gdrive:acc', right_path: '/Yedek', right_drive_id: 'd1', createdAt: 4 };
+// Favourites survive favorites.json: first-class pair fields (Go CompareFavoritePair), no label trick
+const favPair = { id: 'f9', left_kind: 'p_sftp', left_path: '/srv', right_kind: 'gdrive:acc', right_path: '/Yedek', right_drive_id: 'd1', left_drive_id: 'l1', createdAt: 4 };
 const enc = encodeCompareFavorite(favPair);
+assert.equal(enc.label, undefined);
 assert.deepEqual(migrateCompareHistoryEntry(enc), enc); // new format in localStorage
-const onDisk = { // what tabNCommander.syncFavoritesToFile writes / the Go struct keeps
-    id: enc.id, localPath: enc.localPath, driveFolderId: enc.driveID || 'root', driveFolderName: enc.drivePath,
-    driveID: enc.driveID || 'root', drivePath: enc.drivePath, label: enc.label, createdAt: enc.createdAt
-};
-assert.deepEqual(migrateCompareHistoryEntry(onDisk), favPair);
+const onDisk = compareFavoriteToDisk(enc); // what tabNCommander.syncFavoritesToFile writes
+for (const k of ['left_kind', 'left_path', 'right_kind', 'right_path', 'left_drive_id', 'right_drive_id']) assert.equal(onDisk[k], favPair[k], k);
+assert.equal(onDisk.label, '');
+const back = migrateCompareHistoryEntry(JSON.parse(JSON.stringify(onDisk))); // round trip via JSON (Go omitempty drops empties)
+assert.deepEqual(Object.fromEntries(Object.keys(favPair).map((k) => [k, back[k]])), favPair);
 const noDrive = encodeCompareFavorite({ left_kind: 'local', left_path: '/a', right_kind: 'local', right_path: '/b' });
-assert.deepEqual(migrateCompareHistoryEntry({ localPath: '/a', driveID: 'root', label: noDrive.label }),
+const backNoDrive = migrateCompareHistoryEntry(compareFavoriteToDisk(noDrive));
+assert.deepEqual([backNoDrive.left_kind, backNoDrive.left_path, backNoDrive.right_kind, backNoDrive.right_path, backNoDrive.left_drive_id, backNoDrive.right_drive_id],
+    ['local', '/a', 'local', '/b', undefined, undefined]);
+// user label is kept, never mistaken for the pair
+assert.equal(encodeCompareFavorite({ ...favPair, label: 'Yedek çifti' }).label, 'Yedek çifti');
+// OLD favourites.json form: pair rides in label "pair:{json}" -> still decoded (read fallback)
+const oldEnc = 'pair:' + JSON.stringify({ left_kind: 'p_sftp', left_path: '/srv', right_kind: 'gdrive:acc', right_path: '/Yedek', right_drive_id: 'd1' });
+const oldOnDisk = { id: 'f9', localPath: '/srv', driveFolderId: 'd1', driveFolderName: '/Yedek', driveID: 'd1', drivePath: '/Yedek', label: oldEnc, createdAt: 4 };
+assert.deepEqual(migrateCompareHistoryEntry(oldOnDisk), { left_kind: 'p_sftp', left_path: '/srv', right_kind: 'gdrive:acc', right_path: '/Yedek', right_drive_id: 'd1', id: 'f9', createdAt: 4 });
+assert.deepEqual(migrateCompareHistoryEntry({ localPath: '/a', driveID: 'root', label: noDrive.label || 'pair:' + JSON.stringify({ left_kind: 'local', left_path: '/a', right_kind: 'local', right_path: '/b' }) }),
     { left_kind: 'local', left_path: '/a', right_kind: 'local', right_path: '/b' });
 // broken label → legacy conversion
 assert.equal(migrateCompareHistoryEntry({ localPath: '/a', driveID: 'root', label: 'pair:{oops' }).right_kind, 'gdrive');

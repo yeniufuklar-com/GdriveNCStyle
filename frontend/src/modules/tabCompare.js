@@ -1042,7 +1042,7 @@ export function getCompareFavorites() {
             x = { ...x, id: 'fav_comp_' + (x.createdAt || Date.now()) + '_' + idx + '_' + Math.random().toString(36).substring(2, 7) };
             dirty = true;
         }
-        if (typeof x.label !== 'string' || !x.label.startsWith('pair:')) {
+        if (typeof x.localPath !== 'string') {
             x = encodeCompareFavorite(x);
             dirty = true;
         }

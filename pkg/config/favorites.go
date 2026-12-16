@@ -37,6 +37,16 @@ type CompareFavoritePair struct {
 	DrivePath       string `json:"drivePath,omitempty"`
 	Label           string `json:"label,omitempty"`
 	CreatedAt       int64  `json:"createdAt,omitempty"`
+
+	// New pair format (any source on either side). The legacy fields above
+	// stay for older readers; a legacy favourite carried the pair in Label as
+	// "pair:{json}", which the frontend still decodes as a fallback.
+	LeftKind     string `json:"left_kind,omitempty"`
+	LeftPath     string `json:"left_path,omitempty"`
+	RightKind    string `json:"right_kind,omitempty"`
+	RightPath    string `json:"right_path,omitempty"`
+	LeftDriveID  string `json:"left_drive_id,omitempty"`
+	RightDriveID string `json:"right_drive_id,omitempty"`
 }
 
 // FavoritesData bundles all user favorites for NCommander and Compare tab

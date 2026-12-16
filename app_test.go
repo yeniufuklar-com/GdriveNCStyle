@@ -7,9 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"gdrive_mirror_wails/pkg/gdrive"
-	"gdrive_mirror_wails/pkg/ncommander"
-
 	"google.golang.org/api/drive/v3"
 )
 
@@ -177,58 +174,6 @@ func TestSearchLocalPaths_MaxResultsAndFilter(t *testing.T) {
 	}
 }
 
-func TestNCComparePanels_LocalToLocal(t *testing.T) {
-	app := NewApp()
-
-	tempDir, err := os.MkdirTemp("", "nc_app_compare_*")
-	if err != nil {
-		t.Fatalf("MkdirTemp failed: %v", err)
-	}
-	defer os.RemoveAll(tempDir)
-
-	leftDir := filepath.Join(tempDir, "left")
-	rightDir := filepath.Join(tempDir, "right")
-	_ = os.MkdirAll(filepath.Join(leftDir, "subfolder"), 0755)
-	_ = os.MkdirAll(filepath.Join(rightDir, "subfolder"), 0755)
-
-	// Matching file
-	_ = os.WriteFile(filepath.Join(leftDir, "file1.txt"), []byte("abc"), 0644)
-	_ = os.WriteFile(filepath.Join(rightDir, "file1.txt"), []byte("abc"), 0644)
-	now := time.Now()
-	_ = os.Chtimes(filepath.Join(leftDir, "file1.txt"), now, now)
-	_ = os.Chtimes(filepath.Join(rightDir, "file1.txt"), now, now)
-
-	// Modified inside subfolder
-	_ = os.WriteFile(filepath.Join(leftDir, "subfolder", "nested.txt"), []byte("left-data"), 0644)
-	_ = os.WriteFile(filepath.Join(rightDir, "subfolder", "nested.txt"), []byte("right-data-different"), 0644)
-
-	leftEntries := []ncommander.FileEntry{
-		{Name: "file1.txt", IsDir: false},
-		{Name: "subfolder", IsDir: true},
-	}
-	rightEntries := []ncommander.FileEntry{
-		{Name: "file1.txt", IsDir: false},
-		{Name: "subfolder", IsDir: true},
-	}
-
-	res, err := app.NCComparePanels("local", leftDir, leftEntries, "local", rightDir, rightEntries)
-	if err != nil {
-		t.Fatalf("NCComparePanels failed: %v", err)
-	}
-	if !res.IsDeepCompare {
-		t.Errorf("expected IsDeepCompare = true")
-	}
-	if res.Summary.ModifiedCount != 1 {
-		t.Errorf("expected 1 modified file inside subfolder, got %d", res.Summary.ModifiedCount)
-	}
-	if len(res.LeftDiffering) != 1 || res.LeftDiffering[0].Name != "subfolder" {
-		t.Errorf("expected leftDiffering to contain 'subfolder', got %+v", res.LeftDiffering)
-	}
-	if len(res.RightDiffering) != 1 || res.RightDiffering[0].Name != "subfolder" {
-		t.Errorf("expected rightDiffering to contain 'subfolder', got %+v", res.RightDiffering)
-	}
-}
-
 func TestBootstrapEnvironmentAndSetupStatus(t *testing.T) {
 	app := NewApp()
 	app.BootstrapEnvironment()
@@ -293,11 +238,9 @@ func TestPhase3_GlobalRateLimiterAndSpeedControl(t *testing.T) {
 	// Wails context is nil. Before the safe-emit fix this terminated the test
 	// binary via runtime.EventsEmit(nil ctx) -> log.Fatalf.
 	localRoot := t.TempDir()
-	res := app.SyncCompareDownload(localRoot, "root", []gdrive.CompareItem{
-		{RelativePath: "a.txt", FileName: "a.txt", DriveID: "file-a", DriveSize: 12},
-	})
+	res := startTestDownload(app, localRoot, "file-a", 12)
 	if res != "OK" {
-		t.Fatalf("SyncCompareDownload: %s", res)
+		t.Fatalf("startTestDownload: %s", res)
 	}
 	waitUntil(t, "download to finish", func() bool { return !syncEng.IsRunning() })
 	if api.hits.Load() == 0 {
