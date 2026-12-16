@@ -12,9 +12,15 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
   - F5 (kopyala), F6 (taşı) ve F8 (sil) yalnızca listelenen farklara işler; onay penceresi "aynı olan dosyalara dokunulmaz" bilgisini ve kategori sayılarını gösterir.
   - Yerel ve Drive silme çöp kutusuna gider; FTP/SFTP/NCShare silme kalıcıdır ve kırmızı uyarıyla gösterilir.
   - Yıkıcı adımlardan önce kaynak ve hedef yeniden doğrulanır; değişen veya kaybolan öğeler atlanır ve nedeniyle raporlanır.
-  - Silme işleri transfer kuyruğunda (SQLite) çalışır, kalıcıdır ve uygulama yeniden açıldığında devam ettirilebilir.
+  - Yalnızca fark listesinden başlatılan silmeler (F8, fark listesi kipinde) transfer kuyruğunda (SQLite) çalışır, kalıcıdır ve uygulama yeniden açıldığında devam ettirilebilir; normal Del/Shift+Del silmeleri eskisi gibi hemen çalışır.
+  - Fark listesi işinin "yeniden dene"si yalnızca başarısız (HATA) öğeleri yeniden çalıştırır ve kayıtlı anlık görüntüyle yeniden doğrular; karşılaştırmadan sonra değiştiği için atlanan (ATLANDI) öğeler yeniden denenmez, onlar için yeniden karşılaştırılır (F9).
+  - Karşılaştırma kökleri kaynak türünün kurallarıyla normalize edilir (ör. FTP'de `pub` → `/pub`); yanlış adreslenen ya da bulunamayan bir kök boş taranmak yerine hata verir; yalnızca sürücü harfi (`C:`) kök olarak kabul edilmez (`C:\` kullanın).
+  - Karşılaştırılan bir kökün içinde Shift+Del (kalıcı silme) fark listesini dikkate almaz; öncesinde ek bir uyarı gösterilir.
   - Ad karşılaştırmaları Unicode NFC ile yapılır (macOS/NCShare NFD adları ile Türkçe `İ/ı` büyük/küçük harf farkları doğru ele alınır); okunamayan klasörler "bilinmiyor" sayılır ve karşı taraf silme adayı olmaz.
   - Karşılaştırma favorileri `favorites.json` içinde yeni çift alanlarıyla (`left_kind`, `left_path`, `right_kind`, `right_path`, `left_drive_id`, `right_drive_id`) saklanır; eski `label: "pair:{json}"` biçimi okunmaya devam eder.
+
+### Upgrade notes
+- **Sürüm düşürme:** Eski sürümler kuyruktaki bir silme işini devam ettirirken onu kopyalama işi sanar. Daha eski bir sürüme dönmeden önce kuyruktaki silme işlerini bitirin ya da kuyruğu temizleyin.
 
 ### Removed
 - Eski Karşılaştırma yolları kaldırıldı: `NCComparePanels`, `NCCompare`, `CompareFolders`, `SyncCompareUpload`, `SyncCompareDownload`, `pkg/gdrive/compare.go`, `pkg/ncommander/compare.go` ve 31 kullanılmayan dil anahtarı.
