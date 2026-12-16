@@ -369,7 +369,12 @@ func TestDetailedRetryKeepsRelTarget(t *testing.T) {
 	})
 
 	details := f.details()
-	details[0].Snapshot = &ItemSnapshot{Size: 9, MtimeUnixNano: 42}
+	// The real compare-time snapshot: a copy re-verifies its source (§12.3).
+	fi, err := os.Stat(details[0].Path)
+	if err != nil || filepath.Base(details[0].Path) != "c.txt" {
+		t.Fatalf("details[0] = %+v, stat err %v", details[0], err)
+	}
+	details[0].Snapshot = &ItemSnapshot{Size: fi.Size(), MtimeUnixNano: fi.ModTime().UnixNano()}
 	jobID, err := f.Manager.StartTransferDetailed(context.Background(), OpCopy, "local", details, "counting", f.Tgt, ConflictSmartSkip, 2, 0, "diff_1", nil)
 	if err != nil {
 		t.Fatal(err)

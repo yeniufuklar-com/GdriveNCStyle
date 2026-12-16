@@ -11,7 +11,7 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
   - Herhangi iki kaynak (yerel, Google Drive, FTP/SFTP, NCShare) iki yönlü karşılaştırılabilir; Drive kısayolları, mükerrerler ve Google Doküman türleri güvenli biçimde işaretlenir.
   - F5 (kopyala), F6 (taşı) ve F8 (sil) yalnızca listelenen farklara işler; onay penceresi "aynı olan dosyalara dokunulmaz" bilgisini ve kategori sayılarını gösterir.
   - Yerel ve Drive silme çöp kutusuna gider; FTP/SFTP/NCShare silme kalıcıdır ve kırmızı uyarıyla gösterilir.
-  - Yıkıcı adımlardan önce kaynak ve hedef yeniden doğrulanır; değişen veya kaybolan öğeler atlanır ve nedeniyle raporlanır.
+  - Kopyalama, taşıma, silme ve üzerine yazmadan önce kaynak (ve üzerine yazılacak hedef) yeniden doğrulanır; karşılaştırmadan sonra değişen veya kaybolan öğeler atlanır ve nedeniyle raporlanır. Böylece karşılaştırmadan sonra değişen (ör. yanlışlıkla boşaltılan) bir kaynak, karşı taraftaki sağlam dosyanın üzerine kopyalanmaz.
   - Yalnızca fark listesinden başlatılan silmeler (F8, fark listesi kipinde) transfer kuyruğunda (SQLite) çalışır, kalıcıdır ve uygulama yeniden açıldığında devam ettirilebilir; normal Del/Shift+Del silmeleri eskisi gibi hemen çalışır.
   - Fark listesi işinin "yeniden dene"si yalnızca başarısız (HATA) öğeleri yeniden çalıştırır ve kayıtlı anlık görüntüyle yeniden doğrular; karşılaştırmadan sonra değiştiği için atlanan (ATLANDI) öğeler yeniden denenmez, onlar için yeniden karşılaştırılır (F9).
   - Karşılaştırma kökleri kaynak türünün kurallarıyla normalize edilir (ör. FTP'de `pub` → `/pub`); yanlış adreslenen ya da bulunamayan bir kök boş taranmak yerine hata verir; yalnızca sürücü harfi (`C:`) kök olarak kabul edilmez (`C:\` kullanın).

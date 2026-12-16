@@ -541,3 +541,40 @@ func TestDiffJobFinishReportsSkippedFromEarlierJob(t *testing.T) {
 	assertMissing(t, filepath.Join(R, "N"))
 	assertFile(t, filepath.Join(R, "m.txt"), "new longer content")
 }
+
+// §12.3 for copies: the source is re-read before it is copied; a file or a
+// folder that changed after the compare is skipped, never copied over the
+// other side (e.g. a source emptied by mistake right before the confirm).
+func TestDiffCopySkipsSourceChangedSinceCompare(t *testing.T) {
+	f := newDeleteFixture(t)
+	L, R := filepath.Join(f.Base, "L"), filepath.Join(f.Base, "R")
+	old := diffTestTime
+	newer := diffTestTime.Add(time.Hour)
+	writeAt(t, filepath.Join(L, "d.txt"), "d-content", old)
+	writeAt(t, filepath.Join(L, "N", "x.txt"), "x", old)
+	writeAt(t, filepath.Join(L, "keep.txt"), "keep", old)
+	writeAt(t, filepath.Join(L, "m.txt"), "new longer content", newer)
+	writeAt(t, filepath.Join(R, "m.txt"), "old", old)
+
+	v := compareLocal(t, f.Manager, L, R)
+	writeAt(t, filepath.Join(L, "d.txt"), "", old)               // emptied
+	writeAt(t, filepath.Join(L, "N", "added.txt"), "added", old) // folder grew
+	writeAt(t, filepath.Join(L, "m.txt"), "truncated", newer)    // overwrite source changed
+
+	if _, err := f.Manager.StartDiffJob(context.Background(), DiffJobRequest{
+		DiffID: v.ID, Op: "copy", Side: DiffSideLeft,
+		Categories: []string{"only_here", "modified_newer_here"}, WorkerCount: 2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fe := waitFinished(t, f.Manager, f.Finished)
+	if len(fe.Errors) > 0 || fe.Skipped != 3 {
+		t.Fatalf("finish errors=%v skipped=%d, want 3 skipped", fe.Errors, fe.Skipped)
+	}
+	assertMissing(t, filepath.Join(R, "d.txt"))
+	assertMissing(t, filepath.Join(R, "N"))
+	assertFile(t, filepath.Join(R, "m.txt"), "old")
+	assertFile(t, filepath.Join(R, "keep.txt"), "keep") // unchanged items still copy
+	// Copy never touches the source.
+	assertFile(t, filepath.Join(L, "N", "added.txt"), "added")
+}

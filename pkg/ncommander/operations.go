@@ -2531,14 +2531,15 @@ func (e *TransferEngine) streamScanAndEnqueueOpts(
 			}
 		}
 
-		// §12.3: a move re-verifies the item before anything of it is
-		// enqueued. A folder item is verified once, as a whole (subtree
-		// counts and bytes); on failure none of its children is touched.
-		// File items are verified again right before the source is deleted.
-		// The folder's children are then enqueued from that verifying scan,
-		// never from a new listing: what appears later is not moved.
+		// §12.3: a move or copy re-verifies the item's source before
+		// anything of it is enqueued. A folder item is verified once, as a
+		// whole (subtree counts and bytes); on failure none of its children
+		// is touched. File items are verified again right before they are
+		// copied (and, on a move, before the source is deleted). The
+		// folder's children are then enqueued from that verifying scan,
+		// never from a new listing: what appears later is not moved/copied.
 		var verifiedScan *ScanResult
-		if op == OpMove && item.Snapshot != nil {
+		if (op == OpMove || op == OpCopy) && item.Snapshot != nil {
 			skipReason := ""
 			if item.Snapshot.IsDir != matched.IsDir {
 				skipReason = VerifyReasonChanged
@@ -3204,10 +3205,12 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 	}
 
 	// 2. File task (!task.IsDir):
-	// §12.3: a diff list move verifies its source before anything is copied
-	// (a same-account Drive move deletes the source as part of the move);
-	// it is verified again right before the source is deleted.
-	if task.Op == OpMove && task.Snapshot != nil {
+	// §12.3: a diff list move or copy verifies its source before anything
+	// is copied (a source changed since the compare — even emptied by
+	// mistake — never replaces the other side; a same-account Drive move
+	// deletes the source as part of the move); a move verifies it again
+	// right before the source is deleted.
+	if (task.Op == OpMove || task.Op == OpCopy) && task.Snapshot != nil {
 		ok, why, verr := verifySnapshot(ctx, task.SourceFs, task.SourcePath, task.Snapshot, snapshotTolerance(task.SourceFs.Kind()))
 		if verr != nil {
 			return fmt.Errorf("kaynak yeniden doğrulanamadı (%s): %w", task.SourcePath, verr)
