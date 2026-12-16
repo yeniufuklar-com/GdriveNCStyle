@@ -4,7 +4,9 @@ package ncommander
 // (§10.1), öğe kilitleri (§12.5) ve eskime (§10.3).
 //
 // Kilit sırası: diffStore.mu → Manager.mu (GetSource, emitEvent) →
-// TransferEngine.mu / QueueDB.mu. Motor kancaları (iş kuyruğa alındı / bitti)
+// TransferEngine.mu / QueueDB.mu. Ayrıca diffStore.mu → (sourceIdentity'nin
+// varsayılan Drive hesabı çözücüsü üzerinden) App.stateMu →
+// AccountManager.mu; bu App kilitlerini tutarken depoya giren bir yol yoktur. Motor kancaları (iş kuyruğa alındı / bitti)
 // motorun kilidi bırakılmış hâlde çağrılır; böylece StartDiffJob depo
 // kilidini tutarken iş başlatabilir.
 

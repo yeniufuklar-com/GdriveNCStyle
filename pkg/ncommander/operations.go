@@ -112,6 +112,8 @@ type TransferEngine struct {
 
 	inFlightMu    sync.Mutex
 	inFlightNames map[string]struct{}
+	// badTargetNames: invalid stored TargetNames already logged (once each).
+	badTargetNames sync.Map
 
 	// breakers: one circuit breaker per Google account / source (WP2).
 	breakers *breakerSet
@@ -2337,7 +2339,11 @@ func (e *TransferEngine) streamScanAndEnqueueOpts(
 
 	// enqueueSkip hands a diff list item that failed its snapshot check to
 	// the workers, which record it SKIPPED (§12.3) without running anything.
-	enqueueSkip := func(p, name, tgtDir string, isDir bool, reason string) error {
+	// targetName: the item's TargetName (file items; "" otherwise).
+	enqueueSkip := func(p, name, tgtDir string, isDir bool, reason, targetName string) error {
+		if isDir {
+			targetName = ""
+		}
 		task := TransferTask{
 			SourceFs:     srcFs,
 			SourcePath:   p,
@@ -2347,6 +2353,7 @@ func (e *TransferEngine) streamScanAndEnqueueOpts(
 			RelativePath: name,
 			IsDir:        isDir,
 			Op:           op,
+			TargetName:   targetName,
 			skipReason:   reason,
 		}
 		select {
@@ -2450,7 +2457,7 @@ func (e *TransferEngine) streamScanAndEnqueueOpts(
 				if item.IsDir {
 					skipTgt = joinPath(tgtFs.Kind(), itemTgtDir, targetChildName(tgtFs.Kind(), baseName))
 				}
-				if err := enqueueSkip(itemPath, baseName, skipTgt, item.IsDir, VerifyReasonNotFound); err != nil {
+				if err := enqueueSkip(itemPath, baseName, skipTgt, item.IsDir, VerifyReasonNotFound, item.TargetName); err != nil {
 					return err
 				}
 			}
@@ -2477,7 +2484,7 @@ func (e *TransferEngine) streamScanAndEnqueueOpts(
 					e.taintPath(srcFs.Kind(), matched.FullPath)
 				}
 				if diffItem {
-					if err := enqueueSkip(matched.FullPath, matched.Name, itemTgtDir, false, VerifyReasonChanged); err != nil {
+					if err := enqueueSkip(matched.FullPath, matched.Name, itemTgtDir, false, VerifyReasonChanged, item.TargetName); err != nil {
 						return err
 					}
 				}
@@ -2521,7 +2528,7 @@ func (e *TransferEngine) streamScanAndEnqueueOpts(
 				if matched.IsDir {
 					tgt = joinPath(tgtFs.Kind(), itemTgtDir, targetChildName(tgtFs.Kind(), matched.Name))
 				}
-				if err := enqueueSkip(matched.FullPath, matched.Name, tgt, matched.IsDir, skipReason); err != nil {
+				if err := enqueueSkip(matched.FullPath, matched.Name, tgt, matched.IsDir, skipReason, item.TargetName); err != nil {
 					return err
 				}
 				continue
@@ -2540,7 +2547,7 @@ func (e *TransferEngine) streamScanAndEnqueueOpts(
 				}
 				plan, ok := e.planVerifiedFolder(op, srcFs, matched, verifiedScan, tgtFs, targetPath)
 				if !ok {
-					if err := enqueueSkip(matched.FullPath, matched.Name, targetPath, true, VerifyReasonChanged); err != nil {
+					if err := enqueueSkip(matched.FullPath, matched.Name, targetPath, true, VerifyReasonChanged, ""); err != nil {
 						return err
 					}
 					continue
@@ -3129,9 +3136,15 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 	finalTargetDir := task.TargetDir
 	finalTargetName := targetChildName(task.TargetFs.Kind(), task.SourceName)
 	if task.TargetName != "" && !task.IsDir {
-		// Diff list overwrite: the existing target's own (raw) name, which may
-		// differ from the source's in Unicode normalization (NFD vs NFC).
-		finalTargetName = targetChildName(task.TargetFs.Kind(), task.TargetName)
+		if validTargetName(task.TargetName) {
+			// Diff list overwrite: the existing target's own (raw) name, which
+			// may differ from the source's in Unicode normalization (NFD/NFC).
+			finalTargetName = targetChildName(task.TargetFs.Kind(), task.TargetName)
+		} else if _, seen := e.badTargetNames.LoadOrStore(task.TargetName, true); !seen {
+			// A tampered or corrupt stored detail: never join a path-like
+			// name into the target folder; the source name is used.
+			e.log("WARNING", i18n.Tf("log_diff_025", "NCommander: Geçersiz hedef adı yok sayıldı (%q, kaynak '%s'); kaynak adı kullanılıyor.", task.TargetName, task.SourcePath))
+		}
 	}
 
 	if task.skipReason != "" {
@@ -3915,6 +3928,19 @@ func itemTargetDir(kind FileSourceKind, base, rel string) string {
 		dir = joinPath(kind, dir, targetChildName(kind, seg))
 	}
 	return dir
+}
+
+// validTargetName: a QueueItemDetail.TargetName is empty or a single name
+// segment: no separator ("/" or "\\"), not "." or "..", no NUL, no
+// surrounding whitespace.
+func validTargetName(name string) bool {
+	if name == "" {
+		return true
+	}
+	if name == "." || name == ".." || strings.TrimSpace(name) != name {
+		return false
+	}
+	return !strings.ContainsAny(name, "/\\\x00")
 }
 
 // validRelTarget reports whether rel is a clean relative target path: ""

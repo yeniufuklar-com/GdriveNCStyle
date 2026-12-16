@@ -661,6 +661,9 @@ func (m *Manager) StartTransferDetailed(
 		if !validRelTarget(d.RelTarget) {
 			return "", fmt.Errorf("geçersiz göreli hedef yolu: %q (%s)", d.RelTarget, d.Path)
 		}
+		if !validTargetName(d.TargetName) {
+			return "", fmt.Errorf("geçersiz hedef adı: %q (%s)", d.TargetName, d.Path)
+		}
 		if d.Name == "" {
 			d.Name = extractBaseName(d.Path)
 		}

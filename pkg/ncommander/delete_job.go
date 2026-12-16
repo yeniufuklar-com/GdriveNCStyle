@@ -60,6 +60,7 @@ func (m *Manager) StartDeleteJob(ctx context.Context, srcKind string, details []
 		}
 		d.RelTarget = ""
 		d.TargetSnapshot = nil
+		d.TargetName = ""
 		items[i] = d
 	}
 	src, err := m.GetSource(srcKind)

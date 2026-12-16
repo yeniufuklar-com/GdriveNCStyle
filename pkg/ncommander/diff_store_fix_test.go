@@ -288,3 +288,57 @@ func TestClearDiffEmitsCleared(t *testing.T) {
 		t.Fatalf("states = %v", states)
 	}
 }
+
+// Fix round 2: TargetName is a single name segment; a job with a path-like
+// one is rejected before it is queued.
+func TestStartTransferDetailedRejectsBadTargetName(t *testing.T) {
+	f := newDetailedFixture(t)
+	for _, bad := range []string{"../x", "a/b", `a\b`, "..", ".", " x", "x ", "a\x00b"} {
+		d := []QueueItemDetail{{Path: filepath.Join(f.Src, "d.txt"), Name: "d.txt", TargetName: bad}}
+		if id, err := f.Manager.StartTransferDetailed(context.Background(), OpCopy, "local", d, "local", f.Tgt, ConflictOverwrite, 1, 0, "diff_1", nil); err == nil {
+			t.Fatalf("TargetName %q accepted (job %s)", bad, id)
+		}
+	}
+	for _, good := range []string{"", "x.txt", norm.NFD.String("müzik.txt")} {
+		if !validTargetName(good) {
+			t.Fatalf("validTargetName(%q) = false", good)
+		}
+	}
+	if jobs, _ := f.Manager.GetQueueDB().GetQueueJobs(); len(jobs) != 0 {
+		t.Fatalf("rejected jobs were queued: %d", len(jobs))
+	}
+}
+
+// Fix round 2: a tampered stored detail (engine entry, no Manager check)
+// never joins a path-like TargetName: the source name is used and the bad
+// name is logged once.
+func TestEngineIgnoresTamperedTargetName(t *testing.T) {
+	f := newDetailedFixture(t)
+	logs := captureLogs(f.Manager)
+	details := []QueueItemDetail{
+		{Path: filepath.Join(f.Src, "d.txt"), Name: "d.txt", TargetName: "../evil.txt"},
+		{Path: filepath.Join(f.Src, "a", "b", "c.txt"), Name: "c.txt", RelTarget: "a/b", TargetName: "../evil.txt"},
+	}
+	if _, err := f.Manager.transferEngine.startTransferDetails(context.Background(), OpCopy, f.Manager.localSource, details,
+		f.Manager.localSource, f.Tgt, ConflictSmartSkip, 1, 0, nil, "", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	fe := waitFinished(t, f.Manager, f.Finished)
+	if len(fe.Errors) > 0 {
+		t.Fatalf("finish = %+v", fe)
+	}
+	assertFile(t, filepath.Join(f.Tgt, "d.txt"), "d-content")
+	assertFile(t, filepath.Join(f.Tgt, "a", "b", "c.txt"), "c-content")
+	assertMissing(t, filepath.Join(f.Base, "evil.txt"))
+	assertMissing(t, filepath.Join(f.Tgt, "evil.txt"))
+	assertMissing(t, filepath.Join(f.Tgt, "a", "evil.txt"))
+	n := 0
+	for _, l := range logs() {
+		if strings.HasPrefix(l, "WARNING") && strings.Contains(l, "evil.txt") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("bad target name warnings = %d, want 1 (%v)", n, logs())
+	}
+}
