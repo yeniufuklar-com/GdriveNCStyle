@@ -1661,6 +1661,7 @@ func (a *App) StartDeduplicateDriveFolders(driveFolderID string) string {
 	}
 
 	a.LogToUI("INFO", i18n.Tf("log_app_035", "Mükerrer Klasör Birleştirme Motoru başlatılıyor (Hedef ID: %s)...", driveFolderID))
+	a.noteDriveTabTarget()
 	de.StartDeduplicate(a.opCtx(), driveFolderID)
 	return "OK"
 }
@@ -1853,6 +1854,7 @@ func (a *App) StartSync(targets []gdrive.FolderTarget, localBasePath string) str
 	}
 	a.LogToUI("INFO", i18n.Tf("log_app_038", "GDrive -> Lokal Senkronizasyon başlatılıyor... Seçilen Klasör Sayısı: %d, Yerel Yol: '%s' (Worker: %d, Hız: %s)", len(targets), localBasePath, workerCount, speedLog))
 	se.SetConcurrencyMode(concurrencyModeOf(cfg, err)) // WP3
+	a.noteDownloadTabTarget(localBasePath)
 	se.StartSync(a.opCtx(), targets, localBasePath, workerCount, maxSpeedMBps)
 	return "OK"
 }
@@ -1902,6 +1904,7 @@ func (a *App) StartUpload(localPaths []string, rootTargetDriveFolderID string, c
 	a.LogToUI("INFO", i18n.Tf("log_app_039", "Lokal -> GDrive Yükleme başlatılıyor... Seçilen Yol Sayısı: %d (Hedef ID: %s, Çakışma Modu: %s, Worker: %d, Hız: %s)", len(localPaths), rootTargetDriveFolderID, conflictMode, workerCount, speedLog))
 	ue.SetConcurrencyMode(concurrencyModeOf(cfg, err)) // WP3
 	ue.SetStorageSpaceGuard(!a.spaceGuardOff.Load())   // WP4 review
+	a.noteDriveTabTarget()
 	ue.StartUpload(a.opCtx(), localPaths, rootTargetDriveFolderID, customSelections, conflictMode, workerCount, maxSpeedMBps)
 	return "OK"
 }

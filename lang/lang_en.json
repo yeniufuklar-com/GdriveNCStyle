@@ -1903,5 +1903,6 @@
   "log_diff_026": "NCommander: More than one item is named '%s' (one may have been added after the comparison); skipped.",
   "diff_skipped_hint": "Compare again (F9)",
   "diff_retry_failed_only_title": "Re-queue only the failed items of this job",
-  "diff_retry_failed_only_confirm": "Only the {failed} failed item(s) will be retried. The {skipped} skipped item(s) are not retried: they changed after the comparison; compare again for them (F9)."
+  "diff_retry_failed_only_confirm": "Only the {failed} failed item(s) will be retried. The {skipped} skipped item(s) are not retried: they changed after the comparison; compare again for them (F9).",
+  "diff_shiftdel_warn": "This operation ignores the difference list: everything in the selected folders, including files that are identical on both sides, is deleted PERMANENTLY. Use F8 to delete only the differences."
 }

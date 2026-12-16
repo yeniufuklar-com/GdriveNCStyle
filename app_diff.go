@@ -99,6 +99,21 @@ func (a *App) NCDiffStartJob(req ncommander.DiffJobRequest) ncommander.DiffJobSt
 	return res
 }
 
+// noteDownloadTabTarget: İndirme/Senkronizasyon sekmesinin bir işi yerel
+// hedef klasöre (ve altına) yazar; karşılaştırılan bir kök orada (ya da
+// altında, üstünde) ise fark listesi eskir.
+func (a *App) noteDownloadTabTarget(localBasePath string) {
+	a.noteNCMutations("local", []string{localBasePath})
+}
+
+// noteDriveTabTarget: Yükleme sekmesi ve Drive mükerrer klasör birleştirme
+// varsayılan Drive hesabında bir klasör kimliğine yazar. Kimliğin sanal
+// yolu bilinmediğinden Drive kökü ("/") bildirilir: bu hesabın bir kökünü
+// karşılaştıran liste her durumda eskir (temkinli yön).
+func (a *App) noteDriveTabTarget() {
+	a.noteNCMutations("gdrive", []string{"/"})
+}
+
 // noteNCMutations: NC'de elle değiştirilen yollar (silme, birleştirme …);
 // karşılaştırılan köklere dokunan varsa fark listesi eskir.
 func (a *App) noteNCMutations(sourceKind string, paths []string) {

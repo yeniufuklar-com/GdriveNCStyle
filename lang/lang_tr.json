@@ -1903,5 +1903,6 @@
   "log_diff_026": "NCommander: '%s' adını taşıyan birden fazla öğe var (karşılaştırmadan sonra eklenmiş olabilir); atlandı.",
   "diff_skipped_hint": "Yeniden karşılaştırın (F9)",
   "diff_retry_failed_only_title": "Bu işin yalnızca başarısız öğelerini tekrar sıraya al",
-  "diff_retry_failed_only_confirm": "Yalnızca başarısız {failed} öğe yeniden denenecek. Atlanan {skipped} öğe yeniden denenmez: karşılaştırmadan sonra değiştiler; onlar için yeniden karşılaştırın (F9)."
+  "diff_retry_failed_only_confirm": "Yalnızca başarısız {failed} öğe yeniden denenecek. Atlanan {skipped} öğe yeniden denenmez: karşılaştırmadan sonra değiştiler; onlar için yeniden karşılaştırın (F9).",
+  "diff_shiftdel_warn": "Bu işlem fark listesini dikkate almaz: seçili klasörlerdeki her iki tarafta da aynı olan dosyalar dahil hepsi KALICI olarak silinir. Yalnızca farkları silmek için F8 kullanın."
 }

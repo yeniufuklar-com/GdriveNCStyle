@@ -955,6 +955,15 @@ func (m *Manager) applyDiffJobResultLocked(j *diffJob, status string) (removed i
 	removed = len(s.set.Items) - len(kept)
 	s.set.Items = kept
 	s.rebuildIndexLocked()
+	// Counts/Bytes follow the remaining items. SameFiles, SameDirs and
+	// SameFilesPerDir are left as the compare saw them: a job never touches
+	// an identical file (identical files are never items), so they never
+	// overcount; a copy job may make a former difference identical, which
+	// they then undercount until the next compare. Recomputing that is not
+	// exact (a COMPLETED item may have been kept by the conflict policy, and
+	// a folder item's per-folder distribution is unknown), and an undercount
+	// is safe: SameFilesPerDir only blocks move-cleanup candidates, and the
+	// ChildCount check still keeps any folder that holds such a file.
 	s.set.Summary.Counts = map[DiffStatus]int64{}
 	s.set.Summary.Bytes = map[DiffStatus]int64{}
 	for _, it := range kept {

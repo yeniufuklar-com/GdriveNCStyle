@@ -225,3 +225,21 @@ func TestFTPEntryZeroTimeIsUnknown(t *testing.T) {
 		t.Fatalf("entry = %+v", e)
 	}
 }
+
+// A mutation reported at the Drive root ("/": a tab job that writes to a
+// Drive folder known only by ID) makes a list with a root of that Drive stale.
+func TestNoteMutationDriveRootMakesDriveListStale(t *testing.T) {
+	drv := &remoteLikeSource{kind: SourceGDrive, tree: map[string][]FileEntry{
+		"/":      {fakeDir("", "Yedek")},
+		"/Yedek": {fakeFile("/Yedek", "x.txt", 1)},
+	}}
+	m := NewManager(nil, nil, nil)
+	m.remoteSources["drv"] = drv
+	if _, err := m.StartDiffCompare(context.Background(), DiffCompareRequest{LeftKind: "local", LeftPath: t.TempDir(), RightKind: "drv", RightPath: "Yedek"}); err != nil {
+		t.Fatal(err)
+	}
+	m.NoteMutation("drv", "/")
+	if cur := m.CurrentDiff(); cur == nil || cur.State != DiffStateStale {
+		t.Fatalf("state = %+v, want stale", cur)
+	}
+}

@@ -3373,7 +3373,16 @@ export async function performDelete(options = {}) {
         showAppAlert(t('shared_with_me_read_only_root', "'Benimle Paylaşılanlar' sanal kökü üzerinde bu işlem yapılamaz."), t('dialog_title_warning', 'Uyarı'), { type: 'warning' });
         return;
     }
-    // Diff list mode (queued delete, local → trash); Shift+Del stays legacy.
+    // Diff list mode (queued delete, local → trash); Shift+Del stays legacy
+    // but warns first inside a ready compared root: it ignores the diff list.
+    if (requestedPermanent && diffOperationSide()) {
+        const ok = await showAppConfirm(
+            t('diff_shiftdel_warn', 'Bu işlem fark listesini dikkate almaz: seçili klasörlerdeki her iki tarafta da aynı olan dosyalar dahil hepsi KALICI olarak silinir. Yalnızca farkları silmek için F8 kullanın.'),
+            t('dialog_title_warning', 'Uyarı'),
+            { dangerous: true }
+        );
+        if (!ok) return;
+    }
     if (!requestedPermanent && diffOperationSide() && await tryDiffOperation('delete')) return;
     const items = getEffectiveSelection(ncState.activePanelId);
     if (!items || items.length === 0) {

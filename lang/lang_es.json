@@ -1903,5 +1903,6 @@
   "log_diff_026": "NCommander: Hay más de un elemento llamado '%s' (puede que se añadiera uno después de la comparación); omitido.",
   "diff_skipped_hint": "Vuelva a comparar (F9)",
   "diff_retry_failed_only_title": "Volver a poner en cola solo los elementos fallidos de este trabajo",
-  "diff_retry_failed_only_confirm": "Solo se reintentarán los {failed} elementos fallidos. Los {skipped} elementos omitidos no se reintentan: cambiaron después de la comparación; vuelva a comparar para ellos (F9)."
+  "diff_retry_failed_only_confirm": "Solo se reintentarán los {failed} elementos fallidos. Los {skipped} elementos omitidos no se reintentan: cambiaron después de la comparación; vuelva a comparar para ellos (F9).",
+  "diff_shiftdel_warn": "Esta operación no tiene en cuenta la lista de diferencias: todo lo que hay en las carpetas seleccionadas, incluidos los archivos idénticos en ambos lados, se elimina de forma PERMANENTE. Use F8 para eliminar solo las diferencias."
 }

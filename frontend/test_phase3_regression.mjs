@@ -358,6 +358,16 @@ for (const fn of ['performCopy', 'performMove', 'performDelete']) {
     const fm = tabNCommanderJs.match(new RegExp(`export async function ${fn}\\([^)]*\\)\\s*\\{([\\s\\S]*?)\\n\\}`));
     assert.ok(fm && fm[1].includes('tryDiffOperation('), `${fn} must offer the diff list confirm dialog inside a DiffSet root`);
 }
+// Shift+Del stays legacy (not diff-aware) but warns first inside a ready
+// compared root: identical files are deleted permanently too.
+{
+    const fm = tabNCommanderJs.match(/export async function performDelete\([^)]*\)\s*\{([\s\S]*?)\n\}/);
+    const body = fm ? fm[1] : '';
+    const warnAt = body.indexOf("t('diff_shiftdel_warn'");
+    assert.ok(warnAt >= 0, 'performDelete must warn before a Shift+Del inside a compared root (diff_shiftdel_warn)');
+    assert.ok(/if \(requestedPermanent && diffOperationSide\(\)\)/.test(body), 'the Shift+Del warning is gated on a permanent delete inside a ready DiffSet root');
+    assert.ok(warnAt < body.indexOf("callApp('NCDeleteSummary'"), 'the Shift+Del warning comes before the delete scan');
+}
 
 console.log('✅ Suite 8 passed: NCommander F9 deep comparison and alignment contract verified.');
 

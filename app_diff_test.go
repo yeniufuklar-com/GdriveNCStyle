@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"gdrive_mirror_wails/pkg/ncommander"
@@ -46,5 +49,44 @@ func TestNCDiffBindingsWithoutDiffSet(t *testing.T) {
 	}
 	if _, err := app.NCDiffPreview(ncommander.DiffJobRequest{Op: "copy"}); err == nil {
 		t.Fatal("NCDiffPreview without a diff list: want error")
+	}
+}
+
+// Jobs of the Download/Sync, Upload and Drive dedup tabs mark a ready diff
+// list stale when they write into (or above) a compared root.
+func TestTabJobTargetsMakeDiffStale(t *testing.T) {
+	app := isolateApp(t, NewApp())
+	if app.ncManager == nil {
+		t.Skip("no NC manager in this build")
+	}
+	base := t.TempDir()
+	L, R := filepath.Join(base, "L"), filepath.Join(base, "R")
+	for _, d := range []string{L, R} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	compare := func() {
+		t.Helper()
+		if _, err := app.ncManager.StartDiffCompare(context.Background(), ncommander.DiffCompareRequest{LeftKind: "local", LeftPath: L, RightKind: "local", RightPath: R}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	compare()
+	app.noteDownloadTabTarget(filepath.Join(base, "elsewhere"))
+	if cur := app.ncManager.CurrentDiff(); cur == nil || cur.State != ncommander.DiffStateReady {
+		t.Fatalf("an unrelated download target must not make the list stale: %+v", cur)
+	}
+	app.noteDownloadTabTarget(base) // the download writes below base: R is inside
+	if cur := app.ncManager.CurrentDiff(); cur == nil || cur.State != ncommander.DiffStateStale {
+		t.Fatalf("a download into an ancestor of a compared root must make the list stale: %+v", cur)
+	}
+
+	// Drive targets (by folder ID) never touch local roots.
+	compare()
+	app.noteDriveTabTarget()
+	if cur := app.ncManager.CurrentDiff(); cur == nil || cur.State != ncommander.DiffStateReady {
+		t.Fatalf("a Drive target must not make a local-only list stale: %+v", cur)
 	}
 }

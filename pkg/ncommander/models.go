@@ -329,13 +329,6 @@ type DeleteProgressEvent struct {
 	SourceKind   string `json:"source_kind"`
 }
 
-// CompareDiffItem represents an item differing in a panel comparison
-type CompareDiffItem struct {
-	Entry  FileEntry `json:"entry"`
-	Side   string    `json:"side"`   // "left" or "right"
-	Reason string    `json:"reason"` // "missing", "size", "date"
-}
-
 type countingReader struct {
 	reader      io.Reader
 	transferred int64

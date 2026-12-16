@@ -1903,5 +1903,6 @@
   "log_diff_026": "NCommander: Mehr als ein Element heißt '%s' (eines wurde möglicherweise nach dem Vergleich hinzugefügt); übersprungen.",
   "diff_skipped_hint": "Erneut vergleichen (F9)",
   "diff_retry_failed_only_title": "Nur die fehlgeschlagenen Elemente dieses Auftrags erneut einreihen",
-  "diff_retry_failed_only_confirm": "Nur die {failed} fehlgeschlagenen Elemente werden erneut versucht. Die {skipped} übersprungenen Elemente werden nicht erneut versucht: Sie haben sich nach dem Vergleich geändert; vergleichen Sie dafür erneut (F9)."
+  "diff_retry_failed_only_confirm": "Nur die {failed} fehlgeschlagenen Elemente werden erneut versucht. Die {skipped} übersprungenen Elemente werden nicht erneut versucht: Sie haben sich nach dem Vergleich geändert; vergleichen Sie dafür erneut (F9).",
+  "diff_shiftdel_warn": "Dieser Vorgang berücksichtigt die Unterschiedsliste nicht: Alles in den ausgewählten Ordnern, auch auf beiden Seiten identische Dateien, wird DAUERHAFT gelöscht. Verwenden Sie F8, um nur die Unterschiede zu löschen."
 }

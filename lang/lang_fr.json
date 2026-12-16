@@ -1903,5 +1903,6 @@
   "log_diff_026": "NCommander : Plusieurs éléments portent le nom '%s' (l'un a pu être ajouté après la comparaison) ; ignoré.",
   "diff_skipped_hint": "Comparez à nouveau (F9)",
   "diff_retry_failed_only_title": "Remettre en file uniquement les éléments en échec de cette tâche",
-  "diff_retry_failed_only_confirm": "Seuls les {failed} éléments en échec seront réessayés. Les {skipped} éléments ignorés ne sont pas réessayés : ils ont changé après la comparaison ; comparez à nouveau pour eux (F9)."
+  "diff_retry_failed_only_confirm": "Seuls les {failed} éléments en échec seront réessayés. Les {skipped} éléments ignorés ne sont pas réessayés : ils ont changé après la comparaison ; comparez à nouveau pour eux (F9).",
+  "diff_shiftdel_warn": "Cette opération ne tient pas compte de la liste des différences : tout le contenu des dossiers sélectionnés, y compris les fichiers identiques des deux côtés, est supprimé DÉFINITIVEMENT. Utilisez F8 pour ne supprimer que les différences."
 }
