@@ -325,6 +325,12 @@ export namespace config {
 	    drivePath?: string;
 	    label?: string;
 	    createdAt?: number;
+	    left_kind?: string;
+	    left_path?: string;
+	    right_kind?: string;
+	    right_path?: string;
+	    left_drive_id?: string;
+	    right_drive_id?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new CompareFavoritePair(source);
@@ -340,6 +346,12 @@ export namespace config {
 	        this.drivePath = source["drivePath"];
 	        this.label = source["label"];
 	        this.createdAt = source["createdAt"];
+	        this.left_kind = source["left_kind"];
+	        this.left_path = source["left_path"];
+	        this.right_kind = source["right_kind"];
+	        this.right_path = source["right_path"];
+	        this.left_drive_id = source["left_drive_id"];
+	        this.right_drive_id = source["right_drive_id"];
 	    }
 	}
 	
