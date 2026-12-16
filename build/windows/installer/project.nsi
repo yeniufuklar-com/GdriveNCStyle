@@ -360,13 +360,22 @@ Function StopRunningAppsForUpgrade
         ${Loop}
     ${EndIf}
 
-    # Açık veya sistem tepsisinde çalışan masaüstü uygulamasını kapat (dosya kilidini kaldır)
-    nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /IM ${PRODUCT_EXECUTABLE}'
+    # Açık veya sistem tepsisinde çalışan masaüstü uygulamasını kapat (dosya kilidini kaldır).
+    # taskkill çıktısı günlüğe yazılmaz: uygulama kapalıyken "ERROR: ... not found" yazıp
+    # kullanıcıyı korkutuyordu. Çıkış kodu 128 = böyle bir işlem yok.
+    nsExec::Exec '"$SYSDIR\taskkill.exe" /IM ${PRODUCT_EXECUTABLE}'
     Pop $R7
-    Sleep 800
-    nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM ${PRODUCT_EXECUTABLE}'
-    Pop $R7
-    Sleep 500
+    ${If} $R7 == 128
+        DetailPrint "GDriveTools uygulaması açık değil; kapatma adımı atlandı."
+    ${Else}
+        DetailPrint "Açık GDriveTools uygulaması kapatılıyor..."
+        Sleep 800
+        # Düzgün kapanmadıysa (ör. yalnızca sistem tepsisinde) zorla kapat; zaten kapandıysa 128 döner.
+        nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM ${PRODUCT_EXECUTABLE}'
+        Pop $R7
+        Sleep 500
+        DetailPrint "GDriveTools uygulaması kapatıldı."
+    ${EndIf}
 FunctionEnd
 
 Section

@@ -5,6 +5,9 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+### Fixed
+- Windows installer no longer prints `ERROR: The process "GDriveTools.exe" not found.` when the app is not running; it logs that the close step was skipped instead.
+
 ## [3.8.1] - 2026-12-16
 
 ### Added
