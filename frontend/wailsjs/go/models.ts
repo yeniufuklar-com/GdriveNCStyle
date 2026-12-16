@@ -1127,6 +1127,8 @@ export namespace ncommander {
 	    bytes: Record<string, number>;
 	    same_files: number;
 	    same_dirs: number;
+	    modified_newer_left: number;
+	    modified_newer_right: number;
 	    skipped: number;
 	    unreadable_dirs: number;
 	
@@ -1140,6 +1142,8 @@ export namespace ncommander {
 	        this.bytes = source["bytes"];
 	        this.same_files = source["same_files"];
 	        this.same_dirs = source["same_dirs"];
+	        this.modified_newer_left = source["modified_newer_left"];
+	        this.modified_newer_right = source["modified_newer_right"];
 	        this.skipped = source["skipped"];
 	        this.unreadable_dirs = source["unreadable_dirs"];
 	    }

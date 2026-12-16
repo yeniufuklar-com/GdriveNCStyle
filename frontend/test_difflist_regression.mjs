@@ -24,6 +24,13 @@ assert.equal(categoryCountFor('copy', 'left', 'modified', cnts), 4);
 assert.equal(categoryCountFor('copy', 'left', 'conflict', cnts), 1);
 assert.equal(categoryCountFor('copy', 'left', 'modified_newer_here', cnts), null);
 assert.equal(categoryCountFor('sync', 'left', 'modified_newer_here', cnts), null);
+// Newer-side counts come from the summary's modified_newer_left/right.
+const sumN = { counts: cnts, modified_newer_left: 3, modified_newer_right: 1 };
+assert.equal(categoryCountFor('copy', 'left', 'modified_newer_here', sumN.counts, sumN), 3);
+assert.equal(categoryCountFor('copy', 'left', 'modified_newer_there', sumN.counts, sumN), 1);
+assert.equal(categoryCountFor('delete', 'right', 'modified_newer_here', sumN.counts, sumN), 1);
+assert.equal(categoryCountFor('move', 'right', 'modified_newer_there', sumN.counts, sumN), 3);
+assert.equal(categoryCountFor('sync', 'left', 'modified_newer_here', sumN.counts, sumN), 4);
 assert.equal(categoryCountFor('sync', 'left', 'only_here', null), 0);
 
 const p = { files: 12, dirs: 3, same_files_untouched: 840 };

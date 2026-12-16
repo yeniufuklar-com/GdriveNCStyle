@@ -107,6 +107,25 @@ func TestStartDiffJobCopyPreservesStructure(t *testing.T) {
 	if cv := f.Manager.CurrentDiff(); cv.State != DiffStateReady || cv.Summary.Counts[DiffLeftOnly] != 0 || cv.Summary.Counts[DiffRightOnly] != 1 {
 		t.Fatalf("view after job = %+v", cv)
 	}
+	// Copied items are identical on both sides now: a/same.txt (compare) +
+	// a/b/c.txt, d.txt, N/x.txt, N/y/z.txt, m.txt; folders a (compare) + a/b,
+	// N, N/y.
+	if v.Summary.SameFiles != 1 || v.Summary.SameDirs != 1 {
+		t.Fatalf("same before job = %d files, %d dirs", v.Summary.SameFiles, v.Summary.SameDirs)
+	}
+	if v.Summary.ModifiedNewerLeft != 1 || v.Summary.ModifiedNewerRight != 0 {
+		t.Fatalf("modified newer before job = left %d, right %d", v.Summary.ModifiedNewerLeft, v.Summary.ModifiedNewerRight)
+	}
+	if cv := f.Manager.CurrentDiff(); cv.Summary.ModifiedNewerLeft != 0 {
+		t.Fatalf("modified newer left after job = %d", cv.Summary.ModifiedNewerLeft)
+	}
+	if cv := f.Manager.CurrentDiff(); cv.Summary.SameFiles != 6 || cv.Summary.SameDirs != 4 {
+		t.Fatalf("same after copy = %d files, %d dirs, want 6 files, 4 dirs", cv.Summary.SameFiles, cv.Summary.SameDirs)
+	}
+	// The confirm dialog's "N identical files untouched" follows too.
+	if p, err := f.Manager.PreviewDiffJob(DiffJobRequest{DiffID: v.ID, Op: "delete", Side: DiffSideRight, Categories: []string{"only_here"}}); err != nil || p.SameFilesUntouched != 6 {
+		t.Fatalf("preview after copy: untouched = %v, err = %v, want 6", p, err)
+	}
 	for _, id := range ids {
 		rec, err := f.Manager.GetQueueDB().GetJob(id)
 		if err != nil || rec == nil {
@@ -486,4 +505,39 @@ func TestDiffJobCancelledInQueueReleasesLocks(t *testing.T) {
 	if st := f.Manager.CurrentDiff().State; st != DiffStateReady {
 		t.Fatalf("state = %s", st)
 	}
+}
+
+// One confirm can queue two jobs (new items + overwrite). A skip in the
+// first job must still reach the final nc:finished, so the progress card
+// does not say plain success.
+func TestDiffJobFinishReportsSkippedFromEarlierJob(t *testing.T) {
+	f := newDeleteFixture(t)
+	L, R := filepath.Join(f.Base, "L"), filepath.Join(f.Base, "R")
+	old := diffTestTime
+	newer := diffTestTime.Add(time.Hour)
+	writeAt(t, filepath.Join(L, "N", "x.txt"), "x", old)
+	writeAt(t, filepath.Join(L, "m.txt"), "new longer content", newer)
+	writeAt(t, filepath.Join(R, "m.txt"), "old", old)
+
+	v := compareLocal(t, f.Manager, L, R)
+	// Changed after the compare: the left-only folder N is skipped (first job).
+	writeAt(t, filepath.Join(L, "N", "added.txt"), "added", old)
+
+	ids, err := f.Manager.StartDiffJob(context.Background(), DiffJobRequest{
+		DiffID: v.ID, Op: "move", Side: DiffSideLeft,
+		Categories: []string{"only_here", "modified_newer_here"}, WorkerCount: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 2 {
+		t.Fatalf("job ids = %v, want a new-items job and an overwrite job", ids)
+	}
+	fe := waitFinished(t, f.Manager, f.Finished)
+	if fe.Skipped != 1 {
+		t.Fatalf("final finish skipped = %d, want 1 (from the first job)", fe.Skipped)
+	}
+	assertFile(t, filepath.Join(L, "N", "x.txt"), "x")
+	assertMissing(t, filepath.Join(R, "N"))
+	assertFile(t, filepath.Join(R, "m.txt"), "new longer content")
 }

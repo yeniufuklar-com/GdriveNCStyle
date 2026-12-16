@@ -169,7 +169,7 @@ export function openDiffJobDialog({ op, side, scopePaths = [], allowLegacy = tru
 
         // Counts from the diff summary; only categories it can answer exactly.
         function categoryCount(key) {
-            return categoryCountFor(op, side, key, counts);
+            return categoryCountFor(op, side, key, counts, summary);
         }
 
         function renderCats() {

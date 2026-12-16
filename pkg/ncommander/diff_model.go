@@ -100,6 +100,9 @@ type DiffSummary struct {
 	Bytes          map[DiffStatus]int64 `json:"bytes"`
 	SameFiles      int64                `json:"same_files"`
 	SameDirs       int64                `json:"same_dirs"`
+	// ModifiedNewerLeft/Right: "modified" items whose newer side is known.
+	ModifiedNewerLeft  int64 `json:"modified_newer_left"`
+	ModifiedNewerRight int64 `json:"modified_newer_right"`
 	Skipped        int64                `json:"skipped"`
 	UnreadableDirs int64                `json:"unreadable_dirs"`
 }

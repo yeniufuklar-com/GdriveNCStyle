@@ -76,12 +76,23 @@ export function categoryDefsFor(op) {
 }
 
 // Count shown next to a category (null = not known from the summary).
-// For sync, "only here" means only on either side.
-export function categoryCountFor(op, side, key, counts) {
+// For sync, "only here" means only on either side. Newer-side counts come
+// from the summary's modified_newer_left/right (absent → null).
+export function categoryCountFor(op, side, key, counts, summary) {
     const c = counts || {};
     if (key === 'only_here') {
         if (op === 'sync') return (c.left_only || 0) + (c.right_only || 0);
         return c[side === 'right' ? 'right_only' : 'left_only'] || 0;
+    }
+    if (key === 'modified_newer_here' || key === 'modified_newer_there') {
+        const s = summary || {};
+        if (s.modified_newer_left === undefined || s.modified_newer_right === undefined) return null;
+        const left = Number(s.modified_newer_left) || 0;
+        const right = Number(s.modified_newer_right) || 0;
+        if (op === 'sync') return key === 'modified_newer_here' ? left + right : null;
+        const here = side === 'right' ? right : left;
+        const there = side === 'right' ? left : right;
+        return key === 'modified_newer_here' ? here : there;
     }
     if (op === 'sync') return null;
     if (key === 'modified') return c.modified || 0;

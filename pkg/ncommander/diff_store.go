@@ -948,6 +948,22 @@ func (m *Manager) applyDiffJobResultLocked(j *diffJob, status string) (removed i
 	kept := s.set.Items[:0]
 	for _, it := range s.set.Items {
 		if drop[it.RelPath] {
+			// A completed copy makes the item identical on both sides: new
+			// items go out with smart-skip (target absent, or already the
+			// same size and date) and modified ones with overwrite.
+			if j.op == OpCopy {
+				if it.IsDir {
+					s.set.Summary.SameDirs += 1 + it.SubtreeDirs
+					s.set.Summary.SameFiles += it.SubtreeFiles
+					// The subtree's per-folder split is unknown: its files are
+					// counted on the folder itself (an overcount there only
+					// keeps a folder out of move cleanup).
+					s.addSameFilesPerDirLocked(it.RelPath, it.SubtreeFiles)
+				} else {
+					s.set.Summary.SameFiles++
+					s.addSameFilesPerDirLocked(diffParent(it.RelPath), 1)
+				}
+			}
 			continue
 		}
 		kept = append(kept, it)
@@ -955,22 +971,32 @@ func (m *Manager) applyDiffJobResultLocked(j *diffJob, status string) (removed i
 	removed = len(s.set.Items) - len(kept)
 	s.set.Items = kept
 	s.rebuildIndexLocked()
-	// Counts/Bytes follow the remaining items. SameFiles, SameDirs and
-	// SameFilesPerDir are left as the compare saw them: a job never touches
-	// an identical file (identical files are never items), so they never
-	// overcount; a copy job may make a former difference identical, which
-	// they then undercount until the next compare. Recomputing that is not
-	// exact (a COMPLETED item may have been kept by the conflict policy, and
-	// a folder item's per-folder distribution is unknown), and an undercount
-	// is safe: SameFilesPerDir only blocks move-cleanup candidates, and the
-	// ChildCount check still keeps any folder that holds such a file.
+	// Counts/Bytes follow the remaining items; SameFiles, SameDirs and
+	// SameFilesPerDir grow by completed copies above (delete and move leave
+	// no identical pair).
 	s.set.Summary.Counts = map[DiffStatus]int64{}
 	s.set.Summary.Bytes = map[DiffStatus]int64{}
+	s.set.Summary.ModifiedNewerLeft, s.set.Summary.ModifiedNewerRight = 0, 0
 	for _, it := range kept {
-		s.set.Summary.Counts[it.Status]++
-		s.set.Summary.Bytes[it.Status] += diffItemBytes(it)
+		s.set.Summary.addItem(it)
 	}
 	return removed, partial
+}
+
+// addSameFilesPerDirLocked counts n identical files under rel on both sides.
+func (s *diffStore) addSameFilesPerDirLocked(rel string, n int64) {
+	if n <= 0 {
+		return
+	}
+	if s.set.SameFilesPerDir == nil {
+		s.set.SameFilesPerDir = map[DiffSide]map[string]int64{}
+	}
+	for _, side := range []DiffSide{DiffSideLeft, DiffSideRight} {
+		if s.set.SameFilesPerDir[side] == nil {
+			s.set.SameFilesPerDir[side] = map[string]int64{}
+		}
+		s.set.SameFilesPerDir[side][rel] += n
+	}
 }
 
 // diffQueueCleared: kuyruk veritabanı temizlendi; motorda artık olmayan ve

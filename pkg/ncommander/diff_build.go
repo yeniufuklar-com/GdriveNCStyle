@@ -143,10 +143,23 @@ func (b *diffBuilder) run() error {
 	}
 
 	for _, it := range b.items {
-		b.sum.Counts[it.Status]++
-		b.sum.Bytes[it.Status] += diffItemBytes(it)
+		b.sum.addItem(it)
 	}
 	return nil
+}
+
+// addItem counts one list item into the summary.
+func (s *DiffSummary) addItem(it DiffItem) {
+	s.Counts[it.Status]++
+	s.Bytes[it.Status] += diffItemBytes(it)
+	if it.Status == DiffModified {
+		switch it.NewerSide {
+		case string(DiffSideLeft):
+			s.ModifiedNewerLeft++
+		case string(DiffSideRight):
+			s.ModifiedNewerRight++
+		}
+	}
 }
 
 // visit tek bir yolu (atası işlem dışı değilse) sınıflandırır.

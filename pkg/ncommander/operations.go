@@ -1536,12 +1536,17 @@ func (e *TransferEngine) startTransferDetails(
 		}()
 
 		var cumulativeErrors []string
+		// cumulativeSkipped: SKIPPED items of every job of this run (the
+		// per-job counter resets in prepareJobState); nc:finished reports the
+		// run, like cumulativeErrors, so a skip in an earlier job is not lost.
+		var cumulativeSkipped int64
 
 		for {
 			stopped, jobErrors, halt := e.executeJob(currentJob, srcLabel, tgtLabel)
 			if len(jobErrors) > 0 {
 				cumulativeErrors = append(cumulativeErrors, jobErrors...)
 			}
+			cumulativeSkipped += e.skippedCount.Load()
 			var finishHalt *JobHaltedEvent
 			if halt != nil && !stopped {
 				finishHalt = halt
@@ -1612,7 +1617,7 @@ func (e *TransferEngine) startTransferDetails(
 					OpType:         string(currentJob.Op),
 					Errors:         cumulativeErrors,
 					QueuedJobs:     0,
-					Skipped:        e.skippedCount.Load(),
+					Skipped:        cumulativeSkipped,
 				})
 				return
 			}
@@ -1642,7 +1647,7 @@ func (e *TransferEngine) startTransferDetails(
 					OpType:         string(currentJob.Op),
 					Errors:         cumulativeErrors,
 					QueuedJobs:     0,
-					Skipped:        e.skippedCount.Load(),
+					Skipped:        cumulativeSkipped,
 				}, finishHalt))
 				return
 			}
