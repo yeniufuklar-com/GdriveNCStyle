@@ -1899,5 +1899,9 @@
   "diff_cat_sync_newer_wins": "Modifié — le côté le plus récent l'emporte",
   "diff_skip_changed": "modifié depuis la comparaison",
   "diff_skip_not_found": "introuvable",
-  "diff_skip_too_large": "trop volumineux pour être vérifié"
+  "diff_skip_too_large": "trop volumineux pour être vérifié",
+  "log_diff_026": "NCommander : Plusieurs éléments portent le nom '%s' (l'un a pu être ajouté après la comparaison) ; ignoré.",
+  "diff_skipped_hint": "Comparez à nouveau (F9)",
+  "diff_retry_failed_only_title": "Remettre en file uniquement les éléments en échec de cette tâche",
+  "diff_retry_failed_only_confirm": "Seuls les {failed} éléments en échec seront réessayés. Les {skipped} éléments ignorés ne sont pas réessayés : ils ont changé après la comparaison ; comparez à nouveau pour eux (F9)."
 }

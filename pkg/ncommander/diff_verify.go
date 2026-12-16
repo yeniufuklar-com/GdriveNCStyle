@@ -222,18 +222,6 @@ func asDiffSkip(err error) *diffSkipError {
 	return nil
 }
 
-// withoutSnapshots öğelerin anlık görüntüsüz kopyasını döner (DiffID'siz
-// işler — yeniden deneme, eski işler — karşılaştırma yapmaz).
-func withoutSnapshots(items []QueueItemDetail) []QueueItemDetail {
-	out := make([]QueueItemDetail, len(items))
-	for i, it := range items {
-		it.Snapshot = nil
-		it.TargetSnapshot = nil
-		out[i] = it
-	}
-	return out
-}
-
 // hasSnapshots öğenin bir fark listesi öğesi olarak doğrulanacağını söyler.
 func (d QueueItemDetail) hasSnapshots() bool {
 	return d.Snapshot != nil || d.TargetSnapshot != nil
@@ -493,13 +481,30 @@ func hasAnySnapshot(details []QueueItemDetail) bool {
 	return false
 }
 
-// retryWithoutSnapshots drops the snapshots of retry details before they are
-// stored; exactName marks them as diff list items (exact name matching).
-func retryWithoutSnapshots(details []QueueItemDetail, exactName bool) []QueueItemDetail {
-	out := withoutSnapshots(details)
+// isDiffJobDetails reports whether a job's items came from a diff list
+// (any stored snapshot or exact-name item).
+func isDiffJobDetails(details []QueueItemDetail) bool {
+	return hasAnySnapshot(details) || anyExactName(details)
+}
+
+// withExactName marks retry details as diff list items (exact name
+// matching) when exactName is set; their snapshots are kept as stored.
+func withExactName(details []QueueItemDetail, exactName bool) []QueueItemDetail {
 	if exactName {
-		for i := range out {
-			out[i].ExactName = true
+		for i := range details {
+			details[i].ExactName = true
+		}
+	}
+	return details
+}
+
+// onlyFailedRows keeps the FAILED rows of a failed-items list (drops the
+// SKIPPED ones: diff items left untouched by their re-verification).
+func onlyFailedRows(items []QueueItemRecord) []QueueItemRecord {
+	out := items[:0:0]
+	for _, it := range items {
+		if !strings.EqualFold(it.Status, QueueItemStatusSkipped) {
+			out = append(out, it)
 		}
 	}
 	return out

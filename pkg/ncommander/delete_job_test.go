@@ -520,29 +520,39 @@ func TestDeleteJobPersistedOpType(t *testing.T) {
 }
 
 func TestDeleteJobRetryStaysDelete(t *testing.T) {
-	// Atlanan silme öğesinin yeniden denenmesi yine bir silme işidir
-	// (kopyalama/taşıma değil), anlık görüntü taşımaz, tam ad eşleşir.
+	// Başarısız silme öğesinin yeniden denenmesi yine bir silme işidir
+	// (kopyalama/taşıma değil), kayıtlı anlık görüntüyü korur (yeniden
+	// doğrulanır), tam ad eşleşir.
 	f := newDeleteFixture(t)
 	a := filepath.Join(f.Src, "a.txt")
 	writeTestFile(t, a, "a")
-	details := []QueueItemDetail{{Path: a, Name: "a.txt", Snapshot: fileSnap(t, a)}}
-	writeTestFile(t, a, "a changed")
+	snap := fileSnap(t, a)
+	details := []QueueItemDetail{{Path: a, Name: "a.txt", Snapshot: snap}}
 	if runtime.GOOS == "windows" {
 		orig := systemTrashFunc
 		systemTrashFunc = func(ctx context.Context, p string) error { return os.Remove(p) }
 		t.Cleanup(func() { systemTrashFunc = orig })
 	}
+	var fail atomic.Bool
+	fail.Store(true)
+	setDeleteHook(t, func(QueueItemDetail) error {
+		if fail.Load() {
+			return errors.New("injected delete failure")
+		}
+		return nil
+	})
 
 	jobID, err := f.Manager.StartDeleteJob(context.Background(), "local", details, "diff_1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fe := waitFinished(t, f.Manager, f.Finished); fe.Skipped != 1 {
-		t.Fatalf("first run skipped = %d", fe.Skipped)
+	if fe := waitFinished(t, f.Manager, f.Finished); len(fe.Errors) == 0 {
+		t.Fatal("first run must fail")
 	}
 	assertExists(t, a)
 	<-f.Starts
 
+	fail.Store(false)
 	if err := f.Manager.RetryFailedItems(jobID); err != nil {
 		t.Fatal(err)
 	}
@@ -561,7 +571,7 @@ func TestDeleteJobRetryStaysDelete(t *testing.T) {
 		t.Fatalf("retry record = %s %q %q", rec.OpType, rec.SrcKind, rec.TgtKind)
 	}
 	stored, _ := ParseQueueItemsJSON(rec.ItemsJSON)
-	if len(stored) != 1 || stored[0].Path != a || stored[0].Snapshot != nil || !stored[0].ExactName {
+	if len(stored) != 1 || stored[0].Path != a || stored[0].Snapshot == nil || *stored[0].Snapshot != *snap || !stored[0].ExactName {
 		t.Fatalf("retry items = %+v", stored)
 	}
 }

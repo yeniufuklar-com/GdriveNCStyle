@@ -393,9 +393,9 @@ func TestDetailedRetryKeepsRelTarget(t *testing.T) {
 	assertMissing(t, filepath.Join(f.Tgt, "c.txt"))
 	assertMissing(t, filepath.Join(f.Tgt, "g.txt"))
 
-	// Yeniden deneme işi RelTarget'ı taşır; anlık görüntüler saklanmaz
-	// (yeniden deneme doğrulama yapmaz, sürdürülse bile), fark öğesi tam adla
-	// eşleşir (ExactName). (Görev 6 düzeltme turu M2.)
+	// Yeniden deneme işi RelTarget'ı taşır; doğrudan öğe kayıtlı anlık
+	// görüntüsünü korur (yeniden doğrulanır), klasör öğesinin çocuğu anlık
+	// görüntüsüzdür; fark öğesi tam adla eşleşir (ExactName).
 	var itemsJSON string
 	if err := f.Manager.GetQueueDB().db.QueryRow(`SELECT items_json FROM queue_jobs WHERE id != ?`, jobID).Scan(&itemsJSON); err != nil {
 		t.Fatal(err)
@@ -405,7 +405,7 @@ func TestDetailedRetryKeepsRelTarget(t *testing.T) {
 	for _, d := range retry {
 		byName[d.Name] = d
 	}
-	if c := byName["c.txt"]; c.RelTarget != "a/b" || c.Snapshot != nil || c.TargetSnapshot != nil || !c.ExactName {
+	if c := byName["c.txt"]; c.RelTarget != "a/b" || c.Snapshot == nil || *c.Snapshot != *details[0].Snapshot || c.TargetSnapshot != nil || !c.ExactName {
 		t.Fatalf("retry detail c.txt = %+v", c)
 	}
 	if g := byName["g.txt"]; g.RelTarget != "a/dir/f" || g.Snapshot != nil || !g.ExactName {

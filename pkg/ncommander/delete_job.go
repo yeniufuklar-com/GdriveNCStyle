@@ -496,7 +496,7 @@ func (e *TransferEngine) deleteHaltEvent(job TransferJob, info gdrive.ErrorInfo,
 }
 
 // deleteRetryDetails: the items of a delete job's retry, one per distinct
-// failed/skipped path, from the original items (exact name, no snapshot,
+// failed path, from the original items (exact name, the stored snapshot,
 // no target).
 func deleteRetryDetails(orig []QueueItemDetail, failed []QueueItemRecord) []QueueItemDetail {
 	seen := make(map[string]bool, len(failed))
@@ -513,6 +513,8 @@ func deleteRetryDetails(orig []QueueItemDetail, failed []QueueItemRecord) []Queu
 				if o.Name != "" {
 					d.Name = o.Name
 				}
+				// The stored snapshot stays: the retry re-verifies it.
+				d.Snapshot = o.Snapshot
 				break
 			}
 		}

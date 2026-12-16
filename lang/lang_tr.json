@@ -1899,5 +1899,9 @@
   "diff_cat_sync_newer_wins": "Değişmiş — yeni olan taraf kazanır",
   "diff_skip_changed": "karşılaştırmadan sonra değişmiş",
   "diff_skip_not_found": "bulunamadı",
-  "diff_skip_too_large": "doğrulanamayacak kadar büyük"
+  "diff_skip_too_large": "doğrulanamayacak kadar büyük",
+  "log_diff_026": "NCommander: '%s' adını taşıyan birden fazla öğe var (karşılaştırmadan sonra eklenmiş olabilir); atlandı.",
+  "diff_skipped_hint": "Yeniden karşılaştırın (F9)",
+  "diff_retry_failed_only_title": "Bu işin yalnızca başarısız öğelerini tekrar sıraya al",
+  "diff_retry_failed_only_confirm": "Yalnızca başarısız {failed} öğe yeniden denenecek. Atlanan {skipped} öğe yeniden denenmez: karşılaştırmadan sonra değiştiler; onlar için yeniden karşılaştırın (F9)."
 }

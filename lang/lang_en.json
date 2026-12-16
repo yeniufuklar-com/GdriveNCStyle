@@ -1899,5 +1899,9 @@
   "diff_cat_sync_newer_wins": "Modified — the newer side wins",
   "diff_skip_changed": "changed since the comparison",
   "diff_skip_not_found": "not found",
-  "diff_skip_too_large": "too large to verify"
+  "diff_skip_too_large": "too large to verify",
+  "log_diff_026": "NCommander: More than one item is named '%s' (one may have been added after the comparison); skipped.",
+  "diff_skipped_hint": "Compare again (F9)",
+  "diff_retry_failed_only_title": "Re-queue only the failed items of this job",
+  "diff_retry_failed_only_confirm": "Only the {failed} failed item(s) will be retried. The {skipped} skipped item(s) are not retried: they changed after the comparison; compare again for them (F9)."
 }

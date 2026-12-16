@@ -9,7 +9,7 @@ import { autoSaveConfig, getEffectiveMaxSpeedMBps, formatConcurrencyStatus } fro
 import {
     diffState, onDiffChanged, runDiffCompare, cancelDiffCompare, clearDiff, getDirMarks,
     openDiffJobDialog, statusClass, setDiffWorkerCountProvider, panelSideForDiff, relPathInRoot,
-    skipReasonText, compareFavoriteToDisk
+    skipReasonText, compareFavoriteToDisk, failedListRetryState
 } from './diffList.js';
 import { logAction } from './logger.js';
 import { matchWildcard } from './filterUtils.js';
@@ -5803,6 +5803,9 @@ export async function cancelAllQueueJobs() {
     }
 }
 
+// Rows of the last refreshFailedItems listing (for the retry confirm).
+let lastFailedItems = [];
+
 export async function refreshFailedItems(activeJobId) {
     const listEl = document.getElementById('nc-queue-failed-list');
     const emptyMsg = document.getElementById('nc-queue-failed-empty-msg');
@@ -5818,6 +5821,7 @@ export async function refreshFailedItems(activeJobId) {
         items = [];
     }
 
+    lastFailedItems = Array.isArray(items) ? items : [];
     if (!items || items.length === 0) {
         if (emptyMsg) emptyMsg.style.display = 'block';
         if (actionsEl) actionsEl.style.display = 'none';
@@ -5825,7 +5829,9 @@ export async function refreshFailedItems(activeJobId) {
     }
 
     if (emptyMsg) emptyMsg.style.display = 'none';
-    if (actionsEl) actionsEl.style.display = 'flex';
+    // The job-wide retry re-runs FAILED items only; a list of SKIPPED items
+    // only (diff items changed since the compare) offers no retry.
+    if (actionsEl) actionsEl.style.display = failedListRetryState(items).showRetry ? 'flex' : 'none';
 
     items.forEach(item => {
         const card = document.createElement('div');
@@ -5839,14 +5845,23 @@ export async function refreshFailedItems(activeJobId) {
             ? tf('diff_skipped_item', 'atlandı ({reason})', { reason: skipReasonText(item.error_msg, t) })
             : (item.error_msg || 'Bilinmeyen hata');
         const badgeText = isSkipped ? t('diff_skipped_badge', 'ATLANDI') : 'HATA';
+        // A SKIPPED item is never retried (it changed since the compare):
+        // no retry button, a hint to compare again instead.
+        const skippedHint = isSkipped
+            ? `<span class="nc-failed-hint" style="font-size: 0.7rem; opacity: 0.8;">${escapeHtml(t('diff_skipped_hint', 'Yeniden karşılaştırın (F9)'))}</span>`
+            : '';
+        const retryBtn = isSkipped
+            ? ''
+            : `<button type="button" class="btn btn-warning btn-compact nc-card-retry-btn" data-job-id="${itemJobId}" title="${escapeHtml(t('diff_retry_failed_only_title', 'Bu işin yalnızca başarısız öğelerini tekrar sıraya al'))}" style="padding: 2px 8px; font-size: 0.7rem; font-weight: 700;">Tekrar Sıraya Al</button>`;
         card.innerHTML = `
             <div class="nc-failed-info">
                 <span class="nc-failed-path" title="${escapeHtml(item.src_path || '')}">${escapeHtml(item.src_path || '-')}</span>
                 <span class="nc-failed-error" title="${escapeHtml(errText)}">${isSkipped ? '↪️' : '⚠️'} ${escapeHtml(errText)}</span>
+                ${skippedHint}
             </div>
             <div style="display: flex; align-items: center; gap: 8px;">
                 <span style="font-size: 0.72rem; color: ${isSkipped ? '#d97706' : '#ef4444'}; font-weight: 700;">${escapeHtml(badgeText)}</span>
-                <button type="button" class="btn btn-warning btn-compact nc-card-retry-btn" data-job-id="${itemJobId}" title="Bu işlemi tekrar sıraya al" style="padding: 2px 8px; font-size: 0.7rem; font-weight: 700;">Tekrar Sıraya Al</button>
+                ${retryBtn}
             </div>
         `;
 
@@ -5864,6 +5879,16 @@ export async function refreshFailedItems(activeJobId) {
 export async function retryFailedItems(jobId) {
     try {
         const targetId = jobId || ncState.activeJobId || '';
+        // Only FAILED items are retried; say so when SKIPPED ones are listed.
+        const rows = targetId ? lastFailedItems.filter((it) => !it.job_id || it.job_id === targetId) : lastFailedItems;
+        const st = failedListRetryState(rows);
+        if (st.skipped > 0) {
+            const ok = await showAppConfirm(
+                tf('diff_retry_failed_only_confirm', 'Yalnızca başarısız {failed} öğe yeniden denenecek. Atlanan {skipped} öğe yeniden denenmez: karşılaştırmadan sonra değiştiler; onlar için yeniden karşılaştırın (F9).', { failed: st.failed, skipped: st.skipped }),
+                t('nc_queue_retry_failed', '⚠️ Sadece Başarısız Olanları Tekrar Sıraya Al')
+            );
+            if (!ok) return;
+        }
         await callApp('NCRetryFailedItems', targetId);
         // (was showToast, which is not defined in this module: ReferenceError)
         logAction('INFO', t('nc_retry_success', 'Başarısız dosyalar yeniden aktarım kuyruğuna alındı.'));

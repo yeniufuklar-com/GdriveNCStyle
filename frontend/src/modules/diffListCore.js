@@ -204,6 +204,20 @@ export function skipReasonText(code, tfn = fallbackTf) {
     return def ? tfn(def[0], def[1]) : c;
 }
 
+// Queue drawer "failed" list: counts of FAILED and SKIPPED rows and whether
+// the job-wide retry is offered. A job-wide retry re-runs FAILED items only;
+// SKIPPED items (changed since the compare) are never retried — the user
+// compares again (F9). A list of SKIPPED rows only offers no retry.
+export function failedListRetryState(items) {
+    let failed = 0;
+    let skipped = 0;
+    for (const it of Array.isArray(items) ? items : []) {
+        if (String((it && it.status) || '').toUpperCase() === 'SKIPPED') skipped++;
+        else failed++;
+    }
+    return { failed, skipped, showRetry: failed > 0 };
+}
+
 // ---------------------------------------------------------------------------
 // Compare tab helpers (Task 12)
 

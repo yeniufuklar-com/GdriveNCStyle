@@ -12,13 +12,15 @@ import {
     defaultCategories, buildSummaryText, statusClass, categoryDefsFor, categoryCountFor, makeSeq,
     panelSideForDiff, relPathInRoot, skipReasonText,
     migrateCompareHistoryEntry, compareHistoryKey, compareBadgeCounts, sourceKindClass,
-    contentVerifyAllowed, driveDedupSide, diffStatusLabel, encodeCompareFavorite, compareFavoriteToDisk
+    contentVerifyAllowed, driveDedupSide, diffStatusLabel, encodeCompareFavorite, compareFavoriteToDisk,
+    failedListRetryState
 } from './diffListCore.js';
 
 export {
     defaultCategories, buildSummaryText, statusClass, panelSideForDiff, relPathInRoot, skipReasonText,
     migrateCompareHistoryEntry, compareHistoryKey, compareBadgeCounts, sourceKindClass,
-    contentVerifyAllowed, driveDedupSide, diffStatusLabel, encodeCompareFavorite, compareFavoriteToDisk
+    contentVerifyAllowed, driveDedupSide, diffStatusLabel, encodeCompareFavorite, compareFavoriteToDisk,
+    failedListRetryState
 };
 
 export const diffState = { current: null };

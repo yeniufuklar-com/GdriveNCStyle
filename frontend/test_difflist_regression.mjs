@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {
     defaultCategories, buildSummaryText, statusClass, panelSideForDiff, relPathInRoot, skipReasonText,
     migrateCompareHistoryEntry, compareHistoryKey, compareBadgeCounts, sourceKindClass,
-    contentVerifyAllowed, driveDedupSide, diffStatusLabel, encodeCompareFavorite, compareFavoriteToDisk, categoryDefsFor, categoryCountFor
+    contentVerifyAllowed, driveDedupSide, diffStatusLabel, encodeCompareFavorite, compareFavoriteToDisk, categoryDefsFor, categoryCountFor,
+    failedListRetryState
 } from './src/modules/diffListCore.js';
 
 assert.deepEqual(defaultCategories('delete'), ['only_here']);
@@ -220,5 +221,12 @@ assert.equal(diffStatusLabel('right_only'), 'Yalnızca sağda');
 assert.equal(diffStatusLabel('name_conflict'), 'Ad çakışması (elle çözülmeli)');
 assert.equal(diffStatusLabel('weird'), 'weird');
 assert.equal(diffStatusLabel('modified', (k, fb) => 'T:' + k), 'T:diff_st_modified');
+
+// Queue drawer: SKIPPED items are never retried by a job-wide retry.
+assert.deepEqual(failedListRetryState([]), { failed: 0, skipped: 0, showRetry: false });
+assert.deepEqual(failedListRetryState([{ status: 'SKIPPED' }, { status: 'skipped' }]), { failed: 0, skipped: 2, showRetry: false });
+assert.deepEqual(failedListRetryState([{ status: 'FAILED' }, { status: 'SKIPPED' }]), { failed: 1, skipped: 1, showRetry: true });
+assert.deepEqual(failedListRetryState([{ status: 'FAILED' }, {}]), { failed: 2, skipped: 0, showRetry: true }); // unknown status counts as failed
+assert.deepEqual(failedListRetryState(null), { failed: 0, skipped: 0, showRetry: false });
 
 console.log('✅ diffList regression passed.');

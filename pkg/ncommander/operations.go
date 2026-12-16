@@ -67,7 +67,8 @@ type TransferJob struct {
 	CleanupDirs []string
 	// Resumed: this run continues an earlier job record (halt, pause or a
 	// restart). A resumed job keeps re-verifying the snapshots stored in its
-	// items (§12.5) although DiffID is gone; a retry (new record) does not.
+	// items (§12.5) although DiffID is gone; so does a retry (new record),
+	// which keeps the stored snapshots of the retried items.
 	Resumed bool
 }
 
@@ -845,9 +846,11 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 		return fmt.Errorf("hatalı aktarım kayıtları sorgulanamadı: %w", err)
 	}
 	if jobID == "" {
-		// Items of delete jobs are retried per job only (StartDeleteJob
-		// semantics): never folded into a copy of all failed items.
-		failedItems = e.withoutDeleteJobItems(failedItems)
+		// Items of delete jobs and of diff list jobs are retried per job
+		// only: never folded into an unverified copy of all failed items.
+		// SKIPPED rows (diff items that failed their re-verification) are
+		// never retried: the user compares again (F9).
+		failedItems = e.withoutDeleteJobItems(onlyFailedRows(failedItems))
 	}
 	if len(failedItems) == 0 {
 		return fmt.Errorf("bu işlem için (%s) yeniden denenecek hatalı dosya bulunamadı", jobID)
@@ -866,6 +869,15 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 		origJob, err := e.queueDB.GetJob(jobID)
 		if err == nil && origJob != nil {
 			origDetails, _ = ParseQueueItemsJSON(origJob.ItemsJSON)
+			if isDiffJobDetails(origDetails) {
+				// A diff job's retry runs only its FAILED items; a SKIPPED
+				// item changed since the compare and is never re-run
+				// without a new compare.
+				failedItems = onlyFailedRows(failedItems)
+				if len(failedItems) == 0 {
+					return fmt.Errorf("bu işte (%s) yeniden denenecek hatalı öğe yok; atlanan öğeler için yeniden karşılaştırın (F9)", jobID)
+				}
+			}
 			parsed, perr := parseJobOp(origJob.OpType)
 			if perr != nil {
 				return perr
@@ -916,7 +928,7 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 
 	if op == OpDelete {
 		// A delete job's retry is a delete job again: same source, exact
-		// names, no snapshots (the user chose to retry), no target.
+		// names, the stored snapshots (re-verified again), no target.
 		e.log("INFO", i18n.Tf("log_operations_009", "NCommander: %d adet başarısız dosya yeniden kuyruğa ekleniyor (Orijinal İş: %s)...", len(items), jobID))
 		_, err := e.startDeleteJob(context.Background(), srcFs, deleteRetryDetails(origDetails, failedItems), "")
 		return err
@@ -929,11 +941,14 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 
 	e.log("INFO", i18n.Tf("log_operations_009", "NCommander: %d adet başarısız dosya yeniden kuyruğa ekleniyor (Orijinal İş: %s)...", len(items), jobID))
 
-	if hasRelTarget(origDetails) || hasAnySnapshot(origDetails) || anyExactName(origDetails) {
-		// A retry never re-verifies snapshots (the user chose to retry the
-		// item, §12.6), not even when it is later resumed: they are not
-		// stored. A diff list item keeps its exact name (ExactName).
-		details := retryWithoutSnapshots(retryItemDetails(srcFs.Kind(), tgtFs.Kind(), targetDir, origDetails, failedItems), hasAnySnapshot(origDetails) || anyExactName(origDetails))
+	if hasRelTarget(origDetails) || isDiffJobDetails(origDetails) {
+		// A retried diff item keeps its stored snapshots (Snapshot,
+		// TargetSnapshot): it is re-verified like the first attempt, so an
+		// item changed since the compare (or by the failed attempt) is
+		// SKIPPED again — the safe direction. Children of a folder item
+		// carry no snapshot (size+MD5 verification still applies to
+		// moves). Every item keeps its exact name (ExactName).
+		details := withExactName(retryItemDetails(srcFs.Kind(), tgtFs.Kind(), targetDir, origDetails, failedItems), isDiffJobDetails(origDetails))
 		_, err := e.startTransferDetails(context.Background(), op, srcFs, details, tgtFs, targetDir, conflict, workers, maxSpeed, nil, "", "", nil)
 		return err
 	}
@@ -1761,13 +1776,10 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 		e.log("ERROR", msg)
 		return false, []string{msg}, nil
 	}
+	// Every item that carries snapshots is re-verified (§12.3): jobs built
+	// from a diff list, their resumed runs (§12.5) and their retries (which
+	// keep the stored snapshots). Ordinary jobs carry no snapshots.
 	items := jobItemDetails(job)
-	if job.DiffID == "" && !job.Resumed {
-		// Only jobs built from a diff list (and their resumed runs, §12.5)
-		// re-verify snapshots (§12.3); a retry or an ordinary job keeps its
-		// RelTarget only. Ordinary jobs carry no snapshots anyway.
-		items = withoutSnapshots(items)
-	}
 	tgtFs := job.TgtFs
 	targetDir := job.TargetDir
 	conflict := job.Conflict
@@ -2371,10 +2383,9 @@ func (e *TransferEngine) streamScanAndEnqueueOpts(
 			return ctx.Err()
 		}
 		itemPath := item.Path
-		// A diff list item (snapshots set, DiffID jobs only) is the exact
-		// path the compare saw: no case-insensitive stand-in for it.
-		// A retry of a diff item keeps the exact name (ExactName) although
-		// its snapshots are dropped.
+		// A diff list item (snapshots set) is the exact path the compare
+		// saw: no case-insensitive stand-in for it. Children of a retried
+		// folder item have no snapshot but keep the exact name (ExactName).
 		diffItem := item.hasSnapshots() || item.ExactName
 		// The item's own target folder (RelTarget "" = the job's TargetDir).
 		itemTgtDir := itemTargetDir(tgtFs.Kind(), targetDir, item.RelTarget)
@@ -2408,6 +2419,29 @@ func (e *TransferEngine) streamScanAndEnqueueOpts(
 				}
 			}
 			parentCache[parentDir] = list
+		}
+
+		if diffItem {
+			// More than one entry answers to the item's name (exact or
+			// NFC): a duplicate appeared after the compare (Drive allows
+			// same-named items). Neither is known to be the compared item.
+			n := 0
+			for i := range list {
+				if !list[i].IsVirtual && normName(list[i].Name) == normName(baseName) {
+					n++
+				}
+			}
+			if n > 1 {
+				e.log("WARNING", i18n.Tf("log_diff_026", "NCommander: '%s' adını taşıyan birden fazla öğe var (karşılaştırmadan sonra eklenmiş olabilir); atlandı.", itemPath))
+				skipTgt := itemTgtDir
+				if item.IsDir {
+					skipTgt = joinPath(tgtFs.Kind(), itemTgtDir, targetChildName(tgtFs.Kind(), baseName))
+				}
+				if err := enqueueSkip(itemPath, baseName, skipTgt, item.IsDir, VerifyReasonChanged, item.TargetName); err != nil {
+					return err
+				}
+				continue
+			}
 		}
 
 		var matched *FileEntry

@@ -328,8 +328,9 @@ func TestDiffMoveSourceMissingIsSkippedNotFound(t *testing.T) {
 	assertSkipped(t, itemsByPath(t, f.Manager, jobID), a, VerifyReasonNotFound)
 }
 
-func TestDiffSnapshotIgnoredWithoutDiffID(t *testing.T) {
-	// Yeniden deneme / eski işler (DiffID boş): anlık görüntü karşılaştırılmaz.
+func TestDiffSnapshotVerifiedWithoutDiffID(t *testing.T) {
+	// Bir öğe anlık görüntü taşıyorsa (yeniden deneme, sürdürülen iş, DiffID
+	// boş olsa da) her zaman yeniden doğrulanır.
 	f := newDiffJobFixture(t)
 	a := filepath.Join(f.Src, "a.txt")
 	writeTestFile(t, a, "a")
@@ -337,11 +338,11 @@ func TestDiffSnapshotIgnoredWithoutDiffID(t *testing.T) {
 	if _, err := f.Manager.StartTransferDetailed(context.Background(), OpMove, "local", details, "local", f.Tgt, ConflictSmartSkip, 1, 0, "", nil); err != nil {
 		t.Fatal(err)
 	}
-	if fe := waitFinished(t, f.Manager, f.Finished); len(fe.Errors) > 0 || fe.Skipped != 0 {
+	if fe := waitFinished(t, f.Manager, f.Finished); len(fe.Errors) > 0 || fe.Skipped != 1 {
 		t.Fatalf("errors=%v skipped=%d", fe.Errors, fe.Skipped)
 	}
-	assertFile(t, filepath.Join(f.Tgt, "a.txt"), "a")
-	assertMissing(t, a)
+	assertFile(t, a, "a")
+	assertMissing(t, filepath.Join(f.Tgt, "a.txt"))
 }
 
 func TestDiffMoveSkipsChangedFolder(t *testing.T) {
@@ -664,32 +665,6 @@ func TestDiffSnapshotsVerifiedOnResume(t *testing.T) {
 	assertFile(t, filepath.Join(f.Tgt, "b.txt"), "b")
 }
 
-func TestDiffRetryOfSkippedItemSkipsVerification(t *testing.T) {
-	// Atlanan öğe "başarısız öğeleri yeniden dene" ile listelenir; yeniden
-	// deneme (DiffID yok) anlık görüntüyü karşılaştırmaz: kullanıcı onu
-	// bilerek yeniden denemiştir.
-	f := newDiffJobFixture(t)
-	a := filepath.Join(f.Src, "a.txt")
-	writeTestFile(t, a, "a")
-	details := []QueueItemDetail{{Path: a, Name: "a.txt", Snapshot: fileSnap(t, a)}}
-	writeTestFile(t, a, "a changed")
-	jobID, err := f.Manager.StartTransferDetailed(context.Background(), OpMove, "local", details, "local", f.Tgt, ConflictSmartSkip, 1, 0, "diff_1", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fe := waitFinished(t, f.Manager, f.Finished); fe.Skipped != 1 {
-		t.Fatalf("first run skipped = %d", fe.Skipped)
-	}
-	if err := f.Manager.RetryFailedItems(jobID); err != nil {
-		t.Fatal(err)
-	}
-	if fe := waitFinished(t, f.Manager, f.Finished); len(fe.Errors) > 0 || fe.Skipped != 0 {
-		t.Fatalf("retry errors=%v skipped=%d", fe.Errors, fe.Skipped)
-	}
-	assertFile(t, filepath.Join(f.Tgt, "a.txt"), "a changed")
-	assertMissing(t, a)
-}
-
 // --- Görev 6 düzeltme turu 1 ---
 
 // captureLogs motorun log satırlarını toplar (iş başlamadan önce kurulur).
@@ -863,39 +838,51 @@ func TestDiffRetryKeepsExactName(t *testing.T) {
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		t.Skip("needs a case-sensitive file system")
 	}
-	// Bulunamayan "A.txt" yeniden denendiğinde "a.txt" onun yerine geçmez.
+	if os.Geteuid() == 0 {
+		t.Skip("needs a non-root user (read-only target folder)")
+	}
+	// Yeniden denenen "A.txt" bulunamazsa "a.txt" onun yerine geçmez;
+	// yeniden denemenin yeniden denemesi de tam adı ve anlık görüntüyü korur.
+	// (Kopyalama: aynı dosya sisteminde taşıma yeniden adlandırmaya döner.
+	// Hedef klasör salt okunur olduğu sürece her deneme başarısız olur.)
 	f := newDiffJobFixture(t)
 	A := filepath.Join(f.Src, "A.txt")
 	writeTestFile(t, A, "A")
 	details := []QueueItemDetail{{Path: A, Name: "A.txt", Snapshot: fileSnap(t, A)}}
+	if err := os.Chmod(f.Tgt, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(f.Tgt, 0o755) })
+
+	jobID, err := f.Manager.StartTransferDetailed(context.Background(), OpCopy, "local", details, "local", f.Tgt, ConflictSmartSkip, 1, 0, "diff_1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fe := waitFinished(t, f.Manager, f.Finished); len(fe.Errors) == 0 {
+		t.Fatal("first run must fail")
+	}
+	if err := f.Manager.RetryFailedItems(jobID); err != nil {
+		t.Fatal(err)
+	}
+	if fe := waitFinished(t, f.Manager, f.Finished); len(fe.Errors) == 0 {
+		t.Fatalf("first retry must fail too: %+v", fe)
+	}
+	var retryID, itemsJSON string
+	if err := f.Manager.GetQueueDB().db.QueryRow(`SELECT id, items_json FROM queue_jobs WHERE id != ? ORDER BY created_at DESC LIMIT 1`, jobID).Scan(&retryID, &itemsJSON); err != nil {
+		t.Fatal(err)
+	}
+	if stored, _ := ParseQueueItemsJSON(itemsJSON); len(stored) != 1 || !stored[0].ExactName || stored[0].Snapshot == nil {
+		t.Fatalf("retry items = %+v, want exact name and the stored snapshot", stored)
+	}
+
+	if err := os.Chmod(f.Tgt, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Remove(A); err != nil {
 		t.Fatal(err)
 	}
 	lower := filepath.Join(f.Src, "a.txt")
 	writeTestFile(t, lower, "a different file")
-
-	jobID, err := f.Manager.StartTransferDetailed(context.Background(), OpMove, "local", details, "local", f.Tgt, ConflictSmartSkip, 1, 0, "diff_1", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fe := waitFinished(t, f.Manager, f.Finished); fe.Skipped != 1 {
-		t.Fatalf("first run skipped = %d", fe.Skipped)
-	}
-	if err := f.Manager.RetryFailedItems(jobID); err != nil {
-		t.Fatal(err)
-	}
-	if fe := waitFinished(t, f.Manager, f.Finished); len(fe.Errors) > 0 || fe.Skipped != 1 {
-		t.Fatalf("retry errors=%v skipped=%d", fe.Errors, fe.Skipped)
-	}
-	assertFile(t, lower, "a different file")
-	assertMissing(t, filepath.Join(f.Tgt, "a.txt"))
-	assertMissing(t, filepath.Join(f.Tgt, "A.txt"))
-
-	// Yeniden denemenin yeniden denemesi de tam adı korur.
-	var retryID string
-	if err := f.Manager.GetQueueDB().db.QueryRow(`SELECT id FROM queue_jobs WHERE id != ? ORDER BY created_at DESC LIMIT 1`, jobID).Scan(&retryID); err != nil {
-		t.Fatal(err)
-	}
 	if err := f.Manager.RetryFailedItems(retryID); err != nil {
 		t.Fatal(err)
 	}

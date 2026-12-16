@@ -1899,5 +1899,9 @@
   "diff_cat_sync_newer_wins": "Geändert — die neuere Seite gewinnt",
   "diff_skip_changed": "seit dem Vergleich geändert",
   "diff_skip_not_found": "nicht gefunden",
-  "diff_skip_too_large": "zu groß zur Überprüfung"
+  "diff_skip_too_large": "zu groß zur Überprüfung",
+  "log_diff_026": "NCommander: Mehr als ein Element heißt '%s' (eines wurde möglicherweise nach dem Vergleich hinzugefügt); übersprungen.",
+  "diff_skipped_hint": "Erneut vergleichen (F9)",
+  "diff_retry_failed_only_title": "Nur die fehlgeschlagenen Elemente dieses Auftrags erneut einreihen",
+  "diff_retry_failed_only_confirm": "Nur die {failed} fehlgeschlagenen Elemente werden erneut versucht. Die {skipped} übersprungenen Elemente werden nicht erneut versucht: Sie haben sich nach dem Vergleich geändert; vergleichen Sie dafür erneut (F9)."
 }
