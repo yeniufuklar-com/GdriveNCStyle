@@ -220,6 +220,7 @@ export namespace config {
 	    log_height?: number;
 	    cleanup_empty_created_dirs?: boolean;
 	    concurrency_mode: string;
+	    progress_auto_hide_sec: number;
 	    daily_upload_soft_limit_gb?: number;
 	    storage_space_guard?: boolean;
 	    strict_idempotent_create?: boolean;
@@ -282,6 +283,7 @@ export namespace config {
 	        this.log_height = source["log_height"];
 	        this.cleanup_empty_created_dirs = source["cleanup_empty_created_dirs"];
 	        this.concurrency_mode = source["concurrency_mode"];
+	        this.progress_auto_hide_sec = source["progress_auto_hide_sec"];
 	        this.daily_upload_soft_limit_gb = source["daily_upload_soft_limit_gb"];
 	        this.storage_space_guard = source["storage_space_guard"];
 	        this.strict_idempotent_create = source["strict_idempotent_create"];
