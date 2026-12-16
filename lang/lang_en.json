@@ -310,6 +310,7 @@
   "nc_ncshare_add_new": "Add Magnet Share...",
   "nc_ncshare_links_group": "Magnet Shares (NCShare)",
   "nc_op_completed_success": "Operation completed successfully.",
+  "nc_op_completed_skipped": "Operation completed; {n} item(s) changed after the compare and were skipped (Transfer Queue → Failed Transfers).",
   "nc_op_completed_with_errors": "Operation completed with some errors",
   "nc_op_file": "File:",
   "nc_op_title": "NCommander Transfer",

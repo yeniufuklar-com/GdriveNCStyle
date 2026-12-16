@@ -3033,6 +3033,10 @@ kbd {
 #tab-panel-ncommander .nc-row-selected {
     color: var(--nc-selected-bg) !important;
     font-weight: 800;
+    /* Selection-colour text on a faint selection tint of the panel; the
+       generic light-yellow .nc-row-selected background made it unreadable
+       (yellow on yellow in the classic theme). */
+    background: color-mix(in srgb, var(--nc-selected-bg) 16%, var(--nc-panel-bg)) !important;
 }
 
 #tab-panel-ncommander .nc-row-selected td {

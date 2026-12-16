@@ -5060,6 +5060,12 @@ export function describeTransferFinish(finishData) {
     } else if (stopped) {
         label = t('msg_sync_stopped', 'Durduruldu');
         fileText = t('msg_sync_stopped', 'İşlem kullanıcı tarafından durduruldu.');
+    } else if ((Number(d.skipped) || 0) > 0) {
+        // Diff-list job: items that changed since the compare were left
+        // untouched (SKIPPED); they are listed under "Hatalı Aktarımlar".
+        label = '100%';
+        fileText = `⚠️ ${t('nc_op_completed_skipped', 'İşlem tamamlandı; karşılaştırmadan sonra değişen {n} öğe atlandı (Kuyruk → Hatalı Aktarımlar).')
+            .split('{n}').join(String(Number(d.skipped)))}`;
     } else {
         label = '100%';
         fileText = `✅ ${t('nc_op_completed_success', 'İşlem başarıyla tamamlandı.')}`;

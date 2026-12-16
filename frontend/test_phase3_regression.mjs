@@ -992,6 +992,14 @@ assert.equal(zeroView.percent, 0, 'halted with nothing processed shows 0%');
 const okView = describeTransferFinish(fakeT, hm, { stopped: false, processed: 10, total: 10, errors: [] });
 assert.equal(okView.percent, 100);
 assert.ok(okView.fileText.includes('nc_op_completed_success'), 'normal completion still says success');
+const skipView = describeTransferFinish(fakeT, hm, { stopped: false, processed: 3, total: 3, errors: [], skipped: 2 });
+assert.ok(skipView.fileText.includes('nc_op_completed_skipped') && !skipView.fileText.includes('nc_op_completed_success'),
+    'a diff job with skipped (changed since compare) items must say so, not plain success');
+for (const lang of supportedLangs) {
+    const dict = JSON.parse(fs.readFileSync(path.join(rootDir, 'lang', `lang_${lang}.json`), 'utf8'));
+    assert.ok(String(dict.nc_op_completed_skipped || '').includes('{n}'), `lang_${lang}.json nc_op_completed_skipped must carry {n}`);
+}
+assert.equal(skipView.showErrorsAlert, false, 'skipped items are not errors');
 const errView = describeTransferFinish(fakeT, hm, { stopped: false, processed: 10, total: 10, errors: ['x'] });
 assert.equal(errView.showErrorsAlert, true, 'a normal job with errors still shows the errors alert');
 const stopView = describeTransferFinish(fakeT, hm, { stopped: true, halt_code: 'storage_full', processed: 2, total: 10 });
