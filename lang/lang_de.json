@@ -1684,6 +1684,7 @@
   "log_merge_ops_015": "NCommander [Doppelte Datei]: MD5 für '%s' konnte nicht überprüft werden (masterErr=%v, dupErr=%v), Löschen übersprungen, um Datenverlust zu vermeiden.",
   "log_operations_064": "NCommander: %s pausiert [%s/%s]. (%d / %d Vorgänge abgeschlossen; der Rest wartet, der Auftrag kann im Warteschlangen-Panel fortgesetzt werden)",
   "log_operations_065": "NCommander: %s wegen eines dauerhaften Fehlers (%s) gestoppt. (%d / %d Vorgänge abgeschlossen; der Rest wartet)",
+  "log_operations_066": "NCommander: %s abgeschlossen; %d seit dem Vergleich geänderte Element(e) übersprungen. (%d Vorgänge, %s)",
   "log_op_title_copy": "Kopieren",
   "log_op_title_move": "Verschieben",
   "log_ui_main_01": "Startfehler: {p0}",

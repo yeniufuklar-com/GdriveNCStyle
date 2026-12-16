@@ -1684,6 +1684,7 @@
   "log_merge_ops_015": "NCommander [Duplicate File]: MD5 could not be verified for '%s' (masterErr=%v, dupErr=%v), delete skipped to prevent data loss.",
   "log_operations_064": "NCommander: %s paused [%s/%s]. (%d / %d operations completed; the rest are pending, the job can be resumed from the queue panel)",
   "log_operations_065": "NCommander: %s stopped by a permanent error (%s). (%d / %d operations completed; the rest are pending)",
+  "log_operations_066": "NCommander: %s finished; %d item(s) that changed since the comparison were skipped. (%d operations, %s)",
   "log_op_title_copy": "Copy",
   "log_op_title_move": "Move",
   "log_ui_main_01": "Startup error: {p0}",

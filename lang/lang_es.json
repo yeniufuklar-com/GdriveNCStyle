@@ -1684,6 +1684,7 @@
   "log_merge_ops_015": "NCommander [Archivo duplicado]: no se pudo verificar el MD5 de '%s' (masterErr=%v, dupErr=%v); eliminación omitida para evitar pérdida de datos.",
   "log_operations_064": "NCommander: %s en pausa [%s/%s]. (%d / %d operaciones completadas; el resto queda pendiente, el trabajo puede reanudarse desde el panel de la cola)",
   "log_operations_065": "NCommander: %s detenido por un error permanente (%s). (%d / %d operaciones completadas; el resto queda pendiente)",
+  "log_operations_066": "NCommander: %s terminado; se omitieron %d elemento(s) que cambiaron desde la comparación. (%d operaciones, %s)",
   "log_op_title_copy": "Copia",
   "log_op_title_move": "Movimiento",
   "log_ui_main_01": "Error de inicio: {p0}",

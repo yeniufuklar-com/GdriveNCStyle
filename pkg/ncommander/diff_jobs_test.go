@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -557,6 +558,7 @@ func TestDiffCopySkipsSourceChangedSinceCompare(t *testing.T) {
 	writeAt(t, filepath.Join(R, "m.txt"), "old", old)
 
 	v := compareLocal(t, f.Manager, L, R)
+	logs := captureLogs(f.Manager)
 	writeAt(t, filepath.Join(L, "d.txt"), "", old)               // emptied
 	writeAt(t, filepath.Join(L, "N", "added.txt"), "added", old) // folder grew
 	writeAt(t, filepath.Join(L, "m.txt"), "truncated", newer)    // overwrite source changed
@@ -577,4 +579,18 @@ func TestDiffCopySkipsSourceChangedSinceCompare(t *testing.T) {
 	assertFile(t, filepath.Join(R, "keep.txt"), "keep") // unchanged items still copy
 	// Copy never touches the source.
 	assertFile(t, filepath.Join(L, "N", "added.txt"), "added")
+	// The run's last log line names the skipped items instead of claiming
+	// success.
+	skippedLine := false
+	for _, l := range logs() {
+		if strings.Contains(l, "başarıyla tamamlandı") {
+			t.Fatalf("a run with skipped items logged success: %s", l)
+		}
+		if strings.HasPrefix(l, "WARNING") && strings.Contains(l, "öğe atlandı") {
+			skippedLine = true
+		}
+	}
+	if !skippedLine {
+		t.Fatalf("expected a WARNING line naming the skipped items; logs: %v", logs())
+	}
 }

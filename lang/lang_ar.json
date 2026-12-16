@@ -1684,6 +1684,7 @@
   "log_merge_ops_015": "NCommander [ملف مكرر]: تعذر التحقق من MD5 لـ '%s' (masterErr=%v، dupErr=%v)، تم تخطي الحذف لتجنب فقدان البيانات.",
   "log_operations_064": "NCommander: %s متوقف مؤقتاً [%s/%s]. (اكتمل %d / %d عملية؛ الباقي منتظر، ويمكن استئناف المهمة من لوحة قائمة الانتظار)",
   "log_operations_065": "NCommander: توقف %s بسبب خطأ دائم (%s). (اكتمل %d / %d عملية؛ الباقي منتظر)",
+  "log_operations_066": "NCommander: اكتمل %s؛ تم تخطي %d عنصر تغيّر منذ المقارنة. (%d عملية، %s)",
   "log_op_title_copy": "النسخ",
   "log_op_title_move": "النقل",
   "log_ui_main_01": "خطأ في بدء التشغيل: {p0}",

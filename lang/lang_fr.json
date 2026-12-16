@@ -1684,6 +1684,7 @@
   "log_merge_ops_015": "NCommander [Fichier en double] : impossible de vérifier le MD5 de '%s' (masterErr=%v, dupErr=%v), suppression ignorée pour éviter une perte de données.",
   "log_operations_064": "NCommander : %s en pause [%s/%s]. (%d / %d opérations terminées ; le reste est en attente, la tâche peut reprendre depuis le panneau de la file)",
   "log_operations_065": "NCommander : %s arrêté par une erreur permanente (%s). (%d / %d opérations terminées ; le reste est en attente)",
+  "log_operations_066": "NCommander : %s terminé ; %d élément(s) modifié(s) depuis la comparaison ignoré(s). (%d opérations, %s)",
   "log_op_title_copy": "Copie",
   "log_op_title_move": "Déplacement",
   "log_ui_main_01": "Erreur au démarrage : {p0}",

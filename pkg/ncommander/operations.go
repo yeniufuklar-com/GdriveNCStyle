@@ -2301,6 +2301,10 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 		errCount := len(transferErrors)
 		errorsMu.Unlock()
 		e.log("WARNING", i18n.Tf("log_operations_026", "NCommander: %s işlemi %d hata ile tamamlandı. (%d işlem, %s)", opTitle, errCount, finalProcessed, FormatSizeDisplay(finalBytes, false)))
+	} else if skipped := e.skippedCount.Load(); skipped > 0 {
+		// Diff-list items that changed since the compare were left alone:
+		// the job ran to the end, but not everything listed was done.
+		e.log("WARNING", i18n.Tf("log_operations_066", "NCommander: %s işlemi tamamlandı; karşılaştırmadan sonra değişen %d öğe atlandı. (%d işlem, %s)", opTitle, skipped, finalProcessed, FormatSizeDisplay(finalBytes, false)))
 	} else {
 		e.log("INFO", i18n.Tf("log_operations_027", "NCommander: %s işlemi başarıyla tamamlandı! (%d işlem, %s)", opTitle, finalProcessed, FormatSizeDisplay(finalBytes, false)))
 	}
