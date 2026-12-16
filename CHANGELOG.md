@@ -6,6 +6,7 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 ## [Unreleased]
 
 ### Fixed
+- Diff list confirm dialog (F5/F6/F8) now says when the job is limited to the selected item or the current folder, shows the category counts for that scope, and offers a "Whole difference list" button. When the scope has nothing to process it says so, and the disabled Confirm button now looks disabled.
 - Windows installer no longer prints `ERROR: The process "GDriveTools.exe" not found.` when the app is not running; it logs that the close step was skipped instead.
 
 ## [3.8.1] - 2026-12-16

@@ -46,6 +46,10 @@ type DiffJobPreview struct {
 	Source             DiffRoot   `json:"source"`
 	Target             DiffRoot   `json:"target"`
 	PermanentDelete    bool       `json:"permanent_delete"`
+	// ScopeCounts: kapsam daraltıldığında (seçim ya da alt klasör) her
+	// kategorinin kapsam içindeki öğe sayısı, işaretli kategorilerden
+	// bağımsız. Tüm listede ve eşitlemede nil: pencere özeti kullanır.
+	ScopeCounts map[string]int `json:"scope_counts,omitempty"`
 }
 
 // DiffJobStartResult NCDiffStartJob'un sonucu: kuyruğa giren işlerin
@@ -80,6 +84,9 @@ const (
 	DiffCatConflict           = "conflict"
 )
 
+// diffAllCategories: pencerenin gösterdiği tüm kategoriler.
+var diffAllCategories = []string{DiffCatOnlyHere, DiffCatModified, DiffCatModifiedNewerHere, DiffCatModifiedNewerThere, DiffCatConflict}
+
 const diffPreviewMaxItems = 500
 
 // diffDirection bir yöndeki seçim: from tarafındaki öğeler (sıralı).
@@ -95,6 +102,7 @@ type diffPlan struct {
 	excludedBlocked int
 	excludedLocked  int
 	sameUntouched   int64
+	scopeCounts     map[string]int
 }
 
 func (p *diffPlan) total() int {
@@ -246,6 +254,12 @@ func (m *Manager) planDiffJobLocked(req DiffJobRequest) (*diffPlan, error) {
 		}
 	}
 
+	if scopes != nil && !plan.sync {
+		plan.scopeCounts = map[string]int{}
+		for _, c := range diffAllCategories {
+			plan.scopeCounts[c] = 0
+		}
+	}
 	for i := range set.Items {
 		it := &set.Items[i]
 		if !diffInScope(it.RelPath, scopes) {
@@ -259,6 +273,13 @@ func (m *Manager) planDiffJobLocked(req DiffJobRequest) (*diffPlan, error) {
 			// öğenin kendisi burada elenir (§7.3 kural 4).
 			plan.excludedBlocked++
 			continue
+		}
+		if plan.scopeCounts != nil {
+			for _, c := range diffAllCategories {
+				if diffCategoryMatch(it, plan.dirs[0].from, map[string]bool{c: true}) {
+					plan.scopeCounts[c]++
+				}
+			}
 		}
 		for d := range plan.dirs {
 			if !diffCategoryMatch(it, plan.dirs[d].from, cats) {
@@ -323,6 +344,7 @@ func (m *Manager) PreviewDiffJob(req DiffJobRequest) (*DiffJobPreview, error) {
 		ExcludedBlocked:    plan.excludedBlocked,
 		ExcludedLocked:     plan.excludedLocked,
 		SameFilesUntouched: plan.sameUntouched,
+		ScopeCounts:        plan.scopeCounts,
 		Source:             diffRootOf(set, from),
 	}
 	if plan.op != OpDelete {

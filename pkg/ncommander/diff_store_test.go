@@ -361,3 +361,33 @@ func (m *Manager) registerDiffJobForTest(jobID, setID string, op OperationType, 
 	s.jobs[jobID].setID = setID
 	s.rebuildLockAncLocked()
 }
+
+// A narrowed scope reports each category's count inside the scope, whatever
+// the ticked categories, so the dialog's checkboxes match its summary.
+func TestPreviewScopeCountsFollowScope(t *testing.T) {
+	m := NewManager(nil, nil, nil)
+	_, _, _ = previewSet(t, m)
+
+	p, err := m.PreviewDiffJob(DiffJobRequest{DiffID: "d1", Op: "copy", Side: DiffSideLeft, Categories: []string{"only_here"}, ScopePaths: []string{"S"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{"only_here": 1, "modified": 1, "modified_newer_here": 1, "modified_newer_there": 0, "conflict": 0}
+	for k, v := range want {
+		if got, ok := p.ScopeCounts[k]; !ok || got != v {
+			t.Fatalf("ScopeCounts[%s] = %d (present %v), want %d; all %v", k, got, ok, v, p.ScopeCounts)
+		}
+	}
+
+	// A scope with no diffs (an identical file): every count is 0.
+	p, err = m.PreviewDiffJob(DiffJobRequest{DiffID: "d1", Op: "copy", Side: DiffSideLeft, Categories: []string{"only_here"}, ScopePaths: []string{"same.txt"}})
+	if err != nil || p.TotalItems != 0 || p.ScopeCounts == nil || p.ScopeCounts["only_here"] != 0 {
+		t.Fatalf("empty scope preview = %+v, %v", p, err)
+	}
+
+	// Whole list: no scope counts (the dialog uses the diff summary).
+	p, err = m.PreviewDiffJob(DiffJobRequest{DiffID: "d1", Op: "copy", Side: DiffSideLeft, Categories: []string{"only_here"}})
+	if err != nil || p.ScopeCounts != nil {
+		t.Fatalf("whole-list ScopeCounts = %v, %v", p.ScopeCounts, err)
+	}
+}

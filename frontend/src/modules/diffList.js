@@ -124,8 +124,10 @@ const MAX_LIST = 500;
 // Confirm dialog. Resolves job ids, {legacy:true} or null (cancel).
 // allowLegacy=false hides the "apply without the diff list" option (callers
 // with no legacy flow, e.g. the Compare tab); queuedText replaces the success
-// toast text.
-export function openDiffJobDialog({ op, side, scopePaths = [], allowLegacy = true, queuedText = '' }) {
+// toast text. scopeLabel describes a narrowed scopePaths (selection or
+// sub-folder); the dialog shows it with a button that widens the job to the
+// whole diff list.
+export function openDiffJobDialog({ op, side, scopePaths = [], scopeLabel = '', allowLegacy = true, queuedText = '' }) {
     return new Promise((resolve) => {
         const diffId = diffState.current ? diffState.current.id : '';
         const selected = new Set(defaultCategories(op));
@@ -133,6 +135,9 @@ export function openDiffJobDialog({ op, side, scopePaths = [], allowLegacy = tru
         let preview = null;
         let debounce = null;
         let busy = false;
+        let scope = Array.isArray(scopePaths) ? scopePaths.slice() : [];
+        const narrowed = () => scope.length > 0;
+        const catLabels = new Map();
 
         const overlay = document.createElement('div');
         overlay.className = 'modal-overlay nc-diff-dialog-overlay';
@@ -140,11 +145,13 @@ export function openDiffJobDialog({ op, side, scopePaths = [], allowLegacy = tru
         overlay.innerHTML = `
             <div class="nc-diff-dialog" role="dialog" aria-modal="true">
                 <h3 class="nc-diff-dlg-title"></h3>
+                <div class="nc-diff-dlg-scope"><span class="nc-diff-dlg-scope-text"></span><button type="button" class="btn-secondary nc-diff-dlg-scope-all"></button></div>
                 <div class="nc-diff-dlg-cats"></div>
                 <div class="nc-diff-dlg-summary"></div>
                 <div class="nc-diff-dlg-target"></div>
                 <div class="nc-diff-dlg-list"></div>
                 <div class="nc-diff-dlg-excluded"></div>
+                <div class="nc-diff-dlg-empty"></div>
                 <div class="nc-diff-dlg-warning"></div>
                 <label class="nc-diff-dlg-legacy"><input type="checkbox"> <span></span></label>
                 <div class="nc-diff-dlg-error"></div>
@@ -163,18 +170,41 @@ export function openDiffJobDialog({ op, side, scopePaths = [], allowLegacy = tru
         btnOk.textContent = t('diff_dlg_confirm', 'Onayla');
         const legacyCb = q('.nc-diff-dlg-legacy input');
         if (!allowLegacy) q('.nc-diff-dlg-legacy').remove();
+        const scopeRow = q('.nc-diff-dlg-scope');
+        const btnScopeAll = q('.nc-diff-dlg-scope-all');
+        btnScopeAll.textContent = t('diff_dlg_scope_all', 'Tüm fark listesi');
+        function renderScope() {
+            if (!narrowed()) { scopeRow.style.display = 'none'; return; }
+            scopeRow.style.display = '';
+            q('.nc-diff-dlg-scope-text').textContent = scopeLabel ||
+                tf('diff_dlg_scope_many', 'Kapsam: seçili {n} öğe', { n: scope.length });
+        }
 
         const summary = (diffState.current && diffState.current.summary) || {};
         const counts = summary.counts || {};
 
-        // Counts from the diff summary; only categories it can answer exactly.
+        // Narrowed scope: counts inside the scope from the preview (unknown
+        // until it arrives). Whole list: the diff summary, only categories it
+        // can answer exactly.
         function categoryCount(key) {
+            if (narrowed()) {
+                const sc = preview && preview.scope_counts;
+                return (sc && typeof sc[key] === 'number') ? sc[key] : null;
+            }
             return categoryCountFor(op, side, key, counts, summary);
+        }
+
+        function updateCatCounts() {
+            for (const [key, { sp, base }] of catLabels) {
+                const c = categoryCount(key);
+                sp.textContent = base + (c === null ? '' : ' (' + c + ')');
+            }
         }
 
         function renderCats() {
             const box = q('.nc-diff-dlg-cats');
             box.innerHTML = '';
+            catLabels.clear();
             for (const [key, tkey, fb] of categoryDefsFor(op)) {
                 const lab = document.createElement('label');
                 lab.className = 'nc-diff-dlg-cat';
@@ -186,11 +216,11 @@ export function openDiffJobDialog({ op, side, scopePaths = [], allowLegacy = tru
                     schedulePreview();
                 });
                 const sp = document.createElement('span');
-                const c = categoryCount(key);
-                sp.textContent = t(tkey, fb) + (c === null ? '' : ' (' + c + ')');
+                catLabels.set(key, { sp, base: t(tkey, fb) });
                 lab.append(cb, sp);
                 box.appendChild(lab);
             }
+            updateCatCounts();
         }
 
         function renderPreview() {
@@ -200,7 +230,10 @@ export function openDiffJobDialog({ op, side, scopePaths = [], allowLegacy = tru
             const tgtEl = q('.nc-diff-dlg-target');
             const exEl = q('.nc-diff-dlg-excluded');
             const warnEl = q('.nc-diff-dlg-warning');
+            const emptyEl = q('.nc-diff-dlg-empty');
+            updateCatCounts();
             if (!p) {
+                emptyEl.textContent = '';
                 sumEl.textContent = q('.nc-diff-dlg-error').textContent
                     ? '' : t('diff_dlg_loading', 'Yükleniyor...');
                 listEl.innerHTML = ''; tgtEl.textContent = ''; exEl.textContent = ''; warnEl.textContent = '';
@@ -247,6 +280,9 @@ export function openDiffJobDialog({ op, side, scopePaths = [], allowLegacy = tru
                 warnEl.textContent = '';
             }
             const empty = !(p.total_items > 0 || items.length > 0);
+            emptyEl.textContent = (!empty || legacyCb.checked) ? '' : (narrowed()
+                ? t('diff_dlg_empty_scope', 'Kapsamda işlenecek fark yok. Tüm listeye uygulamak için "Tüm fark listesi" düğmesini kullanın.')
+                : t('diff_dlg_empty', 'Seçili kategorilerde işlenecek fark yok.'));
             btnOk.disabled = busy || (empty && !legacyCb.checked);
             btnOk.classList.toggle('btn-danger', op === 'delete' && !!p.permanent_delete);
             btnOk.classList.toggle('btn-primary', !(op === 'delete' && p.permanent_delete));
@@ -256,7 +292,7 @@ export function openDiffJobDialog({ op, side, scopePaths = [], allowLegacy = tru
             return {
                 diff_id: diffId, op, side,
                 categories: Array.from(selected),
-                scope_paths: scopePaths || [],
+                scope_paths: scope,
                 worker_count: currentWorkerCount(),
                 max_speed_mbps: getEffectiveMaxSpeedMBps() || 0
             };
@@ -300,6 +336,13 @@ export function openDiffJobDialog({ op, side, scopePaths = [], allowLegacy = tru
         }
 
         legacyCb.addEventListener('change', renderPreview);
+        btnScopeAll.addEventListener('click', () => {
+            if (busy) return;
+            scope = [];
+            renderScope();
+            updateCatCounts();
+            schedulePreview();
+        });
         btnCancel.addEventListener('click', () => { if (!busy) close(null); });
         overlay.addEventListener('mousedown', (e) => { if (e.target === overlay && !busy) close(null); });
         btnOk.addEventListener('click', async () => {
@@ -348,6 +391,7 @@ export function openDiffJobDialog({ op, side, scopePaths = [], allowLegacy = tru
 
         document.addEventListener('keydown', onKey, true);
         document.body.appendChild(overlay);
+        renderScope();
         renderCats();
         renderPreview();
         loadPreview();

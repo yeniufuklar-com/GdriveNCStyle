@@ -1028,6 +1028,7 @@ export namespace ncommander {
 	    source: DiffRoot;
 	    target: DiffRoot;
 	    permanent_delete: boolean;
+	    scope_counts?: Record<string, number>;
 	
 	    static createFrom(source: any = {}) {
 	        return new DiffJobPreview(source);
@@ -1046,6 +1047,7 @@ export namespace ncommander {
 	        this.source = this.convertValues(source["source"], DiffRoot);
 	        this.target = this.convertValues(source["target"], DiffRoot);
 	        this.permanent_delete = source["permanent_delete"];
+	        this.scope_counts = source["scope_counts"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

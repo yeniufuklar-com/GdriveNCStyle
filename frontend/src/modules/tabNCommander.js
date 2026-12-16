@@ -4568,6 +4568,20 @@ function diffScopeForPanel(panelId, cur, side) {
     return dirRel === '' ? [] : [dirRel];
 }
 
+// Dialog line for a narrowed scope: the selected entry's name, the number of
+// selected entries, or the sub-folder ('' = whole list, no line).
+function diffScopeLabel(panelId, scopePaths) {
+    if (!scopePaths || scopePaths.length === 0) return '';
+    const entries = getEffectiveSelectedEntries(panelId);
+    if (entries.length === 1) {
+        return tf('diff_dlg_scope_one', 'Kapsam: yalnızca seçili öğe ({name})', { name: entries[0].name });
+    }
+    if (entries.length > 1) {
+        return tf('diff_dlg_scope_many', 'Kapsam: seçili {n} öğe', { n: entries.length });
+    }
+    return tf('diff_dlg_scope_dir', 'Kapsam: yalnızca bu klasör ({path})', { path: scopePaths[0] });
+}
+
 // Side of the active panel when F5/F6/F8 work on the diff list: a ready
 // DiffSet and the panel inside one of its roots; null → legacy flow. Kept
 // synchronous so the legacy flow starts without an extra await.
@@ -4587,9 +4601,10 @@ async function tryDiffOperation(op) {
     if (!side) return false;
     const scopePaths = diffScopeForPanel(panelId, cur, side);
     if (scopePaths === null) return false;
+    const scopeLabel = diffScopeLabel(panelId, scopePaths);
     let res;
     try {
-        res = await openDiffJobDialog({ op, side, scopePaths });
+        res = await openDiffJobDialog({ op, side, scopePaths, scopeLabel });
     } catch (err) {
         showAppAlert(String((err && err.message) || err), t('dialog_title_error', 'Hata'), { type: 'error' });
         return true;
