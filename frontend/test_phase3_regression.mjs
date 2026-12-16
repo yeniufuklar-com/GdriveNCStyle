@@ -321,10 +321,18 @@ const tabNCommanderJsPath = path.join(__dirname, 'src', 'modules', 'tabNCommande
 assert.ok(fs.existsSync(tabNCommanderJsPath), 'tabNCommander.js must exist');
 const tabNCommanderJs = fs.readFileSync(tabNCommanderJsPath, 'utf8');
 
-assert.ok(tabNCommanderJs.includes('NCComparePanels'), 'tabNCommander.js must call NCComparePanels for deep recursive comparison');
-assert.ok(tabNCommanderJs.includes('renderCompareResults'), 'tabNCommander.js must import and sync results with renderCompareResults');
+// Task 11: F9 compares recursively into the shared diff list (diffList.js);
+// the Compare tab follows that DiffSet itself (no hand-off from NC).
+assert.ok(/from '\.\/diffList\.js'/.test(tabNCommanderJs), 'tabNCommander.js must use the shared diff list module');
+assert.ok(tabNCommanderJs.includes('runDiffCompare('), 'F9 must run the shared recursive diff compare');
+assert.ok(tabNCommanderJs.includes('cancelDiffCompare('), 'F9 / Esc must be able to cancel a running compare');
+assert.ok(!/callApp\('NCCompare(Panels)?'/.test(tabNCommanderJs), 'tabNCommander.js must not call the old NCComparePanels / NCCompare');
+assert.ok(!tabNCommanderJs.includes('renderCompareResults'), 'NC must not push results into the Compare tab by hand');
 assert.ok(tabNCommanderJs.includes('isComparing'), 'tabNCommander.js must guard against concurrent comparison runs with isComparing');
-assert.ok(appJs.includes('export function NCComparePanels'), 'App.js must export NCComparePanels');
+for (const fn of ['performCopy', 'performMove', 'performDelete']) {
+    const fm = tabNCommanderJs.match(new RegExp(`export async function ${fn}\\([^)]*\\)\\s*\\{([\\s\\S]*?)\\n\\}`));
+    assert.ok(fm && fm[1].includes('tryDiffOperation('), `${fn} must offer the diff list confirm dialog inside a DiffSet root`);
+}
 
 console.log('✅ Suite 8 passed: NCommander F9 deep comparison and alignment contract verified.');
 

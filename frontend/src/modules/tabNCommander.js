@@ -6,7 +6,11 @@ import { showAppAlert, showAppConfirm } from './dialogs.js';
 import { state, formatBytesProgress, setProgressFileText, formatFileSize } from './state.js';
 import { t, tf } from './i18n.js';
 import { autoSaveConfig, getEffectiveMaxSpeedMBps, formatConcurrencyStatus } from './settings.js';
-import { renderCompareResults, saveCompareHistory } from './tabCompare.js';
+import {
+    diffState, onDiffChanged, runDiffCompare, cancelDiffCompare, clearDiff, getDirMarks,
+    openDiffJobDialog, statusClass, setDiffWorkerCountProvider, panelSideForDiff, relPathInRoot,
+    skipReasonText
+} from './diffList.js';
 import { logAction } from './logger.js';
 import { matchWildcard } from './filterUtils.js';
 import { openShareDialog, copyShareLinks } from './shareDialog.js';
@@ -42,6 +46,9 @@ const callApp = (method, ...args) => {
     }
     return Promise.reject(new Error(`Wails metodu bulunamadı: ${method}`));
 };
+
+// The shared diff list's confirm dialog reads the NC worker slider.
+setDiffWorkerCountProvider(() => getWorkerCount());
 
 function getSavedFilterFolders(panelId) {
     try {
@@ -2126,6 +2133,7 @@ export async function loadPanel(panelId, targetPath, keepSelection = false) {
         const entries = await callApp('NCListEntries', panel.source, targetPath);
         panel.entries = Array.isArray(entries) ? entries : [];
         applyFilter(panelId);
+        refreshPanelDiffMarks(panelId);
     } catch (err) {
         console.error(`Panel (${panelId}) listeleme hatası:`, err);
         panel.entries = [];
@@ -2134,6 +2142,8 @@ export async function loadPanel(panelId, targetPath, keepSelection = false) {
             tbody.innerHTML = `<tr><td colspan="${getVisibleColumnCount(panelId)}" class="nc-error-cell">⚠️ ${escapeHtml(t('title_error', 'Hata'))}: ${escapeHtml(err.message || String(err))}</td></tr>`;
         }
         updatePanelFooter(panelId);
+        panel.diffMarks = null;
+        updateDiffBanner(panelId);
         // Changed SFTP host key / FTPS certificate: ask the user (not awaited, so
         // the panel leaves its loading state); retry after an explicit trust.
         if (isHostKeyMismatchError(err) && isRemoteProfileSource(panel.source)) {
@@ -2326,6 +2336,7 @@ function renderTable(panelId) {
         if (panel.selectedItems.has(getEntryKey(entry))) {
             tr.classList.add('nc-row-selected');
         }
+        applyDiffMarkToRow(tr, diffMarkForEntry(panel, entry));
 
         const isDrive = entry.full_path && /^[A-Za-z]:\\?$/.test(entry.full_path);
         const icon = isVirtualSharedRoot ? '👥' : (isDrive ? '💽' : (entry.is_dir ? '📁' : getFileIcon(entry.extension)));
@@ -2866,6 +2877,8 @@ export function showContextMenu(clientX, clientY) {
     if (ncCtxDelete) ncCtxDelete.style.display = includesVirtualRoot ? 'none' : '';
     if (ncCtxDeletePerm) ncCtxDeletePerm.style.display = (isLocalPanel && !includesVirtualRoot && !isVirtualCurrentDir) ? '' : 'none';
     if (ncCtxMkdir) ncCtxMkdir.style.display = (isVirtualCurrentDir || includesVirtualRoot) ? 'none' : '';
+    const ncCtxDiffClear = document.getElementById('nc-ctx-diff-clear');
+    if (ncCtxDiffClear) ncCtxDiffClear.style.display = (diffState.current && !ncState.isComparing) ? '' : 'none';
 
     if (isGDrive && canShareSelection(ncState.activePanelId)) {
         if (shareMenu) shareMenu.style.display = '';
@@ -3117,6 +3130,9 @@ export async function confirmDriveQuota(srcPanel, tgtPanel, opType, selectedEntr
  * Operations: F5 Copy, F6 Move, F7 MkDir, F8 Delete
  */
 export async function performCopy() {
+    // Inside a ready DiffSet root: act on the diff list (target = the
+    // DiffSet's opposite root); {legacy:true} falls through to today's flow.
+    if (diffOperationSide() && await tryDiffOperation('copy')) return;
     const srcPanel = ncState.panels[ncState.activePanelId];
     const tgtPanelId = ncState.activePanelId === 'left' ? 'right' : 'left';
     const tgtPanel = ncState.panels[tgtPanelId];
@@ -3163,6 +3179,9 @@ export async function performCopy() {
 }
 
 export async function performMove() {
+    // Inside a ready DiffSet root: act on the diff list (target = the
+    // DiffSet's opposite root); {legacy:true} falls through to today's flow.
+    if (diffOperationSide() && await tryDiffOperation('move')) return;
     const srcPanel = ncState.panels[ncState.activePanelId];
     const tgtPanelId = ncState.activePanelId === 'left' ? 'right' : 'left';
     const tgtPanel = ncState.panels[tgtPanelId];
@@ -3342,6 +3361,8 @@ export async function performDelete(options = {}) {
         showAppAlert(t('shared_with_me_read_only_root', "'Benimle Paylaşılanlar' sanal kökü üzerinde bu işlem yapılamaz."), t('dialog_title_warning', 'Uyarı'), { type: 'warning' });
         return;
     }
+    // Diff list mode (queued delete, local → trash); Shift+Del stays legacy.
+    if (!requestedPermanent && diffOperationSide() && await tryDiffOperation('delete')) return;
     const items = getEffectiveSelection(ncState.activePanelId);
     if (!items || items.length === 0) {
         showAppAlert(t('msg_select_at_least_one_folder', 'Seçim yapılmadı.'), t('dialog_title_info', 'Bilgi'), { type: 'info' });
@@ -4337,143 +4358,375 @@ function switchPropertiesTab(tabName) {
 /**
  * F9 Compare Directories (Deep Recursive Comparison matching Compare Tab)
  */
-export async function comparePanels() {
+// ---------------------------------------------------------------------------
+// Shared diff list (F9) integration: panel marks, stale banner, diff-aware
+// F5/F6/F8. The DiffSet lives in the backend; diffList.js mirrors it.
+
+// Statuses whose entries F9 selects in the displayed directories.
+const DIFF_SELECT_STATUSES = new Set(['left_only', 'right_only', 'modified', 'conflict', 'contains']);
+const DIFF_ROW_CLASSES = ['nc-diff-row', 'nc-diff-only', 'nc-diff-modified', 'nc-diff-conflict', 'nc-diff-contains', 'nc-diff-blocked'];
+
+// Panel source vs DiffRoot kind. "gdrive" and "gdrive:<default account>" are
+// the same My Drive; other kinds compare case-insensitively.
+function diffKindEquals(panelKind, rootKind) {
+    const a = String(panelKind || '').trim();
+    const b = String(rootKind || '').trim();
+    if (a.toLowerCase() === b.toLowerCase()) return true;
+    const isMyDrive = (k) => k === 'gdrive' || k.startsWith('gdrive:');
+    return isMyDrive(a) && isMyDrive(b) && getEffectiveGDriveAccountId(a) === getEffectiveGDriveAccountId(b);
+}
+
+// DiffSet side ('left' | 'right') the panel's current directory is under, or
+// null (no DiffSet, outside both roots, computer root, inside an archive).
+function diffSideForPanel(panelId) {
+    const panel = ncState.panels[panelId];
+    const cur = diffState.current;
+    if (!panel || !cur) return null;
+    if (panel.source === 'local' && (isComputerRoot(panel) || String(panel.currentPath || '').includes('::'))) return null;
+    return panelSideForDiff(cur, panel, { kindEquals: diffKindEquals });
+}
+
+function diffMarkForEntry(panel, entry) {
+    const dm = panel && panel.diffMarks;
+    const cur = diffState.current;
+    if (!dm || !entry || !cur || dm.diffId !== cur.id || dm.source !== panel.source || dm.path !== panel.currentPath) return '';
+    return dm.marks[String(entry.name || '').normalize('NFC')] || '';
+}
+
+function diffStatusLabel(status) {
+    switch (status) {
+        case 'left_only': return t('diff_st_left_only', 'Yalnızca solda');
+        case 'right_only': return t('diff_st_right_only', 'Yalnızca sağda');
+        case 'modified': return t('diff_st_modified', 'Değişmiş');
+        case 'conflict': return t('diff_st_conflict', 'Çakışma');
+        case 'contains': return t('diff_st_contains', 'İçinde fark var');
+        case 'name_conflict': return t('diff_st_name_conflict', 'Ad çakışması (elle çözülmeli)');
+        case 'unknown': return t('diff_st_unknown', 'Bilinmiyor (okunamadı)');
+        case 'uncomparable': return t('diff_st_uncomparable', 'Karşılaştırılamaz');
+        case 'duplicate': return t('diff_st_duplicate', 'Mükerrer ad');
+        default: return status;
+    }
+}
+
+function applyDiffMarkToRow(tr, status) {
+    if (!tr) return;
+    tr.classList.remove(...DIFF_ROW_CLASSES);
+    if (!status) {
+        if (tr.dataset.diffStatus) {
+            delete tr.dataset.diffStatus;
+            tr.removeAttribute('title');
+        }
+        return;
+    }
+    tr.classList.add('nc-diff-row', statusClass(status));
+    tr.dataset.diffStatus = status;
+    tr.title = diffStatusLabel(status);
+}
+
+function applyDiffMarksToRows(panelId) {
+    const panel = ncState.panels[panelId];
+    if (!panel) return;
+    getPanelEntryRows(panelId).forEach((r, i) => {
+        applyDiffMarkToRow(r, diffMarkForEntry(panel, panel.filteredEntries[i]));
+    });
+}
+
+// Requests the marks of the displayed directory only; never blocks
+// rendering (rows are updated when the answer arrives, and an answer for a
+// directory no longer shown is dropped).
+function refreshPanelDiffMarks(panelId) {
+    const panel = ncState.panels[panelId];
+    if (!panel) return Promise.resolve();
+    updateDiffBanner(panelId);
+    const cur = diffState.current;
+    const side = diffSideForPanel(panelId);
+    panel.diffMarksSeq = (panel.diffMarksSeq || 0) + 1;
+    const seq = panel.diffMarksSeq;
+    if (!side || !cur || ['scanning', 'cancelled', 'failed'].includes(cur.state)) {
+        if (panel.diffMarks) {
+            panel.diffMarks = null;
+            applyDiffMarksToRows(panelId);
+        }
+        return Promise.resolve();
+    }
+    const want = { diffId: cur.id, source: panel.source, path: panel.currentPath };
+    return getDirMarks(side, panel.currentPath).then((marks) => {
+        if (seq !== panel.diffMarksSeq || panel.source !== want.source || panel.currentPath !== want.path) return;
+        panel.diffMarks = { ...want, marks: marks || {} };
+        applyDiffMarksToRows(panelId);
+    }).catch((err) => {
+        if (seq !== panel.diffMarksSeq) return;
+        console.warn(`[NCommander] diff marks (${panelId}) failed:`, err);
+        panel.diffMarks = null;
+        applyDiffMarksToRows(panelId);
+    });
+}
+
+// "Comparison is stale" strip above the table of a panel inside a stale
+// DiffSet's root; one click re-compares the DiffSet's own roots.
+function updateDiffBanner(panelId) {
+    const panelEl = document.getElementById(`nc-panel-${panelId}`);
+    if (!panelEl) return;
+    const cur = diffState.current;
+    const show = Boolean(cur && cur.state === 'stale' && diffSideForPanel(panelId));
+    let el = panelEl.querySelector('.nc-diff-stale-banner');
+    if (!show) {
+        if (el) el.style.display = 'none';
+        return;
+    }
+    if (!el) {
+        el = document.createElement('div');
+        el.className = 'nc-diff-stale-banner';
+        el.setAttribute('role', 'button');
+        el.tabIndex = 0;
+        el.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const c = diffState.current;
+            if (c && c.left && c.right) comparePanels({ left: c.left, right: c.right });
+        });
+        const container = panelEl.querySelector('.nc-table-container');
+        panelEl.insertBefore(el, container || null);
+    }
+    el.textContent = `⚠️ ${t('diff_nc_stale_banner', 'Karşılaştırma eski — yeniden karşılaştır (F9)')}`;
+    el.style.display = '';
+}
+
+function refreshAllDiffMarks() {
+    return Promise.all(['left', 'right'].map(id => refreshPanelDiffMarks(id)));
+}
+
+// Scope of a diff job: the selected (or cursor) entries' paths relative to
+// the DiffSet root of that side; nothing selected → the current directory
+// ("" at the root = whole set → []). null when a selected entry cannot be
+// mapped (never widen a selection).
+function diffScopeForPanel(panelId, cur, side) {
+    const panel = ncState.panels[panelId];
+    const entries = getEffectiveSelectedEntries(panelId);
+    if (entries.length > 0) {
+        const rels = [];
+        for (const e of entries) {
+            const rel = relPathInRoot(cur, side, e.path);
+            if (rel === null || rel === '') return null;
+            rels.push(rel);
+        }
+        return Array.from(new Set(rels));
+    }
+    const dirRel = relPathInRoot(cur, side, panel.currentPath);
+    if (dirRel === null) return null;
+    return dirRel === '' ? [] : [dirRel];
+}
+
+// Side of the active panel when F5/F6/F8 work on the diff list: a ready
+// DiffSet and the panel inside one of its roots; null → legacy flow. Kept
+// synchronous so the legacy flow starts without an extra await.
+function diffOperationSide() {
+    const cur = diffState.current;
+    if (!cur || cur.state !== 'ready') return null;
+    return diffSideForPanel(ncState.activePanelId);
+}
+
+// F5/F6/F8 inside a ready DiffSet root: opens the shared confirm dialog.
+// Returns true when handled (queued or cancelled), false to run the legacy
+// flow (no/stale/scanning DiffSet, outside the roots, or {legacy:true}).
+async function tryDiffOperation(op) {
+    const panelId = ncState.activePanelId;
+    const cur = diffState.current;
+    const side = diffOperationSide();
+    if (!side) return false;
+    const scopePaths = diffScopeForPanel(panelId, cur, side);
+    if (scopePaths === null) return false;
+    let res;
+    try {
+        res = await openDiffJobDialog({ op, side, scopePaths });
+    } catch (err) {
+        showAppAlert(String((err && err.message) || err), t('dialog_title_error', 'Hata'), { type: 'error' });
+        return true;
+    }
+    if (res && res.legacy) return false;
+    if (Array.isArray(res) && res.length > 0) {
+        logAction('INFO', tf('diff_nc_jobs_queued', '[NCommander] Fark listesinden {n} iş kuyruğa eklendi.', { n: res.length }));
+        refreshQueueDrawer();
+    }
+    return true;
+}
+
+export async function clearDiffList() {
+    try {
+        await clearDiff();
+    } catch (err) {
+        showAppAlert(String((err && err.message) || err), t('dialog_title_error', 'Hata'), { type: 'error' });
+    }
+    ['left', 'right'].forEach(id => {
+        ncState.panels[id].diffMarks = null;
+        applyDiffMarksToRows(id);
+        updateDiffBanner(id);
+    });
+}
+
+const diffCompareProgress = { left: null, right: null, cancelRequested: false };
+
+function renderDiffCompareProgress() {
+    const btnCompare = document.getElementById('btn-nc-compare');
+    if (!btnCompare || !ncState.isComparing) return;
+    if (diffCompareProgress.cancelRequested) {
+        btnCompare.textContent = t('diff_nc_cancelling', '⏳ İptal ediliyor...');
+        return;
+    }
+    let files = 0, dirs = 0;
+    ['left', 'right'].forEach(s => {
+        const p = diffCompareProgress[s];
+        if (p) { files += Number(p.files) || 0; dirs += Number(p.dirs) || 0; }
+    });
+    btnCompare.textContent = tf('diff_nc_progress', '⏳ {files} dosya, {dirs} klasör tarandı (F9/Esc: iptal)', { files, dirs });
+}
+
+function onDiffCompareProgress(data) {
+    if (!ncState.isComparing || !data || (data.side !== 'left' && data.side !== 'right')) return;
+    diffCompareProgress[data.side] = { files: data.files, dirs: data.dirs };
+    renderDiffCompareProgress();
+}
+
+function cancelRunningCompare() {
+    if (!ncState.isComparing) return;
+    diffCompareProgress.cancelRequested = true;
+    renderDiffCompareProgress();
+    Promise.resolve(cancelDiffCompare()).catch(() => {});
+}
+
+// Selects the entries with a diff mark in each displayed directory under a
+// root (old F9 habit). Returns the number of selected entries.
+function selectDiffEntriesInPanels() {
+    let count = 0;
+    ['left', 'right'].forEach(id => {
+        const panel = ncState.panels[id];
+        if (!diffSideForPanel(id) || !panel.diffMarks) return;
+        panel.selectedItems.clear();
+        (panel.filteredEntries || []).forEach(e => {
+            if (DIFF_SELECT_STATUSES.has(diffMarkForEntry(panel, e))) {
+                panel.selectedItems.add(getEntryKey(e));
+                count++;
+            }
+        });
+        renderTable(id);
+    });
+    return count;
+}
+
+function showDiffCompareSummary(view, selectedCount) {
+    const title = `${t('nc_f9', 'Karşılaştır')} (F9)`;
+    const s = (view && view.summary) || {};
+    const c = s.counts || {};
+    const n = (k) => Number(c[k]) || 0;
+    const actionable = n('left_only') + n('right_only') + n('modified') + n('conflict');
+    const blocked = n('name_conflict') + n('unknown') + n('uncomparable') + n('duplicate');
+    const sameLine = tf('diff_sum_same', '🟢 Birebir aynı: {files} dosya, {dirs} klasör', { files: s.same_files || 0, dirs: s.same_dirs || 0 });
+    if (actionable + blocked === 0 && !(s.unreadable_dirs > 0)) {
+        showAppAlert(`${t('nc_alert_compare_equal', 'Her iki panel de tamamen aynı içeriğe sahip!')}\n\n${sameLine}`, title);
+        return;
+    }
+    const lines = [
+        tf('diff_sum_left_only', '🔵 Yalnızca solda: {n}', { n: n('left_only') }),
+        tf('diff_sum_right_only', '🟠 Yalnızca sağda: {n}', { n: n('right_only') }),
+        tf('diff_sum_modified', '🟡 Değişmiş: {n}', { n: n('modified') }),
+        tf('diff_sum_conflict', '🔴 Çakışan: {n}', { n: n('conflict') })
+    ];
+    if (n('name_conflict') > 0) lines.push(tf('diff_sum_name_conflict', '⛔ Ad çakışması (elle çözülmeli): {n}', { n: n('name_conflict') }));
+    if (n('unknown') > 0) lines.push(tf('diff_sum_unknown', '❔ Bilinmiyor (okunamadı): {n}', { n: n('unknown') }));
+    if (n('uncomparable') > 0) lines.push(tf('diff_sum_uncomparable', '📄 Karşılaştırılamaz (Google Dokümanlar): {n}', { n: n('uncomparable') }));
+    if (n('duplicate') > 0) lines.push(tf('diff_sum_duplicate', '👥 Mükerrer ad: {n}', { n: n('duplicate') }));
+    if (s.unreadable_dirs > 0) lines.push(tf('diff_sum_unreadable', '⚠️ Okunamayan klasör: {n}', { n: s.unreadable_dirs }));
+    if (s.skipped > 0) lines.push(tf('diff_sum_skipped', '↪️ Atlanan (bağlantı/kısayol): {n}', { n: s.skipped }));
+    lines.push(sameLine);
+    let msg = `📊 ${title} & ${t('nc_cmp_diff_analysis', 'Fark Analizi')} — ${t('diff_sum_subtrees', 'alt klasörler dahil')}:\n\n` +
+        lines.map(l => `• ${l}`).join('\n');
+    if (view && view.state === 'stale') {
+        msg += `\n\n⚠️ ${t('diff_nc_stale_banner', 'Karşılaştırma eski — yeniden karşılaştır (F9)')}`;
+    }
+    msg += `\n\n➡️ ${tf('nc_cmp_selected_diffs', '{count} farklı dosya ve klasör panellerde seçildi.', { count: selectedCount })}`;
+    msg += `\n${t('diff_sum_hint', 'F5/F6/F8 artık yalnızca fark listesindeki öğelere uygulanır.')}`;
+    showAppAlert(msg, title);
+}
+
+/**
+ * F9: compare both panels' directories recursively into the shared diff list
+ * (one active DiffSet; see diffList.js). F9 or Esc again cancels. `roots`
+ * ({left, right} DiffRoots) re-compares a DiffSet's own roots (stale banner).
+ */
+export async function comparePanels(roots = null) {
     if (ncState.isComparing) {
-        logAction('WARNING', t('log_ui_tabncommander_07', '[NCommander] Karşılaştırma işlemi zaten devam ediyor, lütfen bekleyin...'));
+        cancelRunningCompare();
         return;
     }
 
-    const leftPanel = ncState.panels.left;
-    const rightPanel = ncState.panels.right;
-    const leftEntries = leftPanel.filteredEntries || [];
-    const rightEntries = rightPanel.filteredEntries || [];
-
-    if (leftPanel.source === 'local' && (!leftPanel.currentPath || leftPanel.currentPath === '')) {
-        showAppAlert(t('nc_cmp_open_left_local', 'Lütfen sol panelde geçerli bir yerel klasör açın.'), t('title_info', 'Bilgi'));
-        return;
+    let req;
+    if (roots && roots.left && roots.right) {
+        req = {
+            left_kind: roots.left.source_kind, left_path: roots.left.root_path,
+            right_kind: roots.right.source_kind, right_path: roots.right.root_path
+        };
+    } else {
+        const leftPanel = ncState.panels.left;
+        const rightPanel = ncState.panels.right;
+        if (leftPanel.source === 'local' && (!leftPanel.currentPath || leftPanel.currentPath === '')) {
+            showAppAlert(t('nc_cmp_open_left_local', 'Lütfen sol panelde geçerli bir yerel klasör açın.'), t('title_info', 'Bilgi'));
+            return;
+        }
+        if (rightPanel.source === 'local' && (!rightPanel.currentPath || rightPanel.currentPath === '')) {
+            showAppAlert(t('nc_cmp_open_right_local', 'Lütfen sağ panelde geçerli bir yerel klasör açın.'), t('title_info', 'Bilgi'));
+            return;
+        }
+        if ((leftPanel.entries || []).length === 0 && (rightPanel.entries || []).length === 0) {
+            showAppAlert(t('nc_cmp_nothing', 'Karşılaştırılacak dosya bulunamadı.'), t('title_info', 'Bilgi'));
+            return;
+        }
+        req = {
+            left_kind: leftPanel.source, left_path: leftPanel.currentPath,
+            right_kind: rightPanel.source, right_path: rightPanel.currentPath
+        };
     }
-    if (rightPanel.source === 'local' && (!rightPanel.currentPath || rightPanel.currentPath === '')) {
-        showAppAlert(t('nc_cmp_open_right_local', 'Lütfen sağ panelde geçerli bir yerel klasör açın.'), t('title_info', 'Bilgi'));
-        return;
-    }
-
-    if (leftEntries.length === 0 && rightEntries.length === 0) {
-        showAppAlert(t('nc_cmp_nothing', 'Karşılaştırılacak dosya bulunamadı.'), t('title_info', 'Bilgi'));
-        return;
-    }
+    let contentVerify = false;
+    try { contentVerify = localStorage.getItem('diff_content_verify') === '1'; } catch (_) { /* ignore */ }
+    req.content_verify = contentVerify;
 
     ncState.isComparing = true;
+    diffCompareProgress.left = null;
+    diffCompareProgress.right = null;
+    diffCompareProgress.cancelRequested = false;
 
     const btnCompare = document.getElementById('btn-nc-compare');
     const btnF9 = document.getElementById('btn-nc-f9');
     const originalText = btnCompare ? btnCompare.textContent : '';
     if (btnCompare) {
-        btnCompare.disabled = true;
+        btnCompare.classList.add('nc-compare-running');
+        btnCompare.title = t('diff_nc_cancel_hint', 'Karşılaştırmayı iptal et (F9 / Esc)');
         btnCompare.textContent = t('cmp_running', '⏳ Karşılaştırılıyor...');
     }
     if (btnF9) {
         btnF9.classList.add('nc-fkey-busy');
     }
 
+    // The old flow also pushed Local↔Drive results into the Compare tab by
+    // hand; that tab now follows the shared DiffSet (diffList.js) itself.
     try {
-        let res;
-        try {
-            res = await callApp(
-                'NCComparePanels',
-                leftPanel.source,
-                leftPanel.currentPath,
-                leftEntries,
-                rightPanel.source,
-                rightPanel.currentPath,
-                rightEntries
-            );
-        } catch (callErr) {
-            console.warn('[NCommander] NCComparePanels fallback to NCCompare:', callErr);
-            const flatRes = await callApp('NCCompare', leftEntries, rightEntries);
-            res = {
-                left_differing: flatRes.left_differing || [],
-                right_differing: flatRes.right_differing || [],
-                is_deep_compare: false
-            };
-        }
-
-        const leftDiff = res.left_differing || [];
-        const rightDiff = res.right_differing || [];
-
-        ncState.panels.left.selectedItems.clear();
-        leftDiff.forEach(e => ncState.panels.left.selectedItems.add(getEntryKey(e)));
-
-        ncState.panels.right.selectedItems.clear();
-        rightDiff.forEach(e => ncState.panels.right.selectedItems.add(getEntryKey(e)));
-
-        renderTable('left');
-        renderTable('right');
-
-        // If Local ↔ GDrive comparison, also sync with Tab 3 (Compare & Diff Analysis)
-        if ((leftPanel.source === 'local' && rightPanel.source === 'gdrive') ||
-            (leftPanel.source === 'gdrive' && rightPanel.source === 'local')) {
-            const localPath = res.local_path || (leftPanel.source === 'local' ? leftPanel.currentPath : rightPanel.currentPath);
-            const drivePath = res.drive_path || (leftPanel.source === 'gdrive' ? leftPanel.currentPath : rightPanel.currentPath);
-            const driveFolderID = res.drive_folder_id || 'root';
-
-            const compareLocalInput = document.getElementById('compare-local-path-input');
-            const compareDriveInput = document.getElementById('compare-drive-path-input');
-            const compareDriveFolderId = document.getElementById('compare-drive-folder-id');
-
-            if (compareLocalInput) compareLocalInput.value = localPath;
-            const displayDrivePath = (!drivePath || drivePath === '/' || drivePath === '') ? t('drive_root_name', 'Google Drive Kök (root)') : drivePath;
-            if (compareDriveInput) compareDriveInput.value = displayDrivePath;
-            if (compareDriveFolderId) compareDriveFolderId.value = driveFolderID;
-
-            // Also record into compare history so it is immediately accessible in the dropdown
-            try {
-                saveCompareHistory(localPath, displayDrivePath, driveFolderID);
-            } catch (_) {}
-
-            if (res.summary && res.items) {
-                renderCompareResults({
-                    summary: res.summary,
-                    items: res.items
-                });
-            }
-        }
-
-        if (res.summary) {
-            const s = res.summary;
-            const totalDiff = (s.modified_count || 0) + (s.local_only_count || 0) + (s.drive_only_count || 0) + (s.conflict_count || 0);
-            if (totalDiff === 0) {
-                showAppAlert(
-                    `${t('nc_alert_compare_equal', 'Her iki panel de tamamen aynı içeriğe sahip!')}\n\n${tf('nc_cmp_equal_detail', '(Toplam {count} öğe analiz edildi, 0 fark)', { count: s.total_items })}`,
-                    `${t('nc_f9', 'Karşılaştır')} (F9)`
-                );
-            } else {
-                let msg = `📊 ${t('nc_f9', 'Karşılaştır')} (F9) & ${t('nc_cmp_diff_analysis', 'Fark Analizi')}:\n\n` +
-                    `• ${tf('nc_cmp_total_analyzed', 'Toplam Analiz: {count} öğe', { count: s.total_items })}\n` +
-                    `• ${t('cmp_badge_synced', '🟢 Birebir Aynı:')} ${s.synced_count}\n` +
-                    `• ${t('nc_cmp_changed', '🟡 Değişen:')} ${s.modified_count}\n` +
-                    `• ${t('cmp_badge_local', '🔵 Sadece Lokalde:')} ${s.local_only_count}\n` +
-                    `• ${t('cmp_badge_drive', "🟠 Sadece Drive'da:")} ${s.drive_only_count}\n`;
-                if (s.conflict_count > 0) {
-                    msg += `• ${t('cmp_badge_conflict', '🔴 Çakışan:')} ${s.conflict_count}\n`;
-                }
-                msg += `\n➡️ ${tf('nc_cmp_selected_diffs', '{count} farklı dosya ve klasör panellerde seçildi.', { count: leftDiff.length + rightDiff.length })}`;
-                showAppAlert(msg, `${t('nc_f9', 'Karşılaştır')} (F9)`);
-            }
-        } else {
-            const totalDiff = leftDiff.length + rightDiff.length;
-            if (totalDiff === 0) {
-                showAppAlert(t('nc_alert_compare_equal', 'Her iki panel de tamamen aynı içeriğe sahip!'), `${t('nc_f9', 'Karşılaştır')} (F9)`);
-            } else {
-                const msg = t('nc_alert_compare_diff', 'Karşılaştırma tamamlandı: {diffCount} farklı dosya tespit edildi ve seçildi.').replace('{diffCount}', totalDiff);
-                showAppAlert(msg, `${t('nc_f9', 'Karşılaştır')} (F9)`);
-            }
-        }
+        const view = await runDiffCompare(req);
+        await refreshAllDiffMarks();
+        const selected = selectDiffEntriesInPanels();
+        showDiffCompareSummary(view, selected);
     } catch (err) {
-        showAppAlert(`${t('cmp_error', 'Karşılaştırma hatası')}: ${err.message || String(err)}`, t('title_error', 'Hata'));
+        const msg = String((err && err.message) || err || '');
+        const low = msg.toLowerCase();
+        if (diffCompareProgress.cancelRequested || low.includes('context canceled') || low.includes('iptal')) {
+            showAppAlert(t('diff_nc_cancelled', 'Karşılaştırma iptal edildi.'), `${t('nc_f9', 'Karşılaştır')} (F9)`);
+        } else {
+            showAppAlert(`${t('cmp_error', 'Karşılaştırma hatası')}: ${msg}`, t('title_error', 'Hata'));
+        }
+        refreshAllDiffMarks();
     } finally {
         ncState.isComparing = false;
+        diffCompareProgress.cancelRequested = false;
         if (btnCompare) {
-            btnCompare.disabled = false;
+            btnCompare.classList.remove('nc-compare-running');
+            btnCompare.title = t('nc_compare_btn', 'İki Paneli Karşılaştır ve Farkları Seç (F9)');
             btnCompare.textContent = originalText || `🔍 ${t('nc_f9', 'Karşılaştır')} (F9)`;
         }
         if (btnF9) {
@@ -4529,9 +4782,16 @@ export function executeNCFunction(fKey) {
  */
 let ncSyncStatusTimeout = null;
 
+// Operation label of a progress card / queue job (diff list jobs add 'delete').
+function ncOpLabel(opType, fkeyStyle = false) {
+    if (opType === 'delete') return t('diff_op_delete', 'Silme');
+    if (opType === 'move') return fkeyStyle ? t('nc_f6', 'Taşı') : t('nc_op_move', 'Taşı');
+    return fkeyStyle ? t('nc_f5', 'Kopyala') : t('nc_op_copy', 'Kopyala');
+}
+
 function formatNCOperationTitle(meta) {
     if (!meta) return `📁 NCommander`;
-    const opLabel = meta.opType === 'move' ? t('nc_f6', 'Taşı') : t('nc_f5', 'Kopyala');
+    const opLabel = ncOpLabel(meta.opType, true);
     const srcName = getSourceDisplayName(meta.srcKind);
     const tgtName = getSourceDisplayName(meta.tgtKind);
     const workers = meta.workers || getWorkerCount();
@@ -4564,7 +4824,7 @@ export function showOperationProgress(opType, srcKind, tgtKind, workers, totalFi
     const btnStop = document.getElementById('btn-nc-stop-op');
     const btnClose = document.getElementById('btn-nc-close-op');
 
-    const opLabel = opType === 'move' ? t('nc_f6', 'Taşı') : t('nc_f5', 'Kopyala');
+    const opLabel = ncOpLabel(opType, true);
     const qCount = Number(queuedJobs) || 0;
     const queueSuffix = qCount > 0 ? ` [📋 ${t('nc_in_queue', 'Kuyrukta')}: +${qCount}]` : '';
 
@@ -4915,7 +5175,9 @@ export function renderActiveJobCard(status) {
     const percentEl = document.getElementById('nc-queue-active-percent');
 
     const opType = status.op_type || status.opType || 'copy';
-    const opLabel = opType === 'move' ? t('nc_op_move', 'Taşı') : t('nc_op_copy', 'Kopyala');
+    // (inlined, not ncOpLabel: the regression suite runs this body alone)
+    const opLabel = opType === 'delete' ? t('diff_op_delete', 'Silme')
+        : (opType === 'move' ? t('nc_op_move', 'Taşı') : t('nc_op_copy', 'Kopyala'));
 
     if (opBadge) {
         opBadge.textContent = opLabel;
@@ -4924,8 +5186,12 @@ export function renderActiveJobCard(status) {
 
     if (routeEl) {
         const src = getSourceLabel(status.src_kind || status.srcKind || ncState.panels.left.source);
-        const tgt = getSourceLabel(status.tgt_kind || status.tgtKind || ncState.panels.right.source);
-        routeEl.textContent = `${src} ➔ ${tgt}`;
+        if (opType === 'delete') {
+            routeEl.textContent = src;
+        } else {
+            const tgt = getSourceLabel(status.tgt_kind || status.tgtKind || ncState.panels.right.source);
+            routeEl.textContent = `${src} ➔ ${tgt}`;
+        }
     }
 
     if (speedEl) {
@@ -5337,7 +5603,7 @@ export function renderPendingQueue(jobs = []) {
         card.dataset.index = String(index);
 
         const opType = job.op_type || 'copy';
-        const opLabel = opType === 'move' ? t('nc_op_move', 'Taşı') : t('nc_op_copy', 'Kopyala');
+        const opLabel = ncOpLabel(opType);
         const srcLabel = getSourceLabel(job.src_kind);
         const tgtLabel = getSourceLabel(job.tgt_kind);
         const conflictLabel = localizeConflictPolicy(job.conflict_policy);
@@ -5357,8 +5623,8 @@ export function renderPendingQueue(jobs = []) {
                     <div class="nc-queue-item-route">
                         <span class="nc-queue-op-pill ${opType}">${opLabel}</span>
                         <span class="nc-queue-source">${srcLabel}</span>
-                        <span class="nc-queue-arrow">➔</span>
-                        <span class="nc-queue-target">${tgtLabel} (${escapeHtml(job.target_dir || '/')})</span>
+                        ${opType === 'delete' ? '' : `<span class="nc-queue-arrow">➔</span>
+                        <span class="nc-queue-target">${tgtLabel} (${escapeHtml(job.target_dir || '/')})</span>`}
                     </div>
                     <div class="nc-queue-item-meta">
                         <span class="nc-queue-item-count" title="${escapeHtml(summary.tooltip || summary.text)}">${escapeHtml(summary.text)}</span>
@@ -5543,13 +5809,21 @@ export async function refreshFailedItems(activeJobId) {
         const card = document.createElement('div');
         card.className = 'nc-queue-failed-card';
         const itemJobId = item.job_id || targetJobId;
+        // Diff list jobs: items left untouched by the re-verification are
+        // SKIPPED with a reason code in error_msg (not an error).
+        const isSkipped = String(item.status || '').toUpperCase() === 'SKIPPED';
+        if (isSkipped) card.classList.add('nc-queue-skipped-card');
+        const errText = isSkipped
+            ? tf('diff_skipped_item', 'atlandı ({reason})', { reason: skipReasonText(item.error_msg, t) })
+            : (item.error_msg || 'Bilinmeyen hata');
+        const badgeText = isSkipped ? t('diff_skipped_badge', 'ATLANDI') : 'HATA';
         card.innerHTML = `
             <div class="nc-failed-info">
-                <span class="nc-failed-path" title="${item.src_path || ''}">${item.src_path || '-'}</span>
-                <span class="nc-failed-error" title="${item.error_msg || ''}">⚠️ ${item.error_msg || 'Bilinmeyen hata'}</span>
+                <span class="nc-failed-path" title="${escapeHtml(item.src_path || '')}">${escapeHtml(item.src_path || '-')}</span>
+                <span class="nc-failed-error" title="${escapeHtml(errText)}">${isSkipped ? '↪️' : '⚠️'} ${escapeHtml(errText)}</span>
             </div>
             <div style="display: flex; align-items: center; gap: 8px;">
-                <span style="font-size: 0.72rem; color: #ef4444; font-weight: 700;">HATA</span>
+                <span style="font-size: 0.72rem; color: ${isSkipped ? '#d97706' : '#ef4444'}; font-weight: 700;">${escapeHtml(badgeText)}</span>
                 <button type="button" class="btn btn-warning btn-compact nc-card-retry-btn" data-job-id="${itemJobId}" title="Bu işlemi tekrar sıraya al" style="padding: 2px 8px; font-size: 0.7rem; font-weight: 700;">Tekrar Sıraya Al</button>
             </div>
         `;
@@ -6006,7 +6280,7 @@ function setupDOMListeners() {
             openThemeModal();
         };
     }
-    document.getElementById('btn-nc-compare')?.addEventListener('click', comparePanels);
+    document.getElementById('btn-nc-compare')?.addEventListener('click', () => comparePanels());
 
     // Mobile dual-panel switcher
     document.getElementById('btn-nc-mobile-left')?.addEventListener('click', () => setActivePanel('left'));
@@ -6424,6 +6698,10 @@ function setupDOMListeners() {
     document.getElementById('nc-ctx-compare')?.addEventListener('click', () => {
         hideContextMenu();
         comparePanels();
+    });
+    document.getElementById('nc-ctx-diff-clear')?.addEventListener('click', () => {
+        hideContextMenu();
+        clearDiffList();
     });
     document.getElementById('nc-ctx-merge-folders')?.addEventListener('click', () => {
         hideContextMenu();
@@ -6896,8 +7174,19 @@ function promptSelectPattern(panelId, select) {
 /**
  * Keyboard Navigation Handler
  */
+function isNCOverlayOpen() {
+    const shown = (el) => Boolean(el && el.style.display && el.style.display !== 'none');
+    if (shown(document.getElementById('nc-context-menu')) || shown(document.getElementById('nc-header-context-menu'))) return true;
+    if (isQueueDrawerOpen()) return true;
+    const modals = ['nc-help-modal', 'nc-view-modal', 'nc-edit-modal', 'nc-rename-modal', 'nc-mkdir-modal', 'nc-theme-modal', 'nc-remote-modal', 'nc-properties-modal', 'nc-ncshare-create-modal', 'nc-ncshare-monitor-modal'];
+    return modals.some(id => shown(document.getElementById(id)));
+}
+
 function handleGlobalKeydown(e) {
     if (state.activeTab !== 'ncommander') return;
+
+    // The diff list confirm dialog owns the keyboard (its own Esc handler).
+    if (document.querySelector('.nc-diff-dialog-overlay')) return;
 
     // The share dialog owns the keyboard while open (its own Esc handler closes it);
     // no NC shortcut (F-keys, Delete, Tab, Ctrl+A, quick search...) may fire behind it.
@@ -6909,6 +7198,10 @@ function handleGlobalKeydown(e) {
     if (ncshareMonitorEl && ncshareMonitorEl.style.display && ncshareMonitorEl.style.display !== 'none' && e.key !== 'Escape') return;
 
     if (e.key === 'Escape') {
+        // Esc cancels a running F9 compare unless it is closing something.
+        if (ncState.isComparing && !isNCOverlayOpen()) {
+            cancelRunningCompare();
+        }
         hideContextMenu();
         hideHeaderContextMenu();
         if (isQueueDrawerOpen()) {
@@ -7166,6 +7459,11 @@ function handleGlobalKeydown(e) {
 function setupWailsEventListeners() {
     let activeTransferFile = '';
     let chainJobStartedCount = 0;
+
+    // Shared diff list: re-request the displayed directories' marks (and the
+    // stale banner) on every DiffSet change; scan progress on the F9 button.
+    onDiffChanged(() => { refreshAllDiffMarks(); });
+    EventsOn('nc:diff_progress', onDiffCompareProgress);
 
     EventsOn('nc:queued', (data) => {
         if (data) {

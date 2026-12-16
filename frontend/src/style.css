@@ -5418,5 +5418,61 @@ textarea.nc-share-input {
 .nc-theme-retro .nc-diff-modified,
 .nc-theme-retro .nc-diff-contains,
 .nc-theme-retro .nc-diff-blocked { color: var(--nc-panel-fg, #ffffff); }
+
+/* NCommander panel rows: diff marks are a coloured bar on the name cell plus
+   a light row tint. The selection owns the text colour and the cursor owns
+   the background (!important), so a mark stays visible on a selected row. */
+#tab-panel-ncommander .nc-row.nc-diff-row {
+    --nc-diff-mark: transparent;
+    opacity: 1;
+    text-decoration: none;
+    font-style: normal;
+    background-color: color-mix(in srgb, var(--nc-diff-mark) 14%, transparent);
+}
+#tab-panel-ncommander .nc-row.nc-diff-row:hover {
+    background-color: color-mix(in srgb, var(--nc-diff-mark) 26%, transparent);
+}
+#tab-panel-ncommander .nc-row.nc-diff-row td.col-name {
+    box-shadow: inset 5px 0 0 var(--nc-diff-mark);
+}
+#tab-panel-ncommander .nc-row.nc-diff-only { --nc-diff-mark: #22c55e; }
+#tab-panel-ncommander .nc-row.nc-diff-modified { --nc-diff-mark: #f59e0b; }
+#tab-panel-ncommander .nc-row.nc-diff-conflict { --nc-diff-mark: #ef4444; }
+#tab-panel-ncommander .nc-row.nc-diff-contains { --nc-diff-mark: #a78bfa; }
+#tab-panel-ncommander .nc-row.nc-diff-blocked { --nc-diff-mark: #94a3b8; }
+#tab-panel-ncommander .nc-row.nc-diff-contains td.col-name {
+    box-shadow: inset 3px 0 0 var(--nc-diff-mark);
+}
+/* Retro (blue) palette: brighter bars on the dark blue panel. */
+.nc-theme-retro #tab-panel-ncommander .nc-row.nc-diff-only { --nc-diff-mark: #55ff55; }
+.nc-theme-retro #tab-panel-ncommander .nc-row.nc-diff-modified { --nc-diff-mark: #ffff55; }
+.nc-theme-retro #tab-panel-ncommander .nc-row.nc-diff-conflict { --nc-diff-mark: #ff5555; }
+.nc-theme-retro #tab-panel-ncommander .nc-row.nc-diff-contains { --nc-diff-mark: #ff55ff; }
+.nc-theme-retro #tab-panel-ncommander .nc-row.nc-diff-blocked { --nc-diff-mark: #aaaaaa; }
+
+.nc-diff-stale-banner {
+    padding: 4px 10px;
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+    background: #fef3c7;
+    color: #92400e;
+    border-bottom: 1px solid #f59e0b;
+}
+.nc-diff-stale-banner:hover { background: #fde68a; }
+#tab-panel-ncommander .nc-diff-stale-banner {
+    background: var(--nc-window-bg, #000080);
+    color: var(--nc-window-fg, #00ffff);
+    border-bottom-color: #f59e0b;
+    box-shadow: inset 5px 0 0 #f59e0b;
+}
+#tab-panel-ncommander .nc-diff-stale-banner:hover { text-decoration: underline; }
+#btn-nc-compare.nc-compare-running {
+    border-color: var(--warning, #f59e0b);
+    color: var(--warning-hover, #d97706);
+}
+.nc-queue-op-pill.delete,
+.nc-queue-op-badge.delete { background: #dc2626; color: #ffffff; }
+.nc-queue-skipped-card { opacity: 0.85; }
 .nc-theme-retro .nc-diff-dlg-target, .nc-theme-retro .nc-diff-dlg-excluded,
 .nc-theme-retro .nc-diff-dlg-more { color: var(--nc-panel-fg, #ffffff); }

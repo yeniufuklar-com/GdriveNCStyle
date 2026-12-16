@@ -9,10 +9,11 @@ import { showAppConfirm } from './dialogs.js';
 import { t, tf } from './i18n.js';
 import { getEffectiveMaxSpeedMBps } from './settings.js';
 import {
-    defaultCategories, buildSummaryText, statusClass, DIFF_CATEGORY_DEFS, makeSeq
+    defaultCategories, buildSummaryText, statusClass, DIFF_CATEGORY_DEFS, makeSeq,
+    panelSideForDiff, relPathInRoot, skipReasonText
 } from './diffListCore.js';
 
-export { defaultCategories, buildSummaryText, statusClass };
+export { defaultCategories, buildSummaryText, statusClass, panelSideForDiff, relPathInRoot, skipReasonText };
 
 export const diffState = { current: null };
 const listeners = new Set();

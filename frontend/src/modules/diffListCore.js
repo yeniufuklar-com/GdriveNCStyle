@@ -67,3 +67,93 @@ export function makeSeq() {
     let n = 0;
     return { next: () => ++n, isCurrent: (v) => v === n };
 }
+
+// ---------------------------------------------------------------------------
+// Panel ↔ DiffSet root mapping (mirrors Go relPathFor in diff_scan.go)
+
+function isWindowsStylePath(p) {
+    const s = String(p || '');
+    if (s.startsWith('\\\\')) return true;
+    return s.length >= 2 && s[1] === ':' && /[A-Za-z]/.test(s[0]);
+}
+
+// path.Clean for '/'-separated paths.
+function cleanSlashPath(p) {
+    const abs = p.startsWith('/');
+    const out = [];
+    for (const seg of p.split('/')) {
+        if (seg === '' || seg === '.') continue;
+        if (seg === '..') {
+            if (out.length > 0 && out[out.length - 1] !== '..') out.pop();
+            else if (!abs) out.push('..');
+            continue;
+        }
+        out.push(seg);
+    }
+    const body = out.join('/');
+    if (abs) return '/' + body;
+    return body || '.';
+}
+
+function diffRootOf(diff, side) {
+    if (!diff || (side !== 'left' && side !== 'right')) return null;
+    return diff[side] || null;
+}
+
+// Path of fullPath relative to the DiffSet root of `side`: '' for the root
+// itself, 'a/b' ('/'-separated, NFC) below it, null when outside the root.
+// Local Windows-style paths compare case-insensitively.
+export function relPathInRoot(diff, side, fullPath) {
+    const root = diffRootOf(diff, side);
+    if (!root || fullPath === undefined || fullPath === null || String(fullPath) === '') return null;
+    let rootPath = String(root.root_path || '');
+    let full = String(fullPath);
+    const kind = String(root.source_kind || '').trim().toLowerCase();
+    const windows = kind === 'local' && (isWindowsStylePath(rootPath) || isWindowsStylePath(full));
+    if (windows) {
+        rootPath = rootPath.replace(/\\/g, '/');
+        full = full.replace(/\\/g, '/');
+    }
+    if (rootPath === '') rootPath = '/';
+    rootPath = cleanSlashPath(rootPath);
+    full = cleanSlashPath(full);
+    const eq = (a, b) => (windows ? a.toLowerCase() === b.toLowerCase() : a === b);
+    if (eq(rootPath, full)) return '';
+    const prefix = rootPath.endsWith('/') ? rootPath : rootPath + '/';
+    if (full.length <= prefix.length) return null;
+    if (!eq(full.slice(0, prefix.length), prefix)) return null;
+    const rel = full.slice(prefix.length).replace(/^\/+|\/+$/g, '');
+    if (rel === '' || rel === '..' || rel.startsWith('../')) return null;
+    return rel.normalize('NFC');
+}
+
+function defaultKindEquals(a, b) {
+    return String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+}
+
+// Which DiffSet side ('left' | 'right') the panel ({source, currentPath}) is
+// under, by source kind and path (not by panel id); null when neither.
+// opts.kindEquals(panelKind, rootKind) overrides the kind comparison.
+export function panelSideForDiff(diff, panel, opts = {}) {
+    if (!diff || !panel) return null;
+    const kindEquals = (opts && typeof opts.kindEquals === 'function') ? opts.kindEquals : defaultKindEquals;
+    for (const side of ['left', 'right']) {
+        const root = diffRootOf(diff, side);
+        if (!root || !kindEquals(String(panel.source || ''), String(root.source_kind || ''))) continue;
+        if (relPathInRoot(diff, side, panel.currentPath) !== null) return side;
+    }
+    return null;
+}
+
+const SKIP_REASONS = {
+    changed_since_compare: ['diff_skip_changed', 'karşılaştırmadan sonra değişmiş'],
+    not_found: ['diff_skip_not_found', 'bulunamadı'],
+    too_large_to_verify: ['diff_skip_too_large', 'doğrulanamayacak kadar büyük']
+};
+
+// Short text of a queue item's SKIPPED reason code (tfn = t/tf-style).
+export function skipReasonText(code, tfn = fallbackTf) {
+    const c = String(code || '').trim();
+    const def = SKIP_REASONS[c];
+    return def ? tfn(def[0], def[1]) : c;
+}

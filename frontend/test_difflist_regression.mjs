@@ -1,6 +1,8 @@
 // Pure-helper tests for the shared diff list module (no DOM, no Wails).
 import assert from 'node:assert/strict';
-import { defaultCategories, buildSummaryText, statusClass } from './src/modules/diffListCore.js';
+import {
+    defaultCategories, buildSummaryText, statusClass, panelSideForDiff, relPathInRoot, skipReasonText
+} from './src/modules/diffListCore.js';
 
 assert.deepEqual(defaultCategories('delete'), ['only_here']);
 assert.deepEqual(defaultCategories('copy'), ['only_here', 'modified_newer_here']);
@@ -23,5 +25,53 @@ assert.equal(statusClass('modified'), 'nc-diff-modified');
 assert.equal(statusClass('conflict'), 'nc-diff-conflict');
 assert.equal(statusClass('contains'), 'nc-diff-contains');
 for (const s of ['name_conflict', 'unknown', 'uncomparable', 'duplicate']) assert.equal(statusClass(s), 'nc-diff-blocked');
+
+// --- Task 11: panel ↔ DiffSet root mapping ---
+const mkDiff = (lk, lp, rk, rp) => ({
+    left: { source_kind: lk, root_path: lp, display: lp },
+    right: { source_kind: rk, root_path: rp, display: rp }
+});
+const dLocal = mkDiff('local', '/v/a', 'gdrive', '/Yedek');
+assert.equal(panelSideForDiff(dLocal, { source: 'local', currentPath: '/v/a/x' }), 'left');
+assert.equal(panelSideForDiff(dLocal, { source: 'local', currentPath: '/v/a' }), 'left');
+assert.equal(panelSideForDiff(dLocal, { source: 'local', currentPath: '/v/b' }), null);
+assert.equal(panelSideForDiff(dLocal, { source: 'local', currentPath: '/v/ab' }), null); // sibling with shared prefix
+assert.equal(panelSideForDiff(dLocal, { source: 'local', currentPath: '/v' }), null);    // parent of root
+assert.equal(panelSideForDiff(dLocal, { source: 'gdrive', currentPath: '/Yedek/2024' }), 'right');
+assert.equal(panelSideForDiff(dLocal, { source: 'GDrive', currentPath: '/Yedek' }), 'right'); // kind case-insensitive
+assert.equal(panelSideForDiff(dLocal, { source: 'ftp:1', currentPath: '/v/a' }), null);      // other source
+assert.equal(panelSideForDiff(dLocal, { source: 'gdrive', currentPath: '/v/a' }), null);     // path of the other kind
+assert.equal(panelSideForDiff(null, { source: 'local', currentPath: '/v/a' }), null);
+assert.equal(panelSideForDiff(dLocal, null), null);
+// custom kind equality (e.g. gdrive ≡ gdrive:<default account>)
+assert.equal(panelSideForDiff(dLocal, { source: 'gdrive:acc1', currentPath: '/Yedek' },
+    { kindEquals: (a, b) => a.replace(/:.*$/, '') === b.replace(/:.*$/, '') }), 'right');
+
+// Windows paths: separator and case-insensitive drive/dir names
+const dWin = mkDiff('local', 'C:\\v\\a', 'gdrive', '/');
+assert.equal(relPathInRoot(dWin, 'left', 'C:\\v\\a\\x\\y.txt'), 'x/y.txt');
+assert.equal(relPathInRoot(dWin, 'left', 'C:\\v\\a'), '');
+assert.equal(relPathInRoot(dWin, 'left', 'C:\\v\\a\\'), '');
+assert.equal(relPathInRoot(dWin, 'left', 'C:\\v\\ab\\x'), null);
+assert.equal(panelSideForDiff(dWin, { source: 'local', currentPath: 'c:\\V\\A\\x' }), 'left');
+assert.equal(panelSideForDiff(dWin, { source: 'local', currentPath: 'C:\\v\\ab' }), null);
+// POSIX paths stay case-sensitive
+assert.equal(relPathInRoot(dLocal, 'left', '/V/A/x'), null);
+assert.equal(relPathInRoot(dLocal, 'left', '/v/a/x/y.txt'), 'x/y.txt');
+assert.equal(relPathInRoot(dLocal, 'left', '/v/a//x/./y.txt'), 'x/y.txt');
+assert.equal(relPathInRoot(dLocal, 'left', '/v/a/x/../../b'), null);
+// Drive root and NFC normalization
+assert.equal(relPathInRoot(dWin, 'right', '/Belgeler/a.txt'), 'Belgeler/a.txt');
+assert.equal(relPathInRoot(dWin, 'right', '/'), '');
+assert.equal(relPathInRoot(dLocal, 'right', '/Yedek/cafe\u0301.txt'), 'caf\u00e9.txt');
+assert.equal(relPathInRoot(dLocal, 'middle', '/v/a/x'), null);
+assert.equal(relPathInRoot(dLocal, 'left', ''), null);
+
+// Queue SKIPPED reason codes → short texts
+assert.equal(skipReasonText('changed_since_compare'), 'karşılaştırmadan sonra değişmiş');
+assert.equal(skipReasonText('not_found'), 'bulunamadı');
+assert.equal(skipReasonText('too_large_to_verify'), 'doğrulanamayacak kadar büyük');
+assert.equal(skipReasonText('something_else'), 'something_else');
+assert.equal(skipReasonText('not_found', (k, fb) => 'T:' + k), 'T:diff_skip_not_found');
 
 console.log('✅ diffList regression passed.');
