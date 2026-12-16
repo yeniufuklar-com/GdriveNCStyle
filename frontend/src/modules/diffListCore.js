@@ -133,16 +133,34 @@ function defaultKindEquals(a, b) {
 
 // Which DiffSet side ('left' | 'right') the panel ({source, currentPath}) is
 // under, by source kind and path (not by panel id); null when neither.
+// When both roots contain the path (nested roots, or kind strings the backend
+// did not see as equal), the most specific (longest) root wins; on a tie
+// opts.preferredSide (the panel's own id) wins, else 'left'.
 // opts.kindEquals(panelKind, rootKind) overrides the kind comparison.
 export function panelSideForDiff(diff, panel, opts = {}) {
     if (!diff || !panel) return null;
-    const kindEquals = (opts && typeof opts.kindEquals === 'function') ? opts.kindEquals : defaultKindEquals;
+    const o = opts || {};
+    const kindEquals = typeof o.kindEquals === 'function' ? o.kindEquals : defaultKindEquals;
+    let best = null;
+    let bestLen = -1;
     for (const side of ['left', 'right']) {
         const root = diffRootOf(diff, side);
         if (!root || !kindEquals(String(panel.source || ''), String(root.source_kind || ''))) continue;
-        if (relPathInRoot(diff, side, panel.currentPath) !== null) return side;
+        if (relPathInRoot(diff, side, panel.currentPath) === null) continue;
+        const len = rootSpecificity(root);
+        if (len > bestLen || (len === bestLen && side === o.preferredSide)) {
+            best = side;
+            bestLen = len;
+        }
     }
-    return null;
+    return best;
+}
+
+// Length of the cleaned root path (a nested root is always longer).
+function rootSpecificity(root) {
+    let p = String(root.root_path || '').replace(/\\/g, '/');
+    if (p === '') p = '/';
+    return cleanSlashPath(p).length;
 }
 
 const SKIP_REASONS = {

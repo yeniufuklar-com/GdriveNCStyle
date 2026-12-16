@@ -67,6 +67,22 @@ assert.equal(relPathInRoot(dLocal, 'right', '/Yedek/cafe\u0301.txt'), 'caf\u00e9
 assert.equal(relPathInRoot(dLocal, 'middle', '/v/a/x'), null);
 assert.equal(relPathInRoot(dLocal, 'left', ''), null);
 
+// Nested / overlapping roots: the most specific root wins, ties → preferred side
+const dNest = mkDiff('local', '/a', 'local', '/a/b');
+assert.equal(panelSideForDiff(dNest, { source: 'local', currentPath: '/a/b' }), 'right');
+assert.equal(panelSideForDiff(dNest, { source: 'local', currentPath: '/a/b/c' }), 'right');
+assert.equal(panelSideForDiff(dNest, { source: 'local', currentPath: '/a/x' }), 'left');
+assert.equal(panelSideForDiff(dNest, { source: 'local', currentPath: '/a' }), 'left');
+const dNestRev = mkDiff('local', '/a/b', 'local', '/a');
+assert.equal(panelSideForDiff(dNestRev, { source: 'local', currentPath: '/a/b/c' }, { preferredSide: 'right' }), 'left');
+const dSame = mkDiff('gdrive', '/X', 'gdrive:acc', '/X');
+const anyDrive = { kindEquals: (a, b) => a.replace(/:.*$/, '') === b.replace(/:.*$/, '') };
+assert.equal(panelSideForDiff(dSame, { source: 'gdrive', currentPath: '/X/y' }, { ...anyDrive, preferredSide: 'right' }), 'right');
+assert.equal(panelSideForDiff(dSame, { source: 'gdrive', currentPath: '/X/y' }, { ...anyDrive, preferredSide: 'left' }), 'left');
+assert.equal(panelSideForDiff(dSame, { source: 'gdrive', currentPath: '/X/y' }, anyDrive), 'left');
+const dWinNest = mkDiff('local', 'C:\\v', 'local', 'c:\\V\\a');
+assert.equal(panelSideForDiff(dWinNest, { source: 'local', currentPath: 'C:\\v\\a\\x' }), 'right');
+
 // Queue SKIPPED reason codes → short texts
 assert.equal(skipReasonText('changed_since_compare'), 'karşılaştırmadan sonra değişmiş');
 assert.equal(skipReasonText('not_found'), 'bulunamadı');

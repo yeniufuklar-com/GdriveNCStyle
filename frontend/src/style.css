@@ -5443,12 +5443,8 @@ textarea.nc-share-input {
 #tab-panel-ncommander .nc-row.nc-diff-contains td.col-name {
     box-shadow: inset 3px 0 0 var(--nc-diff-mark);
 }
-/* Retro (blue) palette: brighter bars on the dark blue panel. */
-.nc-theme-retro #tab-panel-ncommander .nc-row.nc-diff-only { --nc-diff-mark: #55ff55; }
-.nc-theme-retro #tab-panel-ncommander .nc-row.nc-diff-modified { --nc-diff-mark: #ffff55; }
-.nc-theme-retro #tab-panel-ncommander .nc-row.nc-diff-conflict { --nc-diff-mark: #ff5555; }
-.nc-theme-retro #tab-panel-ncommander .nc-row.nc-diff-contains { --nc-diff-mark: #ff55ff; }
-.nc-theme-retro #tab-panel-ncommander .nc-row.nc-diff-blocked { --nc-diff-mark: #aaaaaa; }
+/* (All NC palettes — classic/retro blue, default, dark, midnight — are CSS
+   variables on #tab-panel-ncommander; these bars suit all of them.) */
 
 .nc-diff-stale-banner {
     padding: 4px 10px;

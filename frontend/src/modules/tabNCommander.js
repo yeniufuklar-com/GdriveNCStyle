@@ -4383,7 +4383,7 @@ function diffSideForPanel(panelId) {
     const cur = diffState.current;
     if (!panel || !cur) return null;
     if (panel.source === 'local' && (isComputerRoot(panel) || String(panel.currentPath || '').includes('::'))) return null;
-    return panelSideForDiff(cur, panel, { kindEquals: diffKindEquals });
+    return panelSideForDiff(cur, panel, { kindEquals: diffKindEquals, preferredSide: panelId });
 }
 
 function diffMarkForEntry(panel, entry) {
@@ -4433,10 +4433,11 @@ function applyDiffMarksToRows(panelId) {
 
 // Requests the marks of the displayed directory only; never blocks
 // rendering (rows are updated when the answer arrives, and an answer for a
-// directory no longer shown is dropped).
+// directory no longer shown is dropped). Resolves with {path, source, marks}
+// of the fetched directory, or null.
 function refreshPanelDiffMarks(panelId) {
     const panel = ncState.panels[panelId];
-    if (!panel) return Promise.resolve();
+    if (!panel) return Promise.resolve(null);
     updateDiffBanner(panelId);
     const cur = diffState.current;
     const side = diffSideForPanel(panelId);
@@ -4447,18 +4448,23 @@ function refreshPanelDiffMarks(panelId) {
             panel.diffMarks = null;
             applyDiffMarksToRows(panelId);
         }
-        return Promise.resolve();
+        return Promise.resolve(null);
     }
     const want = { diffId: cur.id, source: panel.source, path: panel.currentPath };
     return getDirMarks(side, panel.currentPath).then((marks) => {
-        if (seq !== panel.diffMarksSeq || panel.source !== want.source || panel.currentPath !== want.path) return;
-        panel.diffMarks = { ...want, marks: marks || {} };
-        applyDiffMarksToRows(panelId);
+        const got = { ...want, marks: marks || {} };
+        if (seq === panel.diffMarksSeq && panel.source === want.source && panel.currentPath === want.path) {
+            panel.diffMarks = got;
+            applyDiffMarksToRows(panelId);
+        }
+        return got;
     }).catch((err) => {
-        if (seq !== panel.diffMarksSeq) return;
-        console.warn(`[NCommander] diff marks (${panelId}) failed:`, err);
-        panel.diffMarks = null;
-        applyDiffMarksToRows(panelId);
+        if (seq === panel.diffMarksSeq) {
+            console.warn(`[NCommander] diff marks (${panelId}) failed:`, err);
+            panel.diffMarks = null;
+            applyDiffMarksToRows(panelId);
+        }
+        return null;
     });
 }
 
@@ -4594,15 +4600,19 @@ function cancelRunningCompare() {
 }
 
 // Selects the entries with a diff mark in each displayed directory under a
-// root (old F9 habit). Returns the number of selected entries.
-function selectDiffEntriesInPanels() {
+// root (old F9 habit), using the marks fetched by this F9 run (fetched[i]
+// for ['left', 'right'][i]) so that a concurrent refresh cannot drop them.
+// Returns the number of selected entries.
+function selectDiffEntriesInPanels(fetched) {
     let count = 0;
-    ['left', 'right'].forEach(id => {
+    ['left', 'right'].forEach((id, i) => {
         const panel = ncState.panels[id];
-        if (!diffSideForPanel(id) || !panel.diffMarks) return;
+        const got = fetched && fetched[i];
+        if (!got || panel.source !== got.source || panel.currentPath !== got.path) return;
         panel.selectedItems.clear();
         (panel.filteredEntries || []).forEach(e => {
-            if (DIFF_SELECT_STATUSES.has(diffMarkForEntry(panel, e))) {
+            const mark = got.marks[String(e.name || '').normalize('NFC')] || '';
+            if (DIFF_SELECT_STATUSES.has(mark)) {
                 panel.selectedItems.add(getEntryKey(e));
                 count++;
             }
@@ -4709,13 +4719,13 @@ export async function comparePanels(roots = null) {
     // hand; that tab now follows the shared DiffSet (diffList.js) itself.
     try {
         const view = await runDiffCompare(req);
-        await refreshAllDiffMarks();
-        const selected = selectDiffEntriesInPanels();
+        const fetched = await refreshAllDiffMarks();
+        const selected = selectDiffEntriesInPanels(fetched);
         showDiffCompareSummary(view, selected);
     } catch (err) {
         const msg = String((err && err.message) || err || '');
-        const low = msg.toLowerCase();
-        if (diffCompareProgress.cancelRequested || low.includes('context canceled') || low.includes('iptal')) {
+        // RunDiffCompare returns ctx.Err() as is on cancel: "context canceled".
+        if (diffCompareProgress.cancelRequested || /(^|:\s*)context canceled$/.test(msg.trim())) {
             showAppAlert(t('diff_nc_cancelled', 'Karşılaştırma iptal edildi.'), `${t('nc_f9', 'Karşılaştır')} (F9)`);
         } else {
             showAppAlert(`${t('cmp_error', 'Karşılaştırma hatası')}: ${msg}`, t('title_error', 'Hata'));
@@ -7176,6 +7186,8 @@ function promptSelectPattern(panelId, select) {
  */
 function isNCOverlayOpen() {
     const shown = (el) => Boolean(el && el.style.display && el.style.display !== 'none');
+    // App dialogs (showAppAlert / showAppConfirm) and the share modal own Esc.
+    if (shown(document.getElementById('app-dialog-modal')) || shown(document.getElementById('nc-share-modal'))) return true;
     if (shown(document.getElementById('nc-context-menu')) || shown(document.getElementById('nc-header-context-menu'))) return true;
     if (isQueueDrawerOpen()) return true;
     const modals = ['nc-help-modal', 'nc-view-modal', 'nc-edit-modal', 'nc-rename-modal', 'nc-mkdir-modal', 'nc-theme-modal', 'nc-remote-modal', 'nc-properties-modal', 'nc-ncshare-create-modal', 'nc-ncshare-monitor-modal'];
