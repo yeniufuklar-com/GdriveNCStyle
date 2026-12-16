@@ -210,6 +210,9 @@ func verifyDirScan(ctx context.Context, fs FileSource, p string, snap *ItemSnaps
 type diffSkipError struct {
 	reason      string
 	targetHolds bool
+	// targetPath: set when the target (not the source) no longer matched
+	// its snapshot; the log line then names the target.
+	targetPath string
 }
 
 func (e *diffSkipError) Error() string { return "skipped: " + e.reason }
@@ -309,7 +312,7 @@ func (e *TransferEngine) diffCleanupDirs(kind FileSourceKind, items []QueueItemD
 // recordDiffSkip reports one item left untouched because its diff list
 // snapshot did not match any more (§12.3): SKIPPED with the reason code,
 // and on a move its source folders are kept (tainted).
-func (e *TransferEngine) recordDiffSkip(jobID string, task TransferTask, reason string) {
+func (e *TransferEngine) recordDiffSkip(jobID string, task TransferTask, reason, targetPath string) {
 	if task.Op == OpMove {
 		if task.IsDir {
 			e.taintDirAndAncestors(task.SourceFs.Kind(), task.SourcePath)
@@ -318,7 +321,11 @@ func (e *TransferEngine) recordDiffSkip(jobID string, task TransferTask, reason 
 		}
 	}
 	e.skippedCount.Add(1)
-	e.log("WARNING", i18n.Tf("log_diff_001", "NCommander: '%s' karşılaştırmadan sonra değişmiş ya da bulunamadı (%s); atlandı: kaynak silinmedi, hedefin üzerine yazılmadı.", task.SourcePath, reason))
+	if targetPath != "" {
+		e.log("WARNING", i18n.Tf("log_diff_027", "NCommander: Hedefteki '%s' karşılaştırmadan sonra değişmiş ya da silinmiş (%s); atlandı: üzerine yazılmadı, kaynak '%s' olduğu gibi duruyor.", targetPath, reason, task.SourcePath))
+	} else {
+		e.log("WARNING", i18n.Tf("log_diff_001", "NCommander: '%s' karşılaştırmadan sonra değişmiş ya da bulunamadı (%s); atlandı: kaynak silinmedi, hedefin üzerine yazılmadı.", task.SourcePath, reason))
+	}
 	if e.queueDB != nil && jobID != "" {
 		_ = e.queueDB.RecordItem(jobID, task.SourcePath, task.TargetDir, task.Size, QueueItemStatusSkipped, reason)
 	}

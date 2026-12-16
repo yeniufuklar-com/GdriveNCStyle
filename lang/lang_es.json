@@ -1903,6 +1903,7 @@
   "diff_skip_not_found": "no encontrado",
   "diff_skip_too_large": "demasiado grande para verificar",
   "log_diff_026": "NCommander: Hay más de un elemento llamado '%s' (puede que se añadiera uno después de la comparación); omitido.",
+  "log_diff_027": "NCommander: el destino '%s' cambió o se eliminó desde la comparación (%s); omitido: no se sobrescribió y el origen '%s' sigue sin cambios.",
   "diff_skipped_hint": "Vuelva a comparar (F9)",
   "diff_retry_failed_only_title": "Volver a poner en cola solo los elementos fallidos de este trabajo",
   "diff_retry_failed_only_confirm": "Solo se reintentarán los {failed} elementos fallidos. Los {skipped} elementos omitidos no se reintentan: cambiaron después de la comparación; vuelva a comparar para ellos (F9).",

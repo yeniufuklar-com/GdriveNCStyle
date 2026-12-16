@@ -1979,7 +1979,7 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 				if task.skipReason != "" {
 					// Diff list item that failed its snapshot check in the
 					// scanner (folder item, vanished item): nothing to run.
-					e.recordDiffSkip(job.ID, task, task.skipReason)
+					e.recordDiffSkip(job.ID, task, task.skipReason, "")
 					e.processedCount.Add(1)
 					e.emitProgressThrottled(false)
 					continue
@@ -2068,7 +2068,7 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 					// §12.3: changed since the compare: left untouched and
 					// reported, not an error (no breaker / halt accounting).
 					releaseCanaries(jobCBs, canaries)
-					e.recordDiffSkip(job.ID, task, skip.reason)
+					e.recordDiffSkip(job.ID, task, skip.reason, skip.targetPath)
 				} else if err != nil {
 					info, haltNow := halter.ObserveError(err)
 					breakersError(jobCBs, canaries, err, taskStarted)
@@ -3257,7 +3257,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 		}
 		if why != "" {
 			e.processedBytes.Add(task.Size)
-			return &diffSkipError{reason: why}
+			return &diffSkipError{reason: why, targetPath: targetPath}
 		}
 	}
 

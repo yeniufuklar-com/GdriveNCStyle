@@ -1903,6 +1903,7 @@
   "diff_skip_not_found": "bulunamadı",
   "diff_skip_too_large": "doğrulanamayacak kadar büyük",
   "log_diff_026": "NCommander: '%s' adını taşıyan birden fazla öğe var (karşılaştırmadan sonra eklenmiş olabilir); atlandı.",
+  "log_diff_027": "NCommander: Hedefteki '%s' karşılaştırmadan sonra değişmiş ya da silinmiş (%s); atlandı: üzerine yazılmadı, kaynak '%s' olduğu gibi duruyor.",
   "diff_skipped_hint": "Yeniden karşılaştırın (F9)",
   "diff_retry_failed_only_title": "Bu işin yalnızca başarısız öğelerini tekrar sıraya al",
   "diff_retry_failed_only_confirm": "Yalnızca başarısız {failed} öğe yeniden denenecek. Atlanan {skipped} öğe yeniden denenmez: karşılaştırmadan sonra değiştiler; onlar için yeniden karşılaştırın (F9).",

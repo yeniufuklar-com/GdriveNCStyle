@@ -594,3 +594,42 @@ func TestDiffCopySkipsSourceChangedSinceCompare(t *testing.T) {
 		t.Fatalf("expected a WARNING line naming the skipped items; logs: %v", logs())
 	}
 }
+
+// A copy whose target changed after the compare (the source did not) is
+// skipped and its log line names the changed target, not the source.
+func TestDiffCopySkipLogNamesChangedTarget(t *testing.T) {
+	f := newDeleteFixture(t)
+	L, R := filepath.Join(f.Base, "L"), filepath.Join(f.Base, "R")
+	newer := diffTestTime.Add(time.Hour)
+	writeAt(t, filepath.Join(L, "m.txt"), "new longer content", newer)
+	writeAt(t, filepath.Join(R, "m.txt"), "old", diffTestTime)
+
+	v := compareLocal(t, f.Manager, L, R)
+	logs := captureLogs(f.Manager)
+	writeAt(t, filepath.Join(R, "m.txt"), "edited by hand", time.Now())
+
+	if _, err := f.Manager.StartDiffJob(context.Background(), DiffJobRequest{
+		DiffID: v.ID, Op: "copy", Side: DiffSideLeft,
+		Categories: []string{"modified_newer_here"}, WorkerCount: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fe := waitFinished(t, f.Manager, f.Finished)
+	if len(fe.Errors) > 0 || fe.Skipped != 1 {
+		t.Fatalf("finish errors=%v skipped=%d, want 1 skipped", fe.Errors, fe.Skipped)
+	}
+	assertFile(t, filepath.Join(R, "m.txt"), "edited by hand")
+	src, tgt := "'"+filepath.Join(L, "m.txt")+"'", "'"+filepath.Join(R, "m.txt")+"'"
+	found := false
+	for _, l := range logs() {
+		if strings.Contains(l, "NCommander: "+src) {
+			t.Fatalf("a target-side skip names the source: %s", l)
+		}
+		if strings.HasPrefix(l, "WARNING") && strings.Contains(l, tgt) && strings.Contains(l, "Hedef") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected a WARNING naming the changed target %s; logs: %v", tgt, logs())
+	}
+}

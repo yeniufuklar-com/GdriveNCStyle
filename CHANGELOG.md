@@ -10,6 +10,7 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ### Fixed
 - **Fark listesi işi sonu logu:** Karşılaştırmadan sonra değiştiği için atlanan öğe olan bir iş, logda artık "başarıyla tamamlandı" demiyor; "işlem tamamlandı; N öğe atlandı" uyarısı yazıyor (9 dil).
+- **Hedefi değişen öğenin logu:** Karşılaştırmadan sonra hedef taraftaki dosya değiştiği için atlanan öğede log artık değişen hedef yolunu gösteriyor (önceden dokunulmamış kaynağın yolu yazıyordu).
 
 ## [3.8.0] - 2026-12-16
 
