@@ -421,6 +421,20 @@ export namespace config {
 	
 	
 	
+	export class SearchAlias {
+	    name: string;
+	    patterns: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new SearchAlias(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.patterns = source["patterns"];
+	    }
+	}
 
 }
 
@@ -2042,6 +2056,351 @@ export namespace ncommander {
 	        this.has_more = source["has_more"];
 	        this.truncated_count = source["truncated_count"];
 	        this.truncated_text = source["truncated_text"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class SearchAlias {
+	    name: string;
+	    patterns: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new SearchAlias(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.patterns = source["patterns"];
+	    }
+	}
+	export class SearchHashPreview {
+	    candidates: number;
+	    groups: number;
+	    local_bytes: number;
+	    download_bytes: number;
+	    download_by_kind: Record<string, number>;
+	    unhashable: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SearchHashPreview(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.candidates = source["candidates"];
+	        this.groups = source["groups"];
+	        this.local_bytes = source["local_bytes"];
+	        this.download_bytes = source["download_bytes"];
+	        this.download_by_kind = source["download_by_kind"];
+	        this.unhashable = source["unhashable"];
+	    }
+	}
+	export class SearchItem {
+	    id: number;
+	    name: string;
+	    full_path: string;
+	    rel_path: string;
+	    is_dir: boolean;
+	    size: number;
+	    // Go type: time
+	    mtime?: any;
+	    ext: string;
+	    drive_id: string;
+	    mime_type: string;
+	    md5: string;
+	    hash_state: string;
+	    group_id: number;
+	    op_state: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SearchItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.full_path = source["full_path"];
+	        this.rel_path = source["rel_path"];
+	        this.is_dir = source["is_dir"];
+	        this.size = source["size"];
+	        this.mtime = this.convertValues(source["mtime"], null);
+	        this.ext = source["ext"];
+	        this.drive_id = source["drive_id"];
+	        this.mime_type = source["mime_type"];
+	        this.md5 = source["md5"];
+	        this.hash_state = source["hash_state"];
+	        this.group_id = source["group_id"];
+	        this.op_state = source["op_state"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class SearchJobPreview {
+	    items: SearchItem[];
+	    files: number;
+	    dirs: number;
+	    bytes: number;
+	    renamed: number;
+	    skipped_self: number;
+	    excluded_ambiguous: number;
+	    excluded_done: number;
+	    running_search: boolean;
+	    target: DiffRoot;
+	    permanent_delete: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new SearchJobPreview(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.items = this.convertValues(source["items"], SearchItem);
+	        this.files = source["files"];
+	        this.dirs = source["dirs"];
+	        this.bytes = source["bytes"];
+	        this.renamed = source["renamed"];
+	        this.skipped_self = source["skipped_self"];
+	        this.excluded_ambiguous = source["excluded_ambiguous"];
+	        this.excluded_done = source["excluded_done"];
+	        this.running_search = source["running_search"];
+	        this.target = this.convertValues(source["target"], DiffRoot);
+	        this.permanent_delete = source["permanent_delete"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class SearchView {
+	    sort_col: string;
+	    sort_desc: boolean;
+	    col_filters: Record<string, string>;
+	    group_id: number;
+	    only_selected_ids: number[];
+	
+	    static createFrom(source: any = {}) {
+	        return new SearchView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sort_col = source["sort_col"];
+	        this.sort_desc = source["sort_desc"];
+	        this.col_filters = source["col_filters"];
+	        this.group_id = source["group_id"];
+	        this.only_selected_ids = source["only_selected_ids"];
+	    }
+	}
+	export class SearchJobRequest {
+	    search_id: string;
+	    op: string;
+	    ids: number[];
+	    view?: SearchView;
+	    layout: string;
+	    conflict: string;
+	    target_kind: string;
+	    target_path: string;
+	    target_drive_folder_id: string;
+	    worker_count: number;
+	    max_speed_mbps: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SearchJobRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.search_id = source["search_id"];
+	        this.op = source["op"];
+	        this.ids = source["ids"];
+	        this.view = this.convertValues(source["view"], SearchView);
+	        this.layout = source["layout"];
+	        this.conflict = source["conflict"];
+	        this.target_kind = source["target_kind"];
+	        this.target_path = source["target_path"];
+	        this.target_drive_folder_id = source["target_drive_folder_id"];
+	        this.worker_count = source["worker_count"];
+	        this.max_speed_mbps = source["max_speed_mbps"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class SearchPage {
+	    rows: SearchItem[];
+	    total_visible: number;
+	    total_all: number;
+	    visible_bytes: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SearchPage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.rows = this.convertValues(source["rows"], SearchItem);
+	        this.total_visible = source["total_visible"];
+	        this.total_all = source["total_all"];
+	        this.visible_bytes = source["visible_bytes"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class SearchRequest {
+	    source_kind: string;
+	    root_path: string;
+	    drive_folder_id: string;
+	    query: string;
+	    aliases: SearchAlias[];
+	    include_dirs: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new SearchRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.source_kind = source["source_kind"];
+	        this.root_path = source["root_path"];
+	        this.drive_folder_id = source["drive_folder_id"];
+	        this.query = source["query"];
+	        this.aliases = this.convertValues(source["aliases"], SearchAlias);
+	        this.include_dirs = source["include_dirs"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class SearchSetView {
+	    id: string;
+	    // Go type: time
+	    created_at: any;
+	    root: DiffRoot;
+	    query: string;
+	    include_dirs: boolean;
+	    state: string;
+	    error: string;
+	    dirs: number;
+	    files: number;
+	    matched: number;
+	    failed_dirs: ScanError[];
+	    total_bytes: number;
+	    version: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SearchSetView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.created_at = this.convertValues(source["created_at"], null);
+	        this.root = this.convertValues(source["root"], DiffRoot);
+	        this.query = source["query"];
+	        this.include_dirs = source["include_dirs"];
+	        this.state = source["state"];
+	        this.error = source["error"];
+	        this.dirs = source["dirs"];
+	        this.files = source["files"];
+	        this.matched = source["matched"];
+	        this.failed_dirs = this.convertValues(source["failed_dirs"], ScanError);
+	        this.total_bytes = source["total_bytes"];
+	        this.version = source["version"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
