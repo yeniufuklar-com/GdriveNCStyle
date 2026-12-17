@@ -2182,6 +2182,7 @@ export namespace ncommander {
 	    running_search: boolean;
 	    target: DiffRoot;
 	    permanent_delete: boolean;
+	    ids: number[];
 	
 	    static createFrom(source: any = {}) {
 	        return new SearchJobPreview(source);
@@ -2200,6 +2201,7 @@ export namespace ncommander {
 	        this.running_search = source["running_search"];
 	        this.target = this.convertValues(source["target"], DiffRoot);
 	        this.permanent_delete = source["permanent_delete"];
+	        this.ids = source["ids"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -2295,6 +2297,7 @@ export namespace ncommander {
 	    total_visible: number;
 	    total_all: number;
 	    visible_bytes: number;
+	    bad_filters: string[];
 	
 	    static createFrom(source: any = {}) {
 	        return new SearchPage(source);
@@ -2306,6 +2309,7 @@ export namespace ncommander {
 	        this.total_visible = source["total_visible"];
 	        this.total_all = source["total_all"];
 	        this.visible_bytes = source["visible_bytes"];
+	        this.bad_filters = source["bad_filters"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

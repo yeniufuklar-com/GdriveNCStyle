@@ -28,6 +28,8 @@ type SearchPage struct {
 	TotalVisible int          `json:"total_visible"`
 	TotalAll     int          `json:"total_all"`
 	VisibleBytes int64        `json:"visible_bytes"` // görünen dosyaların (dizinler hariç) toplam boyutu
+	// BadFilters: columns whose filter does not parse; the view is then empty.
+	BadFilters []string `json:"bad_filters"`
 }
 
 var searchViewCache struct {
@@ -52,7 +54,7 @@ func (m *Manager) SearchPage(view SearchView, offset, limit int) SearchPage {
 
 	items, ids, ok := m.resolveSearchViewLocked(view)
 	if !ok {
-		return SearchPage{Rows: []SearchItem{}}
+		return SearchPage{Rows: []SearchItem{}, BadFilters: searchViewBadFilters(view)}
 	}
 
 	var byID map[int64]int
@@ -102,6 +104,7 @@ func (m *Manager) SearchPage(view SearchView, offset, limit int) SearchPage {
 		TotalVisible: totalVisible,
 		TotalAll:     len(items),
 		VisibleBytes: visibleBytes,
+		BadFilters:   searchViewBadFilters(view),
 	}
 }
 
@@ -148,7 +151,44 @@ func (m *Manager) resolveSearchViewLocked(view SearchView) ([]SearchItem, []int6
 	return items, ids, true
 }
 
+// searchViewBadFilters lists the columns whose filter does not parse, in a
+// fixed order. A view with any of them matches nothing (computeSearchViewIDs)
+// so that a typo never shows, or lets a job act on, the unfiltered results.
+func searchViewBadFilters(view SearchView) []string {
+	bad := []string{}
+	for _, col := range []string{"name", "path", "ext", "size", "mtime", "same"} {
+		v := strings.TrimSpace(view.ColFilters[col])
+		if v == "" {
+			continue
+		}
+		var err error
+		switch col {
+		case "name", "path", "ext":
+			_, err = CompileSearchQuery(v, nil)
+		case "size":
+			_, _, err = parseSizeFilter(v)
+		case "mtime":
+			_, _, err = parseDateFilter(v, time.Local)
+		case "same":
+			err = errors.New("no known state")
+			for _, tok := range strings.Split(v, ",") {
+				switch strings.ToLower(strings.TrimSpace(tok)) {
+				case "same", "different", "none", "unhashable":
+					err = nil
+				}
+			}
+		}
+		if err != nil {
+			bad = append(bad, col)
+		}
+	}
+	return bad
+}
+
 func computeSearchViewIDs(items []SearchItem, view SearchView) []int64 {
+	if len(searchViewBadFilters(view)) > 0 {
+		return []int64{}
+	}
 	var nameQ, pathQ, extQ *CompiledQuery
 	if v := view.ColFilters["name"]; v != "" {
 		if q, err := CompileSearchQuery(v, nil); err == nil {
@@ -249,8 +289,22 @@ func computeSearchViewIDs(items []SearchItem, view SearchView) []int64 {
 		matched = append(matched, i)
 	}
 
+	// Fold each item's sort strings once, not on every comparison.
+	keys := make([]searchSortKeys, len(items))
+	for _, idx := range matched {
+		it := &items[idx]
+		k := searchSortKeys{path: strings.ToLower(it.RelPath)}
+		switch view.SortCol {
+		case "name":
+			k.primary = strings.ToLower(it.Name)
+		case "ext":
+			k.primary = strings.ToLower(it.Ext)
+		}
+		keys[idx] = k
+	}
 	sort.Slice(matched, func(i, j int) bool {
-		return compareSearchItems(&items[matched[i]], &items[matched[j]], view.SortCol, view.SortDesc)
+		a, b := matched[i], matched[j]
+		return compareSearchItems(&items[a], &items[b], &keys[a], &keys[b], view.SortCol, view.SortDesc)
 	})
 
 	ids := make([]int64, len(matched))
@@ -260,24 +314,28 @@ func computeSearchViewIDs(items []SearchItem, view SearchView) []int64 {
 	return ids
 }
 
-func cmpStringFolded(a, b string) int {
-	la, lb := strings.ToLower(a), strings.ToLower(b)
-	if la < lb {
+// searchSortKeys: an item's sort strings folded to lower case once per view
+// computation. primary is set for the name and ext columns.
+type searchSortKeys struct {
+	primary string
+	path    string
+}
+
+func cmpStrings(a, b string) int {
+	if a < b {
 		return -1
 	}
-	if la > lb {
+	if a > b {
 		return 1
 	}
 	return 0
 }
 
-func compareSearchItems(a, b *SearchItem, sortCol string, sortDesc bool) bool {
+func compareSearchItems(a, b *SearchItem, ka, kb *searchSortKeys, sortCol string, sortDesc bool) bool {
 	var primary int
 	switch sortCol {
-	case "name":
-		primary = cmpStringFolded(a.Name, b.Name)
-	case "ext":
-		primary = cmpStringFolded(a.Ext, b.Ext)
+	case "name", "ext":
+		primary = cmpStrings(ka.primary, kb.primary)
 	case "size":
 		if a.Size < b.Size {
 			primary = -1
@@ -309,7 +367,7 @@ func compareSearchItems(a, b *SearchItem, sortCol string, sortDesc bool) bool {
 			primary = 1
 		}
 	default: // "" veya "path"
-		primary = cmpStringFolded(a.RelPath, b.RelPath)
+		primary = cmpStrings(ka.path, kb.path)
 	}
 
 	if primary != 0 {
@@ -319,7 +377,7 @@ func compareSearchItems(a, b *SearchItem, sortCol string, sortDesc bool) bool {
 		return primary < 0
 	}
 
-	if c := cmpStringFolded(a.RelPath, b.RelPath); c != 0 {
+	if c := cmpStrings(ka.path, kb.path); c != 0 {
 		return c < 0
 	}
 	if a.RelPath != b.RelPath {

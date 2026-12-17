@@ -5,6 +5,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -315,5 +316,26 @@ func TestSelectAllButOne_ShortestPath(t *testing.T) {
 	}
 	if got := ids(m.SelectAllButOne("h1", []int{2}, "newest")); got != "4" {
 		t.Fatalf("newest in group 2 = %s, want 4", got)
+	}
+}
+
+// A Drive file with two parents is listed twice with one DriveID: keeping one
+// "copy" while trashing the other would trash the file from both places.
+func TestSelectAllButOne_SameDriveIDNeverSelected(t *testing.T) {
+	m := NewManager(nil, nil, nil)
+	same := func(id int64, driveID, full string) SearchItem {
+		return SearchItem{ID: id, DriveID: driveID, FullPath: full, Name: "f.jpg", Size: 3, GroupID: 1, HashState: SearchHashSame}
+	}
+	m.search.mu.Lock()
+	m.search.set = &searchSet{id: "s", items: []SearchItem{
+		same(1, "d1", "/A/f.jpg"),
+		same(2, "d1", "/B/longer/f.jpg"), // the same file as 1
+		same(3, "d2", "/C/f.jpg"),
+		same(4, "d2", "/C/again/f.jpg"), // the same file as 3
+	}}
+	m.search.mu.Unlock()
+	got := m.SelectAllButOne("s", nil, "shortest_path")
+	if fmt.Sprint(got) != "[3]" {
+		t.Fatalf("selected %v, want [3]: never an entry of the kept file, one entry per other file", got)
 	}
 }

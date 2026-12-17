@@ -10,6 +10,8 @@ import {
     needsHashConfirm,
     hashCostText,
     colFilterHint,
+    jobScopeFromPreview,
+    resultsRootOf,
 } from './src/modules/searchCore.js';
 
 let passed = 0;
@@ -277,6 +279,29 @@ test('setSearchTranslator uses custom translator returning key and restores fall
     }
     assert.equal(colFilterHint('size'), 'Örn: >10MB, <1GB, 1MB-5MB');
     assert.equal(fallbackTf('k', 'Merhaba {ad}', { ad: 'Dünya' }), 'Merhaba Dünya');
+});
+
+// jobScopeFromPreview: the confirmed job runs on exactly the previewed IDs.
+test('job scope is the previewed ids, never the view', () => {
+    assert.deepEqual(jobScopeFromPreview({ ids: [3, 1, 2] }), { ids: [3, 1, 2], view: null });
+});
+test('empty or missing preview gives no scope (empty ids would mean the whole set)', () => {
+    assert.equal(jobScopeFromPreview({ ids: [] }), null);
+    assert.equal(jobScopeFromPreview({}), null);
+    assert.equal(jobScopeFromPreview(null), null);
+});
+
+// resultsRootOf: where the listed results come from, when it is not the
+// folder the window was opened on (another panel, another source).
+test('results root shown when the window opened elsewhere', () => {
+    const view = { root: { source_kind: 'local', root_path: '/home/u/Foto', display: '/home/u/Foto' } };
+    assert.deepEqual(resultsRootOf(view, { sourceKind: 'gdrive', rootPath: '/' }),
+        { kind: 'local', path: '/home/u/Foto', display: '/home/u/Foto', differs: true });
+    assert.equal(resultsRootOf(view, { sourceKind: 'local', rootPath: '/home/u/Foto' }).differs, false);
+});
+test('no results root without a kept search', () => {
+    assert.equal(resultsRootOf(null, { sourceKind: 'local', rootPath: '/' }), null);
+    assert.equal(resultsRootOf({ root: null }, { sourceKind: 'local', rootPath: '/' }), null);
 });
 
 if (passed !== total) {

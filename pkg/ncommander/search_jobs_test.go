@@ -2,9 +2,11 @@ package ncommander
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -328,5 +330,74 @@ func TestSearchJob_MoveMarksMoved(t *testing.T) {
 	p, err := f.Manager.PreviewSearchJob(context.Background(), req)
 	if err != nil || p.Files != 0 || p.ExcludedDone != 1 {
 		t.Fatalf("preview after move = %+v, %v", p, err)
+	}
+}
+
+// blockStatFS: a source whose Stat hangs until release is closed (a remote
+// connection that stopped answering).
+type blockStatFS struct {
+	FileSource
+	release chan struct{}
+}
+
+func (b *blockStatFS) Stat(ctx context.Context, p string) (*FileEntry, error) {
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return nil, os.ErrNotExist
+}
+
+func TestSearchJob_FinishHookDoesNotBlockOnStat(t *testing.T) {
+	m := NewManager(nil, nil, nil)
+	fs := &blockStatFS{release: make(chan struct{})}
+	m.search.mu.Lock()
+	m.search.set = &searchSet{id: "s", items: []SearchItem{{ID: 1, RelPath: "a.jpg", FullPath: "/x/a.jpg"}}}
+	m.search.jobs = map[string]*searchJob{"job1": {setID: "s", op: OpDelete, ids: []int64{1}, paths: []string{"/x/a.jpg"}, srcFs: fs}}
+	m.search.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() { m.searchJobFinished("job1", "COMPLETED"); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		close(fs.release)
+		t.Fatal("job-finished hook blocked on a hanging Stat (it runs on the queue engine's goroutine)")
+	}
+	close(fs.release)
+	waitOpState(t, m, 1, SearchOpDeleted)
+}
+
+// The confirm dialog shows a preview of a view-scoped job; the job must start
+// with exactly the items that preview resolved, not with what the view holds
+// by the time the user confirms (a running search keeps adding results).
+func TestSearchJob_PreviewReturnsResolvedIDs(t *testing.T) {
+	f := newDeleteFixture(t)
+	writeAt(t, filepath.Join(f.Src, "a.jpg"), "A", diffTestTime)
+	writeAt(t, filepath.Join(f.Src, "b.jpg"), "B", diffTestTime)
+	v := searchLocal(t, f.Manager, f.Src, "*.jpg", false)
+	ids := searchIDsByRel(f.Manager)
+	req := SearchJobRequest{SearchID: v.ID, Op: "delete", View: &SearchView{SortCol: "name"}}
+	p, err := f.Manager.PreviewSearchJob(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := append([]int64(nil), p.IDs...)
+	sort.Slice(got, func(i, j int) bool { return got[i] < got[j] })
+	want := []int64{ids["a.jpg"], ids["b.jpg"]}
+	sort.Slice(want, func(i, j int) bool { return want[i] < want[j] })
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("preview ids = %v, want %v", got, want)
+	}
+
+	// A result found after the preview is not part of the confirmed job.
+	f.Manager.search.mu.Lock()
+	f.Manager.search.set.items = append(f.Manager.search.set.items, SearchItem{ID: 99, Name: "late.jpg", RelPath: "late.jpg", FullPath: filepath.Join(f.Src, "late.jpg")})
+	f.Manager.search.mu.Unlock()
+	req.IDs, req.View = p.IDs, nil
+	p2, err := f.Manager.PreviewSearchJob(context.Background(), req)
+	if err != nil || p2.Files != 2 {
+		t.Fatalf("preview with the confirmed ids = %+v, %v", p2, err)
 	}
 }

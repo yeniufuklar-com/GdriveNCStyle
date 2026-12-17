@@ -313,3 +313,25 @@ export function colFilterHint(col) {
             return '';
     }
 }
+
+// jobScopeFromPreview gives the scope a confirmed job starts with: exactly
+// the result IDs its preview resolved (NCSearchPreviewJob → ids), so results
+// a running search finds after the preview are not included. No IDs gives
+// null: an empty ID list with no view would mean the whole result set.
+export function jobScopeFromPreview(preview) {
+    const ids = preview && Array.isArray(preview.ids) ? preview.ids : [];
+    if (ids.length === 0) return null;
+    return { ids: ids.slice(), view: null };
+}
+
+// resultsRootOf tells where the listed results come from (the kept search's
+// root) and whether that differs from the folder the window was opened on
+// (source: { sourceKind, rootPath }). Go-to-location must use this root's
+// source kind, not the opening panel's. No kept search gives null.
+export function resultsRootOf(view, source) {
+    const r = view && view.root;
+    if (!r || !r.source_kind) return null;
+    const path = r.root_path || '';
+    const differs = !source || source.sourceKind !== r.source_kind || (source.rootPath || '') !== path;
+    return { kind: r.source_kind, path, display: r.display || path, differs };
+}

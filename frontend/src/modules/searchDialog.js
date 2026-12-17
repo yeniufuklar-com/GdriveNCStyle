@@ -29,6 +29,8 @@ import {
     hashCostText,
     colFilterHint,
     formatSearchBytes,
+    jobScopeFromPreview,
+    resultsRootOf,
 } from './searchCore.js';
 
 setSearchTranslator(tf);
@@ -343,6 +345,17 @@ function computeVisibleRange() {
     return { start, end };
 }
 
+// markBadFilters outlines column filters the backend could not parse; such a
+// view lists nothing, so the reason must be visible.
+function markBadFilters(bad) {
+    if (!dom || !dom.filterInputs) {
+        return;
+    }
+    for (const [key, input] of Object.entries(dom.filterInputs)) {
+        input.classList.toggle('nc-search-input-error', bad.includes(key));
+    }
+}
+
 function ensurePage(offset) {
     if (!currentSearch || !currentSearch.id) {
         return Promise.resolve();
@@ -362,6 +375,7 @@ function ensurePage(offset) {
             }
             const rows = Array.isArray(res?.rows) ? res.rows : [];
             pageCache.set(offset, rows);
+            markBadFilters(Array.isArray(res?.bad_filters) ? res.bad_filters : []);
             const nextVisible = Number(res?.total_visible ?? 0);
             const nextAll = Number(res?.total_all ?? 0);
             const nextBytes = Number(res?.visible_bytes ?? 0);
@@ -454,6 +468,11 @@ function renderProgress() {
     let text = formatSearchProgress(view);
     if (view.state === 'error' && view.error) {
         text = text ? `${text} (${view.error})` : String(view.error);
+    }
+    const res = resultsRootOf(view, currentSource);
+    if (res && res.differs) {
+        const note = tf('search_results_from', 'Listelenen sonuçlar: {root} (burada aramak için Ara)', { root: res.display });
+        text = text ? `${text} · ${note}` : note;
     }
     dom.progressText.textContent = text;
 
@@ -692,8 +711,12 @@ function navigateToItem(item) {
     if (!item || typeof currentSource.goToPath !== 'function') {
         return;
     }
-    const dirPath = getParentDir(item.full_path, currentSource.sourceKind);
-    currentSource.goToPath(currentSource.sourceKind, dirPath, item.name || '');
+    // The row belongs to the kept search, which may be on another source
+    // than the panel the window was last opened from.
+    const res = resultsRootOf(currentSearch, currentSource);
+    const kind = res ? res.kind : currentSource.sourceKind;
+    const dirPath = getParentDir(item.full_path, kind);
+    currentSource.goToPath(kind, dirPath, item.name || '');
     closeSearchDialog();
 }
 
@@ -914,8 +937,8 @@ async function handleSelectAllButOne(keep) {
     }
 }
 
-function buildJobRequest(op, target, layout, conflict) {
-    const { ids, view } = getOperationScope();
+function buildJobRequest(op, target, layout, conflict, scope = null) {
+    const { ids, view } = scope || getOperationScope();
     const workers = workerCountProvider ? (Number(workerCountProvider()) || 6) : 6;
     const maxSpeed = Number(getEffectiveMaxSpeedMBps?.()) || 0;
     return {
@@ -1071,7 +1094,12 @@ async function submitConfirmJob() {
     dom.confirmBtn.disabled = true;
     dom.confirmError.textContent = '';
     try {
-        const req = buildJobRequest(op, target, layout, conflict);
+        // Start with exactly what the preview showed (see jobScopeFromPreview).
+        const scope = jobScopeFromPreview(confirmState.preview);
+        if (!scope) {
+            throw new Error(t('search_job_start_error', 'İş başlatılamadı'));
+        }
+        const req = buildJobRequest(op, target, layout, conflict, scope);
         await NCSearchStartJob(req);
         closeConfirmDialog();
         showStatusMessage(t('search_job_queued', 'İş kuyruğa eklendi'));
@@ -1619,6 +1647,8 @@ function buildDom() {
             fInput.type = 'text';
             fInput.className = 'nc-search-col-filter';
             fInput.title = colFilterHint(col.key);
+            // A rebuilt window (language change) shows the filters still applied.
+            fInput.value = viewState.col_filters[col.key] || '';
             fInput.addEventListener('input', () => {
                 if (filterDebounceTimer) {
                     clearTimeout(filterDebounceTimer);

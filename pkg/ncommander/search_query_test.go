@@ -357,3 +357,47 @@ func TestSearchPage_NoSet(t *testing.T) {
 		t.Fatalf("set yokken SearchResolveIDs boş dilim olmalı: %#v", ids)
 	}
 }
+
+// Sorting a large result set must not allocate per comparison: folded sort
+// keys are computed once per item (a 200k-item sort runs under the store
+// lock while the scanner waits on it).
+func TestSearchView_SortFoldsKeysOncePerItem(t *testing.T) {
+	const n = 2000
+	items := make([]SearchItem, n)
+	for i := range items {
+		name := fmt.Sprintf("Dosya_%05d.JPG", (i*7919)%n)
+		items[i] = SearchItem{ID: int64(i + 1), Name: name, RelPath: fmt.Sprintf("Klasör/%d/%s", i%37, name), Ext: "jpg", Size: int64(i)}
+	}
+	for _, col := range []string{"path", "name", "size"} {
+		allocs := testing.AllocsPerRun(3, func() { computeSearchViewIDs(items, SearchView{SortCol: col}) })
+		if allocs > 3*n {
+			t.Errorf("sort by %s: %.0f allocations for %d items, want at most %d", col, allocs, n, 3*n)
+		}
+	}
+	// Order is unchanged: case-insensitive path, ties by exact path then ID.
+	ids := computeSearchViewIDs([]SearchItem{
+		{ID: 1, RelPath: "b/x"}, {ID: 2, RelPath: "A/x"}, {ID: 3, RelPath: "a/x"}, {ID: 4, RelPath: "a/x"},
+	}, SearchView{})
+	if fmt.Sprint(ids) != "[2 3 4 1]" {
+		t.Fatalf("path order = %v, want [2 3 4 1]", ids)
+	}
+}
+
+// A column filter that does not parse must not silently drop out: the view
+// would then show (and F5/F6/F8 would act on) the unfiltered results.
+func TestSearchView_InvalidColumnFilterMatchesNothing(t *testing.T) {
+	items := []SearchItem{{ID: 1, Name: "a.jpg", RelPath: "a.jpg", Ext: "jpg", Size: 50 << 20}}
+	for col, bad := range map[string]string{"size": ">10Q", "mtime": "2023/05", "same": "xyz"} {
+		v := SearchView{ColFilters: map[string]string{col: bad}}
+		if ids := computeSearchViewIDs(items, v); len(ids) != 0 {
+			t.Errorf("%s=%q: ids = %v, want none", col, bad, ids)
+		}
+		if got := searchViewBadFilters(v); fmt.Sprint(got) != "["+col+"]" {
+			t.Errorf("%s=%q: bad filters = %v", col, bad, got)
+		}
+	}
+	ok := SearchView{ColFilters: map[string]string{"size": ">10MB", "name": "*.jpg"}}
+	if ids := computeSearchViewIDs(items, ok); len(ids) != 1 || len(searchViewBadFilters(ok)) != 0 {
+		t.Fatalf("valid filters: ids=%v bad=%v", ids, searchViewBadFilters(ok))
+	}
+}

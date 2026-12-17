@@ -448,10 +448,21 @@ func (m *Manager) SelectAllButOne(searchID string, groupIDs []int, keep string) 
 				kept = it
 			}
 		}
+		// Entries sharing a DriveID are one Drive file listed under several
+		// parents: trashing any of them trashes the kept one too. Never
+		// select the kept file, and select one entry per other file.
+		picked := map[string]bool{}
 		for _, it := range members {
-			if it != kept {
-				out = append(out, it.ID)
+			if it == kept {
+				continue
 			}
+			if it.DriveID != "" {
+				if it.DriveID == kept.DriveID || picked[it.DriveID] {
+					continue
+				}
+				picked[it.DriveID] = true
+			}
+			out = append(out, it.ID)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })

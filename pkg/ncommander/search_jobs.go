@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
+	"time"
 
 	"gdrive_mirror_wails/pkg/i18n"
 )
@@ -44,6 +46,9 @@ type SearchJobPreview struct {
 	RunningSearch     bool         `json:"running_search"`
 	Target            DiffRoot     `json:"target"`
 	PermanentDelete   bool         `json:"permanent_delete"`
+	// IDs: the result IDs this scope resolved to. The confirm dialog starts
+	// the job with exactly these, so results found later are not included.
+	IDs []int64 `json:"ids"`
 }
 
 const searchPreviewMaxItems = 500
@@ -147,6 +152,7 @@ func (m *Manager) planSearchJob(ctx context.Context, req SearchJobRequest) (*sea
 	s.mu.Unlock()
 
 	plan := &searchJobPlan{op: op, srcKind: srcKind, srcFs: srcFs, setID: setID, conflict: req.Conflict}
+	plan.preview.IDs = append([]int64{}, ids...)
 	plan.preview.RunningSearch = running
 	plan.preview.ExcludedDone = excludedDone
 	if plan.conflict == "" {
@@ -375,21 +381,47 @@ func (m *Manager) searchJobFinished(jobID, status string) {
 	}
 	s.mu.Unlock()
 
-	states := make([]string, len(j.ids))
-	for i := range j.ids {
-		switch j.op {
-		case OpCopy:
+	if j.op == OpCopy {
+		states := make([]string, len(j.ids))
+		for i := range states {
 			if status == "COMPLETED" {
 				states[i] = SearchOpCopied
 			} else {
 				states[i] = SearchOpFailed
 			}
-		default:
-			gone := false
-			if j.srcFs != nil {
-				e, err := j.srcFs.Stat(context.Background(), j.paths[i])
-				gone = (err != nil && errors.Is(err, os.ErrNotExist)) || (err == nil && e == nil)
-			}
+		}
+		m.applySearchOpStates(j, states)
+		return
+	}
+	// Move/delete: whether each source is gone needs a Stat per item. This
+	// hook runs on the queue engine's goroutine (and in CancelQueueJob), so
+	// the check runs in the background, a few at a time, each with a timeout.
+	go m.statSearchJobItems(j)
+}
+
+// searchStatWorkers and searchStatTimeout bound the background check of a
+// finished move/delete job's sources.
+const searchStatWorkers = 4
+
+var searchStatTimeout = 20 * time.Second
+
+func (m *Manager) statSearchJobItems(j *searchJob) {
+	states := make([]string, len(j.ids))
+	sem := make(chan struct{}, searchStatWorkers)
+	var wg sync.WaitGroup
+	for i := range j.ids {
+		if j.srcFs == nil {
+			states[i] = SearchOpFailed
+			continue
+		}
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(i int) {
+			defer func() { <-sem; wg.Done() }()
+			ctx, cancel := context.WithTimeout(context.Background(), searchStatTimeout)
+			defer cancel()
+			e, err := j.srcFs.Stat(ctx, j.paths[i])
+			gone := (err != nil && errors.Is(err, os.ErrNotExist)) || (err == nil && e == nil)
 			switch {
 			case gone && j.op == OpMove:
 				states[i] = SearchOpMoved
@@ -398,9 +430,16 @@ func (m *Manager) searchJobFinished(jobID, status string) {
 			default:
 				states[i] = SearchOpFailed
 			}
-		}
+		}(i)
 	}
+	wg.Wait()
+	m.applySearchOpStates(j, states)
+}
 
+// applySearchOpStates writes a finished job's item states, only into the
+// search the job belongs to.
+func (m *Manager) applySearchOpStates(j *searchJob, states []string) {
+	s := &m.search
 	s.mu.Lock()
 	if s.set == nil || s.set.id != j.setID {
 		s.mu.Unlock()

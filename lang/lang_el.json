@@ -2040,5 +2040,6 @@
   "search_toolbar_title": "Αναζήτηση αρχείων μαζί με υποφακέλους (Alt+F7)",
   "search_what": "Τι:",
   "search_where": "Πού:",
-  "log_search_006": "NCommander: Η μαζική λίστα του Drive απέτυχε, συνέχεια ανά φάκελο: %v"
+  "log_search_006": "NCommander: Η μαζική λίστα του Drive απέτυχε, συνέχεια ανά φάκελο: %v",
+  "search_results_from": "Εμφανιζόμενα αποτελέσματα: {root} (πατήστε Αναζήτηση για αναζήτηση εδώ)"
 }

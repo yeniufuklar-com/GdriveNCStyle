@@ -2040,5 +2040,6 @@
   "search_toolbar_title": "Dateien inklusive Unterordner suchen (Alt+F7)",
   "search_what": "Was:",
   "search_where": "Wo:",
-  "log_search_006": "NCommander: Drive-Sammelauflistung fehlgeschlagen, es wird Ordner für Ordner fortgesetzt: %v"
+  "log_search_006": "NCommander: Drive-Sammelauflistung fehlgeschlagen, es wird Ordner für Ordner fortgesetzt: %v",
+  "search_results_from": "Angezeigte Ergebnisse: {root} (Suchen drücken, um hier zu suchen)"
 }

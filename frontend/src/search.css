@@ -765,3 +765,10 @@
     background: transparent;
     color: var(--nc-panel-fg, #ffffff);
 }
+
+/* A column filter the backend could not parse (the view then lists nothing). */
+.nc-search-col-filter.nc-search-input-error,
+.nc-theme-retro .nc-search-col-filter.nc-search-input-error {
+    border-color: var(--danger, #ef4444);
+    outline: 1px solid var(--danger, #ef4444);
+}
