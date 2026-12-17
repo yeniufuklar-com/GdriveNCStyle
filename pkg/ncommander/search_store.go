@@ -38,6 +38,7 @@ type searchSet struct {
 	totalBytes  int64
 	version     uint64 // her değişiklikte artar (sonuç, hash, işlem durumu)
 	limitHit    bool
+	nextGroupID int // son verilen "aynı" grup numarası (search_hash.go)
 }
 
 type searchStore struct {
@@ -47,6 +48,9 @@ type searchStore struct {
 	kind   FileSourceKind
 	cancel context.CancelFunc
 	done   chan struct{}
+
+	hashCancel context.CancelFunc // süren "Aynıları bul" denetimi (search_hash.go)
+	hashDone   chan struct{}
 
 	jobs          map[string]*searchJob // kuyruktaki arama işleri (search_jobs.go)
 	finishedEarly map[string]string     // kaydedilmeden biten işlerin durumu
@@ -136,6 +140,10 @@ func (m *Manager) StartSearch(ctx context.Context, req SearchRequest) (*SearchSe
 	s.mu.Lock()
 	if s.cancel != nil {
 		s.cancel()
+	}
+	if s.hashCancel != nil {
+		s.hashCancel()
+		s.hashCancel = nil
 	}
 	s.set, s.src, s.kind, s.cancel, s.done = set, src, kind, cancel, done
 	view := set.view()
@@ -316,6 +324,10 @@ func (m *Manager) ClearSearch() {
 	s.mu.Lock()
 	if s.cancel != nil {
 		s.cancel()
+	}
+	if s.hashCancel != nil {
+		s.hashCancel()
+		s.hashCancel = nil
 	}
 	id := ""
 	if s.set != nil {
