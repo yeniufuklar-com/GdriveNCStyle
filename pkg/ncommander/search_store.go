@@ -47,6 +47,9 @@ type searchStore struct {
 	kind   FileSourceKind
 	cancel context.CancelFunc
 	done   chan struct{}
+
+	jobs          map[string]*searchJob // kuyruktaki arama işleri (search_jobs.go)
+	finishedEarly map[string]string     // kaydedilmeden biten işlerin durumu
 }
 
 // itemsLocked etkin setin öğeleri (yoksa nil). s.mu tutulmalıdır.

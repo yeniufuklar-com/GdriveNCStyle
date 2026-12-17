@@ -72,7 +72,10 @@ func NewManager(driveSrv *drive.Service, logger func(string, string), eventEmitt
 	m.transferEngine.afterDriveTrash = m.InvalidateAllGDriveCaches
 	// Diff list store: locks follow the queue jobs (§12.5, §10.3).
 	m.transferEngine.SetJobQueuedHook(m.diffJobQueued)
-	m.transferEngine.SetJobFinishedHook(m.diffJobFinished)
+	m.transferEngine.SetJobFinishedHook(func(jobID, status string) {
+		m.diffJobFinished(jobID, status)
+		m.searchJobFinished(jobID, status) // arama sonuçlarının işlem durumu
+	})
 	return m
 }
 

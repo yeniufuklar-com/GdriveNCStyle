@@ -15,7 +15,7 @@ import (
 
 // SearchView arama sonuçları görünümünün filtre, sıralama ve kapsam ayarları.
 type SearchView struct {
-	SortCol         string            `json:"sort_col"`          // name|path|size|mtime|ext|same ; boş = path
+	SortCol         string            `json:"sort_col"` // name|path|size|mtime|ext|same ; boş = path
 	SortDesc        bool              `json:"sort_desc"`
 	ColFilters      map[string]string `json:"col_filters"`       // anahtarlar: name, path, ext, size, mtime, same ; boş değer = filtre yok
 	GroupID         int               `json:"group_id"`          // >0 ise yalnızca bu gruptakiler
