@@ -117,6 +117,7 @@ func (g *gdriveScanner) Scan(ctx context.Context, rootPath string, progress Scan
 		SkippedPaths: make(map[string]string),
 	}
 	var mu sync.Mutex // res için tek kilit
+	sink := scanSinkFrom(ctx)
 
 	// record bir klasörün içeriğini sonuca yazar ve girilecek alt klasörleri
 	// döner. Aynı klasörde aynı adı taşıyan öğelerin hepsi aynı anahtarın
@@ -182,7 +183,7 @@ func (g *gdriveScanner) Scan(ctx context.Context, rootPath string, progress Scan
 				}
 			}
 			full := path.Join(parent.full, it.name)
-			res.Entries[it.key] = append(res.Entries[it.key], ScanEntry{
+			se := ScanEntry{
 				RelPath:      it.key,
 				Name:         normName(it.name),
 				RawName:      it.name,
@@ -194,11 +195,18 @@ func (g *gdriveScanner) Scan(ctx context.Context, rootPath string, progress Scan
 				MimeType:     f.MimeType,
 				FullPath:     full,
 				Uncomparable: isGoogleWorkspaceNative(f.MimeType),
-			})
+			}
+			if sink == nil || !sink.Discard {
+				res.Entries[it.key] = append(res.Entries[it.key], se)
+			}
+			if sink != nil {
+				out.batch = append(out.batch, se)
+			}
 			if isDir {
 				res.Dirs++
 				out.dirs++
-				if count[it.key] == 1 && f.Id != "" {
+				enter := count[it.key] == 1 || (sink != nil && sink.EnterDuplicateDirs)
+				if enter && f.Id != "" {
 					out.subdirs = append(out.subdirs, scanDirJob{full: full, rel: it.key, id: f.Id})
 				}
 			} else {
@@ -218,6 +226,7 @@ func (g *gdriveScanner) Scan(ctx context.Context, rootPath string, progress Scan
 		return nil, fmt.Errorf("kök klasör okunamadı: %s: %w", rootPath, err)
 	}
 	first := record(scanDirJob{full: rootVirtual, rel: "", id: rootID}, rootFiles)
+	sink.visit("", first)
 
 	visit := func(job scanDirJob) scanDirResult {
 		files, lErr := g.listFolder(ctx, srv, job.id)
@@ -228,9 +237,12 @@ func (g *gdriveScanner) Scan(ctx context.Context, rootPath string, progress Scan
 			mu.Lock()
 			res.Unreadable[job.rel] = lErr.Error()
 			mu.Unlock()
+			sink.unreadable(job.rel, lErr.Error())
 			return scanDirResult{}
 		default:
-			return record(job, files)
+			r := record(job, files)
+			sink.visit(job.rel, r)
+			return r
 		}
 	}
 	if err := runScanPool(ctx, diffScanConcurrency(SourceGDrive), first, visit, progress); err != nil {

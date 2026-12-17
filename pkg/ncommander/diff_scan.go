@@ -188,7 +188,45 @@ type scanDirResult struct {
 	subdirs []scanDirJob
 	files   int64
 	dirs    int64
-	err     error // yalnızca ctx iptali; diğer hatalar Unreadable'a yazılır
+	err     error       // yalnızca ctx iptali; diğer hatalar Unreadable'a yazılır
+	batch   []ScanEntry // klasörün kaydedilen girdileri (yalnızca ScanSink varken)
+}
+
+// ScanSink bir taramayı akış halinde izler (dosya arama): Visit her klasörün
+// kaydedilen girdileriyle bir kez, kilit dışında ve aynı anda birden çok
+// işçiden çağrılabilir; Unreadable okunamayan alt klasörde çağrılır. Discard
+// girdileri ScanResult.Entries'e yazmaz (sayaçlar ve gezinti aynı kalır).
+// EnterDuplicateDirs Drive'da aynı adlı kardeş klasörlerin içine de girer
+// (fark listesi bunları atlar; aramada içerikleri de bulunmalı).
+type ScanSink struct {
+	Visit              func(parentRel string, entries []ScanEntry)
+	Unreadable         func(rel, reason string)
+	Discard            bool
+	EnterDuplicateDirs bool
+}
+
+type scanSinkKey struct{}
+
+// WithScanSink taramaya bir ScanSink bağlar.
+func WithScanSink(ctx context.Context, s *ScanSink) context.Context {
+	return context.WithValue(ctx, scanSinkKey{}, s)
+}
+
+func scanSinkFrom(ctx context.Context) *ScanSink {
+	s, _ := ctx.Value(scanSinkKey{}).(*ScanSink)
+	return s
+}
+
+func (s *ScanSink) visit(parentRel string, r scanDirResult) {
+	if s != nil && s.Visit != nil && len(r.batch) > 0 {
+		s.Visit(parentRel, r.batch)
+	}
+}
+
+func (s *ScanSink) unreadable(rel, reason string) {
+	if s != nil && s.Unreadable != nil {
+		s.Unreadable(rel, reason)
+	}
 }
 
 type listOutcome struct {
@@ -320,6 +358,7 @@ func (g *genericScanner) Scan(ctx context.Context, rootPath string, progress Sca
 		SkippedPaths: make(map[string]string),
 	}
 	var mu sync.Mutex // res için tek kilit
+	sink := scanSinkFrom(ctx)
 
 	kind := g.src.Kind()
 
@@ -356,7 +395,7 @@ func (g *genericScanner) Scan(ctx context.Context, rootPath string, progress Sca
 				t := *e.ModifiedUtc
 				mt = &t
 			}
-			res.Entries[key] = append(res.Entries[key], ScanEntry{
+			se := ScanEntry{
 				RelPath:  key,
 				Name:     normName(e.Name),
 				RawName:  e.Name,
@@ -367,7 +406,13 @@ func (g *genericScanner) Scan(ctx context.Context, rootPath string, progress Sca
 				DriveID:  e.DriveID,
 				MimeType: e.MimeType,
 				FullPath: e.FullPath,
-			})
+			}
+			if sink == nil || !sink.Discard {
+				res.Entries[key] = append(res.Entries[key], se)
+			}
+			if sink != nil {
+				out.batch = append(out.batch, se)
+			}
 			if e.IsDir {
 				res.Dirs++
 				out.dirs++
@@ -403,6 +448,7 @@ func (g *genericScanner) Scan(ctx context.Context, rootPath string, progress Sca
 	if err != nil {
 		return nil, err
 	}
+	sink.visit("", first)
 
 	visit := func(job scanDirJob) scanDirResult {
 		entries, special, lErr := g.listDir(ctx, job.full)
@@ -413,12 +459,14 @@ func (g *genericScanner) Scan(ctx context.Context, rootPath string, progress Sca
 			mu.Lock()
 			res.Unreadable[job.rel] = lErr.Error()
 			mu.Unlock()
+			sink.unreadable(job.rel, lErr.Error())
 			return scanDirResult{}
 		default:
 			r, rErr := record(job.rel, entries, special)
 			if rErr != nil {
 				return scanDirResult{err: rErr}
 			}
+			sink.visit(job.rel, r)
 			return r
 		}
 	}
