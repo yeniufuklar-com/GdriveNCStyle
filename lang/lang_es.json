@@ -2039,5 +2039,6 @@
   "search_toolbar_btn": "🔎 Buscar (Alt+F7)",
   "search_toolbar_title": "Buscar archivos incluyendo subcarpetas (Alt+F7)",
   "search_what": "Qué:",
-  "search_where": "Dónde:"
+  "search_where": "Dónde:",
+  "log_search_006": "NCommander: Falló el listado por lotes de Drive; se continúa carpeta por carpeta: %v"
 }

@@ -2039,5 +2039,6 @@
   "search_toolbar_btn": "🔎 بحث (Alt+F7)",
   "search_toolbar_title": "البحث عن الملفات مع المجلدات الفرعية (Alt+F7)",
   "search_what": "ماذا:",
-  "search_where": "أين:"
+  "search_where": "أين:",
+  "log_search_006": "NCommander: فشل السرد المجمّع في Drive، يتم المتابعة مجلدًا تلو الآخر: %v"
 }

@@ -2039,5 +2039,6 @@
   "search_toolbar_btn": "🔎 Ara (Alt+F7)",
   "search_toolbar_title": "Alt klasörlerle birlikte dosya ara (Alt+F7)",
   "search_what": "Ne:",
-  "search_where": "Nerede:"
+  "search_where": "Nerede:",
+  "log_search_006": "NCommander: Drive toplu listeleme başarısız, klasör klasör devam ediliyor: %v"
 }

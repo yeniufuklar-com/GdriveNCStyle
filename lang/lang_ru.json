@@ -2039,5 +2039,6 @@
   "search_toolbar_btn": "🔎 Поиск (Alt+F7)",
   "search_toolbar_title": "Поиск файлов с подпапками (Alt+F7)",
   "search_what": "Что:",
-  "search_where": "Где:"
+  "search_where": "Где:",
+  "log_search_006": "NCommander: пакетный список Drive не удался, продолжение по одной папке: %v"
 }

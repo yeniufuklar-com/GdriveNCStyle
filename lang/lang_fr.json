@@ -2039,5 +2039,6 @@
   "search_toolbar_btn": "🔎 Rechercher (Alt+F7)",
   "search_toolbar_title": "Rechercher des fichiers avec sous-dossiers (Alt+F7)",
   "search_what": "Quoi :",
-  "search_where": "Où :"
+  "search_where": "Où :",
+  "log_search_006": "NCommander : échec du listage groupé Drive, poursuite dossier par dossier : %v"
 }

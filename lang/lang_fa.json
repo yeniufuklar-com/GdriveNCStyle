@@ -2039,5 +2039,6 @@
   "search_toolbar_btn": "🔎 جستجو (Alt+F7)",
   "search_toolbar_title": "جستجوی فایل‌ها همراه با زیرپوشه‌ها (Alt+F7)",
   "search_what": "چه چیزی:",
-  "search_where": "کجا:"
+  "search_where": "کجا:",
+  "log_search_006": "NCommander: فهرست‌گیری گروهی Drive ناموفق بود، ادامه پوشه به پوشه: %v"
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"google.golang.org/api/drive/v3"
+	"google.golang.org/api/googleapi"
 )
 
 // driveShortcutMimeType Drive kısayollarının türü; kısayollar takip edilmez.
@@ -26,6 +27,11 @@ const driveScanPageSize = 1000
 // verdiği sanal yol biçimindedir; işlemler aynı kaynak üzerinden bu yolla yapılır.
 type gdriveScanner struct {
 	src *GDriveFileSource
+	// batched lists a whole level's folders with a few batched queries
+	// instead of one query per folder (file search, search_scan_gdrive.go).
+	batched bool
+	// logf, when set, gets the one-time note that batched listing failed.
+	logf func(msg string)
 }
 
 func newGDriveTreeScanner(src *GDriveFileSource) TreeScanner {
@@ -37,8 +43,12 @@ func newGDriveTreeScanner(src *GDriveFileSource) TreeScanner {
 // (eksik liste asla başarılı dönmez). Geri çekilme/yeniden deneme, servisin
 // HTTP taşıyıcısındadır (gdrive.BackoffTransport), List ile aynı çağrı kalıbı.
 func (g *gdriveScanner) listFolder(ctx context.Context, srv *drive.Service, folderID string) ([]*drive.File, error) {
+	return g.listQuery(ctx, srv, fmt.Sprintf("'%s' in parents and trashed = false", folderID), driveScanFields)
+}
+
+// listQuery lists every page of one Files.List query (see listFolder).
+func (g *gdriveScanner) listQuery(ctx context.Context, srv *drive.Service, q, fields string) ([]*drive.File, error) {
 	timeout := diffDirTimeout(SourceGDrive)
-	q := fmt.Sprintf("'%s' in parents and trashed = false", folderID)
 	var all []*drive.File
 	pageToken := ""
 	for {
@@ -46,7 +56,7 @@ func (g *gdriveScanner) listFolder(ctx context.Context, srv *drive.Service, fold
 		page, err := listWithTimeout(ctx, timeout, func(lctx context.Context) (*drive.FileList, error) {
 			call := srv.Files.List().Context(lctx).
 				Q(q).
-				Fields(driveScanFields).
+				Fields(googleapi.Field(fields)).
 				SupportsAllDrives(true).
 				IncludeItemsFromAllDrives(true).
 				PageSize(driveScanPageSize)
@@ -245,7 +255,13 @@ func (g *gdriveScanner) Scan(ctx context.Context, rootPath string, progress Scan
 			return r
 		}
 	}
-	if err := runScanPool(ctx, diffScanConcurrency(SourceGDrive), first, visit, progress); err != nil {
+	walk := runScanPool
+	if g.batched {
+		walk = func(ctx context.Context, workers int, first scanDirResult, visit func(scanDirJob) scanDirResult, progress ScanProgress) error {
+			return g.walkBatched(ctx, srv, workers, first, record, visit, progress)
+		}
+	}
+	if err := walk(ctx, diffScanConcurrency(SourceGDrive), first, visit, progress); err != nil {
 		return nil, err
 	}
 	return res, nil

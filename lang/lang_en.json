@@ -2039,5 +2039,6 @@
   "search_toolbar_btn": "🔎 Search (Alt+F7)",
   "search_toolbar_title": "Search files including subfolders (Alt+F7)",
   "search_what": "What:",
-  "search_where": "Where:"
+  "search_where": "Where:",
+  "log_search_006": "NCommander: Drive batch listing failed, continuing folder by folder: %v"
 }

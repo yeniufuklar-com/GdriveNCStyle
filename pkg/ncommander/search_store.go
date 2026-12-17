@@ -241,7 +241,8 @@ func (m *Manager) runSearch(ctx context.Context, cancel context.CancelFunc, done
 		}
 	}()
 
-	_, err := NewTreeScanner(src).Scan(WithScanSink(ctx, sink), root, progress)
+	scanner := newSearchTreeScanner(src, func(msg string) { m.diffLog("INFO", msg) })
+	_, err := scanner.Scan(WithScanSink(ctx, sink), root, progress)
 	close(stopEmit)
 	<-emitDone
 
