@@ -15,7 +15,7 @@ import { logAction } from './logger.js';
 import { scheduleAutoHide, cancelAutoHide } from './progressAutoHide.js';
 import { isCleanFinish } from './progressAutoHideCore.js';
 import { matchWildcard } from './filterUtils.js';
-import { openSearchDialog, isSearchDialogOpen, onSearchStatus, setSearchWorkerCountProvider } from './searchDialog.js';
+import { openSearchDialog, isSearchDialogOpen, onSearchStatus, setSearchWorkerCountProvider, resetSearchDialogForLanguage } from './searchDialog.js';
 import { ncSearchShortcut, searchRootFor, searchPillText, searchRootFromView } from './searchEntry.js';
 import { NCSearchCurrent } from '../../wailsjs/go/main/App.js';
 import { openShareDialog, copyShareLinks } from './shareDialog.js';
@@ -509,6 +509,7 @@ export function getEntryKey(entry) {
  * Handle language switch across NCommander UI
  */
 export function onNCommanderLanguageChanged() {
+    resetSearchDialogForLanguage();
     updateSourceSelects();
     updateRemoteModalProfileList();
     populateRemoteGDriveAccountSelect(document.getElementById('nc-remote-gdrive-account')?.value || '');

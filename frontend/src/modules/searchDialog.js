@@ -90,6 +90,7 @@ let cacheGeneration = 0;
 
 let cachedAliases = [];
 let aliasesLoaded = false;
+let windowKeysBound = false;
 
 let hashState = {
     running: false,
@@ -140,6 +141,19 @@ function notifyStatus(state, matched) {
             // Ignore listener errors
         }
     }
+}
+
+// resetSearchDialogForLanguage drops a closed window's DOM after a language
+// change: its labels were written once at build time, so the next open
+// rebuilds it in the new language. An open window is left as it is.
+export function resetSearchDialogForLanguage() {
+    if (!dom || isSearchDialogOpen()) {
+        return;
+    }
+    dom.overlay.remove();
+    dom = null;
+    // Cached pages are drawn only when fetched: refetch for the new rows.
+    invalidatePageCache();
 }
 
 export function isSearchDialogOpen() {
@@ -1823,11 +1837,14 @@ function buildDom() {
     overlay.addEventListener('keydown', handleOverlayKeydown);
     // After a menu closes or a row re-renders, focus falls to <body> and keys
     // no longer pass through the overlay: pick those up at the window.
-    window.addEventListener('keydown', (e) => {
-        if (e.target === document.body || e.target === document.documentElement) {
-            handleOverlayKeydown(e);
-        }
-    });
+    if (!windowKeysBound) {
+        windowKeysBound = true;
+        window.addEventListener('keydown', (e) => {
+            if (e.target === document.body || e.target === document.documentElement) {
+                handleOverlayKeydown(e);
+            }
+        });
+    }
 
     const host = document.getElementById('tab-panel-ncommander') || document.body;
     host.appendChild(overlay);
@@ -1909,15 +1926,17 @@ export async function openSearchDialog({ sourceKind, rootPath, driveFolderId, ro
             const existing = await NCSearchCurrent();
             if (existing) {
                 currentSearch = existing;
-                if (!dom.queryInput.value && existing.query) {
-                    dom.queryInput.value = existing.query;
-                    dom.includeDirsCheck.checked = Boolean(existing.include_dirs);
-                    validateQueryInput();
-                }
             }
         } catch {
             // Ignore initial lookup error
         }
+    }
+    // A fresh DOM (first open, or rebuilt after a language change) shows the
+    // kept search's query again.
+    if (currentSearch && !dom.queryInput.value && currentSearch.query) {
+        dom.queryInput.value = currentSearch.query;
+        dom.includeDirsCheck.checked = Boolean(currentSearch.include_dirs);
+        validateQueryInput();
     }
 
     renderProgress();
