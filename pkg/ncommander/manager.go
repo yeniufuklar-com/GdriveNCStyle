@@ -24,6 +24,7 @@ type Manager struct {
 	gdriveSource   *GDriveFileSource
 	gdriveSources  map[string]*GDriveFileSource
 	remoteSources  map[string]FileSource
+	search         searchStore // etkin dosya araması (search_store.go)
 	transferEngine *TransferEngine
 	hostManager    *NCShareHostManager
 	logger         func(string, string)
