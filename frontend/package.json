@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build && node -e \"const fs=require('fs'),path=require('path'),src='../lang',dst='../build/bin/lang'; if(fs.existsSync(src)){if(!fs.existsSync(dst))fs.mkdirSync(dst,{recursive:true}); fs.readdirSync(src).filter(f=>f.endsWith('.json')).forEach(f=>fs.copyFileSync(path.join(src,f),path.join(dst,f)));}\"",
     "preview": "vite preview",
-    "test:regression": "node test_phase3_regression.mjs && node test_shared_with_me_regression.mjs && node test_difflist_regression.mjs && node test_progress_autohide.mjs"
+    "test:regression": "node test_phase3_regression.mjs && node test_shared_with_me_regression.mjs && node test_difflist_regression.mjs && node test_progress_autohide.mjs && node test_search_filter.mjs"
   },
   "devDependencies": {
     "vite": "^5.4.11"

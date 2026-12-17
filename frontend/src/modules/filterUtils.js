@@ -15,8 +15,188 @@ export function normalizeTr(text) {
     return text.toString().trim().toLocaleLowerCase('tr');
 }
 
+const SEARCH_ALIAS_MAX_DEPTH = 8;
+
+function makeSearchError(code, message) {
+    const err = new Error(message);
+    err.code = code;
+    return err;
+}
+
+function foldSearchText(s) {
+    if (s === null || s === undefined) return '';
+    return String(s).normalize('NFC').toLocaleLowerCase('tr').replace(/ı/g, 'i');
+}
+
 /**
- * Checks if a filename matches a wildcard pattern (*, ?) or contains the substring.
+ * Parses a comma-separated search query into structured terms.
+ * Mirrors pkg/ncommander/search_filter.go ParseSearchTerms.
+ *
+ * @param {string} query
+ * @returns {Array<{text: string, quoted: boolean, exclude: boolean}>}
+ */
+export function parseSearchTerms(query) {
+    const raws = [];
+    let cur = '';
+    let inQuote = false;
+    const rs = Array.from(String(query ?? ''));
+
+    for (let i = 0; i < rs.length; i++) {
+        const r = rs[i];
+        if (r === '"') {
+            if (inQuote && i + 1 < rs.length && rs[i + 1] === '"') {
+                cur += '""';
+                i++;
+                continue;
+            }
+            inQuote = !inQuote;
+            cur += r;
+        } else if (r === ',' && !inQuote) {
+            raws.push(cur);
+            cur = '';
+        } else {
+            cur += r;
+        }
+    }
+
+    if (inQuote) {
+        throw makeSearchError('unclosed_quote', 'kapanmamış tırnak');
+    }
+    raws.push(cur);
+
+    const terms = [];
+    for (const raw of raws) {
+        let s = raw.trim();
+        let exclude = false;
+        let quoted = false;
+        if (s.startsWith('!')) {
+            exclude = true;
+            s = s.slice(1).trim();
+        }
+        if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+            quoted = true;
+            s = s.slice(1, -1).replace(/""/g, '"');
+        }
+        if (s === '') {
+            continue;
+        }
+        terms.push({ text: s, quoted, exclude });
+    }
+    return terms;
+}
+
+function compileSearchPattern(text, quoted) {
+    const p = foldSearchText(text);
+    if (quoted || (!p.includes('*') && !p.includes('?') && !p.includes('%'))) {
+        return (folded) => folded.includes(p);
+    }
+
+    let reStr = '^';
+    for (const ch of p) {
+        if (ch === '*' || ch === '%') {
+            reStr += '.*';
+        } else if (ch === '?') {
+            reStr += '.';
+        } else {
+            reStr += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        }
+    }
+    reStr += '$';
+
+    const re = new RegExp(reStr, 's');
+    const alsoBase = !p.includes('.');
+
+    return (folded) => {
+        if (re.test(folded)) return true;
+        if (alsoBase) {
+            const dot = folded.lastIndexOf('.');
+            if (dot > 0) {
+                return re.test(folded.slice(0, dot));
+            }
+        }
+        return false;
+    };
+}
+
+/**
+ * Compiles a search query with optional alias expansion.
+ * Mirrors pkg/ncommander/search_filter.go CompileSearchQuery.
+ *
+ * @param {string} query
+ * @param {Array<{name: string, patterns: string[]}>} [aliases]
+ * @returns {{match: (name: string) => boolean}}
+ */
+export function compileSearchQuery(query, aliases = []) {
+    const byName = new Map();
+    if (Array.isArray(aliases)) {
+        for (const a of aliases) {
+            if (!a) continue;
+            byName.set(foldSearchText(String(a.name ?? '').trim()), a);
+        }
+    }
+
+    const include = [];
+    const exclude = [];
+
+    function expand(terms, negate, stack) {
+        for (const t of terms) {
+            const ex = t.exclude !== negate;
+            if (!t.quoted) {
+                const key = foldSearchText(t.text);
+                const a = byName.get(key);
+                if (a) {
+                    if (stack.includes(key)) {
+                        throw makeSearchError('alias_cycle', 'rumuzlar birbirini döngüsel olarak çağırıyor');
+                    }
+                    if (stack.length >= SEARCH_ALIAS_MAX_DEPTH) {
+                        throw makeSearchError('alias_depth', 'rumuzlar çok derin iç içe');
+                    }
+                    const sub = [];
+                    const patterns = Array.isArray(a.patterns) ? a.patterns : [];
+                    for (const p of patterns) {
+                        sub.push(...parseSearchTerms(p));
+                    }
+                    expand(sub, ex, [...stack, key]);
+                    continue;
+                }
+            }
+            const m = compileSearchPattern(t.text, t.quoted);
+            if (ex) {
+                exclude.push(m);
+            } else {
+                include.push(m);
+            }
+        }
+    }
+
+    const terms = parseSearchTerms(query);
+    if (terms.length === 0) {
+        throw makeSearchError('empty', 'arama sorgusu boş');
+    }
+
+    expand(terms, false, []);
+
+    if (include.length === 0 && exclude.length === 0) {
+        throw makeSearchError('empty', 'arama sorgusu boş');
+    }
+
+    return {
+        match(name) {
+            const f = foldSearchText(name);
+            for (const m of exclude) {
+                if (m(f)) return false;
+            }
+            if (include.length === 0) return true;
+            for (const m of include) {
+                if (m(f)) return true;
+            }
+            return false;
+        },
+    };
+}
+
+/**
+ * Checks if a filename matches a wildcard pattern (*, %, ?) or contains the substring.
  * Preserves Turkish case-insensitivity.
  * If term has no dot, tests against both full name and basename (without extension).
  * 
@@ -30,7 +210,7 @@ export function matchWildcard(name, term) {
     const normName = normalizeTr(name);
     const normTerm = normalizeTr(term);
 
-    const hasWildcard = normTerm.includes('*') || normTerm.includes('?');
+    const hasWildcard = normTerm.includes('*') || normTerm.includes('?') || normTerm.includes('%');
 
     if (!hasWildcard) {
         // Plain substring search: "contains" anywhere
@@ -40,7 +220,7 @@ export function matchWildcard(name, term) {
     // Wildcard pattern matching
     try {
         let reStr = normTerm.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-        reStr = reStr.replace(/\*/g, '.*').replace(/\?/g, '.');
+        reStr = reStr.replace(/[*%]/g, '.*').replace(/\?/g, '.');
         const regex = new RegExp('^' + reStr + '$');
 
         // Test full name
@@ -60,7 +240,7 @@ export function matchWildcard(name, term) {
         }
     } catch (_) {
         // Fallback to simple substring
-        return normName.includes(normTerm.replace(/[*?]/g, ''));
+        return normName.includes(normTerm.replace(/[*?%]/g, ''));
     }
 
     return false;
