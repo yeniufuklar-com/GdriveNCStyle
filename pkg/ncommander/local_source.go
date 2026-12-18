@@ -264,7 +264,9 @@ func isRootOrVolume(clean string) bool {
 	vol := filepath.VolumeName(clean)
 	if vol != "" {
 		rest := strings.TrimPrefix(clean, vol)
-		if rest == "" || rest == "\\" || rest == "/" {
+		// "C:." is what filepath.Clean makes of "C:": the drive's current
+		// directory, not a folder the user picked.
+		if rest == "" || rest == "." || rest == "\\" || rest == "/" {
 			return true
 		}
 	}
@@ -365,6 +367,13 @@ func validateLocalDeleteTarget(path string) (string, os.FileInfo, error) {
 	clean := filepath.Clean(path)
 	if isRootOrVolume(clean) {
 		return "", nil, fmt.Errorf("kök dizin silinemez: %s", path)
+	}
+	// "C:x" is relative to drive C's current directory, whatever that is at
+	// the moment; never delete through such a path.
+	if vol := filepath.VolumeName(clean); vol != "" && len(vol) == 2 {
+		if rest := clean[len(vol):]; rest == "" || (rest[0] != '\\' && rest[0] != '/') {
+			return "", nil, fmt.Errorf("sürücüye göreli yol silinemez: %s", path)
+		}
 	}
 	if isProtectedSystemPath(clean) {
 		return "", nil, fmt.Errorf("korunan sistem klasörü silinemez: %s", path)
