@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v3.8.2**
+- **Güncel Sürüm:** **v3.9.0**
 - **Sürümleme Kuralı:** SemVer (`MAJOR.MINOR.PATCH`). Hedef sürüm numarası her derleme ve sürüm artırımından önce proje sahibine sorulur (AGENTS.md); derleme, Drive senkronu ve push için ayrıca açık onay gerekir. (Eski `2.0.XX` yazımı v2.4.0 öncesine aittir.)
 - **Çalışma Alanı:** Repo kök dizini (`GdriveNCStyle/`)
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,11 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 53. NCommander Özyinelemeli Dosya Arama (v3.9.0)
+- Tasarım ve plan: `docs/superpowers/specs/2026-12-18-dosya-arama-design.md`, `docs/superpowers/plans/2026-12-18-dosya-arama.md`. Arka uç `pkg/ncommander/search_*.go` (sorgu dili, rumuzlar `search_aliases.json`, arama kümesi/akışlı tarama, sayfalı görünüm, işler, MD5 önbelleği `search_md5_cache.db`, hızlı Drive taraması); ön yüz `frontend/src/modules/search{Core,Entry,Dialog}.js` + `src/search.css`; testler `frontend/test_search_core.mjs`, `test_search_nc_integration.mjs`.
+- Açık konu: aynı Drive klasöründe aynı adlı öğeler işlere alınmaz (kuyruk yol ile çözer; Drive ID ile adreslenen kuyruk öğesi gerekir). Drive/SFTP/FTP uçtan uca canlı testte doğrulanacak.
+- `pkg/ncommander` testleri artık Windows'ta da derleniyor (FIFO testi `diff_scan_linux_test.go`'ya taşındı); CI'nin diğer Windows test hataları v3.7.x'ten beri master'da da var.
 
 ### 52. Yeniden Kurulum / Yükseltmede Servisi Otomatik Durdurma & Başlatma (v3.6.4)
 - `build/windows/installer/project.nsi`: Kurulum öncesinde `QueryShareServiceState` (`advapi32`) ve `StopRunningAppsForUpgrade` ile çalışan `GDriveToolsShareService` (önceden aktifse `$ShareServiceWasRunning=1` kaydedilerek) ve açık `GDriveTools.exe` kapatılır; dosya güncellemesi bitince `Section "-RestartService"` önceden aktif servisi otomatik başlatır.
