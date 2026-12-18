@@ -199,6 +199,34 @@ export function NCSaveContent(arg1:string,arg2:string,arg3:string):Promise<void>
 
 export function NCSaveRemoteProfile(arg1:config.RemoteServerProfile):Promise<void>;
 
+export function NCSearchAliasesGet():Promise<Array<config.SearchAlias>>;
+
+export function NCSearchAliasesSave(arg1:Array<config.SearchAlias>):Promise<void>;
+
+export function NCSearchCancel():Promise<void>;
+
+export function NCSearchCancelDuplicates():Promise<void>;
+
+export function NCSearchClear():Promise<void>;
+
+export function NCSearchCurrent():Promise<ncommander.SearchSetView>;
+
+export function NCSearchFindDuplicates(arg1:string,arg2:Array<number>,arg3:ncommander.SearchView):Promise<void>;
+
+export function NCSearchHashPreview(arg1:string,arg2:Array<number>,arg3:ncommander.SearchView):Promise<ncommander.SearchHashPreview>;
+
+export function NCSearchPage(arg1:ncommander.SearchView,arg2:number,arg3:number):Promise<ncommander.SearchPage>;
+
+export function NCSearchPreviewJob(arg1:ncommander.SearchJobRequest):Promise<ncommander.SearchJobPreview>;
+
+export function NCSearchResolveIDs(arg1:ncommander.SearchView):Promise<Array<number>>;
+
+export function NCSearchSelectAllButOne(arg1:string,arg2:Array<number>,arg3:string):Promise<Array<number>>;
+
+export function NCSearchStart(arg1:ncommander.SearchRequest):Promise<ncommander.SearchSetView>;
+
+export function NCSearchStartJob(arg1:ncommander.SearchJobRequest):Promise<Array<string>>;
+
 export function NCShareAddPeople(arg1:string,arg2:Array<string>,arg3:ncommander.ShareAddRequest):Promise<Array<ncommander.ShareOpResult>>;
 
 export function NCShareRemove(arg1:string,arg2:string,arg3:string):Promise<void>;

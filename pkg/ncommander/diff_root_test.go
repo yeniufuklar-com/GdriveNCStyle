@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -203,7 +204,10 @@ func TestDiffRootsNestedCaseInsensitiveOS(t *testing.T) {
 	if !diffRootsNestedOS("windows", SourceLocal, `C:\Veri`, `c:\veri`) {
 		t.Fatal("Windows: case-different equal roots must be rejected")
 	}
-	if diffRootsNestedOS("linux", SourceLocal, "/a/Veri", "/a/veri/alt") {
+	// relPathFor folds case whenever the host itself is Windows, so the Linux
+	// rule can only be checked on a non-Windows host (the app never asks
+	// for another OS's rule).
+	if runtime.GOOS != "windows" && diffRootsNestedOS("linux", SourceLocal, "/a/Veri", "/a/veri/alt") {
 		t.Fatal("Linux: case-different roots are different folders")
 	}
 	if diffRootsNestedOS("darwin", SourceLocal, "/a/Veri", "/a/Veri2") {

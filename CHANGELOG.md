@@ -5,6 +5,25 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [3.9.0] - 2026-12-18
+
+### Added
+- **NCommander dosya arama (Alt+F7):** Etkin panelin klasöründen en alt klasöre kadar arar. Tüm kaynaklarda çalışır: yerel, Google Drive (paylaşım bağlantıları dahil), FTP, SFTP, NCShare. Sonuçlar ayrı bir pencerede listelenir; pencere kapatılıp araç çubuğundaki "🔍 N sonuç" göstergesiyle yeniden açılabilir, sayfa yenilense de sonuçlar kalır.
+  - Sorgu: `*`, `?` ve `%` joker karakterleri, virgülle birden fazla terim, `!` ile hariç tutma, tırnaklı terim. Türkçe I/ı/İ/i aramada eşit sayılır.
+  - Rumuzlar: filtre listeleri ad vererek kaydedilir (ör. `medya`, `video`) ve virgülle birlikte çağrılabilir (`medya, video, !*_tmp*`).
+  - Sonuç listesi: tam yol kolonu; ad, yol, uzantı, boyut, tarih ve "Aynı mı?" kolonlarında filtre; artan/azalan sıralama. Hatalı yazılmış bir kolon filtresi kırmızı çerçeveyle gösterilir ve hiçbir sonuç listelenmez.
+  - Kopyala (F5), Taşı (F6), Sil (F8): seçili ya da görünen sonuçlar normal aktarım kuyruğuyla işlenir. Klasör yapısı varsayılan olarak korunur; istenirse dosyalar tek klasörde toplanır (çakışan adlar `a (2).jpg` olur). Onay penceresi işlenecek dosyaları ve atlananları gösterir; iş, önizlemede görünen dosyalarla başlar.
+  - Aynıları bul: adı ve boyutu aynı dosyalar MD5 ile karşılaştırılır (yerel MD5 değerleri önbelleğe alınır, Drive kendi `md5Checksum` değerini kullanır). "Gruptan biri hariç seç" her gruptan bir dosyayı bırakıp gerisini seçer.
+  - Enter, dosyanın klasörünü açar ve dosyayı seçili getirir. Klasör sağ tık menüsünde "Burada ara…" vardır.
+  - Hızlı Drive araması: klasörler seviye seviye, 40 klasör tek sorguda listelenir; bir sorgu başarısız olursa klasör klasör taramaya dönülür ve loga yazılır.
+  - 9 dil.
+
+### Fixed
+- **Windows'ta sürücüye göreli yolla silme engellendi:** `C:` veya `C:klasör` gibi sürücü harfinden sonra `\` olmayan bir yol, o sürücünün o anki çalışma klasörü anlamına geliyordu ve kök korumasından geçip o klasörün içini özyinelemeli siliyordu. Bu tür yollar artık "sürücüye göreli yol silinemez" hatasıyla reddedilir.
+
+### Notes
+- Aynı Drive klasöründe aynı adı taşıyan iki öğe, kuyruk öğeleri yol ile çözüldüğü için arama sonuçlarından kopyalama/taşıma/silme işlerine alınmaz; onay penceresi bunu belirtir.
+
 ## [3.8.2] - 2026-12-17
 
 ### Added

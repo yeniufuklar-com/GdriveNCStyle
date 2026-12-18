@@ -15,6 +15,9 @@ import { logAction } from './logger.js';
 import { scheduleAutoHide, cancelAutoHide } from './progressAutoHide.js';
 import { isCleanFinish } from './progressAutoHideCore.js';
 import { matchWildcard } from './filterUtils.js';
+import { openSearchDialog, isSearchDialogOpen, onSearchStatus, setSearchWorkerCountProvider, resetSearchDialogForLanguage } from './searchDialog.js';
+import { ncSearchShortcut, searchRootFor, searchPillText, searchRootFromView } from './searchEntry.js';
+import { NCSearchCurrent } from '../../wailsjs/go/main/App.js';
 import { openShareDialog, copyShareLinks } from './shareDialog.js';
 import { formatQuotaTime, formatQuotaBytes, formatPausedJobStatus, quotaPreflightWarning, estimateSelectionBytes } from './quota.js';
 import {
@@ -51,6 +54,81 @@ const callApp = (method, ...args) => {
 
 // The shared diff list's confirm dialog reads the NC worker slider.
 setDiffWorkerCountProvider(() => getWorkerCount());
+setSearchWorkerCountProvider(() => getWorkerCount());
+
+// ---------------------------------------------------------------------------
+// File search entry points (Alt+F7, toolbar, context menu, status pill)
+// ---------------------------------------------------------------------------
+let lastSearchOpenArgs = null;
+
+function openSearchFromPanel(fromContext = false) {
+    const panelId = ncState.activePanelId || 'left';
+    const panel = ncState.panels[panelId];
+    const entry = panel && panel.selectedIndex >= 0 ? panel.filteredEntries[panel.selectedIndex] : null;
+    const root = searchRootFor(panel, entry, fromContext);
+    if (!root) {
+        showAppAlert(t('search_need_folder', 'Aramak için önce bir klasör açın.'), t('title_info', 'Bilgi'));
+        return;
+    }
+    openSearchAt(panelId, root);
+}
+
+function openSearchAt(panelId, root) {
+    lastSearchOpenArgs = {
+        sourceKind: root.kind,
+        rootPath: root.path,
+        driveFolderId: '',
+        rootDisplay: root.display || root.path,
+        panelId,
+        getPanels: () => ncState.panels,
+        goToPath: (kind, dirPath, selectName) => ncGoToPath(panelId, kind, dirPath, selectName)
+    };
+    openSearchDialog(lastSearchOpenArgs);
+}
+
+// reopenSearchDialog brings back the last search window. After a page reload
+// only the backend still knows the search, so its root is used.
+async function reopenSearchDialog() {
+    if (lastSearchOpenArgs) { openSearchDialog(lastSearchOpenArgs); return; }
+    let kept = null;
+    try { kept = searchRootFromView(await NCSearchCurrent()); } catch { /* none */ }
+    if (kept) openSearchAt(ncState.activePanelId || 'left', kept);
+    else openSearchFromPanel(false);
+}
+
+onSearchStatus((st) => {
+    const pill = document.getElementById('nc-search-status-pill');
+    const txt = document.getElementById('nc-search-status-pill-text');
+    if (!pill || !txt) return;
+    const text = searchPillText(st, tf);
+    txt.textContent = text;
+    pill.style.display = text ? '' : 'none';
+});
+
+// ncGoToPath opens dirPath of source kind in a panel (switching the panel's
+// source first when it differs) and puts the cursor on selectName.
+export async function ncGoToPath(panelId, kind, dirPath, selectName) {
+    const pid = panelId || ncState.activePanelId || 'left';
+    const panel = ncState.panels[pid];
+    if (!panel) return;
+    setActivePanel(pid);
+    if (kind && panel.source !== kind) {
+        panel.source = kind;
+        const sel = document.getElementById(`nc-${pid}-source-select`);
+        if (sel) {
+            if (!Array.from(sel.options).some(o => o.value === kind)) updateSourceSelects();
+            sel.value = kind;
+        }
+    }
+    await loadPanel(pid, dirPath);
+    if (!selectName) return;
+    const want = String(selectName).normalize('NFC');
+    const idx = panel.filteredEntries.findIndex(e => String(e.name || '').normalize('NFC') === want);
+    if (idx >= 0) {
+        setCursorIndex(pid, idx);
+        panel.lastAnchorIndex = idx;
+    }
+}
 
 function getSavedFilterFolders(panelId) {
     try {
@@ -424,6 +502,7 @@ export function getEntryKey(entry) {
  * Handle language switch across NCommander UI
  */
 export function onNCommanderLanguageChanged() {
+    resetSearchDialogForLanguage();
     updateSourceSelects();
     updateRemoteModalProfileList();
     populateRemoteGDriveAccountSelect(document.getElementById('nc-remote-gdrive-account')?.value || '');
@@ -6399,6 +6478,8 @@ function setupDOMListeners() {
         };
     }
     document.getElementById('btn-nc-compare')?.addEventListener('click', () => comparePanels());
+    document.getElementById('nc-toolbar-search-btn')?.addEventListener('click', () => openSearchFromPanel(false));
+    document.getElementById('nc-search-status-pill')?.addEventListener('click', () => reopenSearchDialog());
     document.getElementById('btn-nc-diff-clear')?.addEventListener('click', () => clearDiffList());
 
     // Mobile dual-panel switcher
@@ -6817,6 +6898,10 @@ function setupDOMListeners() {
     document.getElementById('nc-ctx-compare')?.addEventListener('click', () => {
         hideContextMenu();
         comparePanels();
+    });
+    document.getElementById('nc-ctx-search-here')?.addEventListener('click', () => {
+        hideContextMenu();
+        openSearchFromPanel(true);
     });
     document.getElementById('nc-ctx-diff-clear')?.addEventListener('click', () => {
         hideContextMenu();
@@ -7306,6 +7391,9 @@ function isNCOverlayOpen() {
 function handleGlobalKeydown(e) {
     if (state.activeTab !== 'ncommander') return;
 
+    // The search window owns the keyboard (its own F5/F6/F8, Enter, Esc).
+    if (isSearchDialogOpen()) return;
+
     // The diff list confirm dialog owns the keyboard (its own Esc handler).
     if (document.querySelector('.nc-diff-dialog-overlay')) return;
 
@@ -7354,6 +7442,14 @@ function handleGlobalKeydown(e) {
         e.preventDefault();
         e.stopPropagation();
         openPropertiesModal();
+        return;
+    }
+
+    // Alt + F7: file search from the active panel's folder (F7 stays MkDir)
+    if (ncSearchShortcut(e)) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!isNCOverlayOpen()) openSearchFromPanel(false);
         return;
     }
 

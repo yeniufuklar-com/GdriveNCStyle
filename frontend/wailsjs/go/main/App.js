@@ -386,6 +386,62 @@ export function NCSaveRemoteProfile(arg1) {
   return window['go']['main']['App']['NCSaveRemoteProfile'](arg1);
 }
 
+export function NCSearchAliasesGet() {
+  return window['go']['main']['App']['NCSearchAliasesGet']();
+}
+
+export function NCSearchAliasesSave(arg1) {
+  return window['go']['main']['App']['NCSearchAliasesSave'](arg1);
+}
+
+export function NCSearchCancel() {
+  return window['go']['main']['App']['NCSearchCancel']();
+}
+
+export function NCSearchCancelDuplicates() {
+  return window['go']['main']['App']['NCSearchCancelDuplicates']();
+}
+
+export function NCSearchClear() {
+  return window['go']['main']['App']['NCSearchClear']();
+}
+
+export function NCSearchCurrent() {
+  return window['go']['main']['App']['NCSearchCurrent']();
+}
+
+export function NCSearchFindDuplicates(arg1, arg2, arg3) {
+  return window['go']['main']['App']['NCSearchFindDuplicates'](arg1, arg2, arg3);
+}
+
+export function NCSearchHashPreview(arg1, arg2, arg3) {
+  return window['go']['main']['App']['NCSearchHashPreview'](arg1, arg2, arg3);
+}
+
+export function NCSearchPage(arg1, arg2, arg3) {
+  return window['go']['main']['App']['NCSearchPage'](arg1, arg2, arg3);
+}
+
+export function NCSearchPreviewJob(arg1) {
+  return window['go']['main']['App']['NCSearchPreviewJob'](arg1);
+}
+
+export function NCSearchResolveIDs(arg1) {
+  return window['go']['main']['App']['NCSearchResolveIDs'](arg1);
+}
+
+export function NCSearchSelectAllButOne(arg1, arg2, arg3) {
+  return window['go']['main']['App']['NCSearchSelectAllButOne'](arg1, arg2, arg3);
+}
+
+export function NCSearchStart(arg1) {
+  return window['go']['main']['App']['NCSearchStart'](arg1);
+}
+
+export function NCSearchStartJob(arg1) {
+  return window['go']['main']['App']['NCSearchStartJob'](arg1);
+}
+
 export function NCShareAddPeople(arg1, arg2, arg3) {
   return window['go']['main']['App']['NCShareAddPeople'](arg1, arg2, arg3);
 }
