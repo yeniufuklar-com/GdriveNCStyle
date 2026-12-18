@@ -2041,5 +2041,11 @@
   "search_what": "Was:",
   "search_where": "Wo:",
   "log_search_006": "NCommander: Drive-Sammelauflistung fehlgeschlagen, es wird Ordner für Ordner fortgesetzt: %v",
-  "search_results_from": "Angezeigte Ergebnisse: {root} (Suchen drücken, um hier zu suchen)"
+  "search_results_from": "Angezeigte Ergebnisse: {root} (Suchen drücken, um hier zu suchen)",
+  "search_no_target_left": "Zum Kopieren oder Verschieben im linken Bereich einen Zielordner öffnen.",
+  "search_no_target_right": "Zum Kopieren oder Verschieben im rechten Bereich einen Zielordner öffnen.",
+  "search_col_resize_hint": "Ziehen zum Ändern der Breite, Doppelklick für Standardbreite",
+  "search_clear": "Leeren",
+  "search_clear_hint": "Setzt Ergebnisse, Spaltenfilter und Auswahl zurück",
+  "search_clear_error": "Ergebnisse konnten nicht geleert werden"
 }

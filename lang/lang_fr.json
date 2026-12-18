@@ -2041,5 +2041,11 @@
   "search_what": "Quoi :",
   "search_where": "Où :",
   "log_search_006": "NCommander : échec du listage groupé Drive, poursuite dossier par dossier : %v",
-  "search_results_from": "Résultats affichés : {root} (cliquez sur Rechercher pour chercher ici)"
+  "search_results_from": "Résultats affichés : {root} (cliquez sur Rechercher pour chercher ici)",
+  "search_no_target_left": "Pour copier ou déplacer, ouvrez un dossier cible dans le panneau gauche.",
+  "search_no_target_right": "Pour copier ou déplacer, ouvrez un dossier cible dans le panneau droit.",
+  "search_col_resize_hint": "Faites glisser pour redimensionner, double-cliquez pour rétablir la largeur par défaut",
+  "search_clear": "Effacer",
+  "search_clear_hint": "Efface les résultats, les filtres de colonne et la sélection",
+  "search_clear_error": "Impossible d’effacer les résultats"
 }

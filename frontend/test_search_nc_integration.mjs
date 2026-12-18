@@ -1,6 +1,6 @@
 // NCommander search entry points: shortcut mapping and search root choice.
 import assert from 'node:assert/strict';
-import { ncSearchShortcut, searchRootFor, searchPillText, parentDirOf, searchRootFromView } from './src/modules/searchEntry.js';
+import { ncSearchShortcut, searchRootFor, searchPillText, parentDirOf, searchRootFromView, searchTargetFromPanels } from './src/modules/searchEntry.js';
 
 let passed = 0, total = 0;
 function check(name, fn) {
@@ -74,6 +74,24 @@ check('no kept search root', () => {
     assert.equal(searchRootFromView(null), null);
     assert.equal(searchRootFromView({ state: 'cleared', root: { source_kind: 'local', root_path: '/a' } }), null);
     assert.equal(searchRootFromView({ state: 'done', root: { source_kind: '', root_path: '' } }), null);
+});
+
+// Copy/move target: the folder open in the panel facing the one the search
+// was opened from. With no folder open there (drive list), the result names
+// that panel so the message can say where to open one.
+check('target is the other panel folder', () => {
+    const panels = { left: { source: 'local', currentPath: 'D:\\' }, right: { source: 'local', currentPath: 'E:\\Yedek' } };
+    assert.deepEqual(searchTargetFromPanels(panels, 'left'), { kind: 'local', path: 'E:\\Yedek', driveFolderId: '', display: 'E:\\Yedek' });
+    assert.deepEqual(searchTargetFromPanels(panels, 'right'), { kind: 'local', path: 'D:\\', driveFolderId: '', display: 'D:\\' });
+});
+check('no folder open in the other panel', () => {
+    const panels = { left: { source: 'local', currentPath: 'D:\\' }, right: { source: 'local', currentPath: '' } };
+    assert.deepEqual(searchTargetFromPanels(panels, 'left'), { missing: true, panel: 'right' });
+    assert.deepEqual(searchTargetFromPanels({ left: panels.left }, 'left'), { missing: true, panel: 'right' });
+});
+check('remote other panel at its root is a target', () => {
+    const panels = { left: { source: 'local', currentPath: '/a' }, right: { source: 'gdrive', currentPath: '' } };
+    assert.deepEqual(searchTargetFromPanels(panels, 'left'), { kind: 'gdrive', path: '/', driveFolderId: '', display: '/' });
 });
 
 console.log(`search nc integration: ${passed}/${total} passed`);

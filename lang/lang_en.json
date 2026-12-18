@@ -2041,5 +2041,11 @@
   "search_what": "What:",
   "search_where": "Where:",
   "log_search_006": "NCommander: Drive batch listing failed, continuing folder by folder: %v",
-  "search_results_from": "Listed results: {root} (press Search to search here)"
+  "search_results_from": "Listed results: {root} (press Search to search here)",
+  "search_no_target_left": "To copy or move, open a target folder in the left panel.",
+  "search_no_target_right": "To copy or move, open a target folder in the right panel.",
+  "search_col_resize_hint": "Drag to resize, double-click to restore the default",
+  "search_clear": "Clear",
+  "search_clear_hint": "Clears the results, column filters and selection",
+  "search_clear_error": "Could not clear the results"
 }

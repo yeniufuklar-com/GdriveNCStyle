@@ -12,6 +12,7 @@ import {
     colFilterHint,
     jobScopeFromPreview,
     resultsRootOf,
+    searchColumnLayout,
 } from './src/modules/searchCore.js';
 
 let passed = 0;
@@ -302,6 +303,23 @@ test('results root shown when the window opened elsewhere', () => {
 test('no results root without a kept search', () => {
     assert.equal(resultsRootOf(null, { sourceKind: 'local', rootPath: '/' }), null);
     assert.equal(resultsRootOf({ root: null }, { sourceKind: 'local', rootPath: '/' }), null);
+});
+
+// Column widths the user dragged: saved widths become fixed px tracks, the
+// rest keep their defaults; the table's min-width follows the tracks.
+test('default column layout', () => {
+    const l = searchColumnLayout({});
+    assert.equal(l.template, 'minmax(150px, 1.4fr) minmax(220px, 2.4fr) 85px 135px 75px 95px 90px');
+    assert.equal(l.minWidth, 850);
+});
+test('dragged widths become px tracks', () => {
+    const l = searchColumnLayout({ path: 600, size: 120 });
+    assert.equal(l.template, 'minmax(150px, 1.4fr) 600px 120px 135px 75px 95px 90px');
+    assert.equal(l.minWidth, 150 + 600 + 120 + 135 + 75 + 95 + 90);
+});
+test('widths are clamped and junk ignored', () => {
+    const l = searchColumnLayout({ name: 10, path: 99999, ext: 'x', bogus: 300 });
+    assert.equal(l.template, '40px 2000px 85px 135px 75px 95px 90px');
 });
 
 if (passed !== total) {

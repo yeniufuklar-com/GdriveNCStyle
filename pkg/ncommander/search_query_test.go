@@ -401,3 +401,30 @@ func TestSearchView_InvalidColumnFilterMatchesNothing(t *testing.T) {
 		t.Fatalf("valid filters: ids=%v bad=%v", ids, searchViewBadFilters(ok))
 	}
 }
+
+// The path filter applies to the full path the "Tam yol" column shows
+// (drive letter included), with "\" and "/" treated alike.
+func TestSearchView_PathFilterUsesFullPath(t *testing.T) {
+	items := []SearchItem{
+		{ID: 1, Name: "a.xlsx", RelPath: "Users/Master/a.xlsx", FullPath: `D:\Users\Master\a.xlsx`, Ext: "xlsx"},
+		{ID: 2, Name: "b.xlsx", RelPath: "Temp/b.xlsx", FullPath: `D:\Temp\b.xlsx`, Ext: "xlsx"},
+		{ID: 3, Name: "c.txt", RelPath: "foto/c.txt", FullPath: "/home/u/foto/c.txt", Ext: "txt"},
+	}
+	cases := map[string]string{
+		"d:":           "[1 2]",
+		`d:\users`:     "[1]",
+		"d:/users":     "[1]",
+		`\master\`:     "[1]",
+		"/home/u":      "[3]",
+		`\home\u\foto`: "[3]",
+		"!d:":          "[3]",
+		`d:\*\a.xlsx`:  "[1]",
+		"master":       "[1]",
+	}
+	for f, want := range cases {
+		ids := computeSearchViewIDs(items, SearchView{SortCol: "name", ColFilters: map[string]string{"path": f}})
+		if got := fmt.Sprint(ids); got != want {
+			t.Errorf("path filter %q = %s, want %s", f, got, want)
+		}
+	}
+}

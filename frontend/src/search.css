@@ -303,16 +303,16 @@
     z-index: 3;
     background: var(--bg-card, #ffffff);
     border-bottom: 1px solid var(--border-color, #e2e8f0);
-    min-width: 820px;
+    min-width: var(--nc-search-min-width, 850px);
 }
 
 .nc-search-header-row,
 .nc-search-filter-row,
 .nc-search-row {
     display: grid;
-    grid-template-columns: minmax(150px, 1.4fr) minmax(220px, 2.4fr) 85px 135px 75px 95px 90px;
+    grid-template-columns: var(--nc-search-cols, minmax(150px, 1.4fr) minmax(220px, 2.4fr) 85px 135px 75px 95px 90px);
     align-items: center;
-    min-width: 820px;
+    min-width: var(--nc-search-min-width, 850px);
 }
 
 .nc-search-th {
@@ -324,6 +324,26 @@
     text-overflow: ellipsis;
     user-select: none;
     border-right: 1px solid var(--border-color, #e2e8f0);
+    position: relative;
+}
+
+/* Drag handle on a header cell's right edge: drag to widen, double click to
+   restore the default width. */
+.nc-search-col-resizer {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 7px;
+    cursor: col-resize;
+    z-index: 2;
+    touch-action: none;
+}
+
+.nc-search-col-resizer:hover,
+.nc-search-col-resizer.nc-search-col-resizing {
+    background: var(--primary-color, #3b82f6);
+    opacity: 0.45;
 }
 
 .nc-search-th:last-child {
@@ -362,7 +382,7 @@
 .nc-search-viewport {
     position: relative;
     width: 100%;
-    min-width: 820px;
+    min-width: var(--nc-search-min-width, 850px);
 }
 
 .nc-search-row {

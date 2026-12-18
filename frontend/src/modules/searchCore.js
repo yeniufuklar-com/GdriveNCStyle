@@ -335,3 +335,37 @@ export function resultsRootOf(view, source) {
     const differs = !source || source.sourceKind !== r.source_kind || (source.rootPath || '') !== path;
     return { kind: r.source_kind, path, display: r.display || path, differs };
 }
+
+// Result table columns in display order, with their default grid tracks
+// (min px, and fr share for the two text columns).
+export const SEARCH_COLUMN_TRACKS = [
+    { key: 'name', min: 150, fr: 1.4 },
+    { key: 'path', min: 220, fr: 2.4 },
+    { key: 'size', min: 85 },
+    { key: 'mtime', min: 135 },
+    { key: 'ext', min: 75 },
+    { key: 'same', min: 95 },
+    { key: 'op_state', min: 90 },
+];
+export const SEARCH_COLUMN_MIN_PX = 40;
+export const SEARCH_COLUMN_MAX_PX = 2000;
+
+// searchColumnLayout turns the widths the user dragged ({key: px}) into the
+// grid-template-columns value and the table's min-width. Columns without a
+// saved width keep their default track.
+export function searchColumnLayout(widths) {
+    const parts = [];
+    let minWidth = 0;
+    for (const c of SEARCH_COLUMN_TRACKS) {
+        const w = widths ? Number(widths[c.key]) : NaN;
+        if (widths && typeof widths[c.key] === 'number' && Number.isFinite(w)) {
+            const px = Math.round(Math.min(SEARCH_COLUMN_MAX_PX, Math.max(SEARCH_COLUMN_MIN_PX, w)));
+            parts.push(`${px}px`);
+            minWidth += px;
+        } else {
+            parts.push(c.fr ? `minmax(${c.min}px, ${c.fr}fr)` : `${c.min}px`);
+            minWidth += c.min;
+        }
+    }
+    return { template: parts.join(' '), minWidth };
+}

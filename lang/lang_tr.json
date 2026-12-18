@@ -2041,5 +2041,11 @@
   "search_what": "Ne:",
   "search_where": "Nerede:",
   "log_search_006": "NCommander: Drive toplu listeleme başarısız, klasör klasör devam ediliyor: %v",
-  "search_results_from": "Listelenen sonuçlar: {root} (burada aramak için Ara)"
+  "search_results_from": "Listelenen sonuçlar: {root} (burada aramak için Ara)",
+  "search_no_target_left": "Kopyalamak veya taşımak için sol panelde bir hedef klasör açın.",
+  "search_no_target_right": "Kopyalamak veya taşımak için sağ panelde bir hedef klasör açın.",
+  "search_col_resize_hint": "Genişletmek için sürükleyin, varsayılana dönmek için çift tıklayın",
+  "search_clear": "Temizle",
+  "search_clear_hint": "Sonuçları, kolon filtrelerini ve seçimi sıfırlar",
+  "search_clear_error": "Sonuçlar temizlenemedi"
 }

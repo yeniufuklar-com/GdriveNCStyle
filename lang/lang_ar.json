@@ -2041,5 +2041,11 @@
   "search_what": "ماذا:",
   "search_where": "أين:",
   "log_search_006": "NCommander: فشل السرد المجمّع في Drive، يتم المتابعة مجلدًا تلو الآخر: %v",
-  "search_results_from": "النتائج المعروضة: {root} (اضغط بحث للبحث هنا)"
+  "search_results_from": "النتائج المعروضة: {root} (اضغط بحث للبحث هنا)",
+  "search_no_target_left": "للنسخ أو النقل، افتح مجلد الوجهة في اللوحة اليسرى.",
+  "search_no_target_right": "للنسخ أو النقل، افتح مجلد الوجهة في اللوحة اليمنى.",
+  "search_col_resize_hint": "اسحب لتغيير العرض، وانقر نقرًا مزدوجًا للعودة إلى الافتراضي",
+  "search_clear": "مسح",
+  "search_clear_hint": "يمسح النتائج وعوامل تصفية الأعمدة والتحديد",
+  "search_clear_error": "تعذّر مسح النتائج"
 }

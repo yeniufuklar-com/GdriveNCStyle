@@ -151,6 +151,18 @@ func (m *Manager) resolveSearchViewLocked(view SearchView) ([]SearchItem, []int6
 	return items, ids, true
 }
 
+// searchPathKey makes "\\" and "/" equal for the path column filter.
+func searchPathKey(s string) string { return strings.ReplaceAll(s, `\`, "/") }
+
+// searchItemPathKey is what the path filter is matched against: the full
+// path the "Tam yol" column shows (drive letter included).
+func searchItemPathKey(it *SearchItem) string {
+	if it.FullPath != "" {
+		return searchPathKey(it.FullPath)
+	}
+	return searchPathKey(it.RelPath)
+}
+
 // searchViewBadFilters lists the columns whose filter does not parse, in a
 // fixed order. A view with any of them matches nothing (computeSearchViewIDs)
 // so that a typo never shows, or lets a job act on, the unfiltered results.
@@ -196,7 +208,7 @@ func computeSearchViewIDs(items []SearchItem, view SearchView) []int64 {
 		}
 	}
 	if v := view.ColFilters["path"]; v != "" {
-		if q, err := CompileSearchQuery(v, nil); err == nil {
+		if q, err := CompileSearchQuery(searchPathKey(v), nil); err == nil {
 			pathQ = q
 		}
 	}
@@ -267,7 +279,7 @@ func computeSearchViewIDs(items []SearchItem, view SearchView) []int64 {
 		if nameQ != nil && !nameQ.Match(it.Name) {
 			continue
 		}
-		if pathQ != nil && !pathQ.Match(it.RelPath) {
+		if pathQ != nil && !pathQ.Match(searchItemPathKey(it)) {
 			continue
 		}
 		if extQ != nil && !extQ.Match(it.Ext) {

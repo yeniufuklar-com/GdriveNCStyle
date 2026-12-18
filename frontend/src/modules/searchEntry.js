@@ -64,3 +64,17 @@ export function searchRootFromView(view) {
     if (!kind || !path) return null;
     return { kind, path, display: view.root.display || path };
 }
+
+// searchTargetFromPanels gives the copy/move target for a search opened from
+// panelId: the folder open in the other panel. A local panel with no folder
+// open (the drive list) yields { missing: true, panel } naming that panel,
+// so the message can say where to open one.
+export function searchTargetFromPanels(panels, panelId) {
+    const otherId = panelId === 'right' ? 'left' : 'right';
+    const other = panels && panels[otherId];
+    if (!other || (other.source === 'local' && !other.currentPath)) {
+        return { missing: true, panel: otherId };
+    }
+    const path = other.currentPath || '/';
+    return { kind: other.source, path, driveFolderId: '', display: path };
+}

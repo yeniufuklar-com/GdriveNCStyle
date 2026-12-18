@@ -31,6 +31,7 @@ import {
     formatSearchBytes,
     jobScopeFromPreview,
     resultsRootOf,
+    searchColumnLayout,
 } from './searchCore.js';
 
 setSearchTranslator(tf);
@@ -52,6 +53,81 @@ const COLUMNS = [
     { key: 'same', labelKey: 'search_col_same', labelFallback: 'Aynı mı?', sortable: true, filterable: true },
     { key: 'op_state', labelKey: 'search_col_status', labelFallback: 'Durum', sortable: false, filterable: false },
 ];
+
+const COLUMN_WIDTHS_KEY = 'nc_search_column_widths';
+
+function loadColumnWidths() {
+    try {
+        const v = JSON.parse(localStorage.getItem(COLUMN_WIDTHS_KEY) || '{}');
+        return v && typeof v === 'object' ? v : {};
+    } catch {
+        return {};
+    }
+}
+
+function saveColumnWidths(widths) {
+    try {
+        localStorage.setItem(COLUMN_WIDTHS_KEY, JSON.stringify(widths));
+    } catch { /* storage full or blocked: widths last for this session */ }
+}
+
+let columnWidths = loadColumnWidths();
+
+// applyColumnLayout sets the grid tracks every header, filter and result
+// row uses (CSS variables on the overlay).
+function applyColumnLayout(overlay) {
+    const el = overlay || (dom && dom.overlay);
+    if (!el) {
+        return;
+    }
+    const { template, minWidth } = searchColumnLayout(columnWidths);
+    el.style.setProperty('--nc-search-cols', template);
+    el.style.setProperty('--nc-search-min-width', `${minWidth}px`);
+}
+
+// addColumnResizer puts a drag handle on the header cell's right edge.
+// Dragging sets that column's width; a double click restores the default.
+function addColumnResizer(th, key, overlay) {
+    const handle = document.createElement('div');
+    handle.className = 'nc-search-col-resizer';
+    handle.title = t('search_col_resize_hint', 'Genişletmek için sürükleyin, varsayılana dönmek için çift tıklayın');
+    handle.addEventListener('click', (e) => e.stopPropagation());
+    handle.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        delete columnWidths[key];
+        saveColumnWidths(columnWidths);
+        applyColumnLayout(overlay);
+    });
+    handle.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) {
+            return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        const startX = e.clientX;
+        const startW = th.getBoundingClientRect().width;
+        handle.setPointerCapture(e.pointerId);
+        handle.classList.add('nc-search-col-resizing');
+        const onMove = (ev) => {
+            columnWidths[key] = startW + (ev.clientX - startX);
+            applyColumnLayout(overlay);
+        };
+        const onUp = () => {
+            handle.removeEventListener('pointermove', onMove);
+            handle.removeEventListener('pointerup', onUp);
+            handle.removeEventListener('pointercancel', onUp);
+            handle.classList.remove('nc-search-col-resizing');
+            if (typeof columnWidths[key] === 'number') {
+                columnWidths[key] = Math.round(columnWidths[key]);
+            }
+            saveColumnWidths(columnWidths);
+        };
+        handle.addEventListener('pointermove', onMove);
+        handle.addEventListener('pointerup', onUp);
+        handle.addEventListener('pointercancel', onUp);
+    });
+    th.appendChild(handle);
+}
 
 const statusListeners = new Set();
 let workerCountProvider = null;
@@ -526,6 +602,7 @@ function updateToolbarStates() {
     const hasItems = hasSearch && (totalVisible > 0 || selection.ids.size > 0);
     const isRunning = currentSearch?.state === 'running';
 
+    dom.clearBtn.disabled = !hasSearch;
     dom.copyBtn.disabled = !hasItems;
     dom.moveBtn.disabled = !hasItems;
     dom.deleteBtn.disabled = !hasItems;
@@ -1046,6 +1123,13 @@ function openConfirmJobDialog(op) {
     let target = null;
     if (op !== 'delete') {
         target = typeof currentSource.getTarget === 'function' ? currentSource.getTarget() : null;
+        if (target && target.missing) {
+            const msg = target.panel === 'left'
+                ? t('search_no_target_left', 'Kopyalamak veya taşımak için sol panelde bir hedef klasör açın.')
+                : t('search_no_target_right', 'Kopyalamak veya taşımak için sağ panelde bir hedef klasör açın.');
+            showStatusMessage(msg, true);
+            return;
+        }
         if (!target || (!target.path && !target.driveFolderId && !target.kind)) {
             showStatusMessage(t('search_no_target', 'Hedef panel bulunamadı'), true);
             return;
@@ -1476,6 +1560,14 @@ function buildDom() {
     startBtn.disabled = true;
     startBtn.addEventListener('click', startSearch);
 
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'nc-search-btn';
+    clearBtn.textContent = t('search_clear', 'Temizle');
+    clearBtn.title = t('search_clear_hint', 'Sonuçları, kolon filtrelerini ve seçimi sıfırlar');
+    clearBtn.disabled = true;
+    clearBtn.addEventListener('click', clearSearchResults);
+
     const stopBtn = document.createElement('button');
     stopBtn.type = 'button';
     stopBtn.className = 'nc-search-btn nc-search-btn-danger';
@@ -1492,7 +1584,7 @@ function buildDom() {
     includeDirsSpan.textContent = t('search_include_dirs', 'Klasörleri de listele');
     includeDirsLabel.append(includeDirsCheck, includeDirsSpan);
 
-    queryRow.append(whatLabel, queryBoxWrap, aliasWrap, startBtn, stopBtn, includeDirsLabel);
+    queryRow.append(whatLabel, queryBoxWrap, aliasWrap, startBtn, stopBtn, clearBtn, includeDirsLabel);
     topBar.append(whereRow, queryRow);
 
     // 3. Progress row
@@ -1638,6 +1730,7 @@ function buildDom() {
         sortSpan.className = 'nc-search-sort-ind';
         sortIndicators[col.key] = sortSpan;
         th.append(labelSpan, sortSpan);
+        addColumnResizer(th, col.key, overlay);
         headerRow.appendChild(th);
 
         const fCell = document.createElement('div');
@@ -1878,6 +1971,7 @@ function buildDom() {
 
     const host = document.getElementById('tab-panel-ncommander') || document.body;
     host.appendChild(overlay);
+    applyColumnLayout(overlay);
 
     dom = {
         overlay,
@@ -1888,6 +1982,7 @@ function buildDom() {
         aliasMenu,
         startBtn,
         stopBtn,
+        clearBtn,
         includeDirsCheck,
         progressText,
         failedDetails,
@@ -2012,24 +2107,53 @@ safeEventsOn('nc:search_progress', (view) => {
     }
 });
 
+// resetClearedResults empties the window after the kept search is gone.
+function resetClearedResults() {
+    currentSearch = null;
+    totalVisible = 0;
+    totalAll = 0;
+    visibleBytes = 0;
+    hashState = { running: false, done: 0, total: 0, bytes: 0 };
+    selection = selectionReduce(selection, { type: 'clear' });
+    cursorIndex = -1;
+    invalidatePageCache();
+    notifyStatus('cleared', 0);
+    if (isSearchDialogOpen()) {
+        renderProgress();
+        renderStats();
+        renderVirtualRows();
+        updateToolbarStates();
+    }
+}
+
+// clearSearchResults drops the kept search (results, selection, duplicate
+// groups) and the column and group filters. The query text stays so the
+// same search can be run again.
+async function clearSearchResults() {
+    try {
+        await NCSearchClear();
+    } catch (err) {
+        showStatusMessage(String(err?.message || err || t('search_clear_error', 'Sonuçlar temizlenemedi')), true);
+        return;
+    }
+    for (const key of Object.keys(viewState.col_filters)) {
+        viewState.col_filters[key] = '';
+    }
+    viewState.group_id = 0;
+    if (dom) {
+        for (const input of Object.values(dom.filterInputs || {})) {
+            input.value = '';
+            input.classList.remove('nc-search-input-error');
+        }
+        showStatusMessage('');
+    }
+    resetClearedResults();
+}
+
 safeEventsOn('nc:search_changed', (ev) => {
     const state = ev?.state || '';
     if (state === 'cleared') {
-        currentSearch = null;
-        totalVisible = 0;
-        totalAll = 0;
-        visibleBytes = 0;
-        hashState = { running: false, done: 0, total: 0, bytes: 0 };
-        selection = selectionReduce(selection, { type: 'clear' });
-        cursorIndex = -1;
-        invalidatePageCache();
-        notifyStatus('cleared', 0);
-        if (isSearchDialogOpen()) {
-            renderProgress();
-            renderStats();
-            renderVirtualRows();
-            updateToolbarStates();
-        }
+        resetClearedResults();
         return;
     }
 
