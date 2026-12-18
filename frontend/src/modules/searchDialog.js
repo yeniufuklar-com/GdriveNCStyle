@@ -33,6 +33,7 @@ import {
     resultsRootOf,
     searchColumnLayout,
 } from './searchCore.js';
+import { searchTargetChoices, resolveResultsPanel, targetIsSearchRoot } from './searchEntry.js';
 
 setSearchTranslator(tf);
 
@@ -138,9 +139,13 @@ let currentSource = {
     rootPath: '',
     driveFolderId: '',
     rootDisplay: '',
-    getTarget: null,
+    panelId: 'left',
+    getPanels: null,
     goToPath: null,
 };
+
+// Panel the kept results were searched from (null after a page reload).
+let resultsPanel = null;
 
 let viewState = {
     sort_col: 'path',
@@ -924,6 +929,7 @@ async function startSearch() {
             include_dirs: includeDirs,
         });
         currentSearch = view;
+        resultsPanel = currentSource.panelId;
         renderProgress();
         updateToolbarStates();
         notifyStatus(view?.state || 'running', view?.matched ?? 0);
@@ -1076,6 +1082,13 @@ function renderConfirmPreview(preview, op, layout) {
         return;
     }
     dom.confirmSummary.textContent = '';
+    if (op !== 'delete' && layout === 'keep_tree' && confirmState
+        && targetIsSearchRoot(confirmState.target, currentSearch && currentSearch.root)) {
+        const warn = document.createElement('div');
+        warn.className = 'nc-search-confirm-warning';
+        warn.textContent = t('search_target_is_root', 'Hedef, arama klasörünün kendisi; klasör yapısı korunurken dosyalar zaten orada.');
+        dom.confirmSummary.appendChild(warn);
+    }
     const summaryText = confirmSummaryText(preview, op, layout);
     const lines = summaryText.split('\n').filter(Boolean);
     for (const line of lines) {
@@ -1113,6 +1126,46 @@ function renderConfirmPreview(preview, op, layout) {
     }
 }
 
+// renderTargetChoices offers both panels' folders as the copy/move target;
+// a panel with no folder open is shown but cannot be picked.
+function renderTargetChoices(choices) {
+    dom.confirmTarget.textContent = '';
+    if (!choices) {
+        return;
+    }
+    const label = document.createElement('span');
+    label.className = 'nc-search-target-label';
+    label.textContent = t('search_target_label', 'Hedef:');
+    dom.confirmTarget.appendChild(label);
+    for (const opt of choices.options) {
+        const row = document.createElement('label');
+        row.className = 'nc-diff-dlg-cat nc-search-target-choice';
+        const radio = document.createElement('input');
+        radio.type = 'radio';
+        radio.name = 'nc-search-target';
+        radio.value = opt.panel;
+        radio.checked = opt.panel === choices.defaultPanel;
+        radio.disabled = !opt.target;
+        radio.addEventListener('change', () => {
+            if (!confirmState || !radio.checked) {
+                return;
+            }
+            confirmState.target = opt.target;
+            refreshConfirmPreview();
+        });
+        const text = document.createElement('span');
+        const where = opt.target
+            ? (opt.target.display || opt.target.path || '')
+            : t('search_target_no_folder', '(klasör açık değil)');
+        text.textContent = opt.panel === 'left'
+            ? tf('search_target_left', 'Sol panel: {path}', { path: where })
+            : tf('search_target_right', 'Sağ panel: {path}', { path: where });
+        text.title = text.textContent;
+        row.append(radio, text);
+        dom.confirmTarget.appendChild(row);
+    }
+}
+
 function openConfirmJobDialog(op) {
     if (!currentSearch || !currentSearch.id) {
         return;
@@ -1121,19 +1174,19 @@ function openConfirmJobDialog(op) {
         return;
     }
     let target = null;
+    let targetChoices = null;
     if (op !== 'delete') {
-        target = typeof currentSource.getTarget === 'function' ? currentSource.getTarget() : null;
-        if (target && target.missing) {
-            const msg = target.panel === 'left'
+        const panels = typeof currentSource.getPanels === 'function' ? currentSource.getPanels() : null;
+        const fromPanel = resolveResultsPanel(resultsPanel, panels, currentSearch.root, currentSource.panelId);
+        targetChoices = searchTargetChoices(panels, fromPanel);
+        if (!targetChoices.defaultPanel) {
+            const msg = fromPanel === 'right'
                 ? t('search_no_target_left', 'Kopyalamak veya taşımak için sol panelde bir hedef klasör açın.')
                 : t('search_no_target_right', 'Kopyalamak veya taşımak için sağ panelde bir hedef klasör açın.');
             showStatusMessage(msg, true);
             return;
         }
-        if (!target || (!target.path && !target.driveFolderId && !target.kind)) {
-            showStatusMessage(t('search_no_target', 'Hedef panel bulunamadı'), true);
-            return;
-        }
+        target = targetChoices.options.find(o => o.panel === targetChoices.defaultPanel).target;
     }
 
     confirmState = {
@@ -1152,12 +1205,7 @@ function openConfirmJobDialog(op) {
         dom.confirmTitle.textContent = t('search_op_delete_title', 'Sil');
     }
 
-    if (op !== 'delete' && target) {
-        const disp = target.display || target.path || target.driveFolderId || '';
-        dom.confirmTarget.textContent = tf('search_confirm_target', 'Hedef: {target}', { target: disp });
-    } else {
-        dom.confirmTarget.textContent = '';
-    }
+    renderTargetChoices(targetChoices);
 
     dom.confirmOptions.style.display = op === 'delete' ? 'none' : '';
     dom.layoutKeepRadio.checked = true;
@@ -2024,13 +2072,14 @@ function buildDom() {
     return dom;
 }
 
-export async function openSearchDialog({ sourceKind, rootPath, driveFolderId, rootDisplay, getTarget, goToPath }) {
+export async function openSearchDialog({ sourceKind, rootPath, driveFolderId, rootDisplay, panelId, getPanels, goToPath }) {
     currentSource = {
         sourceKind: sourceKind || 'local',
         rootPath: rootPath || '',
         driveFolderId: driveFolderId || '',
         rootDisplay: rootDisplay || rootPath || '',
-        getTarget: typeof getTarget === 'function' ? getTarget : null,
+        panelId: panelId === 'right' ? 'right' : 'left',
+        getPanels: typeof getPanels === 'function' ? getPanels : null,
         goToPath: typeof goToPath === 'function' ? goToPath : null,
     };
 
@@ -2110,6 +2159,7 @@ safeEventsOn('nc:search_progress', (view) => {
 // resetClearedResults empties the window after the kept search is gone.
 function resetClearedResults() {
     currentSearch = null;
+    resultsPanel = null;
     totalVisible = 0;
     totalAll = 0;
     visibleBytes = 0;

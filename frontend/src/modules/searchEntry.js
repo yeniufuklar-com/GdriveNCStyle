@@ -65,16 +65,68 @@ export function searchRootFromView(view) {
     return { kind, path, display: view.root.display || path };
 }
 
-// searchTargetFromPanels gives the copy/move target for a search opened from
-// panelId: the folder open in the other panel. A local panel with no folder
-// open (the drive list) yields { missing: true, panel } naming that panel,
-// so the message can say where to open one.
-export function searchTargetFromPanels(panels, panelId) {
-    const otherId = panelId === 'right' ? 'left' : 'right';
-    const other = panels && panels[otherId];
-    if (!other || (other.source === 'local' && !other.currentPath)) {
-        return { missing: true, panel: otherId };
+// panelTarget is the copy/move target a panel offers: its open folder, or
+// null for a local panel with no folder open (the drive list).
+function panelTarget(panel) {
+    if (!panel || (panel.source === 'local' && !panel.currentPath)) return null;
+    const path = panel.currentPath || '/';
+    return { kind: panel.source, path, driveFolderId: '', display: path };
+}
+
+// searchPathKey compares folder paths: trailing separators ignored; local
+// Windows paths (drive letter or "\") compare case-insensitively with "\"
+// and "/" alike.
+function searchPathKey(kind, p) {
+    let s = String(p || '');
+    const windows = kind === 'local' && (/^[A-Za-z]:/.test(s) || s.includes('\\'));
+    if (windows) s = s.replace(/\\/g, '/').toLowerCase();
+    while (s.length > 1 && s.endsWith('/') && !/^[a-z]:\/$/.test(s)) s = s.slice(0, -1);
+    if (windows && /^[a-z]:$/.test(s)) s += '/';
+    return s;
+}
+
+// searchTargetChoices lists both panels as copy/move targets and picks the
+// default: the panel opposite the one the results were searched from, or
+// the other one when that panel has no folder open.
+export function searchTargetChoices(panels, resultsPanelId) {
+    const options = ['left', 'right'].map(panel => ({ panel, target: panelTarget(panels && panels[panel]) }));
+    const opposite = resultsPanelId === 'right' ? 'left' : 'right';
+    const byPanel = Object.fromEntries(options.map(o => [o.panel, o]));
+    let defaultPanel = null;
+    if (byPanel[opposite].target) defaultPanel = opposite;
+    else {
+        const other = opposite === 'left' ? 'right' : 'left';
+        if (byPanel[other].target) defaultPanel = other;
     }
-    const path = other.currentPath || '/';
-    return { kind: other.source, path, driveFolderId: '', display: path };
+    return { options, defaultPanel };
+}
+
+// inferResultsPanel finds the panel showing the kept search's root folder
+// (used after a reload, when the panel the search ran from is unknown).
+export function inferResultsPanel(panels, root) {
+    if (!root || !root.source_kind) return null;
+    for (const id of ['left', 'right']) {
+        const p = panels && panels[id];
+        if (p && p.source === root.source_kind && p.currentPath
+            && searchPathKey(root.source_kind, p.currentPath) === searchPathKey(root.source_kind, root.root_path)) {
+            return id;
+        }
+    }
+    return null;
+}
+
+// targetIsSearchRoot: the target folder is the kept search's root folder,
+// so with the folder tree kept every file is already in place.
+export function targetIsSearchRoot(target, root) {
+    if (!target || !root || target.kind !== root.source_kind) return false;
+    return searchPathKey(target.kind, target.path) === searchPathKey(root.source_kind, root.root_path);
+}
+
+// resolveResultsPanel: the panel the kept results were searched from. The
+// one remembered at search start wins; after a reload it is the panel
+// showing the search folder; failing both, the panel the window was opened
+// from.
+export function resolveResultsPanel(known, panels, root, openedFrom) {
+    if (known === 'left' || known === 'right') return known;
+    return inferResultsPanel(panels, root) || (openedFrom === 'right' ? 'right' : 'left');
 }

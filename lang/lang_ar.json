@@ -2047,5 +2047,10 @@
   "search_col_resize_hint": "اسحب لتغيير العرض، وانقر نقرًا مزدوجًا للعودة إلى الافتراضي",
   "search_clear": "مسح",
   "search_clear_hint": "يمسح النتائج وعوامل تصفية الأعمدة والتحديد",
-  "search_clear_error": "تعذّر مسح النتائج"
+  "search_clear_error": "تعذّر مسح النتائج",
+  "search_target_label": "الوجهة:",
+  "search_target_left": "اللوحة اليسرى: {path}",
+  "search_target_right": "اللوحة اليمنى: {path}",
+  "search_target_no_folder": "(لا يوجد مجلد مفتوح)",
+  "search_target_is_root": "الوجهة هي مجلد البحث نفسه؛ مع الحفاظ على بنية المجلدات تكون الملفات موجودة هناك بالفعل."
 }

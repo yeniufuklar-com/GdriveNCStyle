@@ -2047,5 +2047,10 @@
   "search_col_resize_hint": "Drag to resize, double-click to restore the default",
   "search_clear": "Clear",
   "search_clear_hint": "Clears the results, column filters and selection",
-  "search_clear_error": "Could not clear the results"
+  "search_clear_error": "Could not clear the results",
+  "search_target_label": "Target:",
+  "search_target_left": "Left panel: {path}",
+  "search_target_right": "Right panel: {path}",
+  "search_target_no_folder": "(no folder open)",
+  "search_target_is_root": "The target is the search folder itself; with the folder tree kept, the files are already there."
 }

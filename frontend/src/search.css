@@ -792,3 +792,40 @@
     border-color: var(--danger, #ef4444);
     outline: 1px solid var(--danger, #ef4444);
 }
+
+/* Copy/move target choice in the confirm dialog */
+.nc-search-dialog .nc-diff-dlg-target {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 14px;
+}
+
+.nc-search-target-label {
+    font-weight: 600;
+}
+
+.nc-search-target-choice {
+    max-width: 100%;
+    min-width: 0;
+}
+
+.nc-search-target-choice span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.nc-search-target-choice input:disabled + span {
+    opacity: 0.55;
+}
+
+.nc-search-confirm-warning {
+    margin-bottom: 6px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    border: 1px solid rgba(217, 119, 6, 0.55);
+    background: rgba(245, 158, 11, 0.14);
+    color: inherit;
+    font-weight: 600;
+}

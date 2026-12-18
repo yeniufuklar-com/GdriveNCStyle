@@ -2047,5 +2047,10 @@
   "search_col_resize_hint": "برای تغییر پهنا بکشید؛ برای بازگشت به پیش‌فرض دوبار کلیک کنید",
   "search_clear": "پاک کردن",
   "search_clear_hint": "نتایج، فیلترهای ستون و انتخاب را پاک می‌کند",
-  "search_clear_error": "پاک کردن نتایج ممکن نشد"
+  "search_clear_error": "پاک کردن نتایج ممکن نشد",
+  "search_target_label": "مقصد:",
+  "search_target_left": "پنل چپ: {path}",
+  "search_target_right": "پنل راست: {path}",
+  "search_target_no_folder": "(هیچ پوشه‌ای باز نیست)",
+  "search_target_is_root": "مقصد همان پوشهٔ جستجو است؛ با حفظ ساختار پوشه‌ها، فایل‌ها از قبل آنجا هستند."
 }

@@ -1,6 +1,6 @@
 // NCommander search entry points: shortcut mapping and search root choice.
 import assert from 'node:assert/strict';
-import { ncSearchShortcut, searchRootFor, searchPillText, parentDirOf, searchRootFromView, searchTargetFromPanels } from './src/modules/searchEntry.js';
+import { ncSearchShortcut, searchRootFor, searchPillText, parentDirOf, searchRootFromView, searchTargetChoices, inferResultsPanel, targetIsSearchRoot, resolveResultsPanel } from './src/modules/searchEntry.js';
 
 let passed = 0, total = 0;
 function check(name, fn) {
@@ -76,22 +76,55 @@ check('no kept search root', () => {
     assert.equal(searchRootFromView({ state: 'done', root: { source_kind: '', root_path: '' } }), null);
 });
 
-// Copy/move target: the folder open in the panel facing the one the search
-// was opened from. With no folder open there (drive list), the result names
-// that panel so the message can say where to open one.
-check('target is the other panel folder', () => {
-    const panels = { left: { source: 'local', currentPath: 'D:\\' }, right: { source: 'local', currentPath: 'E:\\Yedek' } };
-    assert.deepEqual(searchTargetFromPanels(panels, 'left'), { kind: 'local', path: 'E:\\Yedek', driveFolderId: '', display: 'E:\\Yedek' });
-    assert.deepEqual(searchTargetFromPanels(panels, 'right'), { kind: 'local', path: 'D:\\', driveFolderId: '', display: 'D:\\' });
+check('panel targets: open folder, drive list, remote root', () => {
+    const panels = { left: { source: 'local', currentPath: '' }, right: { source: 'gdrive', currentPath: '' } };
+    const c = searchTargetChoices(panels, 'left');
+    assert.equal(c.options[0].target, null);
+    assert.deepEqual(c.options[1].target, { kind: 'gdrive', path: '/', driveFolderId: '', display: '/' });
+    assert.equal(c.defaultPanel, 'right');
+    assert.equal(searchTargetChoices({ left: { source: 'local', currentPath: 'D:\\' } }, 'left').defaultPanel, 'left');
 });
-check('no folder open in the other panel', () => {
-    const panels = { left: { source: 'local', currentPath: 'D:\\' }, right: { source: 'local', currentPath: '' } };
-    assert.deepEqual(searchTargetFromPanels(panels, 'left'), { missing: true, panel: 'right' });
-    assert.deepEqual(searchTargetFromPanels({ left: panels.left }, 'left'), { missing: true, panel: 'right' });
+
+// Target choice follows the panel the results were searched from, not the
+// panel the window was reopened from (left C:\\klasör, right D:\\, search
+// run on the right: target stays left even when reopened from the left).
+const twoPanels = { left: { source: 'local', currentPath: 'C:\\klasör' }, right: { source: 'local', currentPath: 'D:\\' } };
+check('default target is opposite the results panel', () => {
+    const c = searchTargetChoices(twoPanels, 'right');
+    assert.equal(c.defaultPanel, 'left');
+    assert.deepEqual(c.options.map(o => [o.panel, o.target && o.target.path]), [['left', 'C:\\klasör'], ['right', 'D:\\']]);
+    assert.equal(searchTargetChoices(twoPanels, 'left').defaultPanel, 'right');
 });
-check('remote other panel at its root is a target', () => {
-    const panels = { left: { source: 'local', currentPath: '/a' }, right: { source: 'gdrive', currentPath: '' } };
-    assert.deepEqual(searchTargetFromPanels(panels, 'left'), { kind: 'gdrive', path: '/', driveFolderId: '', display: '/' });
+check('unavailable default falls back to the other panel', () => {
+    const p = { left: { source: 'local', currentPath: '' }, right: { source: 'local', currentPath: 'D:\\' } };
+    const c = searchTargetChoices(p, 'right');
+    assert.equal(c.options[0].target, null);
+    assert.equal(c.defaultPanel, 'right');
+    assert.equal(searchTargetChoices({ left: { source: 'local', currentPath: '' }, right: { source: 'local', currentPath: '' } }, 'left').defaultPanel, null);
+});
+check('results panel inferred from the kept root', () => {
+    assert.equal(inferResultsPanel(twoPanels, { source_kind: 'local', root_path: 'd:\\' }), 'right');
+    assert.equal(inferResultsPanel(twoPanels, { source_kind: 'local', root_path: 'C:\\Klasör\\' }), 'left');
+    assert.equal(inferResultsPanel(twoPanels, { source_kind: 'local', root_path: 'E:\\' }), null);
+    assert.equal(inferResultsPanel(twoPanels, { source_kind: 'gdrive', root_path: 'D:\\' }), null);
+    assert.equal(inferResultsPanel(twoPanels, null), null);
+});
+check('target is the search root', () => {
+    const root = { source_kind: 'local', root_path: 'D:\\' };
+    assert.equal(targetIsSearchRoot({ kind: 'local', path: 'd:\\' }, root), true);
+    assert.equal(targetIsSearchRoot({ kind: 'local', path: 'D:\\yol' }, root), false);
+    assert.equal(targetIsSearchRoot({ kind: 'local', path: '/home/u/Foto/' }, { source_kind: 'local', root_path: '/home/u/Foto' }), true);
+    assert.equal(targetIsSearchRoot({ kind: 'local', path: '/home/u/foto' }, { source_kind: 'local', root_path: '/home/u/Foto' }), false);
+    assert.equal(targetIsSearchRoot({ kind: 'gdrive', path: '/' }, { source_kind: 'local', root_path: '/' }), false);
+    assert.equal(targetIsSearchRoot(null, root), false);
+});
+
+check('results panel: remembered, else inferred, else opened-from', () => {
+    const root = { source_kind: 'local', root_path: 'D:\\' };
+    assert.equal(resolveResultsPanel('right', twoPanels, root, 'left'), 'right');
+    assert.equal(resolveResultsPanel(null, twoPanels, root, 'left'), 'right');
+    assert.equal(resolveResultsPanel(null, twoPanels, { source_kind: 'local', root_path: 'E:\\' }, 'left'), 'left');
+    assert.equal(resolveResultsPanel(null, twoPanels, null, undefined), 'left');
 });
 
 console.log(`search nc integration: ${passed}/${total} passed`);

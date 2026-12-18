@@ -16,7 +16,7 @@ import { scheduleAutoHide, cancelAutoHide } from './progressAutoHide.js';
 import { isCleanFinish } from './progressAutoHideCore.js';
 import { matchWildcard } from './filterUtils.js';
 import { openSearchDialog, isSearchDialogOpen, onSearchStatus, setSearchWorkerCountProvider, resetSearchDialogForLanguage } from './searchDialog.js';
-import { ncSearchShortcut, searchRootFor, searchPillText, searchRootFromView, searchTargetFromPanels } from './searchEntry.js';
+import { ncSearchShortcut, searchRootFor, searchPillText, searchRootFromView } from './searchEntry.js';
 import { NCSearchCurrent } from '../../wailsjs/go/main/App.js';
 import { openShareDialog, copyShareLinks } from './shareDialog.js';
 import { formatQuotaTime, formatQuotaBytes, formatPausedJobStatus, quotaPreflightWarning, estimateSelectionBytes } from './quota.js';
@@ -61,10 +61,6 @@ setSearchWorkerCountProvider(() => getWorkerCount());
 // ---------------------------------------------------------------------------
 let lastSearchOpenArgs = null;
 
-function searchTargetFor(panelId) {
-    return searchTargetFromPanels(ncState.panels, panelId);
-}
-
 function openSearchFromPanel(fromContext = false) {
     const panelId = ncState.activePanelId || 'left';
     const panel = ncState.panels[panelId];
@@ -83,7 +79,8 @@ function openSearchAt(panelId, root) {
         rootPath: root.path,
         driveFolderId: '',
         rootDisplay: root.display || root.path,
-        getTarget: () => searchTargetFor(panelId),
+        panelId,
+        getPanels: () => ncState.panels,
         goToPath: (kind, dirPath, selectName) => ncGoToPath(panelId, kind, dirPath, selectName)
     };
     openSearchDialog(lastSearchOpenArgs);

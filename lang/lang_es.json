@@ -2047,5 +2047,10 @@
   "search_col_resize_hint": "Arrastre para cambiar el ancho; doble clic para restablecerlo",
   "search_clear": "Limpiar",
   "search_clear_hint": "Borra los resultados, los filtros de columna y la selección",
-  "search_clear_error": "No se pudieron borrar los resultados"
+  "search_clear_error": "No se pudieron borrar los resultados",
+  "search_target_label": "Destino:",
+  "search_target_left": "Panel izquierdo: {path}",
+  "search_target_right": "Panel derecho: {path}",
+  "search_target_no_folder": "(ninguna carpeta abierta)",
+  "search_target_is_root": "El destino es la propia carpeta de búsqueda; manteniendo la estructura de carpetas, los archivos ya están ahí."
 }

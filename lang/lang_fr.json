@@ -2047,5 +2047,10 @@
   "search_col_resize_hint": "Faites glisser pour redimensionner, double-cliquez pour rétablir la largeur par défaut",
   "search_clear": "Effacer",
   "search_clear_hint": "Efface les résultats, les filtres de colonne et la sélection",
-  "search_clear_error": "Impossible d’effacer les résultats"
+  "search_clear_error": "Impossible d’effacer les résultats",
+  "search_target_label": "Cible :",
+  "search_target_left": "Panneau gauche : {path}",
+  "search_target_right": "Panneau droit : {path}",
+  "search_target_no_folder": "(aucun dossier ouvert)",
+  "search_target_is_root": "La cible est le dossier de recherche lui-même ; en conservant l’arborescence, les fichiers y sont déjà."
 }

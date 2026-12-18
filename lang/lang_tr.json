@@ -2047,5 +2047,10 @@
   "search_col_resize_hint": "Genişletmek için sürükleyin, varsayılana dönmek için çift tıklayın",
   "search_clear": "Temizle",
   "search_clear_hint": "Sonuçları, kolon filtrelerini ve seçimi sıfırlar",
-  "search_clear_error": "Sonuçlar temizlenemedi"
+  "search_clear_error": "Sonuçlar temizlenemedi",
+  "search_target_label": "Hedef:",
+  "search_target_left": "Sol panel: {path}",
+  "search_target_right": "Sağ panel: {path}",
+  "search_target_no_folder": "(klasör açık değil)",
+  "search_target_is_root": "Hedef, arama klasörünün kendisi; klasör yapısı korunurken dosyalar zaten orada."
 }

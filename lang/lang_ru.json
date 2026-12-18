@@ -2047,5 +2047,10 @@
   "search_col_resize_hint": "Перетащите, чтобы изменить ширину; двойной щелчок — ширина по умолчанию",
   "search_clear": "Очистить",
   "search_clear_hint": "Сбрасывает результаты, фильтры столбцов и выделение",
-  "search_clear_error": "Не удалось очистить результаты"
+  "search_clear_error": "Не удалось очистить результаты",
+  "search_target_label": "Назначение:",
+  "search_target_left": "Левая панель: {path}",
+  "search_target_right": "Правая панель: {path}",
+  "search_target_no_folder": "(папка не открыта)",
+  "search_target_is_root": "Назначение — сама папка поиска; при сохранении структуры папок файлы уже там."
 }
