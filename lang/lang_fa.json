@@ -2052,5 +2052,12 @@
   "search_target_left": "پنل چپ: {path}",
   "search_target_right": "پنل راست: {path}",
   "search_target_no_folder": "(هیچ پوشه‌ای باز نیست)",
-  "search_target_is_root": "مقصد همان پوشهٔ جستجو است؛ با حفظ ساختار پوشه‌ها، فایل‌ها از قبل آنجا هستند."
+  "search_target_is_root": "مقصد همان پوشهٔ جستجو است؛ با حفظ ساختار پوشه‌ها، فایل‌ها از قبل آنجا هستند.",
+  "log_app_cloudrelay_init_warn": "Cloud relay could not be initialized: %v",
+  "log_operations_relay_start": "[Worker #%d] ⚡ [Rclone Cloud Relay] Starting %s (0 KB local traffic): '%s' ➔ '%s'",
+  "log_operations_relay_error": "[Worker #%d] ❌ [Rclone Cloud Relay] '%s' transfer error (did not fall back to local stream to preserve local bandwidth): %v",
+  "log_operations_relay_done": "[Worker #%d] ✅ [Rclone Cloud Relay] %s completed: '%s' (%s - Duration: %v)",
+  "log_operations_relay_verify_fail": "[Rclone Cloud Relay] ❌ '%s' target verification failed (%v). Source was kept.",
+  "log_operations_relay_size_mismatch": "[Rclone Cloud Relay] ❌ '%s' size mismatch (expected %d, target %d). Source was kept.",
+  "log_operations_relay_md5_mismatch": "[Rclone Cloud Relay] ❌ '%s' MD5 mismatch (source %s, target %s). Source was kept."
 }

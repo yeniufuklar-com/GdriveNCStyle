@@ -34,7 +34,7 @@
       and look for "Refused to ..." console messages; relax only this tag.
     -->
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; media-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"/>
-    <title>GDrive Araçları v3.9.0</title>
+    <title>GDrive Araçları v3.10.01</title>
     <link rel="stylesheet" href="./src/style.css">
     <link rel="stylesheet" href="./src/search.css">
 </head>
@@ -43,7 +43,7 @@
         <!-- Top Header -->
         <header class="app-header">
             <div class="header-title">
-                <h1 data-i18n="app_title">GDrive Araçları v3.9.0</h1>
+                <h1 data-i18n="app_title">GDrive Araçları v3.10.01</h1>
                 <div class="header-right-tools">
                     <button id="btn-open-setup-guide" type="button" class="btn btn-sm btn-outline" style="font-size: 12px; padding: 4px 9px; display: flex; align-items: center; gap: 4px; border-color: rgba(255,255,255,0.35); color: #fff; background: rgba(255,255,255,0.1);" data-i18n="btn_setup_guide" title="İlk Kurulum & Başlangıç Rehberi" data-i18n-title="btn_setup_guide_title">❓ Kurulum Rehberi</button>
                     <select id="lang-selector" class="lang-selector">
@@ -970,6 +970,7 @@
                 <button type="button" id="settings-tab-general" class="settings-tab-btn active" data-settings-tab="general" data-i18n="settings_tab_general">⚙️ Genel &amp; Sekmeler</button>
                 <button type="button" id="settings-tab-network" class="settings-tab-btn" data-settings-tab="network" data-i18n="settings_tab_network">🌐 NCShare Ağ &amp; Tünel</button>
                 <button type="button" id="settings-tab-service" class="settings-tab-btn" data-settings-tab="service" data-i18n="settings_tab_service">🖥️ Paylaşım Servisi &amp; Raporlama</button>
+                <button type="button" id="settings-tab-cloudrelay" class="settings-tab-btn" data-settings-tab="cloudrelay" data-i18n="settings_tab_cloudrelay">☁️ Bulut Aktarım (Rclone)</button>
             </div>
             <div class="modal-body" style="padding: 16px 20px; display: flex; flex-direction: column; gap: 16px; background: var(--bg-card); overflow-y: auto; flex: 1; min-height: 0;">
                 <div id="settings-pane-general" class="settings-tab-pane" style="display: flex; flex-direction: column; gap: 16px;">
@@ -1372,6 +1373,74 @@
                         </div>
                     </div>
                 </div>
+
+                <div id="settings-pane-cloudrelay" class="settings-tab-pane" style="display: none; flex-direction: column; gap: 14px;">
+                    <div class="svc-card">
+                        <div class="svc-card-header">
+                            <div>
+                                <div style="font-size: 13.5px; font-weight: 700; color: var(--text-color);" data-i18n="settings_cloudrelay_title">☁️ Bulut Aktarım Rölesi (Rclone RC)</div>
+                                <div style="font-size: 11.5px; color: var(--text-muted);" data-i18n="settings_cloudrelay_desc">FTP/FTPS/SFTP ⇄ Google Drive aktarımlarını bilgisayarınıza uğramadan uzak Rclone sunucusu üzerinden aktarır (0 KB yerel internet kullanımı).</div>
+                            </div>
+                            <span id="cloudrelay-status-badge" class="svc-badge svc-badge-uninstalled" data-i18n="settings_cloudrelay_badge_off">⚪ Kapalı</span>
+                        </div>
+                        <label class="checkbox-label" style="display: flex; align-items: center; gap: 10px; cursor: pointer; user-select: none;">
+                            <input type="checkbox" id="cloudrelay-enabled-checkbox" style="width: 17px; height: 17px; cursor: pointer; accent-color: #2563eb;" />
+                            <span data-i18n="settings_cloudrelay_enable" style="font-size: 13px; font-weight: 500; color: var(--text-color);">Uzak sunucu ⇄ Bulut aktarımlarında Rclone Bulut Rölesini kullan</span>
+                        </label>
+                        <div>
+                            <label for="cloudrelay-provider-select" class="svc-field-lbl" data-i18n="settings_cloudrelay_provider">Röle Sağlayıcısı</label>
+                            <select id="cloudrelay-provider-select" class="form-control svc-input">
+                                <option value="rclone_daemon" data-i18n="settings_cloudrelay_provider_daemon">Rclone Daemon (e2-micro / VPS — Aktif)</option>
+                                <option value="cloud_run_jobs" disabled data-i18n="settings_cloudrelay_provider_cloudrun">Google Cloud Run Jobs (Yakında)</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="svc-card">
+                        <div class="svc-section-title" data-i18n="settings_cloudrelay_conn_title">🔐 Sunucu Bağlantı Bilgileri (HTTPS + CA Sabitleme)</div>
+                        <div>
+                            <label for="cloudrelay-endpoint-url" class="svc-field-lbl" data-i18n="settings_cloudrelay_url">Rclone RC Sunucu Adresi (URL)</label>
+                            <input type="text" id="cloudrelay-endpoint-url" class="form-control svc-input" placeholder="https://35.196.74.16:5572" />
+                        </div>
+                        <div class="svc-grid-2">
+                            <div>
+                                <label for="cloudrelay-username" class="svc-field-lbl" data-i18n="settings_cloudrelay_user">Kullanıcı Adı</label>
+                                <input type="text" id="cloudrelay-username" class="form-control svc-input" placeholder="rcadmin" />
+                            </div>
+                            <div>
+                                <label for="cloudrelay-password" class="svc-field-lbl" data-i18n="settings_cloudrelay_pass">Parola</label>
+                                <div style="display: flex; gap: 6px;">
+                                    <input type="password" id="cloudrelay-password" class="form-control svc-input" placeholder="RCLONE_RC_PASS" style="flex: 1;" />
+                                    <button type="button" id="btn-cloudrelay-clear-pass" class="btn btn-outline btn-sm" style="display: none; white-space: nowrap;" data-i18n="settings_cloudrelay_btn_clear_pass">Temizle</button>
+                                </div>
+                                <div id="cloudrelay-password-hint" style="font-size: 11px; color: var(--text-muted); margin-top: 2px;"></div>
+                            </div>
+                        </div>
+                        <div>
+                            <label for="cloudrelay-ca-cert" class="svc-field-lbl" data-i18n="settings_cloudrelay_ca">CA Sertifikası (Base64 veya PEM — satır kırılımları otomatik temizlenir)</label>
+                            <textarea id="cloudrelay-ca-cert" class="form-control svc-textarea" rows="3" placeholder="RCLONE_RC_CA_BASE64 veya -----BEGIN CERTIFICATE-----"></textarea>
+                        </div>
+                        <div class="svc-actions-row" style="justify-content: space-between; align-items: center;">
+                            <div id="cloudrelay-test-result" style="font-size: 11.5px; color: var(--text-muted); min-width: 0; overflow-wrap: anywhere;"></div>
+                            <button type="button" id="btn-cloudrelay-test" class="btn btn-primary btn-sm" style="white-space: nowrap;" data-i18n="settings_cloudrelay_btn_test">🔌 Bağlantıyı Test Et</button>
+                        </div>
+                    </div>
+
+                    <div class="svc-card">
+                        <div class="svc-section-title" data-i18n="settings_cloudrelay_perf_title">⚙️ Bellek Koruma &amp; FTPS Sertifika Ayarları</div>
+                        <div style="display: flex; flex-direction: column; gap: 4px;">
+                            <label for="cloudrelay-max-concurrent" style="display: flex; align-items: center; gap: 10px;">
+                                <input type="number" id="cloudrelay-max-concurrent" class="form-control svc-input" min="1" max="8" value="2" style="width: 72px;" />
+                                <span data-i18n="settings_cloudrelay_max_concurrent" style="font-size: 12.5px; font-weight: 500; color: var(--text-color);">Röle Eşzamanlı Transfer Limiti (1–8)</span>
+                            </label>
+                            <span data-i18n="settings_cloudrelay_max_concurrent_hint" style="font-size: 11px; color: var(--text-muted); margin-left: 82px;">1 GB RAM'li Google Cloud e2-micro sunucularda bellek taşmasını önlemek için varsayılan 2 önerilir.</span>
+                        </div>
+                        <label class="checkbox-label" style="display: flex; align-items: center; gap: 10px; cursor: pointer; user-select: none;">
+                            <input type="checkbox" id="cloudrelay-ftps-self-signed" style="width: 16px; height: 16px; cursor: pointer; accent-color: #2563eb;" />
+                            <span data-i18n="settings_cloudrelay_ftps_self_signed" style="font-size: 12.5px; font-weight: 500; color: var(--text-color);">FTPS sunucularında kendi imzalı (self-signed) sertifikalara izin ver</span>
+                        </label>
+                    </div>
+                </div>
             </div>
             <div class="modal-footer" style="padding: 10px 16px; background: #f8fafc; border-top: 1px solid var(--border-color); display: flex; justify-content: flex-end; gap: 8px;">
                 <button id="btn-save-and-close-settings" class="btn btn-primary" data-i18n="btn_save_and_close">Tamam / Kaydet</button>
@@ -1709,6 +1778,10 @@
             </div>
             <div class="app-dialog-body">
                 <div id="app-dialog-message" class="app-dialog-message"></div>
+                <label id="app-dialog-checkbox-wrap" class="checkbox-label" style="display: none; align-items: center; gap: 8px; margin-top: 10px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border-color); background: rgba(0,0,0,0.03); cursor: pointer;">
+                    <input type="checkbox" id="app-dialog-checkbox" style="width: 16px; height: 16px; cursor: pointer; accent-color: #2563eb;" />
+                    <span id="app-dialog-checkbox-label" style="font-size: 12.5px; color: var(--text-color);"></span>
+                </label>
                 <details id="app-dialog-details" class="app-dialog-details" style="display: none;">
                     <summary id="app-dialog-details-summary" data-i18n="dialog_tech_details">Teknik Detaylar</summary>
                     <pre id="app-dialog-details-text" class="app-dialog-details-text"></pre>

@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v3.9.0**
+- **Güncel Sürüm:** **v3.10.01**
 - **Sürümleme Kuralı:** SemVer (`MAJOR.MINOR.PATCH`). Hedef sürüm numarası her derleme ve sürüm artırımından önce proje sahibine sorulur (AGENTS.md); derleme, Drive senkronu ve push için ayrıca açık onay gerekir. (Eski `2.0.XX` yazımı v2.4.0 öncesine aittir.)
 - **Çalışma Alanı:** Repo kök dizini (`GdriveNCStyle/`)
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,16 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 55. NCommander Bulut Aktarım Rölesi — Rclone RC (v3.10.01)
+- Genişletilebilir `pkg/cloudrelay` paketi (`Provider` arayüzü, `RcloneDaemonProvider`, `CloudRunJobProvider` stub, `RegisterAdapter` / `BuildAdapterSpec` ile `FTP/FTPS`, `SFTP` ve `Google Drive` stateless JSON adaptörleri, Base64/PEM CA sabitleme ve önbellekli `/core/obscure`).
+- `pkg/config/config.go` içinde `CloudRelayConfig` (şifreli parola, `SanitizeForUI`, `KeepBackendOnlySettings`, `MaxConcurrentTransfers` 1–8 varsayılan 2, `FTPSAllowSelfSigned`); `pkg/gdrive/relay_auth.go` içinde 5 dk erken yenilemeli `ExportOAuthCredentialsForRelay`.
+- `pkg/ncommander/cloud_relay_bridge.go` & `operations.go`: Çift yönlü `FTP/FTPS/SFTP ⇄ Google Drive` röle hızlı yolu, özel eşzamanlılık semaforu, ara hatada sessiz yerel düşüş yasağı ve 0 KB yerel doğrulamalı F6 Taşıma (`TargetFs.Stat` boyut/MD5 kontrolü).
+- `app.go` & frontend: 4. Ayarlar sekmesi (`☁️ Bulut Aktarım (Rclone)` — `frontend/src/modules/cloudRelaySettings.js`), `showAppConfirmWithOption`, F5/F6 ön kontrol/yerel geçiş akışı, 9 dilde `log_*` anahtarları.
+
+### 54. Arama Penceresi Düzeltmeleri (v3.9.1)
+- Kopyalama/taşıma hedefi sonuçların arandığı panelin karşısındaki paneldir (`resultsPanel`; yenilemeden sonra `inferResultsPanel`), onay penceresinde iki panel arasında hedef seçimi ve "hedef = arama klasörü" uyarısı (`frontend/src/modules/searchEntry.js`, `searchDialog.js`).
+- Yol kolonu filtresi tam yola, `\` ve `/` eşit sayılarak uygulanır (`pkg/ncommander/search_query.go`); sürüklenebilir kolon genişliği (`searchColumnLayout`, localStorage `nc_search_column_widths`); "Temizle" düğmesi (`NCSearchClear`).
 
 ### 53. NCommander Özyinelemeli Dosya Arama (v3.9.0)
 - Tasarım ve plan: `docs/superpowers/specs/2026-12-18-dosya-arama-design.md`, `docs/superpowers/plans/2026-12-18-dosya-arama.md`. Arka uç `pkg/ncommander/search_*.go` (sorgu dili, rumuzlar `search_aliases.json`, arama kümesi/akışlı tarama, sayfalı görünüm, işler, MD5 önbelleği `search_md5_cache.db`, hızlı Drive taraması); ön yüz `frontend/src/modules/search{Core,Entry,Dialog}.js` + `src/search.css`; testler `frontend/test_search_core.mjs`, `test_search_nc_integration.mjs`.

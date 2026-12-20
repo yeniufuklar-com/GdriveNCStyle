@@ -6,6 +6,7 @@ import {main} from '../models';
 import {shareservice} from '../models';
 import {ncommander} from '../models';
 import {gmail} from '../models';
+import {cloudrelay} from '../models';
 
 export function AddNewGDriveAccount():Promise<gdrive.GDriveAccountProfile>;
 
@@ -72,6 +73,8 @@ export function NCCancelDelete():Promise<void>;
 export function NCCancelOperation():Promise<void>;
 
 export function NCCancelQueueJob(arg1:string):Promise<void>;
+
+export function NCCheckCloudRelay(arg1:string,arg2:string):Promise<ncommander.CloudRelayPrecheckResult>;
 
 export function NCClearUnfinishedJobs():Promise<void>;
 
@@ -237,7 +240,11 @@ export function NCShareUpdateRole(arg1:string,arg2:string,arg3:string,arg4:strin
 
 export function NCStartCopy(arg1:string,arg2:Array<string>,arg3:string,arg4:string,arg5:string,arg6:number,arg7:number):Promise<void>;
 
+export function NCStartCopyWithOptions(arg1:string,arg2:Array<string>,arg3:string,arg4:string,arg5:string,arg6:number,arg7:number,arg8:boolean):Promise<void>;
+
 export function NCStartMove(arg1:string,arg2:Array<string>,arg3:string,arg4:string,arg5:string,arg6:number,arg7:number):Promise<void>;
+
+export function NCStartMoveWithOptions(arg1:string,arg2:Array<string>,arg3:string,arg4:string,arg5:string,arg6:number,arg7:number,arg8:boolean):Promise<void>;
 
 export function NCStopAllLocalShares():Promise<void>;
 
@@ -338,6 +345,8 @@ export function StopShareService():Promise<shareservice.StatusInfo>;
 export function StopSync():Promise<void>;
 
 export function StopUpload():Promise<void>;
+
+export function TestCloudRelayConnection(arg1:config.CloudRelayConfig):Promise<cloudrelay.HealthStatus>;
 
 export function TestShareServiceMail(arg1:config.ShareServiceConfig):Promise<void>;
 

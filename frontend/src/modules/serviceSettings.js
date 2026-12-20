@@ -57,9 +57,9 @@ function formatDurationSec(totalSec) {
 }
 
 export function switchSettingsTab(tabKey) {
-    const valid = ['general', 'network', 'service'].includes(tabKey) ? tabKey : 'general';
+    const valid = ['general', 'network', 'service', 'cloudrelay'].includes(tabKey) ? tabKey : 'general';
     activeSettingsTab = valid;
-    ['general', 'network', 'service'].forEach(k => {
+    ['general', 'network', 'service', 'cloudrelay'].forEach(k => {
         const btn = document.getElementById(`settings-tab-${k}`);
         const pane = document.getElementById(`settings-pane-${k}`);
         if (btn) btn.classList.toggle('active', k === valid);
@@ -389,7 +389,7 @@ export async function refreshServiceLogsUI() {
 }
 
 export function setupServiceSettingsUI(autoSaveFn) {
-    ['general', 'network', 'service'].forEach(key => {
+    ['general', 'network', 'service', 'cloudrelay'].forEach(key => {
         const tabBtn = document.getElementById(`settings-tab-${key}`);
         if (tabBtn) {
             tabBtn.addEventListener('click', () => switchSettingsTab(key));

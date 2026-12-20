@@ -1,5 +1,60 @@
+export namespace cloudrelay {
+	
+	export class HealthStatus {
+	    ok: boolean;
+	    provider: string;
+	    version?: string;
+	    latency_ms?: number;
+	    error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new HealthStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.provider = source["provider"];
+	        this.version = source["version"];
+	        this.latency_ms = source["latency_ms"];
+	        this.error = source["error"];
+	    }
+	}
+
+}
+
 export namespace config {
 	
+	export class CloudRelayConfig {
+	    enabled: boolean;
+	    provider: string;
+	    endpoint_url?: string;
+	    username?: string;
+	    password?: string;
+	    password_set?: boolean;
+	    clear_password?: boolean;
+	    ca_cert_pem?: string;
+	    max_concurrent_transfers: number;
+	    ftps_allow_self_signed: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new CloudRelayConfig(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.provider = source["provider"];
+	        this.endpoint_url = source["endpoint_url"];
+	        this.username = source["username"];
+	        this.password = source["password"];
+	        this.password_set = source["password_set"];
+	        this.clear_password = source["clear_password"];
+	        this.ca_cert_pem = source["ca_cert_pem"];
+	        this.max_concurrent_transfers = source["max_concurrent_transfers"];
+	        this.ftps_allow_self_signed = source["ftps_allow_self_signed"];
+	    }
+	}
 	export class ShareServiceConfig {
 	    enabled: boolean;
 	    auto_start_on_boot: boolean;
@@ -235,6 +290,7 @@ export namespace config {
 	    ncshare_tailscale_auth_key?: string;
 	    ncshare_domain_name?: string;
 	    share_service?: ShareServiceConfig;
+	    cloud_relay?: CloudRelayConfig;
 	
 	    static createFrom(source: any = {}) {
 	        return new AppConfig(source);
@@ -298,6 +354,7 @@ export namespace config {
 	        this.ncshare_tailscale_auth_key = source["ncshare_tailscale_auth_key"];
 	        this.ncshare_domain_name = source["ncshare_domain_name"];
 	        this.share_service = this.convertValues(source["share_service"], ShareServiceConfig);
+	        this.cloud_relay = this.convertValues(source["cloud_relay"], CloudRelayConfig);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -318,6 +375,7 @@ export namespace config {
 		    return a;
 		}
 	}
+	
 	export class CompareFavoritePair {
 	    id?: string;
 	    localPath: string;
@@ -779,6 +837,30 @@ export namespace ncommander {
 	        this.size = source["size"];
 	        this.size_display = source["size_display"];
 	        this.is_dir = source["is_dir"];
+	    }
+	}
+	export class CloudRelayPrecheckResult {
+	    eligible: boolean;
+	    enabled: boolean;
+	    available: boolean;
+	    provider?: string;
+	    version?: string;
+	    latency_ms?: number;
+	    error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new CloudRelayPrecheckResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.eligible = source["eligible"];
+	        this.enabled = source["enabled"];
+	        this.available = source["available"];
+	        this.provider = source["provider"];
+	        this.version = source["version"];
+	        this.latency_ms = source["latency_ms"];
+	        this.error = source["error"];
 	    }
 	}
 	export class DeduplicateFilesResult {

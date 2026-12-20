@@ -623,13 +623,77 @@ func (m *Manager) StartTransfer(
 	workerCount int,
 	maxSpeedMBps int,
 ) error {
+	return m.StartTransferWithOptions(ctx, op, srcKind, items, targetKind, targetDir, conflict, workerCount, maxSpeedMBps, false)
+}
+
+// StartTransferWithOptions starts (or queues) a copy/move job with optional local override
+// bypassing the cloud relay for this job only.
+func (m *Manager) StartTransferWithOptions(
+	ctx context.Context,
+	op OperationType,
+	srcKind string,
+	items []string,
+	targetKind string,
+	targetDir string,
+	conflict ConflictAction,
+	workerCount int,
+	maxSpeedMBps int,
+	forceLocal bool,
+) error {
 	src, tgt, err := m.transferSources(srcKind, targetKind)
 	if err != nil {
 		return err
 	}
 
-	m.transferEngine.StartTransfer(ctx, op, src, items, tgt, targetDir, conflict, workerCount, maxSpeedMBps)
-	return nil
+	return m.transferEngine.startTransferWithOptions(ctx, op, src, items, tgt, targetDir, conflict, workerCount, maxSpeedMBps, nil, "", forceLocal)
+}
+
+// SetCloudRelay configures (or disables, when nil) the cloud relay bridge on the engine.
+func (m *Manager) SetCloudRelay(bridge CloudRelayBridge) {
+	if m == nil || m.transferEngine == nil {
+		return
+	}
+	m.transferEngine.SetCloudRelay(bridge)
+}
+
+// CheckCloudRelay evaluates whether a (srcKind -> targetKind) transfer is eligible for
+// the cloud relay, whether it is enabled, and probes its live reachability.
+func (m *Manager) CheckCloudRelay(ctx context.Context, srcKind, targetKind string) CloudRelayPrecheckResult {
+	res := CloudRelayPrecheckResult{}
+	if m == nil || m.transferEngine == nil {
+		return res
+	}
+	bridge := m.transferEngine.GetCloudRelay()
+	if bridge == nil {
+		return res
+	}
+	res.Provider = bridge.ProviderName()
+	res.Enabled = bridge.IsEnabled()
+
+	src, tgt, err := m.transferSources(srcKind, targetKind)
+	if err != nil {
+		return res
+	}
+	res.Eligible = bridge.SupportsPair(src, tgt)
+	if !res.Eligible || !res.Enabled {
+		return res
+	}
+
+	hc, hcErr := bridge.HealthCheck(ctx)
+	if hc != nil {
+		res.Available = hc.OK
+		res.Version = hc.Version
+		res.LatencyMs = hc.LatencyMs
+		res.Error = hc.Error
+		if hc.Provider != "" {
+			res.Provider = hc.Provider
+		}
+	}
+	if hcErr != nil && res.Error == "" {
+		res.Error = hcErr.Error()
+		res.Available = false
+	}
+	return res
 }
 
 // StartTransferDetailed starts (or queues) a copy/move job from item details

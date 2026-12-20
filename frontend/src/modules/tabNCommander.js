@@ -2,7 +2,7 @@
 // NCommander: Dual-Panel Norton Commander Module for GdriveNCStyle
 
 import { EventsOn } from '../../wailsjs/runtime/runtime.js';
-import { showAppAlert, showAppConfirm } from './dialogs.js';
+import { showAppAlert, showAppConfirm, showAppConfirmWithOption } from './dialogs.js';
 import { state, formatBytesProgress, setProgressFileText, formatFileSize } from './state.js';
 import { t, tf } from './i18n.js';
 import { autoSaveConfig, getEffectiveMaxSpeedMBps, formatConcurrencyStatus } from './settings.js';
@@ -3243,13 +3243,52 @@ export async function performCopy() {
 
     const isCrossGDrive = isGDrivePanelSource(srcPanel.source) && isGDrivePanelSource(tgtPanel.source)
         && getEffectiveGDriveAccountId(srcPanel.source) !== getEffectiveGDriveAccountId(tgtPanel.source);
+    let forceLocal = false;
+    let relayCheck = null;
+    if (!isCrossGDrive && window.go?.main?.App?.NCCheckCloudRelay) {
+        try {
+            relayCheck = await callApp('NCCheckCloudRelay', srcPanel.source, tgtPanel.source);
+        } catch (_) {
+            relayCheck = null;
+        }
+    }
+
     if (isCrossGDrive) {
         confirmMsg = tf('nc_cross_copy_confirm', '🚀 [HESAPLAR ARASI KOPYALAMA]\n\nSeçilen {count} öğe [{target}] hesabına kopyalanacaktır.\n(Bulut içi aktarım denenir, 0 KB internet kotası harcar).\n\nHedef: {path}\n\nOnaylıyor musunuz?', { count: items.length, target: tgtLabel, path: tgtPanel.currentPath });
+        const confirmed = await showAppConfirm(confirmMsg, `${t('nc_f5', 'Kopyala')} (F5)`);
+        if (!confirmed) return;
+    } else if (relayCheck && relayCheck.eligible && relayCheck.enabled) {
+        if (relayCheck.available) {
+            confirmMsg = tf('nc_relay_copy_confirm', '⚡ [RCLONE BULUT RÖLESİ AKTİF — {ver}]\n\nSeçilen {count} öğe bilgisayarınıza uğramadan bulut üzerinden kopyalanacaktır (0 KB yerel internet kullanımı).\n\nKaynak: [{source}]\nHedef: [{target}] {path}\n\nOnaylıyor musunuz?', {
+                ver: relayCheck.version || 'Rclone',
+                count: items.length,
+                source: srcLabel,
+                target: tgtLabel,
+                path: tgtPanel.currentPath
+            });
+            const res = await showAppConfirmWithOption(confirmMsg, `${t('nc_f5', 'Kopyala')} (F5)`, {
+                type: 'info',
+                checkboxLabel: t('nc_relay_use_local_instead', 'Bu işlemde Rclone yerine yerel bilgisayar üzerinden aktar'),
+                checked: false
+            });
+            if (!res.confirmed) return;
+            forceLocal = Boolean(res.checked);
+        } else {
+            confirmMsg = tf('nc_relay_unavailable_confirm', '⚠️ [RCLONE BULUT RÖLESİ ERİŞİLEMEDİ]\n\nSebep: {err}\n\nSeçilen {count} öğeyi bilgisayarınız üzerinden normal kopyalamayla devam etmek istiyor musunuz?\n\nHedef: [{target}] {path}', {
+                err: relayCheck.error || t('nc_relay_err_unknown', 'Bilinmeyen bağlantı hatası'),
+                count: items.length,
+                target: tgtLabel,
+                path: tgtPanel.currentPath
+            });
+            const confirmed = await showAppConfirm(confirmMsg, `${t('nc_f5', 'Kopyala')} (F5)`, { type: 'warning' });
+            if (!confirmed) return;
+            forceLocal = true;
+        }
     } else {
         confirmMsg = t('nc_confirm_copy', 'Seçilen {count} öğeyi karşı panele kopyalamak istiyor musunuz?').replace('{count}', items.length) + `\n\n[${tgtLabel}] ${tgtPanel.currentPath}`;
+        const confirmed = await showAppConfirm(confirmMsg, `${t('nc_f5', 'Kopyala')} (F5)`);
+        if (!confirmed) return;
     }
-    const confirmed = await showAppConfirm(confirmMsg, `${t('nc_f5', 'Kopyala')} (F5)`);
-    if (!confirmed) return;
     if (!(await confirmDriveQuota(srcPanel, tgtPanel, 'copy', selectedEntries))) return;
 
     const workers = getWorkerCount();
@@ -3261,7 +3300,11 @@ export async function performCopy() {
         showOperationProgress('copy', srcPanel.source, tgtPanel.source, workers, items.length, 0);
     }
     try {
-        await callApp('NCStartCopy', srcPanel.source, items, tgtPanel.source, tgtPanel.currentPath, conflict, workers, maxSpeed);
+        if (window.go?.main?.App?.NCStartCopyWithOptions) {
+            await callApp('NCStartCopyWithOptions', srcPanel.source, items, tgtPanel.source, tgtPanel.currentPath, conflict, workers, maxSpeed, forceLocal);
+        } else {
+            await callApp('NCStartCopy', srcPanel.source, items, tgtPanel.source, tgtPanel.currentPath, conflict, workers, maxSpeed);
+        }
     } catch (err) {
         if (!wasBusy) {
             hideOperationProgress();
@@ -3292,13 +3335,52 @@ export async function performMove() {
 
     const isCrossGDrive = isGDrivePanelSource(srcPanel.source) && isGDrivePanelSource(tgtPanel.source)
         && getEffectiveGDriveAccountId(srcPanel.source) !== getEffectiveGDriveAccountId(tgtPanel.source);
+    let forceLocal = false;
+    let relayCheck = null;
+    if (!isCrossGDrive && window.go?.main?.App?.NCCheckCloudRelay) {
+        try {
+            relayCheck = await callApp('NCCheckCloudRelay', srcPanel.source, tgtPanel.source);
+        } catch (_) {
+            relayCheck = null;
+        }
+    }
+
     if (isCrossGDrive) {
         confirmMsg = tf('nc_cross_move_confirm', '⚠️ [HESAPLAR ARASI TAŞIMA - MOVE]\n\nSeçilen {count} öğe [{target}] hesabına TAŞINACAK ve [{source}] hesabından silinecektir (Depolama kotası hedef hesaba geçecektir).\n\nHedef: {path}\n\nOnaylıyor musunuz?', { count: items.length, target: tgtLabel, source: srcLabel, path: tgtPanel.currentPath });
+        const confirmed = await showAppConfirm(confirmMsg, `${t('nc_f6', 'Taşı')} (F6)`);
+        if (!confirmed) return;
+    } else if (relayCheck && relayCheck.eligible && relayCheck.enabled) {
+        if (relayCheck.available) {
+            confirmMsg = tf('nc_relay_move_confirm', '⚡ [RCLONE BULUT RÖLESİ AKTİF — {ver}]\n\nSeçilen {count} öğe bilgisayarınıza uğramadan bulut üzerinden TAŞINACAK ve hedef doğrulandıktan sonra [{source}] kaynağından silinecektir (0 KB yerel internet kullanımı).\n\nHedef: [{target}] {path}\n\nOnaylıyor musunuz?', {
+                ver: relayCheck.version || 'Rclone',
+                count: items.length,
+                source: srcLabel,
+                target: tgtLabel,
+                path: tgtPanel.currentPath
+            });
+            const res = await showAppConfirmWithOption(confirmMsg, `${t('nc_f6', 'Taşı')} (F6)`, {
+                type: 'info',
+                checkboxLabel: t('nc_relay_use_local_instead', 'Bu işlemde Rclone yerine yerel bilgisayar üzerinden aktar'),
+                checked: false
+            });
+            if (!res.confirmed) return;
+            forceLocal = Boolean(res.checked);
+        } else {
+            confirmMsg = tf('nc_relay_unavailable_confirm_move', '⚠️ [RCLONE BULUT RÖLESİ ERİŞİLEMEDİ]\n\nSebep: {err}\n\nSeçilen {count} öğeyi bilgisayarınız üzerinden normal taşımayla devam etmek istiyor musunuz?\n\nHedef: [{target}] {path}', {
+                err: relayCheck.error || t('nc_relay_err_unknown', 'Bilinmeyen bağlantı hatası'),
+                count: items.length,
+                target: tgtLabel,
+                path: tgtPanel.currentPath
+            });
+            const confirmed = await showAppConfirm(confirmMsg, `${t('nc_f6', 'Taşı')} (F6)`, { type: 'warning' });
+            if (!confirmed) return;
+            forceLocal = true;
+        }
     } else {
         confirmMsg = t('nc_confirm_move', 'Seçilen {count} öğeyi karşı panele taşımak istiyor musunuz?').replace('{count}', items.length) + `\n\n[${tgtLabel}] ${tgtPanel.currentPath}`;
+        const confirmed = await showAppConfirm(confirmMsg, `${t('nc_f6', 'Taşı')} (F6)`);
+        if (!confirmed) return;
     }
-    const confirmed = await showAppConfirm(confirmMsg, `${t('nc_f6', 'Taşı')} (F6)`);
-    if (!confirmed) return;
     if (!(await confirmDriveQuota(srcPanel, tgtPanel, 'move', selectedEntries))) return;
 
     const workers = getWorkerCount();
@@ -3310,7 +3392,11 @@ export async function performMove() {
         showOperationProgress('move', srcPanel.source, tgtPanel.source, workers, items.length, 0);
     }
     try {
-        await callApp('NCStartMove', srcPanel.source, items, tgtPanel.source, tgtPanel.currentPath, conflict, workers, maxSpeed);
+        if (window.go?.main?.App?.NCStartMoveWithOptions) {
+            await callApp('NCStartMoveWithOptions', srcPanel.source, items, tgtPanel.source, tgtPanel.currentPath, conflict, workers, maxSpeed, forceLocal);
+        } else {
+            await callApp('NCStartMove', srcPanel.source, items, tgtPanel.source, tgtPanel.currentPath, conflict, workers, maxSpeed);
+        }
     } catch (err) {
         if (!wasBusy) {
             hideOperationProgress();

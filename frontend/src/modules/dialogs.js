@@ -79,6 +79,10 @@ export function showAppConfirm(message, title = '', options = {}) {
         if (headerEl) headerEl.style.display = title ? 'flex' : 'none';
 
         if (msgEl) msgEl.textContent = message;
+        const checkboxWrap = document.getElementById('app-dialog-checkbox-wrap');
+        const checkboxEl = document.getElementById('app-dialog-checkbox');
+        if (checkboxWrap) checkboxWrap.style.display = 'none';
+        if (checkboxEl) checkboxEl.checked = false;
         if (btnCancel) btnCancel.style.display = 'inline-block';
         const swappedPrimary = dangerous && btnConfirm && btnConfirm.classList.contains('btn-primary');
         if (dangerous && btnConfirm) {
@@ -122,6 +126,113 @@ export function showAppConfirm(message, title = '', options = {}) {
             if (e.key === 'Enter') {
                 if (dangerous) {
                     // Never confirm (nor click the focused button) with Enter.
+                    e.preventDefault();
+                    return;
+                }
+                onConfirm();
+            }
+        }
+
+        function onBackdropClick(e) {
+            if (e.target === modal) onCancel();
+        }
+
+        if (btnConfirm) btnConfirm.addEventListener('click', onConfirm);
+        if (btnCancel) btnCancel.addEventListener('click', onCancel);
+        if (btnClose) btnClose.addEventListener('click', onCancel);
+        if (modal) modal.addEventListener('click', onBackdropClick);
+        document.addEventListener('keydown', onKeyDown);
+
+        const initialFocus = dangerous ? btnCancel : btnConfirm;
+        if (initialFocus) setTimeout(() => initialFocus.focus(), 50);
+    });
+}
+
+// showAppConfirmWithOption displays the shared confirm dialog with an optional
+// checkbox (e.g. "Use local transfer instead of cloud relay for this job") and
+// resolves { confirmed: boolean, checked: boolean }.
+export function showAppConfirmWithOption(message, title = '', options = {}) {
+    const dangerous = !!(options && options.dangerous === true);
+    const checkboxLabel = options?.checkboxLabel ? String(options.checkboxLabel) : '';
+    const defaultChecked = Boolean(options?.checked);
+    return new Promise((resolve) => {
+        const modal = document.getElementById('app-dialog-modal');
+        const cardEl = document.getElementById('app-dialog-card');
+        const iconEl = document.getElementById('app-dialog-icon');
+        const titleEl = document.getElementById('app-dialog-title');
+        const headerEl = document.getElementById('app-dialog-header');
+        const msgEl = document.getElementById('app-dialog-message');
+        const checkboxWrap = document.getElementById('app-dialog-checkbox-wrap');
+        const checkboxEl = document.getElementById('app-dialog-checkbox');
+        const checkboxLabelEl = document.getElementById('app-dialog-checkbox-label');
+        const detailsEl = document.getElementById('app-dialog-details');
+        const detailsSummaryEl = document.getElementById('app-dialog-details-summary');
+        const detailsTextEl = document.getElementById('app-dialog-details-text');
+        const btnCancel = document.getElementById('btn-dialog-cancel');
+        const btnConfirm = document.getElementById('btn-dialog-confirm');
+        const btnClose = document.getElementById('btn-close-app-dialog');
+
+        const dialogType = options?.type || (dangerous ? 'warning' : 'info');
+        applyDialogChrome({ cardEl, iconEl, detailsEl, detailsSummaryEl, detailsTextEl, btnCancel, btnConfirm, type: dialogType, details: options?.details });
+
+        if (titleEl) titleEl.textContent = title;
+        if (headerEl) headerEl.style.display = title ? 'flex' : 'none';
+        if (msgEl) msgEl.textContent = message;
+
+        if (checkboxWrap && checkboxEl && checkboxLabelEl && checkboxLabel) {
+            checkboxLabelEl.textContent = checkboxLabel;
+            checkboxEl.checked = defaultChecked;
+            checkboxWrap.style.display = 'flex';
+        } else if (checkboxWrap) {
+            checkboxWrap.style.display = 'none';
+        }
+
+        if (btnCancel) btnCancel.style.display = 'inline-block';
+        const swappedPrimary = dangerous && btnConfirm && btnConfirm.classList.contains('btn-primary');
+        if (dangerous && btnConfirm) {
+            btnConfirm.classList.add('btn-danger');
+            if (swappedPrimary) btnConfirm.classList.remove('btn-primary');
+        }
+        if (modal) {
+            modal.style.zIndex = '30000';
+            modal.style.display = 'flex';
+        }
+
+        function cleanup() {
+            const checked = Boolean(checkboxEl?.checked);
+            if (modal) {
+                modal.style.display = 'none';
+                modal.removeEventListener('click', onBackdropClick);
+            }
+            if (checkboxWrap) checkboxWrap.style.display = 'none';
+            if (checkboxEl) checkboxEl.checked = false;
+            if (cardEl) cardEl.classList.remove(...TYPE_CLASSES);
+            if (detailsEl) detailsEl.style.display = 'none';
+            if (btnConfirm) btnConfirm.removeEventListener('click', onConfirm);
+            if (btnCancel) btnCancel.removeEventListener('click', onCancel);
+            if (btnClose) btnClose.removeEventListener('click', onCancel);
+            document.removeEventListener('keydown', onKeyDown);
+            if (dangerous && btnConfirm) {
+                btnConfirm.classList.remove('btn-danger');
+                if (swappedPrimary) btnConfirm.classList.add('btn-primary');
+            }
+            return checked;
+        }
+
+        function onConfirm() {
+            const checked = cleanup();
+            resolve({ confirmed: true, checked });
+        }
+
+        function onCancel() {
+            const checked = cleanup();
+            resolve({ confirmed: false, checked });
+        }
+
+        function onKeyDown(e) {
+            if (e.key === 'Escape') onCancel();
+            if (e.key === 'Enter') {
+                if (dangerous) {
                     e.preventDefault();
                     return;
                 }

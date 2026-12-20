@@ -15,6 +15,10 @@ import {
     refreshServiceLogsUI,
     stopServiceStatusPolling
 } from './serviceSettings.js';
+import {
+    setupCloudRelaySettingsUI,
+    collectCloudRelayConfigFromUI
+} from './cloudRelaySettings.js';
 
 let autoSaveTimer = null;
 let tailscaleLoginPollTimer = null;
@@ -257,7 +261,8 @@ async function executeSaveConfig() {
         ncshare_tunnel_provider: document.getElementById('ncshare-tunnel-provider')?.value || 'auto',
         ncshare_tailscale_auth_key: (document.getElementById('ncshare-tailscale-auth-key')?.value || '').trim(),
         ncshare_cloudflare_token: (document.getElementById('ncshare-cloudflare-token')?.value || '').trim(),
-        share_service: collectShareServiceConfigFromUI()
+        share_service: collectShareServiceConfigFromUI(),
+        cloud_relay: collectCloudRelayConfigFromUI()
     };
 
     if (state.config) {
@@ -360,6 +365,7 @@ export function setupSettingsUI(switchTabFn = null) {
         });
     }
     setupServiceSettingsUI(autoSaveConfig);
+    setupCloudRelaySettingsUI(autoSaveConfig);
 
     const btnInstallCf = document.getElementById('btn-install-cloudflared');
     if (btnInstallCf) {

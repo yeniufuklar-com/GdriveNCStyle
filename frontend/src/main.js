@@ -50,6 +50,9 @@ import {
     refreshServiceToolbarBadge,
     renderServiceStatusInfo
 } from './modules/serviceSettings.js';
+import {
+    applyCloudRelayConfigToUI
+} from './modules/cloudRelaySettings.js';
 
 import {
     setupDownloadTab,
@@ -656,6 +659,7 @@ async function loadInitialData() {
             const ncCfTokenInp = document.getElementById('ncshare-cloudflare-token');
             if (ncCfTokenInp) ncCfTokenInp.value = cfg.ncshare_cloudflare_token || '';
             applyShareServiceConfigToUI(cfg.share_service);
+            applyCloudRelayConfigToUI(cfg.cloud_relay);
             const concurrencyModeSelect = document.getElementById('concurrency-mode-select');
             if (concurrencyModeSelect) {
                 // WP3: absent in an old config.json -> "fixed"

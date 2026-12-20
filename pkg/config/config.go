@@ -150,6 +150,96 @@ type AppConfig struct {
 	NCShareTailscaleAuthKey string              `json:"ncshare_tailscale_auth_key,omitempty"`
 	NCShareDomainName       string              `json:"ncshare_domain_name,omitempty"`
 	ShareService            *ShareServiceConfig `json:"share_service,omitempty"`
+	CloudRelay              *CloudRelayConfig   `json:"cloud_relay,omitempty"`
+}
+
+// Cloud relay provider identifiers.
+const (
+	CloudRelayProviderRcloneDaemon = "rclone_daemon"
+	CloudRelayProviderCloudRunJobs = "cloud_run_jobs"
+
+	DefaultCloudRelayMaxConcurrent = 2
+	MinCloudRelayMaxConcurrent     = 1
+	MaxCloudRelayMaxConcurrent     = 8
+)
+
+// CloudRelayConfig holds settings for remote-to-remote cloud relay transfers
+// (e.g. FTP/SFTP <-> Google Drive via an rclone RC daemon or future Cloud Run Jobs).
+type CloudRelayConfig struct {
+	Enabled                bool   `json:"enabled"`
+	Provider               string `json:"provider"` // "rclone_daemon" (active), "cloud_run_jobs" (future)
+	EndpointURL            string `json:"endpoint_url,omitempty"`
+	Username               string `json:"username,omitempty"`
+	Password               string `json:"password,omitempty"`
+	PasswordSet            bool   `json:"password_set,omitempty"`
+	ClearPassword          bool   `json:"clear_password,omitempty"`
+	CACertPEM              string `json:"ca_cert_pem,omitempty"` // accepts Base64-encoded PEM or raw PEM
+	MaxConcurrentTransfers int    `json:"max_concurrent_transfers"`
+	FTPSAllowSelfSigned    bool   `json:"ftps_allow_self_signed"`
+}
+
+// DefaultCloudRelayConfig returns safe defaults tuned for an e2-micro (1 GB RAM) relay.
+func DefaultCloudRelayConfig() *CloudRelayConfig {
+	return &CloudRelayConfig{
+		Enabled:                false,
+		Provider:               CloudRelayProviderRcloneDaemon,
+		MaxConcurrentTransfers: DefaultCloudRelayMaxConcurrent,
+		FTPSAllowSelfSigned:    false,
+	}
+}
+
+// Clone returns a copy of CloudRelayConfig.
+func (c *CloudRelayConfig) Clone() *CloudRelayConfig {
+	if c == nil {
+		return nil
+	}
+	cp := *c
+	return &cp
+}
+
+// DecryptPassword decrypts the stored relay password if encrypted.
+func (c *CloudRelayConfig) DecryptPassword() (string, error) {
+	if c == nil || strings.TrimSpace(c.Password) == "" {
+		return "", nil
+	}
+	return DecryptPassword(c.Password)
+}
+
+// SanitizeForUI removes the encrypted/plaintext relay password before sending config to the frontend.
+func (c *CloudRelayConfig) SanitizeForUI() {
+	if c == nil {
+		return
+	}
+	c.PasswordSet = strings.TrimSpace(c.Password) != ""
+	c.Password = ""
+	c.ClearPassword = false
+}
+
+// CloudRelayConfigValue returns a normalized copy of AppConfig.CloudRelay.
+func (c *AppConfig) CloudRelayConfigValue() CloudRelayConfig {
+	if c == nil || c.CloudRelay == nil {
+		return *DefaultCloudRelayConfig()
+	}
+	cp := c.CloudRelay.Clone()
+	NormalizeCloudRelayConfig(cp)
+	return *cp
+}
+
+// NormalizeCloudRelayConfig normalizes and clamps CloudRelayConfig fields in place.
+func NormalizeCloudRelayConfig(c *CloudRelayConfig) {
+	if c == nil {
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Provider)) {
+	case CloudRelayProviderCloudRunJobs:
+		c.Provider = CloudRelayProviderCloudRunJobs
+	default:
+		c.Provider = CloudRelayProviderRcloneDaemon
+	}
+	c.EndpointURL = strings.TrimRight(strings.TrimSpace(c.EndpointURL), "/")
+	c.Username = strings.TrimSpace(c.Username)
+	c.CACertPEM = strings.TrimSpace(c.CACertPEM)
+	c.MaxConcurrentTransfers = clampInt(c.MaxConcurrentTransfers, MinCloudRelayMaxConcurrent, MaxCloudRelayMaxConcurrent, DefaultCloudRelayMaxConcurrent)
 }
 
 // ShareServiceConfig holds settings for the 24/7 background NCShare daemon,
@@ -541,6 +631,11 @@ func NormalizeConfig(cfg *AppConfig) {
 	} else {
 		NormalizeShareServiceConfig(cfg.ShareService)
 	}
+	if cfg.CloudRelay == nil {
+		cfg.CloudRelay = DefaultCloudRelayConfig()
+	} else {
+		NormalizeCloudRelayConfig(cfg.CloudRelay)
+	}
 }
 
 // KeepBackendOnlySettings copies settings that the frontend does not manage
@@ -614,6 +709,20 @@ func KeepBackendOnlySettings(cfg *AppConfig, onDisk *AppConfig) {
 		trimmedPwd := strings.TrimSpace(cfg.ShareService.SMTPPassword)
 		if (trimmedPwd == "" || trimmedPwd == "********") && onDisk != nil && onDisk.ShareService != nil {
 			cfg.ShareService.SMTPPassword = onDisk.ShareService.SMTPPassword
+		}
+	}
+	if cfg.CloudRelay == nil {
+		if onDisk != nil && onDisk.CloudRelay != nil {
+			cfg.CloudRelay = onDisk.CloudRelay.Clone()
+		}
+	} else if cfg.CloudRelay.ClearPassword {
+		cfg.CloudRelay.Password = ""
+		cfg.CloudRelay.PasswordSet = false
+		cfg.CloudRelay.ClearPassword = false
+	} else {
+		trimmedPwd := strings.TrimSpace(cfg.CloudRelay.Password)
+		if (trimmedPwd == "" || trimmedPwd == "********") && onDisk != nil && onDisk.CloudRelay != nil {
+			cfg.CloudRelay.Password = onDisk.CloudRelay.Password
 		}
 	}
 	NormalizeConfig(cfg)
@@ -742,6 +851,21 @@ func SaveConfigToPath(cfg *AppConfig, configPath string) error {
 			svcCopy.ClearSMTPPassword = false
 			svcCopy.SMTPPasswordSet = false
 			normalized.ShareService = svcCopy
+		}
+		if cfg.CloudRelay != nil {
+			relayCopy := cfg.CloudRelay.Clone()
+			if relayCopy.ClearPassword {
+				relayCopy.Password = ""
+			} else if strings.TrimSpace(relayCopy.Password) != "" && !strings.HasPrefix(relayCopy.Password, EncryptedPrefix) {
+				enc, err := EncryptPassword(relayCopy.Password)
+				if err != nil {
+					return err
+				}
+				relayCopy.Password = enc
+			}
+			relayCopy.ClearPassword = false
+			relayCopy.PasswordSet = false
+			normalized.CloudRelay = relayCopy
 		}
 		NormalizeConfig(&normalized)
 		cfg = &normalized

@@ -70,6 +70,9 @@ type TransferJob struct {
 	// items (§12.5) although DiffID is gone; so does a retry (new record),
 	// which keeps the stored snapshots of the retried items.
 	Resumed bool
+	// ForceLocalTransfer bypasses the cloud relay for this job even when the relay
+	// is enabled globally (e.g. user opted to transfer locally or confirmed fallback).
+	ForceLocalTransfer bool
 }
 
 // TransferEngine manages multi-worker concurrent file transfers between any FileSource backends (Local, GDrive, FTP, SFTP)
@@ -142,6 +145,10 @@ type TransferEngine struct {
 
 	// activeJob: the running job (guarded by mu; nil when idle).
 	activeJob *TransferJob
+	// cloudRelay: optional remote-to-remote cloud relay bridge and concurrency limiter.
+	cloudRelayMu  sync.RWMutex
+	cloudRelay    CloudRelayBridge
+	cloudRelaySem chan struct{}
 	// jobQueuedHook / jobFinishedHook (optional, see SetJobQueuedHook and
 	// SetJobFinishedHook): the Manager's diff list store follows the jobs.
 	jobQueuedHook   atomic.Pointer[func(job TransferJob, replacesJobID string)]
@@ -1262,6 +1269,76 @@ func (e *TransferEngine) finishLocked() {
 	e.activeJob = nil
 }
 
+// SetCloudRelay configures (or clears, when nil) the cloud relay bridge used for
+// eligible remote-to-remote transfers. Rebuilds the dedicated concurrency semaphore
+// sized to bridge.MaxConcurrent() so an e2-micro relay stays protected from OOM.
+func (e *TransferEngine) SetCloudRelay(bridge CloudRelayBridge) {
+	var sem chan struct{}
+	if bridge != nil && bridge.IsEnabled() {
+		limit := bridge.MaxConcurrent()
+		if limit < 1 {
+			limit = 1
+		}
+		sem = make(chan struct{}, limit)
+	}
+	e.cloudRelayMu.Lock()
+	e.cloudRelay = bridge
+	e.cloudRelaySem = sem
+	e.cloudRelayMu.Unlock()
+}
+
+// GetCloudRelay returns the currently attached CloudRelayBridge (may be nil).
+func (e *TransferEngine) GetCloudRelay() CloudRelayBridge {
+	e.cloudRelayMu.RLock()
+	defer e.cloudRelayMu.RUnlock()
+	return e.cloudRelay
+}
+
+func (e *TransferEngine) activeRelayContext() (string, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.activeJob == nil {
+		return e.activeJobID, false
+	}
+	return e.activeJobID, e.activeJob.ForceLocalTransfer
+}
+
+func (e *TransferEngine) cloudRelaySnapshot() (CloudRelayBridge, chan struct{}) {
+	e.cloudRelayMu.RLock()
+	defer e.cloudRelayMu.RUnlock()
+	return e.cloudRelay, e.cloudRelaySem
+}
+
+func (e *TransferEngine) verifyRelayMoveAndDeleteSource(ctx context.Context, task TransferTask, targetPath string) error {
+	if task.Op != OpMove || e.stopRequested.Load() || (ctx != nil && ctx.Err() != nil) {
+		return nil
+	}
+	tgtStat, err := task.TargetFs.Stat(ctx, targetPath)
+	if err != nil || tgtStat == nil || tgtStat.IsDir {
+		e.taintPath(task.SourceFs.Kind(), task.SourcePath)
+		e.log("ERROR", i18n.Tf("log_operations_relay_verify_fail", "[Rclone Bulut Rölesi] ❌ '%s' hedef doğrulaması başarısız (%v). Kaynak silinmedi.", task.SourceName, err))
+		if err != nil {
+			return fmt.Errorf("bulut rölesi taşıma doğrulaması başarısız (%s): %w", task.SourceName, err)
+		}
+		return fmt.Errorf("bulut rölesi taşıma doğrulaması başarısız: hedef dosya bulunamadı (%s)", task.SourceName)
+	}
+	if task.Size > 0 && tgtStat.Size != task.Size {
+		e.taintPath(task.SourceFs.Kind(), task.SourcePath)
+		e.log("ERROR", i18n.Tf("log_operations_relay_size_mismatch", "[Rclone Bulut Rölesi] ❌ '%s' boyut uyuşmazlığı (beklenen %d, hedef %d). Kaynak silinmedi.", task.SourceName, task.Size, tgtStat.Size))
+		return fmt.Errorf("bulut rölesi taşıma doğrulaması başarısız: boyut uyuşmazlığı (beklenen %d, hedef %d): %s", task.Size, tgtStat.Size, task.SourceName)
+	}
+	if tgtStat.Md5Checksum != "" {
+		if srcStat, sErr := task.SourceFs.Stat(ctx, task.SourcePath); sErr == nil && srcStat != nil && srcStat.Md5Checksum != "" {
+			if !strings.EqualFold(srcStat.Md5Checksum, tgtStat.Md5Checksum) {
+				e.taintPath(task.SourceFs.Kind(), task.SourcePath)
+				e.log("ERROR", i18n.Tf("log_operations_relay_md5_mismatch", "[Rclone Bulut Rölesi] ❌ '%s' MD5 uyuşmazlığı (kaynak %s, hedef %s). Kaynak silinmedi.", task.SourceName, srcStat.Md5Checksum, tgtStat.Md5Checksum))
+				return fmt.Errorf("bulut rölesi taşıma doğrulaması başarısız: MD5 uyuşmazlığı: %s", task.SourceName)
+			}
+		}
+	}
+	return e.deleteSourceIfMove(ctx, task, "Rclone Bulut Rölesi Doğrulandı")
+}
+
 // StartTransfer starts concurrent transfer in a background goroutine, or queues it in FIFO order if a transfer is already running
 func (e *TransferEngine) StartTransfer(
 	ctx context.Context,
@@ -1315,8 +1392,25 @@ func (e *TransferEngine) startTransfer(
 	alreadyCompleted map[string]struct{},
 	replacesJobID string,
 ) error {
+	return e.startTransferWithOptions(ctx, op, srcFs, items, tgtFs, targetDir, conflict, workerCount, maxSpeedMBps, alreadyCompleted, replacesJobID, false)
+}
+
+func (e *TransferEngine) startTransferWithOptions(
+	ctx context.Context,
+	op OperationType,
+	srcFs FileSource,
+	items []string,
+	tgtFs FileSource,
+	targetDir string,
+	conflict ConflictAction,
+	workerCount int,
+	maxSpeedMBps int,
+	alreadyCompleted map[string]struct{},
+	replacesJobID string,
+	forceLocal bool,
+) error {
 	details := e.parseTransferItems(ctx, srcFs, items)
-	_, err := e.startTransferDetails(ctx, op, srcFs, details, tgtFs, targetDir, conflict, workerCount, maxSpeedMBps, alreadyCompleted, replacesJobID, "", nil)
+	_, err := e.startTransferDetailsWithOptions(ctx, op, srcFs, details, tgtFs, targetDir, conflict, workerCount, maxSpeedMBps, alreadyCompleted, replacesJobID, "", nil, forceLocal)
 	return err
 }
 
@@ -1404,6 +1498,25 @@ func (e *TransferEngine) startTransferDetails(
 	diffID string,
 	cleanupDirs []string,
 ) (string, error) {
+	return e.startTransferDetailsWithOptions(ctx, op, srcFs, details, tgtFs, targetDir, conflict, workerCount, maxSpeedMBps, alreadyCompleted, replacesJobID, diffID, cleanupDirs, false)
+}
+
+func (e *TransferEngine) startTransferDetailsWithOptions(
+	ctx context.Context,
+	op OperationType,
+	srcFs FileSource,
+	details []QueueItemDetail,
+	tgtFs FileSource,
+	targetDir string,
+	conflict ConflictAction,
+	workerCount int,
+	maxSpeedMBps int,
+	alreadyCompleted map[string]struct{},
+	replacesJobID string,
+	diffID string,
+	cleanupDirs []string,
+	forceLocal bool,
+) (string, error) {
 	switch op {
 	case OpCopy, OpMove:
 		if srcFs == nil || tgtFs == nil {
@@ -1470,8 +1583,9 @@ func (e *TransferEngine) startTransferDetails(
 		AlreadyCompleted: alreadyCompleted,
 		CompletedCarried: carried,
 		DiffID:           diffID,
-		CleanupDirs:      cleanupDirs,
-		Resumed:          replacesJobID != "",
+		CleanupDirs:        cleanupDirs,
+		Resumed:            replacesJobID != "",
+		ForceLocalTransfer: forceLocal,
 	}
 	if fn := e.jobQueuedHook.Load(); fn != nil {
 		(*fn)(job, replacesJobID)
@@ -3483,6 +3597,57 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 				return e.verifyMoveAndDeleteSource(ctx, task, targetPath, nil, "FXP Başarılı Aktarım")
 			}
 			e.log("INFO", i18n.Tf("log_operations_062", "[Worker #%d] ℹ️ Sunucu FXP kısıtlaması nedeniyle (%v) güvenli tamponlu aktarıma geçiliyor...", workerID, fxpErr))
+		}
+	}
+
+	// ⚡ HIGH PERFORMANCE: Remote ⇄ Cloud Relay Transfer (0 KB Local Internet Usage)
+	if relay, relaySem := e.cloudRelaySnapshot(); relay != nil && relay.IsEnabled() && relay.SupportsPair(task.SourceFs, task.TargetFs) {
+		jobID, forceLocal := e.activeRelayContext()
+		if !forceLocal && !isGoogleNativeSource(ctx, task.SourceFs, task.SourcePath) {
+			if relaySem != nil {
+				select {
+				case relaySem <- struct{}{}:
+					defer func() { <-relaySem }()
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+
+			e.log("INFO", i18n.Tf("log_operations_relay_start", "[Worker #%d] ⚡ [Rclone Bulut Rölesi] %s başlatılıyor (0 KB Yerel Trafik): '%s' ➔ '%s'", workerID, opLabel, task.SourceName, finalTargetDir))
+			var relayTransferred atomic.Int64
+			relayProgress := func(transferred int64, total int64) {
+				diff := transferred - relayTransferred.Swap(transferred)
+				if diff > 0 {
+					e.processedBytes.Add(diff)
+				}
+				e.emitProgressThrottled(false)
+			}
+
+			relayErr := relay.CopyFile(ctx, jobID, task, finalTargetDir, finalTargetName, relayProgress)
+			if errors.Is(relayErr, errRelayUnsupportedNativeDoc) {
+				// Google Docs/Sheets/Slides require local export; fall through to standard path.
+			} else if relayErr != nil {
+				if (ctx != nil && ctx.Err() != nil) || e.stopRequested.Load() {
+					e.log("WARNING", fmt.Sprintf("[Worker #%d] 🛑 %s durduruldu: '%s'", workerID, opLabel, task.SourceName))
+				} else {
+					// Decision 5: never silently fall back to local internet mid-transfer.
+					e.log("ERROR", i18n.Tf("log_operations_relay_error", "[Worker #%d] ❌ [Rclone Bulut Rölesi] '%s' aktarım hatası (yerel internet kotasını korumak için yerel akışa düşülmedi): %v", workerID, task.SourceName, relayErr))
+				}
+				return relayErr
+			} else {
+				markTaskWritten(ctx)
+				remainder := task.Size - relayTransferred.Load()
+				if remainder > 0 {
+					e.processedBytes.Add(remainder)
+				}
+				e.emitProgressThrottled(true)
+				if tgtGD, ok := task.TargetFs.(*GDriveFileSource); ok && tgtGD != nil {
+					tgtGD.InvalidateFolderIndex(finalTargetDir)
+				}
+				duration := time.Since(startTime).Round(time.Millisecond)
+				e.log("INFO", i18n.Tf("log_operations_relay_done", "[Worker #%d] ✅ [Rclone Bulut Rölesi] %s tamamlandı: '%s' (%s - Süre: %v)", workerID, opLabel, finalTargetName, sizeStr, duration))
+				return e.verifyRelayMoveAndDeleteSource(ctx, task, targetPath)
+			}
 		}
 	}
 

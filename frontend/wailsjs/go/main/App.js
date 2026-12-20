@@ -134,6 +134,10 @@ export function NCCancelQueueJob(arg1) {
   return window['go']['main']['App']['NCCancelQueueJob'](arg1);
 }
 
+export function NCCheckCloudRelay(arg1, arg2) {
+  return window['go']['main']['App']['NCCheckCloudRelay'](arg1, arg2);
+}
+
 export function NCClearUnfinishedJobs() {
   return window['go']['main']['App']['NCClearUnfinishedJobs']();
 }
@@ -462,8 +466,16 @@ export function NCStartCopy(arg1, arg2, arg3, arg4, arg5, arg6, arg7) {
   return window['go']['main']['App']['NCStartCopy'](arg1, arg2, arg3, arg4, arg5, arg6, arg7);
 }
 
+export function NCStartCopyWithOptions(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8) {
+  return window['go']['main']['App']['NCStartCopyWithOptions'](arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8);
+}
+
 export function NCStartMove(arg1, arg2, arg3, arg4, arg5, arg6, arg7) {
   return window['go']['main']['App']['NCStartMove'](arg1, arg2, arg3, arg4, arg5, arg6, arg7);
+}
+
+export function NCStartMoveWithOptions(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8) {
+  return window['go']['main']['App']['NCStartMoveWithOptions'](arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8);
 }
 
 export function NCStopAllLocalShares() {
@@ -664,6 +676,10 @@ export function StopSync() {
 
 export function StopUpload() {
   return window['go']['main']['App']['StopUpload']();
+}
+
+export function TestCloudRelayConnection(arg1) {
+  return window['go']['main']['App']['TestCloudRelayConnection'](arg1);
 }
 
 export function TestShareServiceMail(arg1) {

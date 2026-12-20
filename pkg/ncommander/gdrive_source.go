@@ -785,6 +785,78 @@ func (s *GDriveFileSource) InvalidateCache() {
 	s.ClearFolderCache()
 }
 
+// InvalidateFolderIndex drops the cached listing index for a single virtual folder
+// without wiping unrelated folders (used right after a cloud relay upload so Stat
+// immediately observes the newly created file).
+func (s *GDriveFileSource) InvalidateFolderIndex(dirPath string) {
+	norm := normalizeVirtualPath(dirPath)
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	if s.folderIndices != nil {
+		delete(s.folderIndices, norm)
+	}
+}
+
+// ResolveRelaySourceLocation resolves the Drive parent folder ID, base file name,
+// shared-with-me flag, and whether the file is a Google Workspace native document
+// (Docs/Sheets/Slides) for a remote-to-remote cloud relay transfer.
+func (s *GDriveFileSource) ResolveRelaySourceLocation(ctx context.Context, remotePath string) (parentFolderID string, fileName string, sharedWithMe bool, isGoogleNative bool, err error) {
+	fileID, meta, err := s.resolveFileID(ctx, remotePath)
+	if err != nil {
+		return "", "", false, false, err
+	}
+	if meta == nil {
+		return "", "", false, false, fmt.Errorf("Drive dosya üstverisi alınamadı: %s", remotePath)
+	}
+	isGoogleNative = isGoogleWorkspaceNative(meta.MimeType)
+	fileName = meta.Name
+
+	if strings.HasPrefix(remotePath, "id:") {
+		srv := s.Service()
+		if srv == nil {
+			return "", "", false, isGoogleNative, fmt.Errorf("Google Drive servisi bağlı değil")
+		}
+		getCall := srv.Files.Get(fileID).Context(ctx).Fields("id, name, parents, mimeType, sharedWithMeTime").SupportsAllDrives(true)
+		s.applyResourceKeys(getCall.Header())
+		full, gErr := getCall.Do()
+		if gErr != nil {
+			return "", "", false, isGoogleNative, gErr
+		}
+		if full.Name != "" {
+			fileName = full.Name
+		}
+		isGoogleNative = isGoogleWorkspaceNative(full.MimeType)
+		if len(full.Parents) > 0 && strings.TrimSpace(full.Parents[0]) != "" {
+			parentFolderID = full.Parents[0]
+		} else if full.SharedWithMeTime != "" {
+			sharedWithMe = true
+		} else {
+			parentFolderID = s.effectiveRootID()
+		}
+		return parentFolderID, fileName, sharedWithMe, isGoogleNative, nil
+	}
+
+	norm := normalizeVirtualPath(remotePath)
+	parentPath := path.Dir(norm)
+	if fileName == "" {
+		fileName = path.Base(norm)
+	}
+	if strings.HasPrefix(norm, SharedWithMeVirtualPath+"/") {
+		sharedWithMe = true
+		if parentPath == SharedWithMeVirtualPath {
+			return "", fileName, true, isGoogleNative, nil
+		}
+	}
+	parentID, pErr := s.ResolveFolderID(ctx, parentPath)
+	if pErr != nil {
+		return "", "", sharedWithMe, isGoogleNative, pErr
+	}
+	if parentID == SharedWithMeVirtualID {
+		return "", fileName, true, isGoogleNative, nil
+	}
+	return parentID, fileName, sharedWithMe, isGoogleNative, nil
+}
+
 func normalizeVirtualPath(p string) string {
 	cleaned := strings.ReplaceAll(p, "\\", "/")
 	cleaned = path.Clean(cleaned)

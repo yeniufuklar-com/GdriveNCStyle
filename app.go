@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"gdrive_mirror_wails/pkg/appdir"
+	"gdrive_mirror_wails/pkg/cloudrelay"
 	"gdrive_mirror_wails/pkg/config"
 	"gdrive_mirror_wails/pkg/gdrive"
 	"gdrive_mirror_wails/pkg/gmail"
@@ -35,7 +36,7 @@ import (
 //go:embed lang/*.json
 var langFS embed.FS
 
-const AppVersion = "3.9.0"
+const AppVersion = "3.10.01"
 
 func (a *App) GetAppVersion() string {
 	return AppVersion
@@ -797,6 +798,7 @@ func (a *App) startup(ctx context.Context) {
 		if hostMgr := a.ncManager.HostManager(); hostMgr != nil {
 			if cfg, err := config.LoadConfig(); err == nil && cfg != nil {
 				a.applyNCShareNetworkConfig(cfg)
+				a.applyCloudRelayConfig(cfg)
 			}
 			if a.tryAttachShareService() {
 				a.LogToUI("INFO", i18n.T("log_app_006", "Paylaşım servisi arka planda çalışıyor — yerel IPC üzerinden bağlanıldı."))
@@ -1399,6 +1401,9 @@ func (a *App) GetConfig() (*config.AppConfig, error) {
 	if cfg != nil && cfg.ShareService != nil {
 		cfg.ShareService.SanitizeForUI()
 	}
+	if cfg != nil && cfg.CloudRelay != nil {
+		cfg.CloudRelay.SanitizeForUI()
+	}
 	return cfg, err
 }
 
@@ -1441,6 +1446,7 @@ func (a *App) SaveConfig(cfg config.AppConfig) error {
 		a.ncManager.SetCleanupEmptyCreatedDirs(cfg.CleanupEmptyCreatedDirsEnabled())
 		a.ncManager.SetConcurrencyMode(cfg.ConcurrencyMode)
 		a.applyNCShareNetworkConfig(&cfg)
+		a.applyCloudRelayConfig(&cfg)
 	}
 
 	if cfg.LogLevel == "" {
@@ -2377,13 +2383,18 @@ func (a *App) NCListEntries(sourceKind string, targetPath string) ([]ncommander.
 
 // NCStartCopy starts multi-worker concurrent copy between sources
 func (a *App) NCStartCopy(srcKind string, items []string, targetKind string, targetDir string, conflictAction string, workerCount int, maxSpeedMBps int) error {
+	return a.NCStartCopyWithOptions(srcKind, items, targetKind, targetDir, conflictAction, workerCount, maxSpeedMBps, false)
+}
+
+// NCStartCopyWithOptions starts a copy job, optionally forcing local transfer instead of cloud relay.
+func (a *App) NCStartCopyWithOptions(srcKind string, items []string, targetKind string, targetDir string, conflictAction string, workerCount int, maxSpeedMBps int, forceLocal bool) error {
 	if !a.ensureSourceAuthenticated(srcKind) || !a.ensureSourceAuthenticated(targetKind) {
 		return fmt.Errorf("kaynak veya hedef bağlantısı doğrulanamadı")
 	}
 	// Elle yapılan işlem: karşılaştırılan köklere dokunuyorsa fark listesi eskir.
 	a.ncManager.NoteTransferMutation(ncommander.OpCopy, srcKind, items, targetKind, targetDir)
 
-	return a.ncManager.StartTransfer(
+	return a.ncManager.StartTransferWithOptions(
 		a.opCtx(),
 		ncommander.OpCopy,
 		srcKind,
@@ -2393,17 +2404,23 @@ func (a *App) NCStartCopy(srcKind string, items []string, targetKind string, tar
 		ncommander.ConflictAction(conflictAction),
 		workerCount,
 		maxSpeedMBps,
+		forceLocal,
 	)
 }
 
 // NCStartMove starts multi-worker concurrent move between sources
 func (a *App) NCStartMove(srcKind string, items []string, targetKind string, targetDir string, conflictAction string, workerCount int, maxSpeedMBps int) error {
+	return a.NCStartMoveWithOptions(srcKind, items, targetKind, targetDir, conflictAction, workerCount, maxSpeedMBps, false)
+}
+
+// NCStartMoveWithOptions starts a move job, optionally forcing local transfer instead of cloud relay.
+func (a *App) NCStartMoveWithOptions(srcKind string, items []string, targetKind string, targetDir string, conflictAction string, workerCount int, maxSpeedMBps int, forceLocal bool) error {
 	if !a.ensureSourceAuthenticated(srcKind) || !a.ensureSourceAuthenticated(targetKind) {
 		return fmt.Errorf("kaynak veya hedef bağlantısı doğrulanamadı")
 	}
 	a.ncManager.NoteTransferMutation(ncommander.OpMove, srcKind, items, targetKind, targetDir)
 
-	return a.ncManager.StartTransfer(
+	return a.ncManager.StartTransferWithOptions(
 		a.opCtx(),
 		ncommander.OpMove,
 		srcKind,
@@ -2413,7 +2430,51 @@ func (a *App) NCStartMove(srcKind string, items []string, targetKind string, tar
 		ncommander.ConflictAction(conflictAction),
 		workerCount,
 		maxSpeedMBps,
+		forceLocal,
 	)
+}
+
+// NCCheckCloudRelay probes whether a (srcKind -> targetKind) transfer can use the configured cloud relay.
+func (a *App) NCCheckCloudRelay(srcKind string, targetKind string) ncommander.CloudRelayPrecheckResult {
+	if a.ncManager == nil {
+		return ncommander.CloudRelayPrecheckResult{}
+	}
+	if !a.ensureSourceAuthenticated(srcKind) || !a.ensureSourceAuthenticated(targetKind) {
+		return ncommander.CloudRelayPrecheckResult{}
+	}
+	ctx, cancel := context.WithTimeout(a.opCtx(), 3*time.Second)
+	defer cancel()
+	return a.ncManager.CheckCloudRelay(ctx, srcKind, targetKind)
+}
+
+// TestCloudRelayConnection validates connectivity to the supplied (possibly unsaved) cloud relay config.
+func (a *App) TestCloudRelayConnection(input config.CloudRelayConfig) (*cloudrelay.HealthStatus, error) {
+	cfg := input.Clone()
+	if cfg.ClearPassword {
+		cfg.Password = ""
+		cfg.ClearPassword = false
+	} else {
+		trimmedPwd := strings.TrimSpace(cfg.Password)
+		if trimmedPwd == "" || trimmedPwd == "********" {
+			if onDisk, err := config.LoadConfig(); err == nil && onDisk != nil && onDisk.CloudRelay != nil {
+				cfg.Password = onDisk.CloudRelay.Password
+			}
+		}
+	}
+	config.NormalizeCloudRelayConfig(cfg)
+
+	prov, err := cloudrelay.NewProvider(cfg)
+	if err != nil {
+		return &cloudrelay.HealthStatus{
+			OK:       false,
+			Provider: cfg.Provider,
+			Error:    err.Error(),
+		}, err
+	}
+
+	ctx, cancel := context.WithTimeout(a.opCtx(), 5*time.Second)
+	defer cancel()
+	return prov.HealthCheck(ctx)
 }
 
 // NCPauseTransfer pauses running NCommander transfer
@@ -3727,6 +3788,29 @@ func (a *App) applyNCShareNetworkConfig(cfg *config.AppConfig) {
 			TailscaleAuthKey: cfg.NCShareTailscaleAuthKey,
 		})
 	}
+}
+
+func (a *App) applyCloudRelayConfig(cfg *config.AppConfig) {
+	if a.ncManager == nil || cfg == nil {
+		return
+	}
+	relayCfg := cfg.CloudRelayConfigValue()
+	if !relayCfg.Enabled {
+		a.ncManager.SetCloudRelay(ncommander.NewNCommanderCloudRelayBridge(&relayCfg, nil, nil, a.defaultAccountID))
+		return
+	}
+	prov, err := cloudrelay.NewProvider(&relayCfg)
+	if err != nil {
+		a.LogToUI("WARNING", i18n.Tf("log_app_cloudrelay_init_warn", "Bulut rölesi başlatılamadı: %v", err))
+		bridge := ncommander.NewNCommanderCloudRelayBridge(&relayCfg, nil, nil, a.defaultAccountID)
+		bridge.SetInitError(err)
+		a.ncManager.SetCloudRelay(bridge)
+		return
+	}
+	exporter := func(ctx context.Context, accountID string) (*gdrive.RelayOAuthCredentials, error) {
+		return a.accounts().ExportOAuthCredentialsForRelay(ctx, accountID)
+	}
+	a.ncManager.SetCloudRelay(ncommander.NewNCommanderCloudRelayBridge(&relayCfg, prov, exporter, a.defaultAccountID))
 }
 
 // NCGetTunnelCapabilities reports whether cloudflared, embedded Tailscale Funnel and SSH reverse tunneling are available.

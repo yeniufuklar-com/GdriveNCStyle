@@ -5,6 +5,29 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [3.10.01] - 2026-12-20
+
+### Added
+- **NCommander Bulut Aktarım Rölesi (Rclone RC):** Çift yönlü `FTP/FTPS/SFTP ⇄ Google Drive` aktarımlarını yerel bilgisayara uğramadan (0 KB yerel internet kullanımı) uzak Rclone sunucusu üzerinden gerçekleştiren genişletilebilir röle altyapısı (`pkg/cloudrelay`, `pkg/ncommander/cloud_relay_bridge.go`).
+  - **Genişletilebilir sağlayıcı ve adaptör mimarisi:** `CloudRelayProvider` arayüzü (`RcloneDaemonProvider` aktif, `CloudRunJobProvider` ilerideki Google Cloud Run Jobs fazı için hazır iskelet) ve `RelayEndpointAdapter` kayıt yapısı (`FTP/FTPS`, `SFTP`, `Google Drive`; ileride Dropbox/S3 adaptörlerine hazır).
+  - **Güvenlik ve kimlik doğrulama:** `rclone.conf` yazımı olmadan stateless JSON remote (RAM'de tam OAuth token ve önbellekli `/core/obscure`), satır kırılımlı Base64/PEM destekli katı CA sabitleme (TLS 1.2+), HTTP Basic Auth ve diskte `EncryptPassword` ile şifreli parola saklama.
+  - **Ayarlar 4. sekme (`☁️ Bulut Aktarım (Rclone)`):** Aç/kapa anahtarı, sağlayıcı seçimi, URL/kullanıcı/parola/CA alanları, canlı **Bağlantıyı Test Et** butonu, `e2-micro` (1 GB RAM) koruması için ayrı eşzamanlı transfer limiti (varsayılan `2`, aralık `1–8`) ve FTPS kendi imzalı sertifika izni.
+  - **F5/F6 onay akışı ve 0 KB yerel doğrulamalı F6 Taşıma:** Uygun çiftlerde `NCCheckCloudRelay` ön kontrolü; bağlantı hazırsa isteğe bağlı *"Bu işlemde Rclone yerine yerel bilgisayar üzerinden aktar"* kutucuğu, erişilemezse uyarı ve yerel devam onayı. F6 Taşıma'da `TargetFs.Stat` boyut (ve mevcutsa MD5) doğrulamasıyla yerel indirme yapmadan kaynak silinir; ara hatada yerel kotayı korumak için sessiz yerel düşüş yapılmaz.
+  - **Çoklu dil:** Yeni UI anahtarları `tr`/`en` ve 7 yeni backend `log_*` anahtarı tüm 9 dil dosyasında eklendi.
+
+## [3.9.1] - 2026-12-18
+
+### Fixed
+- **Arama sonuçlarından kopyalama/taşıma hedefi:** Hedef, pencerenin son açıldığı panelin karşısındaki panel sayılıyordu. Arama sağ panelden yapılıp pencere sol panelden yeniden açılınca hedef arama klasörünün kendisi oluyordu; klasör yapısı korunduğunda her dosya "zaten hedefte" sayılıp liste boş geliyordu. Hedef artık sonuçların arandığı panelin karşısındaki paneldir (sayfa yenilendiyse arama klasörünün açık olduğu panel esas alınır).
+- **Yol kolonu filtresi tam yola uygulanır:** `d:`, `d:\users`, `d:/users` gibi sürücü harfli yollar artık eşleşir; `\` ve `/` aynı sayılır. Önceden yalnızca arama klasörüne göre yol karşılaştırıldığı için `d:` hiçbir şey bulmuyordu.
+- Karşı panelde klasör açık değilken (sürücü listesi) Kopyala/Taşı, "Hedef panel bulunamadı" yerine hangi panelde klasör açılması gerektiğini söyler.
+
+### Added
+- Kopyala/Taşı onay penceresinde hedef seçimi: "Sol panel: …" ve "Sağ panel: …". Klasör açık olmayan panel seçilemez. Hedef arama klasörünün kendisiyse ve klasör yapısı korunuyorsa pencere bunu uyarı olarak gösterir.
+- Arama penceresinde "Temizle" düğmesi: sonuçları, kolon filtrelerini, grup filtresini ve seçimi sıfırlar; "🔍 N sonuç" göstergesi kaybolur. Arama metni kalır.
+- Sonuç kolonları başlık kenarından sürüklenerek genişletilebilir; genişlik kaydedilir, kenara çift tıklamak varsayılana döndürür.
+- 11 yeni metin, 9 dil.
+
 ## [3.9.0] - 2026-12-18
 
 ### Added
