@@ -96,10 +96,12 @@ func (s *FTPFileSource) dialNewConn() (*ftp.ServerConn, error) {
 		return nil, fmt.Errorf("FTP bağlantı hatası (%s): %w", addr, err)
 	}
 
-	user := s.profile.Username
+	user := strings.TrimSpace(s.profile.Username)
 	pass := s.profile.Password
 	if user == "" {
 		user = "anonymous"
+		pass = "anonymous"
+	} else if pass == "" && (strings.EqualFold(user, "anonymous") || strings.EqualFold(user, "ftp")) {
 		pass = "anonymous"
 	}
 

@@ -35,9 +35,9 @@ if [ -d "/home/antigravity/local_root/usr/lib/x86_64-linux-gnu/pkgconfig" ]; the
 fi
 
 if command -v wails >/dev/null 2>&1; then
-    wails build -trimpath -platform linux/amd64 -tags webkit2_41 -ldflags "-extldflags '-Wl,--allow-shlib-undefined'"
+    wails build -s -trimpath -platform linux/amd64 -tags webkit2_41 -ldflags "-extldflags '-Wl,--allow-shlib-undefined'"
 elif [ -f "$HOME/go/bin/wails" ]; then
-    "$HOME/go/bin/wails" build -trimpath -platform linux/amd64 -tags webkit2_41 -ldflags "-extldflags '-Wl,--allow-shlib-undefined'"
+    "$HOME/go/bin/wails" build -s -trimpath -platform linux/amd64 -tags webkit2_41 -ldflags "-extldflags '-Wl,--allow-shlib-undefined'"
 else
     echo "Wails CLI doğrudan bulunamadı, standart Go derleyicisi deneniyor..."
     go build -trimpath -tags desktop,production,webkit2_41 -ldflags "-extldflags '-Wl,--allow-shlib-undefined'" -o build/bin/GDriveTools .

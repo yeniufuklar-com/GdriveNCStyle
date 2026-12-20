@@ -89,7 +89,7 @@ func BuildFTPSpec(profile config.RemoteServerProfile, remotePath string, allowSe
 	if port <= 0 {
 		port = 21
 	}
-	user := profile.Username
+	user := strings.TrimSpace(profile.Username)
 	pass := profile.Password
 	if user == "" {
 		user = "anonymous"
@@ -100,6 +100,9 @@ func BuildFTPSpec(profile config.RemoteServerProfile, remotePath string, allowSe
 			return RemoteSpec{}, fmt.Errorf("FTP parolası çözülemedi: %w", err)
 		}
 		pass = dec
+		if pass == "" && (strings.EqualFold(user, "anonymous") || strings.EqualFold(user, "ftp")) {
+			pass = "anonymous"
+		}
 	}
 
 	params := map[string]any{

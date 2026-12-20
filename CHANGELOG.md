@@ -5,6 +5,11 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [3.10.02] - 2026-12-20
+
+### Fixed
+- **Anonim FTP parola hatası (Rclone Bulut Rölesi ve normal FTP):** Kullanıcı adı profilde açıkça `anonymous` veya `ftp` (büyük/küçük harf duyarsız) olarak yazılıp parola boş bırakıldığında `pass` alanı boş kalıyor ve Rclone `NewFS decrypt password: input too short when revealing password - is it obscured?` hatasıyla duruyordu. `pkg/cloudrelay/adapters.go` ve `pkg/ncommander/ftp_source.go` içinde bu durumda otomatik `"anonymous"` parolası atanacak şekilde düzeltildi; birim testi eklendi (`TestBuildFTPSpec_AnonymousPasswordDefaults`).
+
 ## [3.10.01] - 2026-12-20
 
 ### Added

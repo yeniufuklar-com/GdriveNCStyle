@@ -53,9 +53,9 @@ mkdir -p build/bin
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o build/bin/GDriveToolsService.exe ./cmd/gdrivetools-service
 
 if command -v wails >/dev/null 2>&1; then
-    wails build -trimpath -platform windows/amd64 ${NSIS_FLAG}
+    LC_ALL=C wails build -s -trimpath -platform windows/amd64 ${NSIS_FLAG}
 elif [ -f "$HOME/go/bin/wails" ]; then
-    "$HOME/go/bin/wails" build -trimpath -platform windows/amd64 ${NSIS_FLAG}
+    LC_ALL=C "$HOME/go/bin/wails" build -s -trimpath -platform windows/amd64 ${NSIS_FLAG}
 else
     echo "Wails CLI doğrudan bulunamadı, standart Go GUI derleyicisi kullanılıyor..."
     GOOS=windows go build -trimpath -tags desktop,wv2runtime.download,production -ldflags "-H windowsgui -s -w" -o build/bin/GDriveTools.exe .
@@ -67,12 +67,12 @@ fi
 
 if [ ! -f "build/bin/GDriveTools-x64-setup.exe" ] && command -v makensis >/dev/null 2>&1; then
     echo "NSIS Setup doğrudan derleniyor..."
-    (cd build/windows/installer && makensis -INPUTCHARSET UTF8 -DARG_WAILS_AMD64_BINARY="../../bin/GDriveTools.exe" project.nsi)
+    (cd build/windows/installer && LC_ALL=C makensis -INPUTCHARSET UTF8 -DARG_WAILS_AMD64_BINARY="../../bin/GDriveTools.exe" project.nsi)
 fi
 
 if command -v makensis >/dev/null 2>&1; then
     echo "Bağımsız Uninstall.exe derleniyor..."
-    (cd build/windows/installer && makensis -INPUTCHARSET UTF8 build_uninstaller.nsi)
+    (cd build/windows/installer && LC_ALL=C makensis -INPUTCHARSET UTF8 build_uninstaller.nsi)
 fi
 
 # Samba / Ağ paylaşımında Windows'un .exe'yi çalıştırabilmesi için çalıştırma yetkisi ver

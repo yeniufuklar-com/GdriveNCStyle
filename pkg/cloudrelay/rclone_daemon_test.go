@@ -360,3 +360,38 @@ func TestAdapters_FTPSAndSFTPAndCloudRunStub(t *testing.T) {
 		t.Fatal("expected CloudRunJobProvider stub to return error")
 	}
 }
+
+func TestBuildFTPSpec_AnonymousPasswordDefaults(t *testing.T) {
+	cases := []struct {
+		name     string
+		username string
+		password string
+		wantUser string
+		wantPass string
+	}{
+		{name: "empty user and pass", username: "", password: "", wantUser: "anonymous", wantPass: "anonymous"},
+		{name: "whitespace user and empty pass", username: "   ", password: "", wantUser: "anonymous", wantPass: "anonymous"},
+		{name: "explicit anonymous user empty pass", username: "anonymous", password: "", wantUser: "anonymous", wantPass: "anonymous"},
+		{name: "explicit ANONYMOUS uppercase empty pass", username: "ANONYMOUS", password: "", wantUser: "ANONYMOUS", wantPass: "anonymous"},
+		{name: "explicit ftp user empty pass", username: "ftp", password: "", wantUser: "ftp", wantPass: "anonymous"},
+		{name: "anonymous with custom pass kept", username: "anonymous", password: "guest@example.com", wantUser: "anonymous", wantPass: "guest@example.com"},
+		{name: "regular user empty pass unchanged", username: "alice", password: "", wantUser: "alice", wantPass: ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			spec, err := BuildFTPSpec(config.RemoteServerProfile{
+				Host: "ftp.example.com", Port: 21, Protocol: "ftp", Username: tc.username, Password: tc.password,
+			}, "/pub/file.rar", false)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got := spec.Params["user"]; got != tc.wantUser {
+				t.Errorf("user = %q, want %q", got, tc.wantUser)
+			}
+			if got := spec.PlainSecrets["pass"]; got != tc.wantPass {
+				t.Errorf("pass = %q, want %q", got, tc.wantPass)
+			}
+		})
+	}
+}
