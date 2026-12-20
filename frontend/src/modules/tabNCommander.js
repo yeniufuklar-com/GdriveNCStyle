@@ -19,6 +19,7 @@ import { openSearchDialog, isSearchDialogOpen, onSearchStatus, setSearchWorkerCo
 import { ncSearchShortcut, searchRootFor, searchPillText, searchRootFromView } from './searchEntry.js';
 import { NCSearchCurrent } from '../../wailsjs/go/main/App.js';
 import { openShareDialog, copyShareLinks } from './shareDialog.js';
+import { openRelayJobsModal } from './cloudRelayJobs.js';
 import { formatQuotaTime, formatQuotaBytes, formatPausedJobStatus, quotaPreflightWarning, estimateSelectionBytes } from './quota.js';
 import {
     openNCShareCreateModal,
@@ -3295,8 +3296,9 @@ export async function performCopy() {
     const maxSpeed = getMaxSpeedMBps();
     const conflict = getConflictMode();
 
+    const isAsyncRelayServer = Boolean(!forceLocal && relayCheck && relayCheck.eligible && relayCheck.enabled && relayCheck.available && relayCheck.provider === 'relay_server');
     const wasBusy = ncState.isBusy;
-    if (!ncState.isBusy) {
+    if (!ncState.isBusy && !isAsyncRelayServer) {
         showOperationProgress('copy', srcPanel.source, tgtPanel.source, workers, items.length, 0);
     }
     try {
@@ -3305,8 +3307,11 @@ export async function performCopy() {
         } else {
             await callApp('NCStartCopy', srcPanel.source, items, tgtPanel.source, tgtPanel.currentPath, conflict, workers, maxSpeed);
         }
+        if (isAsyncRelayServer) {
+            openRelayJobsModal();
+        }
     } catch (err) {
-        if (!wasBusy) {
+        if (!wasBusy && !isAsyncRelayServer) {
             hideOperationProgress();
         }
         const formatted = formatNCErrorDetails(err, 'copy');
@@ -3387,8 +3392,9 @@ export async function performMove() {
     const maxSpeed = getMaxSpeedMBps();
     const conflict = getConflictMode();
 
+    const isAsyncRelayServer = Boolean(!forceLocal && relayCheck && relayCheck.eligible && relayCheck.enabled && relayCheck.available && relayCheck.provider === 'relay_server');
     const wasBusy = ncState.isBusy;
-    if (!ncState.isBusy) {
+    if (!ncState.isBusy && !isAsyncRelayServer) {
         showOperationProgress('move', srcPanel.source, tgtPanel.source, workers, items.length, 0);
     }
     try {
@@ -3397,8 +3403,11 @@ export async function performMove() {
         } else {
             await callApp('NCStartMove', srcPanel.source, items, tgtPanel.source, tgtPanel.currentPath, conflict, workers, maxSpeed);
         }
+        if (isAsyncRelayServer) {
+            openRelayJobsModal();
+        }
     } catch (err) {
-        if (!wasBusy) {
+        if (!wasBusy && !isAsyncRelayServer) {
             hideOperationProgress();
         }
         const formatted = formatNCErrorDetails(err, 'move');

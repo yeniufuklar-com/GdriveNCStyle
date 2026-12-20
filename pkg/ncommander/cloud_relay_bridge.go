@@ -352,6 +352,58 @@ func (b *NCommanderCloudRelayBridge) RelayServerClient() *cloudrelay.RelayServer
 	return nil
 }
 
+func parseRelaySubmitRoots(ctx context.Context, src FileSource, items []string) []cloudrelay.RelaySubmitItem {
+	_, isGDriveSrc := src.(*GDriveFileSource)
+	roots := make([]cloudrelay.RelaySubmitItem, 0, len(items))
+	for _, rawEntry := range items {
+		trimmed := strings.TrimSpace(rawEntry)
+		if trimmed == "" {
+			continue
+		}
+		parsedDetails, _ := ParseQueueItemsJSON(trimmed)
+		if len(parsedDetails) == 0 {
+			parsedDetails = []QueueItemDetail{{
+				Path: trimmed,
+				Name: extractBaseName(trimmed),
+			}}
+		}
+		for _, d := range parsedDetails {
+			p := strings.TrimSpace(d.Path)
+			if p == "" {
+				continue
+			}
+			isDir := d.IsDir
+			var size int64
+			if src != nil {
+				if info, sErr := src.Stat(ctx, p); sErr == nil && info != nil {
+					isDir = info.IsDir
+					size = info.Size
+				}
+			}
+			rel := strings.Trim(strings.ReplaceAll(p, "\\", "/"), "/")
+			if isGDriveSrc {
+				rel = strings.TrimPrefix(rel, "root/")
+				if rel == "root" {
+					rel = ""
+				}
+			}
+			name := strings.TrimSpace(d.Name)
+			if name == "" {
+				name = extractBaseName(rel)
+			}
+			roots = append(roots, cloudrelay.RelaySubmitItem{
+				Path:       rel,
+				Name:       name,
+				IsDir:      isDir,
+				RelTarget:  d.RelTarget,
+				TargetName: d.TargetName,
+				Size:       size,
+			})
+		}
+	}
+	return roots
+}
+
 // SubmitServerJob submits a server_scan transfer job to gdrivetools-relay and returns immediately (202 Accepted).
 func (b *NCommanderCloudRelayBridge) SubmitServerJob(
 	ctx context.Context,
@@ -370,31 +422,27 @@ func (b *NCommanderCloudRelayBridge) SubmitServerJob(
 	allowSelfSigned := b.cfg != nil && b.cfg.FTPSAllowSelfSigned
 	b.mu.RUnlock()
 
-	roots := make([]cloudrelay.RelaySubmitItem, 0, len(items))
-	for _, rawPath := range items {
-		trimmed := strings.TrimSpace(rawPath)
-		if trimmed == "" {
-			continue
-		}
-		isDir := false
-		var size int64
-		if info, sErr := src.Stat(ctx, trimmed); sErr == nil && info != nil {
-			isDir = info.IsDir
-			size = info.Size
-		}
-		rel := strings.Trim(strings.ReplaceAll(trimmed, "\\", "/"), "/")
-		roots = append(roots, cloudrelay.RelaySubmitItem{
-			Path:  rel,
-			Name:  extractBaseName(rel),
-			IsDir: isDir,
-			Size:  size,
-		})
-	}
+	roots := parseRelaySubmitRoots(ctx, src, items)
 	if len(roots) == 0 {
 		return nil, fmt.Errorf("aktarılacak geçerli öğe bulunamadı")
 	}
 
-	srcSpec, err := b.buildRemoteSpec(ctx, src, "", "", "", true, allowSelfSigned)
+	var srcSpec cloudrelay.RemoteSpec
+	var err error
+	if gdSrc, ok := src.(*GDriveFileSource); ok {
+		if b.tokenExporter == nil {
+			return nil, fmt.Errorf("Google Drive OAuth aktarım sağlayıcısı bağlı değil")
+		}
+		creds, cErr := b.tokenExporter(ctx, b.resolveAccountID(gdSrc))
+		if cErr != nil {
+			return nil, fmt.Errorf("Google Drive OAuth token alınamadı: %w", cErr)
+		}
+		srcSpec, err = cloudrelay.BuildAdapterSpec(cloudrelay.EndpointGDrive, cloudrelay.GDriveAdapterInput{
+			Creds: creds,
+		})
+	} else {
+		srcSpec, err = b.buildRemoteSpec(ctx, src, "", "", "", true, allowSelfSigned)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -404,8 +452,12 @@ func (b *NCommanderCloudRelayBridge) SubmitServerJob(
 	}
 
 	driveKey := ""
+	reqTargetDir := strings.Trim(strings.ReplaceAll(targetDir, "\\", "/"), "/")
 	if gd, ok := tgt.(*GDriveFileSource); ok {
 		driveKey = b.resolveAccountID(gd)
+		// dstSpec is already rooted at targetDir via root_folder_id; keep TargetDir empty
+		// so relayserver writes directly inside that Drive folder instead of nesting it twice.
+		reqTargetDir = ""
 	} else if gd, ok := src.(*GDriveFileSource); ok {
 		driveKey = b.resolveAccountID(gd)
 	}
@@ -420,7 +472,7 @@ func (b *NCommanderCloudRelayBridge) SubmitServerJob(
 		ConflictPolicy: relayConflictString(conflict),
 		ScanMode:       "server_scan",
 		Roots:          roots,
-		TargetDir:      strings.Trim(strings.ReplaceAll(targetDir, "\\", "/"), "/"),
+		TargetDir:      reqTargetDir,
 		Credentials: cloudrelay.RelayCredentialEnvelope{
 			Src:             srcSpec,
 			Dst:             dstSpec,

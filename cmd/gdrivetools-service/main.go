@@ -13,7 +13,7 @@ import (
 	"gdrive_mirror_wails/pkg/shareservice"
 )
 
-const ServiceVersion = "3.11.0"
+const ServiceVersion = "3.11.1"
 
 func helperErrorFilePath(dataDir string) string {
 	return filepath.Join(dataDir, shareservice.ServiceLogsDirName, "helper-last-error.txt")

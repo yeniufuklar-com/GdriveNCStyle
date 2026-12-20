@@ -235,3 +235,29 @@ func TestTransferEngine_CloudRelayNoSilentFallbackAndForceLocal(t *testing.T) {
 		t.Errorf("expected local stream used, got download=%d upload=%d", src.downloadCalls.Load(), tgt.uploadCalls.Load())
 	}
 }
+
+func TestParseRelaySubmitRoots_JSONAndPlainPaths(t *testing.T) {
+	src := &fakeRelayFS{
+		kind: SourceFTP,
+		files: map[string]*FileEntry{
+			"/Windows/NETSISERP/9_0_66_0.rar": {Name: "9_0_66_0.rar", FullPath: "/Windows/NETSISERP/9_0_66_0.rar", Size: 12345},
+			"/Windows/Docs":                   {Name: "Docs", FullPath: "/Windows/Docs", IsDir: true},
+		},
+	}
+
+	rawItems := []string{
+		`{"path":"/Windows/NETSISERP/9_0_66_0.rar","name":"9_0_66_0.rar","is_dir":false}`,
+		`/Windows/Docs`,
+	}
+
+	roots := parseRelaySubmitRoots(context.Background(), src, rawItems)
+	if len(roots) != 2 {
+		t.Fatalf("expected 2 roots, got %d (%+v)", len(roots), roots)
+	}
+	if roots[0].Path != "Windows/NETSISERP/9_0_66_0.rar" || roots[0].Name != "9_0_66_0.rar" || roots[0].IsDir || roots[0].Size != 12345 {
+		t.Fatalf("unexpected first root: %+v", roots[0])
+	}
+	if roots[1].Path != "Windows/Docs" || roots[1].Name != "Docs" || !roots[1].IsDir {
+		t.Fatalf("unexpected second root: %+v", roots[1])
+	}
+}

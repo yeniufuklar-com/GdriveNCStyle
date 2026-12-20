@@ -5,6 +5,14 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [3.11.1] - 2026-12-21
+
+### Fixed
+- **7/24 Bulut Röle Sunucusu (`relay_server`) iş teslimi & UI barı:**
+  - `pkg/ncommander/cloud_relay_bridge.go` (`SubmitServerJob`): NCommander ön yüzünün JSON dizesi olarak gönderdiği seçili öğeler artık `ParseQueueItemsJSON` ile ayrıştırılarak gerçek dosya/klasör yolu çıkarılır (`kaynak dosya bulunamadı: {"path":...}` hatası giderildi).
+  - Hedef Google Drive iken `dstSpec` zaten `root_folder_id` ile hedef klasöre kilitli olduğundan `reqTargetDir` boş gönderilerek çift klasör oluşması önlendi; kaynak Google Drive olduğunda kök yol güvenli oluşturuldu.
+  - `frontend/src/modules/tabNCommander.js`: `relay_server` modunda yerel alt işlem barı (`showOperationProgress`) artık açılıp takılı kalmaz; teslim sonrası otomatik **`☁️ Bulut İşleri`** penceresi açılır.
+
 ## [3.11.0] - 2026-12-21
 
 ### Added
