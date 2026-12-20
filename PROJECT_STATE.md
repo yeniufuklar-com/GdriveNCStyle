@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v3.10.02**
+- **Güncel Sürüm:** **v3.11.0**
 - **Sürümleme Kuralı:** SemVer (`MAJOR.MINOR.PATCH`). Hedef sürüm numarası her derleme ve sürüm artırımından önce proje sahibine sorulur (AGENTS.md); derleme, Drive senkronu ve push için ayrıca açık onay gerekir. (Eski `2.0.XX` yazımı v2.4.0 öncesine aittir.)
 - **Çalışma Alanı:** Repo kök dizini (`GdriveNCStyle/`)
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,12 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 56. 7/24 Bağımsız Bulut Röle Sunucusu (`gdrivetools-relay`) & Supervisor Yetki Sistemi (v3.11.0)
+- `pkg/relayserver/` & `cmd/gdrivetools-relay/`: SQLite WAL (`relay_queue.db`), loopback `rclone rcd`, AES-256-GCM iş bazlı şifreli kimlik zarfı (anında imha / 7 gün TTL), round-robin + `global_max_concurrent` + `max_per_host`, `server_scan`/`manifest`, F6 boyut/MD5 doğrulamalı silme ve Drive hesap bazlı `PAUSED_QUOTA`.
+- Supervisor yetki sistemi: Argon2id parola hash, 5 hatalı denemede 15 dk IP ban (`429`), `password_version` destekli HMAC-SHA256 token (parola değişiminde diğer cihazların oturumları düşer), tüm cihazların işlerini listeleme/iptal/silme/yönetme.
+- Çift modlu köprü & UI: `pkg/cloudrelay/relay_server_client.go`, `queue.db` v2 (`queue_db_relay.go`), `pkg/shareservice/relay_sync.go` + `/v1/cloudrelay/*` IPC, `app_cloudrelay.go`, Ayarlar **🛡️ Supervisor Yetkisi** kartı, **`☁️ Bulut İşleri`** paneli, 9 dil `+26` anahtar.
+- `scripts/install_relay_server.sh` (sıfır kesinti loopback `127.0.0.1:15572`, `--rclone-port`, `systemd` + TLS/CA) ve `scripts/build_linux.sh` / `scripts/build_full_distribution.sh` entegrasyonu.
 
 ### 55. NCommander Bulut Aktarım Rölesi — Rclone RC (v3.10.01)
 - Genişletilebilir `pkg/cloudrelay` paketi (`Provider` arayüzü, `RcloneDaemonProvider`, `CloudRunJobProvider` stub, `RegisterAdapter` / `BuildAdapterSpec` ile `FTP/FTPS`, `SFTP` ve `Google Drive` stateless JSON adaptörleri, Base64/PEM CA sabitleme ve önbellekli `/core/obscure`).

@@ -5,8 +5,8 @@ set -euo pipefail
 # GDriveTools Bulut Röle Sunucusu (gdrivetools-relay) — Linux VPS Kurulum Betiği
 #
 # Bu betik:
-#   1. Loopback (127.0.0.1:5572) üzerinde yalnızca yerelden erişilen `rclone rcd`
-#      servisini (`gdrivetools-rclone.service`) kurar.
+#   1. Loopback (127.0.0.1:15572) üzerinde yalnızca yerelden erişilen `rclone rcd`
+#      servisini (`gdrivetools-rclone.service`) kurar. (Mevcut 5572 ile çakışmaz.)
 #   2. `gdrivetools-relay` ikilisini `/usr/local/bin/gdrivetools-relay` konumuna kurar.
 #   3. İstenirse self-signed CA + sunucu TLS sertifikası (SAN: IP/DNS) üretir.
 #   4. `RELAY_MASTER_KEY`, API Bearer token, loopback Rclone parolası ve ilk
@@ -21,6 +21,7 @@ set -euo pipefail
 #   --binary PATH          Derlenmiş gdrivetools-relay ikilisi (varsayılan: ./gdrivetools-relay)
 #   --public-host HOST     İstemcilerin bağlanacağı IP veya domain (ör. 35.196.74.16 veya relay.ornek.com)
 #   --port PORT            HTTPS dinleme portu (varsayılan: 8443)
+#   --rclone-port PORT     Loopback rclone rcd portu (varsayılan: 15572)
 #   --max-concurrent N     Global eşzamanlı transfer limiti (varsayılan: 2; e2-micro için önerilen)
 #   --max-per-host N       Aynı FTP/SFTP sunucusu başına limit (varsayılan: 2)
 #   --supervisor-pass STR  İlk kurulum Supervisor parolası (boşsa rastgele üretilir)
@@ -30,6 +31,7 @@ set -euo pipefail
 BIN_SRC="./gdrivetools-relay"
 PUBLIC_HOST=""
 PORT="8443"
+RCLONE_PORT="15572"
 MAX_CONCURRENT="2"
 MAX_PER_HOST="2"
 SUPERVISOR_INIT_PASS=""
@@ -40,6 +42,7 @@ while [[ $# -gt 0 ]]; do
         --binary) BIN_SRC="$2"; shift 2 ;;
         --public-host) PUBLIC_HOST="$2"; shift 2 ;;
         --port) PORT="$2"; shift 2 ;;
+        --rclone-port) RCLONE_PORT="$2"; shift 2 ;;
         --max-concurrent) MAX_CONCURRENT="$2"; shift 2 ;;
         --max-per-host) MAX_PER_HOST="$2"; shift 2 ;;
         --supervisor-pass) SUPERVISOR_INIT_PASS="$2"; shift 2 ;;
@@ -95,7 +98,9 @@ fi
 
 mkdir -p "$ETC_DIR" "$DATA_DIR" "$CERT_DIR"
 chown -R "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR"
-chmod 700 "$DATA_DIR" "$ETC_DIR" "$CERT_DIR"
+chown "root:$SERVICE_USER" "$ETC_DIR" "$CERT_DIR"
+chmod 700 "$DATA_DIR"
+chmod 750 "$ETC_DIR" "$CERT_DIR"
 
 install -m 755 "$BIN_SRC" /usr/local/bin/gdrivetools-relay
 
@@ -165,7 +170,7 @@ RELAY_TLS_CERT=${TLS_CERT_PATH}
 RELAY_TLS_KEY=${TLS_KEY_PATH}
 RELAY_API_USER=${RELAY_API_USER}
 RELAY_API_PASS=${RELAY_API_PASS}
-RELAY_RCLONE_URL=http://127.0.0.1:5572
+RELAY_RCLONE_URL=http://127.0.0.1:${RCLONE_PORT}
 RELAY_RCLONE_USER=${RELAY_RCLONE_USER}
 RELAY_RCLONE_PASS=${RELAY_RCLONE_PASS}
 RELAY_MASTER_KEY=${RELAY_MASTER_KEY}
@@ -189,7 +194,7 @@ Wants=network-online.target
 Type=simple
 User=${SERVICE_USER}
 EnvironmentFile=${ENV_FILE}
-ExecStart=${RCLONE_BIN} rcd --rc-addr=127.0.0.1:5572 --rc-user=\${RELAY_RCLONE_USER} --rc-pass=\${RELAY_RCLONE_PASS} --rc-no-auth=false --rc-enable-metrics=false --config=/dev/null --use-mmap
+ExecStart=${RCLONE_BIN} rcd --rc-addr=127.0.0.1:${RCLONE_PORT} --rc-user=\${RELAY_RCLONE_USER} --rc-pass=\${RELAY_RCLONE_PASS} --rc-no-auth=false --rc-enable-metrics=false --config=/dev/null --use-mmap
 Restart=always
 RestartSec=3
 NoNewPrivileges=true
@@ -241,5 +246,5 @@ fi
 echo ""
 echo "Durum kontrol: systemctl status gdrivetools-rclone gdrivetools-relay"
 echo "Parola sıfırla: sudo -u ${SERVICE_USER} /usr/local/bin/gdrivetools-relay reset-supervisor-password --data-dir ${DATA_DIR}"
-echo "Firewall (ufw): sudo ufw allow ${PORT}/tcp   (5572 portu ASLA dışarı açmayın!)"
+echo "Firewall (ufw/GCP): sadece ${PORT}/tcp açın (${RCLONE_PORT} loopback portunu ASLA dışarı açmayın; geçiş tamamlanınca eski 5572 servisini ve 5572 kuralını kapatabilirsiniz)"
 echo "====================================================================="

@@ -5,6 +5,18 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [3.11.0] - 2026-12-21
+
+### Added
+- **7/24 Bağımsız Bulut Röle Sunucusu (`gdrivetools-relay` & `pkg/relayserver/`):** Uygulama veya bilgisayar kapansa dahi FTP/FTPS/SFTP ⇄ Google Drive aktarımlarını sürdüren merkezi Go orkestratörü (`relay_queue.db` SQLite WAL + loopback `rclone rcd`).
+  - **Çoklu istemci & adil sıralama:** `client_id` / `client_name`, `idempotency_key`, `global_max_concurrent` (varsayılan 2), `max_per_host` (varsayılan 2) ve istemciler arası round-robin seçim.
+  - **Büyük klasörler & güvenlik:** `server_scan` akışlı tarama (`202 Accepted`) + 1000'erli `manifest` yükleme; `RELAY_MASTER_KEY` ile iş bazlı AES-256-GCM şifreli kimlik zarfı (tamamlanma/iptalde anında imha, hatalı/kota işlerde 7 gün TTL).
+  - **F6 & Kota:** Hedef boyut/MD5 doğrulamalı otonom kaynak silme (hata/atlama olan klasör silinmez), çakışma politikaları (`smart_skip`/`overwrite`/`rename`/`skip`) ve Google Drive hesap bazlı `PAUSED_QUOTA`.
+  - **Supervisor Yetki Sistemi:** Argon2id parola doğrulama, 5 hatalı denemede 15 dk IP ban (`429`), `password_version` destekli HMAC-SHA256 oturum tokenı (yerelde şifreli hatırlama; parola değişince diğer cihazların oturumları düşer), tüm cihazların işlerini izleme/durdurma/iptal/silme/yönetme.
+  - **Çift Modlu Senkron Köprüsü (`gdrivetools-service` + `queue.db` v2):** `gdrivetools-service` çalışıyorsa `since_seq` delta sync + canlı SSE + SMTP bildirimlerini servis yürütüp yerel IPC ile paylaşır; servis kapalıysa masaüstü doğrudan bağlanır.
+  - **Arayüz & 9 Dil:** Ayarlar → Bulut Aktarım'a `relay_server` seçeneği, cihaz kimliği ve **🛡️ Supervisor Yetkisi** kartı; NCommander'a **`☁️ Bulut İşleri`** paneli ve 9 dilde `+26` anahtar.
+  - **Sıfır-Kesinti VPS Kurulum Betiği (`scripts/install_relay_server.sh`):** Mevcut `5572` Rclone servisiyle çakışmaması için loopback `127.0.0.1:15572` (`--rclone-port`), `systemd` birimleri, SAN'lı TLS/CA üretimi ve `scripts/build_linux.sh` entegrasyonu.
+
 ## [3.10.02] - 2026-12-20
 
 ### Fixed
