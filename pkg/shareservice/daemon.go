@@ -27,9 +27,10 @@ type Daemon struct {
 	hostMgr     *ncommander.NCShareHostManager
 	mailer      *SMTPMailer
 	alerts      *AlertDispatcher
-	scheduler   *ReportScheduler
-	watchdog    *TunnelWatchdog
+	scheduler    *ReportScheduler
+	watchdog     *TunnelWatchdog
 	ipc          *IPCServer
+	relaySync    *RelaySyncWorker
 	cancel       context.CancelFunc
 	sharesLoaded chan struct{}
 	wg           sync.WaitGroup
@@ -119,6 +120,7 @@ func NewDaemon(version string, dataDir string) (*Daemon, error) {
 	d.scheduler = NewReportScheduler(svcCfg, mailer, logger, hostMgr, statePath, d.startedAt)
 	d.watchdog = NewTunnelWatchdog(hostMgr, logger, alerts, svcCfg.TunnelWatchdogSec)
 	d.ipc = NewIPCServer(d, resolvedDir, token)
+	d.relaySync = NewRelaySyncWorker(resolvedDir, nil, cfg.CloudRelayConfigValue(), logger, alerts, d.ipc)
 
 	return d, nil
 }
@@ -157,6 +159,9 @@ func (d *Daemon) Start(parent context.Context) error {
 
 	d.watchdog.Start(ctx)
 	d.scheduler.Start(ctx)
+	if d.relaySync != nil {
+		d.relaySync.Start(ctx)
+	}
 
 	d.wg.Add(1)
 	go func() {
@@ -235,6 +240,9 @@ func (d *Daemon) Shutdown(ctx context.Context) error {
 		}
 		d.watchdog.Stop()
 		d.scheduler.Stop()
+		if d.relaySync != nil {
+			d.relaySync.Close()
+		}
 
 		if ctx == nil {
 			var c context.CancelFunc
@@ -304,6 +312,9 @@ func (d *Daemon) ReloadConfig() error {
 	d.alerts.UpdateConfig(svcCfg)
 	d.scheduler.UpdateConfig(svcCfg)
 	d.watchdog.SetInterval(svcCfg.TunnelWatchdogSec)
+	if d.relaySync != nil {
+		d.relaySync.UpdateConfig(context.Background(), cfg.CloudRelayConfigValue())
+	}
 
 	d.logger.Audit(AuditEntry{
 		Level:    "INFO",
@@ -314,9 +325,10 @@ func (d *Daemon) ReloadConfig() error {
 	return nil
 }
 
-func (d *Daemon) Version() string                            { return d.version }
-func (d *Daemon) Logger() *ServiceLogger                     { return d.logger }
+func (d *Daemon) Version() string                             { return d.version }
+func (d *Daemon) Logger() *ServiceLogger                      { return d.logger }
 func (d *Daemon) HostManager() *ncommander.NCShareHostManager { return d.hostMgr }
+func (d *Daemon) RelaySync() *RelaySyncWorker                 { return d.relaySync }
 
 // Status builds a live StatusInfo snapshot of the daemon.
 func (d *Daemon) Status() StatusInfo {

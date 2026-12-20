@@ -65,6 +65,18 @@ func (a *App) attachShareServiceClient(client *shareservice.IPCClient) {
 			var payload interface{}
 			_ = json.Unmarshal(ev.Data, &payload)
 			a.emit("service:status-changed", payload)
+		case "cloudrelay:event":
+			var payload interface{}
+			_ = json.Unmarshal(ev.Data, &payload)
+			a.emit("cloudrelay:event", payload)
+		case "cloudrelay:jobs-changed":
+			var payload interface{}
+			_ = json.Unmarshal(ev.Data, &payload)
+			a.emit("cloudrelay:jobs-changed", payload)
+		case "cloudrelay:supervisor-invalidated":
+			var payload interface{}
+			_ = json.Unmarshal(ev.Data, &payload)
+			a.emit("cloudrelay:supervisor-invalidated", payload)
 		}
 	})
 }

@@ -1,0 +1,389 @@
+package relayserver
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"gdrive_mirror_wails/pkg/cloudrelay"
+)
+
+type mockFile struct {
+	entry RemoteEntry
+	data  string
+}
+
+type mockBackend struct {
+	mu             sync.Mutex
+	remotes        map[string]map[string]mockFile // remote label -> relPath -> mockFile
+	removedDirs    []string
+	active         atomic.Int32
+	maxActive      atomic.Int32
+	copyDelay      time.Duration
+	copyErrHook    func(srcRel, dstRel string) error
+	statDstHook    func(dstLabel, relPath string) (*RemoteEntry, bool, bool, error) // override if handled=true
+	deleteErrHook  func(srcLabel, relPath string) error
+	onCopyStart    func(jobID string, srcRel string)
+}
+
+func newMockBackend() *mockBackend {
+	return &mockBackend{
+		remotes: make(map[string]map[string]mockFile),
+	}
+}
+
+func (m *mockBackend) putFile(label, relPath string, size int64, md5 string, mod time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.remotes[label] == nil {
+		m.remotes[label] = make(map[string]mockFile)
+	}
+	m.remotes[label][relPath] = mockFile{
+		entry: RemoteEntry{
+			Path:    relPath,
+			Name:    baseNameFromRel(relPath),
+			Size:    size,
+			MD5:     md5,
+			ModTime: mod,
+		},
+	}
+}
+
+func (m *mockBackend) hasFile(label, relPath string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.remotes[label][relPath]
+	return ok
+}
+
+func (m *mockBackend) HealthCheck(_ context.Context) (*cloudrelay.HealthStatus, error) {
+	return &cloudrelay.HealthStatus{OK: true, Provider: "relay_server", Version: "mock-1.0"}, nil
+}
+
+func (m *mockBackend) ListRecursive(_ context.Context, spec cloudrelay.RemoteSpec, rootPath string, onItem func(RemoteEntry) error) error {
+	m.mu.Lock()
+	var entries []RemoteEntry
+	prefix := strings.Trim(rootPath, "/")
+	if prefix != "" {
+		prefix += "/"
+	}
+	for rel, f := range m.remotes[spec.Label] {
+		if prefix == "" || strings.HasPrefix(rel, prefix) {
+			entries = append(entries, f.entry)
+		}
+	}
+	m.mu.Unlock()
+	for _, e := range entries {
+		if err := onItem(e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *mockBackend) Stat(_ context.Context, spec cloudrelay.RemoteSpec, relPath string) (*RemoteEntry, bool, error) {
+	if m.statDstHook != nil {
+		if e, ok, handled, err := m.statDstHook(spec.Label, relPath); handled {
+			return e, ok, err
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	f, ok := m.remotes[spec.Label][relPath]
+	if !ok {
+		return nil, false, nil
+	}
+	cp := f.entry
+	return &cp, true, nil
+}
+
+func (m *mockBackend) CopyFile(ctx context.Context, jobID string, _ int64, src, dst cloudrelay.RemoteSpec, srcRel, dstRel string, _ int64, onProgress func(cloudrelay.TransferProgress)) (int64, error) {
+	cur := m.active.Add(1)
+	for {
+		prev := m.maxActive.Load()
+		if cur <= prev || m.maxActive.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	defer m.active.Add(-1)
+
+	if m.onCopyStart != nil {
+		m.onCopyStart(jobID, srcRel)
+	}
+	if m.copyDelay > 0 {
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(m.copyDelay):
+		}
+	}
+	if m.copyErrHook != nil {
+		if err := m.copyErrHook(srcRel, dstRel); err != nil {
+			return 0, err
+		}
+	}
+
+	m.mu.Lock()
+	sf, ok := m.remotes[src.Label][srcRel]
+	if !ok {
+		m.mu.Unlock()
+		return 0, errors.New("source missing in mock")
+	}
+	if m.remotes[dst.Label] == nil {
+		m.remotes[dst.Label] = make(map[string]mockFile)
+	}
+	dstEntry := sf.entry
+	dstEntry.Path = dstRel
+	dstEntry.Name = baseNameFromRel(dstRel)
+	m.remotes[dst.Label][dstRel] = mockFile{entry: dstEntry}
+	m.mu.Unlock()
+
+	if onProgress != nil {
+		onProgress(cloudrelay.TransferProgress{Bytes: dstEntry.Size, Size: dstEntry.Size, Percentage: 100})
+	}
+	return 1001, nil
+}
+
+func (m *mockBackend) DeleteFile(_ context.Context, spec cloudrelay.RemoteSpec, relPath string) error {
+	if m.deleteErrHook != nil {
+		if err := m.deleteErrHook(spec.Label, relPath); err != nil {
+			return err
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.remotes[spec.Label], relPath)
+	return nil
+}
+
+func (m *mockBackend) RemoveEmptyDir(_ context.Context, _ cloudrelay.RemoteSpec, relPath string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.removedDirs = append(m.removedDirs, relPath)
+	return nil
+}
+
+func waitForJobStatus(t *testing.T, st *Store, jobID string, want string) *RelayJob {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		j, err := st.GetJob(jobID)
+		if err == nil && j.Status == want {
+			return j
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	j, _ := st.GetJob(jobID)
+	t.Fatalf("timed out waiting for job %s status=%s (got %+v)", jobID, want, j)
+	return nil
+}
+
+func TestEngine_ServerScanAndVerifiedF6Move(t *testing.T) {
+	st := openTestStore(t)
+	key := testMasterKey(t)
+	cipher, _ := NewEnvelopeCipher(key)
+	mb := newMockBackend()
+	mb.putFile("ftp-src", "folder/a.rar", 100, "aaa", time.Now())
+	mb.putFile("ftp-src", "folder/sub/b.rar", 200, "bbb", time.Now())
+
+	cfg := DefaultConfig()
+	cfg.GlobalMaxConcurrent = 2
+	cfg.MaxPerHost = 2
+	eng := NewEngine(st, cipher, mb, cfg)
+	if err := eng.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Stop()
+
+	env := CredentialEnvelope{
+		Src:     cloudrelay.RemoteSpec{Type: "ftp", Label: "ftp-src"},
+		Dst:     cloudrelay.RemoteSpec{Type: "drive", Label: "gdrive-dst"},
+		HostKey: "ftp://src:21",
+	}
+	blob, _ := cipher.Encrypt(env)
+	job, _, err := st.CreateJob("pc-1", "PC 1", CreateJobRequest{
+		OpType:         OpTypeMove,
+		ConflictPolicy: ConflictOverwrite,
+		ScanMode:       ScanModeServerScan,
+		Roots:          []SubmitRootItem{{Path: "folder", Name: "folder", IsDir: true}},
+		TargetDir:      "backups",
+		Credentials:    env,
+	}, blob, time.Now().UTC().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.Wake()
+
+	done := waitForJobStatus(t, st, job.ID, JobStatusCompleted)
+	if done.CompletedItems != 2 || done.HasCredentials {
+		t.Fatalf("expected 2 completed items and shredded creds, got %+v", done)
+	}
+	if mb.hasFile("ftp-src", "folder/a.rar") || mb.hasFile("ftp-src", "folder/sub/b.rar") {
+		t.Fatal("expected F6 sources to be deleted after verified copy")
+	}
+	if !mb.hasFile("gdrive-dst", "backups/folder/a.rar") || !mb.hasFile("gdrive-dst", "backups/folder/sub/b.rar") {
+		t.Fatal("expected files copied to destination")
+	}
+}
+
+func TestEngine_F6MoveNeverDeletesSourceOnVerifyMismatch(t *testing.T) {
+	st := openTestStore(t)
+	key := testMasterKey(t)
+	cipher, _ := NewEnvelopeCipher(key)
+	mb := newMockBackend()
+	mb.putFile("src", "imp.rar", 500, "md5-good", time.Now())
+	mb.statDstHook = func(dstLabel, relPath string) (*RemoteEntry, bool, bool, error) {
+		if dstLabel == "dst" && relPath == "imp.rar" && mb.hasFile("dst", "imp.rar") {
+			return &RemoteEntry{Path: relPath, Name: relPath, Size: 123, MD5: "md5-bad"}, true, true, nil
+		}
+		return nil, false, false, nil
+	}
+
+	eng := NewEngine(st, cipher, mb, DefaultConfig())
+	if err := eng.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Stop()
+
+	env := CredentialEnvelope{
+		Src: cloudrelay.RemoteSpec{Type: "ftp", Label: "src"},
+		Dst: cloudrelay.RemoteSpec{Type: "drive", Label: "dst"},
+	}
+	blob, _ := cipher.Encrypt(env)
+	job, _, err := st.CreateJob("pc-1", "PC 1", CreateJobRequest{
+		OpType:           OpTypeMove,
+		ConflictPolicy:   ConflictOverwrite,
+		ScanMode:         ScanModeManifest,
+		ManifestComplete: true,
+		ManifestItems:    []SubmitRootItem{{Path: "imp.rar", Name: "imp.rar", Size: 500}},
+		Credentials:      env,
+	}, blob, time.Now().UTC().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.Wake()
+
+	failed := waitForJobStatus(t, st, job.ID, JobStatusFailed)
+	if failed.FailedItems != 1 {
+		t.Fatalf("expected 1 failed item, got %+v", failed)
+	}
+	if !mb.hasFile("src", "imp.rar") {
+		t.Fatal("CRITICAL: source file must NOT be deleted when F6 verification fails")
+	}
+}
+
+func TestEngine_DriveQuotaIsolationAndConflictPolicies(t *testing.T) {
+	st := openTestStore(t)
+	key := testMasterKey(t)
+	cipher, _ := NewEnvelopeCipher(key)
+	mb := newMockBackend()
+	t0 := time.Now().UTC().Truncate(time.Second)
+
+	// Quota test files
+	mb.putFile("src", "q1.bin", 10, "m1", t0)
+	mb.putFile("src", "ok.bin", 10, "m2", t0)
+	// Conflict test files
+	mb.putFile("src", "skip.txt", 10, "s1", t0)
+	mb.putFile("dst", "skip.txt", 10, "s1", t0)
+	mb.putFile("src", "diff.txt", 10, "new-md5", t0)
+	mb.putFile("dst", "diff.txt", 10, "old-md5", t0.Add(time.Hour))
+
+	mb.copyErrHook = func(srcRel, _ string) error {
+		if srcRel == "q1.bin" {
+			return errors.New("googleapi: Error 403: User rate limit exceeded., userRateLimitExceeded")
+		}
+		return nil
+	}
+
+	eng := NewEngine(st, cipher, mb, DefaultConfig())
+	if err := eng.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Stop()
+
+	envQuota := CredentialEnvelope{
+		Src:             cloudrelay.RemoteSpec{Type: "ftp", Label: "src"},
+		Dst:             cloudrelay.RemoteSpec{Type: "drive", Label: "dst"},
+		DriveAccountKey: "acc-quota",
+	}
+	blobQ, _ := cipher.Encrypt(envQuota)
+	jobQ, _, _ := st.CreateJob("pc-1", "PC 1", CreateJobRequest{
+		OpType: OpTypeCopy, ScanMode: ScanModeManifest, ManifestComplete: true,
+		ManifestItems: []SubmitRootItem{{Path: "q1.bin", Size: 10}},
+		Credentials:   envQuota,
+	}, blobQ, time.Now().UTC().Add(time.Hour))
+
+	envOther := CredentialEnvelope{
+		Src:             cloudrelay.RemoteSpec{Type: "ftp", Label: "src"},
+		Dst:             cloudrelay.RemoteSpec{Type: "drive", Label: "dst"},
+		DriveAccountKey: "acc-healthy",
+	}
+	blobO, _ := cipher.Encrypt(envOther)
+	jobO, _, _ := st.CreateJob("pc-2", "PC 2", CreateJobRequest{
+		OpType: OpTypeCopy, ConflictPolicy: ConflictSmartSkip, ScanMode: ScanModeManifest, ManifestComplete: true,
+		ManifestItems: []SubmitRootItem{
+			{Path: "ok.bin", Size: 10},
+			{Path: "skip.txt", Size: 10},
+			{Path: "diff.txt", Size: 10},
+		},
+		Credentials: envOther,
+	}, blobO, time.Now().UTC().Add(time.Hour))
+	eng.Wake()
+
+	pq := waitForJobStatus(t, st, jobQ.ID, JobStatusPausedQuota)
+	if pq.PauseReason != PauseReasonDailyLimit || pq.ResumeAfter == nil {
+		t.Fatalf("expected daily_limit pause with resume_after, got %+v", pq)
+	}
+	okJob := waitForJobStatus(t, st, jobO.ID, JobStatusCompleted)
+	if okJob.CompletedItems != 2 || okJob.SkippedItems != 1 {
+		t.Fatalf("expected 2 completed + 1 smart-skipped, got %+v", okJob)
+	}
+	if !mb.hasFile("dst", "diff (1).txt") {
+		t.Fatal("expected smart_skip with same size but different MD5 to auto-rename to diff (1).txt")
+	}
+}
+
+func TestEngine_GlobalAndPerHostConcurrencyCap(t *testing.T) {
+	st := openTestStore(t)
+	key := testMasterKey(t)
+	cipher, _ := NewEnvelopeCipher(key)
+	mb := newMockBackend()
+	mb.copyDelay = 60 * time.Millisecond
+
+	var items []SubmitRootItem
+	for i := 0; i < 6; i++ {
+		p := "f" + string(rune('0'+i)) + ".bin"
+		mb.putFile("src", p, 10, "", time.Now())
+		items = append(items, SubmitRootItem{Path: p, Size: 10})
+	}
+
+	cfg := DefaultConfig()
+	cfg.GlobalMaxConcurrent = 2
+	cfg.MaxPerHost = 1
+	eng := NewEngine(st, cipher, mb, cfg)
+	if err := eng.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Stop()
+
+	env := CredentialEnvelope{
+		Src:     cloudrelay.RemoteSpec{Type: "ftp", Label: "src"},
+		Dst:     cloudrelay.RemoteSpec{Type: "drive", Label: "dst"},
+		HostKey: "ftp://single-host:21",
+	}
+	blob, _ := cipher.Encrypt(env)
+	job, _, _ := st.CreateJob("pc-1", "PC 1", CreateJobRequest{
+		OpType: OpTypeCopy, ScanMode: ScanModeManifest, ManifestComplete: true,
+		ManifestItems: items, Credentials: env,
+	}, blob, time.Now().UTC().Add(time.Hour))
+	eng.Wake()
+
+	waitForJobStatus(t, st, job.ID, JobStatusCompleted)
+	if mb.maxActive.Load() > 1 {
+		t.Fatalf("expected max_per_host=1 to cap active transfers at 1, got %d", mb.maxActive.Load())
+	}
+}

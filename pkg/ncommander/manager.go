@@ -645,6 +645,27 @@ func (m *Manager) StartTransferWithOptions(
 		return err
 	}
 
+	if !forceLocal && m.transferEngine != nil {
+		if bridge := m.transferEngine.GetCloudRelay(); bridge != nil &&
+			bridge.IsEnabled() &&
+			bridge.ProviderName() == config.CloudRelayProviderRelayServer &&
+			bridge.SupportsPair(src, tgt) {
+			if rb, ok := bridge.(*NCommanderCloudRelayBridge); ok {
+				info, rErr := rb.SubmitServerJob(ctx, op, src, tgt, items, targetDir, conflict)
+				if rErr != nil {
+					return rErr
+				}
+				if m.transferEngine.queueDB != nil && info != nil {
+					_ = m.transferEngine.queueDB.UpsertRemoteRelayJob(*info, 0)
+				}
+				if info != nil {
+					m.transferEngine.log("INFO", fmt.Sprintf("☁️ Bulut Röle Sunucusuna teslim edildi (job=%s, %d kök öğe). Uygulamayı kapatabilirsiniz.", info.ID, len(items)))
+				}
+				return nil
+			}
+		}
+	}
+
 	return m.transferEngine.startTransferWithOptions(ctx, op, src, items, tgt, targetDir, conflict, workerCount, maxSpeedMBps, nil, "", forceLocal)
 }
 

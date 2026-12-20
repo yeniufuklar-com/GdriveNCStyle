@@ -1,0 +1,761 @@
+package relayserver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"path"
+	"strings"
+	"sync"
+	"time"
+
+	"gdrive_mirror_wails/pkg/cloudrelay"
+)
+
+const (
+	scanBatchSize          = 200
+	progressEmitInterval   = 500 * time.Millisecond
+	schedulerIdleSleep     = 50 * time.Millisecond
+	maxRenameAttempts      = 1000
+	quotaDailyResumeOffset = 24 * time.Hour
+)
+
+// EventBroker fans out persisted RelayEvents to live SSE subscribers.
+type EventBroker struct {
+	mu   sync.Mutex
+	next int64
+	subs map[int64]chan RelayEvent
+}
+
+// NewEventBroker constructs an EventBroker.
+func NewEventBroker() *EventBroker {
+	return &EventBroker{subs: make(map[int64]chan RelayEvent)}
+}
+
+// Subscribe registers a buffered channel receiving subsequent events.
+func (b *EventBroker) Subscribe(bufSize int) (<-chan RelayEvent, func()) {
+	if bufSize <= 0 {
+		bufSize = 64
+	}
+	ch := make(chan RelayEvent, bufSize)
+	b.mu.Lock()
+	b.next++
+	id := b.next
+	b.subs[id] = ch
+	b.mu.Unlock()
+
+	cancel := func() {
+		b.mu.Lock()
+		if existing, ok := b.subs[id]; ok {
+			delete(b.subs, id)
+			close(existing)
+		}
+		b.mu.Unlock()
+	}
+	return ch, cancel
+}
+
+// Publish broadcasts ev without blocking slow subscribers.
+func (b *EventBroker) Publish(ev RelayEvent) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, ch := range b.subs {
+		select {
+		case ch <- ev:
+		default:
+			// Drop live push for slow consumer; consumer reconciles via since_seq.
+		}
+	}
+}
+
+type activeItemHandle struct {
+	jobID  string
+	itemID int64
+	cancel context.CancelFunc
+}
+
+// Engine coordinates server-side scanning, fair multi-client scheduling,
+// conflict policies, F6 verified moves, Drive quota pauses, and credential TTL sweeps.
+type Engine struct {
+	store   *Store
+	cipher  *EnvelopeCipher
+	backend TransferBackend
+	cfg     Config
+	events  *EventBroker
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+
+	wakeCh chan struct{}
+
+	schedMu       sync.Mutex
+	lastClientID  string
+	activePerHost map[string]int
+	activeCount   int
+	activeItems   map[int64]activeItemHandle
+	activeScans   map[string]context.CancelFunc
+}
+
+// NewEngine creates an Engine wired to store, cipher, and backend.
+func NewEngine(store *Store, cipher *EnvelopeCipher, backend TransferBackend, cfg Config) *Engine {
+	cfg.Normalize()
+	broker := NewEventBroker()
+	store.SetEventListener(broker.Publish)
+	return &Engine{
+		store:         store,
+		cipher:        cipher,
+		backend:       backend,
+		cfg:           cfg,
+		events:        broker,
+		wakeCh:        make(chan struct{}, 1),
+		activePerHost: make(map[string]int),
+		activeItems:   make(map[int64]activeItemHandle),
+		activeScans:   make(map[string]context.CancelFunc),
+	}
+}
+
+// Events returns the live EventBroker for SSE streaming.
+func (e *Engine) Events() *EventBroker {
+	return e.events
+}
+
+// ActiveTransfers returns the current number of running transfer workers.
+func (e *Engine) ActiveTransfers() int {
+	e.schedMu.Lock()
+	defer e.schedMu.Unlock()
+	return e.activeCount
+}
+
+// Wake nudges the scanner and scheduler loops immediately after new work arrives.
+func (e *Engine) Wake() {
+	select {
+	case e.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+// Start recovers any interrupted work from prior crashes and launches background loops.
+func (e *Engine) Start(parent context.Context) error {
+	if parent == nil {
+		parent = context.Background()
+	}
+	if err := e.store.RecoverAfterRestart(); err != nil {
+		return fmt.Errorf("başlangıç kurtarma hatası: %w", err)
+	}
+	e.ctx, e.cancel = context.WithCancel(parent)
+
+	e.wg.Add(3)
+	go func() {
+		defer e.wg.Done()
+		e.scanLoop()
+	}()
+	go func() {
+		defer e.wg.Done()
+		e.scheduleLoop()
+	}()
+	go func() {
+		defer e.wg.Done()
+		e.maintenanceLoop()
+	}()
+	return nil
+}
+
+// Stop cancels all running workers and waits for background goroutines to exit.
+func (e *Engine) Stop() {
+	if e.cancel != nil {
+		e.cancel()
+	}
+	e.schedMu.Lock()
+	for _, h := range e.activeItems {
+		h.cancel()
+	}
+	for _, cfn := range e.activeScans {
+		cfn()
+	}
+	e.schedMu.Unlock()
+	e.wg.Wait()
+}
+
+func (e *Engine) cancelActiveForJob(jobID string) {
+	e.schedMu.Lock()
+	if sfn, ok := e.activeScans[jobID]; ok {
+		sfn()
+	}
+	for _, h := range e.activeItems {
+		if h.jobID == jobID {
+			h.cancel()
+		}
+	}
+	e.schedMu.Unlock()
+}
+
+// CancelJob marks the job CANCELLED (shredding credentials) and stops active transfers.
+func (e *Engine) CancelJob(jobID string) error {
+	if err := e.store.MarkJobTerminal(jobID, JobStatusCancelled, ""); err != nil {
+		return err
+	}
+	e.cancelActiveForJob(jobID)
+	e.Wake()
+	return nil
+}
+
+// PauseJob pauses the job and interrupts in-flight items so they return to PENDING.
+func (e *Engine) PauseJob(jobID string) error {
+	if err := e.store.PauseJob(jobID); err != nil {
+		return err
+	}
+	e.cancelActiveForJob(jobID)
+	return nil
+}
+
+// ResumeJob resumes a paused or quota-paused job and wakes the scheduler.
+func (e *Engine) ResumeJob(jobID string) error {
+	if err := e.store.ResumeJob(jobID); err != nil {
+		return err
+	}
+	e.Wake()
+	return nil
+}
+
+// RetryFailedItems re-queues failed items and wakes the scheduler.
+func (e *Engine) RetryFailedItems(jobID string) (int64, error) {
+	n, err := e.store.RetryFailedItems(jobID)
+	if err != nil {
+		return 0, err
+	}
+	e.Wake()
+	return n, nil
+}
+
+// DeleteJob cancels active work, shreds credentials, and removes the job.
+func (e *Engine) DeleteJob(jobID string) error {
+	e.cancelActiveForJob(jobID)
+	return e.store.DeleteJob(jobID)
+}
+
+func (e *Engine) sleepOrWake(d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-e.ctx.Done():
+		return false
+	case <-e.wakeCh:
+		return true
+	case <-t.C:
+		return true
+	}
+}
+
+func (e *Engine) maintenanceLoop() {
+	ticker := time.NewTicker(e.cfg.MaintenanceInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-e.ctx.Done():
+			return
+		case <-ticker.C:
+			now := time.Now().UTC()
+			if _, err := e.store.SweepExpiredCredentials(now); err != nil {
+				log.Printf("[relay-engine] TTL temizleme hatası: %v", err)
+			}
+			if e.cfg.QuotaAutoResumeDefault {
+				if resumed, err := e.store.ResumeDueQuotaJobs(now); err == nil && resumed > 0 {
+					e.Wake()
+				}
+			}
+		}
+	}
+}
+
+func (e *Engine) scanLoop() {
+	for {
+		if e.ctx.Err() != nil {
+			return
+		}
+		job, err := e.store.NextScanningJob()
+		if err != nil {
+			log.Printf("[relay-engine] tarama kuyruğu sorgu hatası: %v", err)
+			if !e.sleepOrWake(250 * time.Millisecond) {
+				return
+			}
+			continue
+		}
+		if job == nil {
+			if !e.sleepOrWake(schedulerIdleSleep) {
+				return
+			}
+			continue
+		}
+		e.runScanJob(job)
+	}
+}
+
+func (e *Engine) runScanJob(job *RelayJob) {
+	scanCtx, scanCancel := context.WithCancel(e.ctx)
+	e.schedMu.Lock()
+	e.activeScans[job.ID] = scanCancel
+	e.schedMu.Unlock()
+	defer func() {
+		scanCancel()
+		e.schedMu.Lock()
+		delete(e.activeScans, job.ID)
+		e.schedMu.Unlock()
+	}()
+
+	blob, expired, err := e.store.GetJobCredentials(job.ID)
+	if err != nil || len(blob) == 0 {
+		msg := "kimlik bilgileri bulunamadı"
+		if expired {
+			msg = "kimlik bilgilerinin süresi doldu"
+		}
+		_ = e.store.MarkJobTerminal(job.ID, JobStatusFailed, msg)
+		return
+	}
+	env, err := e.cipher.Decrypt(blob)
+	if err != nil {
+		_ = e.store.MarkJobTerminal(job.ID, JobStatusFailed, "kimlik zarfı çözülemedi: "+err.Error())
+		return
+	}
+	roots, err := e.store.GetJobRoots(job.ID)
+	if err != nil {
+		_ = e.store.MarkJobTerminal(job.ID, JobStatusFailed, "kök yollar okunamadı: "+err.Error())
+		return
+	}
+
+	batch := make([]SubmitRootItem, 0, scanBatchSize)
+	flush := func(complete bool) error {
+		if len(batch) == 0 && !complete {
+			return nil
+		}
+		toSend := batch
+		batch = make([]SubmitRootItem, 0, scanBatchSize)
+		return e.store.AppendManifestItems(job.ID, toSend, complete)
+	}
+
+	for _, root := range roots {
+		if scanCtx.Err() != nil {
+			return
+		}
+		rootPath := strings.Trim(strings.ReplaceAll(root.Path, "\\", "/"), "/")
+		rootName := strings.TrimSpace(root.Name)
+		if rootName == "" {
+			rootName = baseNameFromRel(rootPath)
+		}
+
+		if !root.IsDir {
+			batch = append(batch, SubmitRootItem{
+				Path:       rootPath,
+				Name:       rootName,
+				IsDir:      false,
+				RelTarget:  root.RelTarget,
+				TargetName: root.TargetName,
+				Size:       root.Size,
+			})
+			if len(batch) >= scanBatchSize {
+				if err := flush(false); err != nil {
+					if !errors.Is(err, ErrInvalidState) {
+						_ = e.store.MarkJobTerminal(job.ID, JobStatusFailed, err.Error())
+					}
+					return
+				}
+			}
+			continue
+		}
+
+		// Record the root directory itself (for F6 empty-dir cleanup)
+		rootDstRel := joinRel(root.RelTarget, rootName)
+		batch = append(batch, SubmitRootItem{
+			Path:      rootPath,
+			Name:      rootName,
+			IsDir:     true,
+			RelTarget: root.RelTarget,
+		})
+		if len(batch) >= scanBatchSize {
+			if err := flush(false); err != nil {
+				if !errors.Is(err, ErrInvalidState) {
+					_ = e.store.MarkJobTerminal(job.ID, JobStatusFailed, err.Error())
+				}
+				return
+			}
+		}
+
+		err := e.backend.ListRecursive(scanCtx, env.Src, rootPath, func(entry RemoteEntry) error {
+			if scanCtx.Err() != nil {
+				return scanCtx.Err()
+			}
+			entryPath := strings.Trim(strings.ReplaceAll(entry.Path, "\\", "/"), "/")
+			relInside := strings.TrimPrefix(entryPath, rootPath)
+			relInside = strings.TrimPrefix(relInside, "/")
+			relDir := ""
+			if idx := strings.LastIndex(relInside, "/"); idx >= 0 {
+				relDir = relInside[:idx]
+			}
+			batch = append(batch, SubmitRootItem{
+				Path:      entryPath,
+				Name:      entry.Name,
+				IsDir:     entry.IsDir,
+				RelTarget: joinRel(rootDstRel, relDir),
+				Size:      entry.Size,
+			})
+			if len(batch) >= scanBatchSize {
+				return flush(false)
+			}
+			return nil
+		})
+		if err != nil {
+			if scanCtx.Err() != nil {
+				return
+			}
+			if !errors.Is(err, ErrInvalidState) {
+				_ = e.store.MarkJobTerminal(job.ID, JobStatusFailed, "tarama hatası: "+err.Error())
+			}
+			return
+		}
+	}
+
+	if err := flush(true); err != nil && !errors.Is(err, ErrInvalidState) {
+		_ = e.store.MarkJobTerminal(job.ID, JobStatusFailed, err.Error())
+		return
+	}
+	e.Wake()
+}
+
+func (e *Engine) scheduleLoop() {
+	for {
+		if e.ctx.Err() != nil {
+			return
+		}
+		e.schedMu.Lock()
+		canRun := e.activeCount < e.cfg.GlobalMaxConcurrent
+		hostSnapshot := make(map[string]int, len(e.activePerHost))
+		for k, v := range e.activePerHost {
+			hostSnapshot[k] = v
+		}
+		lastCID := e.lastClientID
+		e.schedMu.Unlock()
+
+		if !canRun {
+			if !e.sleepOrWake(schedulerIdleSleep) {
+				return
+			}
+			continue
+		}
+
+		job, item, err := e.store.PickNextRunnableItem(hostSnapshot, e.cfg.MaxPerHost, lastCID)
+		if err != nil {
+			log.Printf("[relay-engine] zamanlayıcı hatası: %v", err)
+			if !e.sleepOrWake(100 * time.Millisecond) {
+				return
+			}
+			continue
+		}
+		if job == nil || item == nil {
+			if !e.sleepOrWake(schedulerIdleSleep) {
+				return
+			}
+			continue
+		}
+
+		itemCtx, itemCancel := context.WithCancel(e.ctx)
+		e.schedMu.Lock()
+		e.lastClientID = job.ClientID
+		e.activeCount++
+		if job.HostKey != "" {
+			e.activePerHost[job.HostKey]++
+		}
+		e.activeItems[item.ID] = activeItemHandle{
+			jobID:  job.ID,
+			itemID: item.ID,
+			cancel: itemCancel,
+		}
+		e.schedMu.Unlock()
+
+		e.wg.Add(1)
+		go func(j *RelayJob, it *RelayItem, ctx context.Context, cfn context.CancelFunc) {
+			defer e.wg.Done()
+			defer func() {
+				cfn()
+				e.schedMu.Lock()
+				e.activeCount--
+				if j.HostKey != "" {
+					e.activePerHost[j.HostKey]--
+					if e.activePerHost[j.HostKey] <= 0 {
+						delete(e.activePerHost, j.HostKey)
+					}
+				}
+				delete(e.activeItems, it.ID)
+				e.schedMu.Unlock()
+				e.Wake()
+			}()
+			e.executeItem(ctx, j, it)
+		}(job, item, itemCtx, itemCancel)
+	}
+}
+
+func isDriveQuotaError(err error) (bool, string) {
+	if err == nil {
+		return false, ""
+	}
+	lower := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(lower, "storagequotaexceeded"):
+		return true, PauseReasonStorageFull
+	case strings.Contains(lower, "dailylimitexceeded"),
+		strings.Contains(lower, "userratelimitexceeded"),
+		strings.Contains(lower, "quotaexceeded"):
+		return true, PauseReasonDailyLimit
+	default:
+		return false, ""
+	}
+}
+
+func buildRenamedPath(dstRel string, n int) string {
+	dir, file := path.Split(dstRel)
+	ext := path.Ext(file)
+	base := strings.TrimSuffix(file, ext)
+	if base == "" {
+		return fmt.Sprintf("%s%s (%d)", dir, file, n)
+	}
+	return fmt.Sprintf("%s%s (%d)%s", dir, base, n, ext)
+}
+
+func (e *Engine) findUniqueDstPath(ctx context.Context, dstSpec cloudrelay.RemoteSpec, dstRel string) (string, error) {
+	for i := 1; i <= maxRenameAttempts; i++ {
+		candidate := buildRenamedPath(dstRel, i)
+		_, exists, err := e.backend.Stat(ctx, dstSpec, candidate)
+		if err != nil {
+			return "", err
+		}
+		if !exists {
+			return candidate, nil
+		}
+	}
+	return "", fmt.Errorf("çakışmayan dosya adı bulunamadı: %s", dstRel)
+}
+
+func (e *Engine) handleItemCancellation(jobID string, itemID int64) {
+	j, err := e.store.GetJob(jobID)
+	if err != nil {
+		return
+	}
+	if j.Status == JobStatusPaused || j.Status == JobStatusPausedQuota || e.ctx.Err() != nil {
+		_ = e.store.RequeueItem(itemID)
+	}
+}
+
+func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem) {
+	blob, expired, err := e.store.GetJobCredentials(job.ID)
+	if err != nil || len(blob) == 0 {
+		msg := "kimlik bilgileri mevcut değil"
+		if expired {
+			msg = "kimlik bilgilerinin süresi doldu"
+		}
+		_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, msg)
+		e.maybeFinalizeJob(job, nil)
+		return
+	}
+
+	env, err := e.cipher.Decrypt(blob)
+	if err != nil {
+		_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, "kimlik zarfı çözülemedi")
+		e.maybeFinalizeJob(job, nil)
+		return
+	}
+
+	srcEntry, srcExists, err := e.backend.Stat(ctx, env.Src, item.SrcRelPath)
+	if err != nil {
+		if ctx.Err() != nil {
+			e.handleItemCancellation(job.ID, item.ID)
+			return
+		}
+		if ok, reason := isDriveQuotaError(err); ok {
+			e.pauseForQuota(job, item, reason, err.Error())
+			return
+		}
+		_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, err.Error())
+		e.maybeFinalizeJob(job, &env)
+		return
+	}
+	if !srcExists || srcEntry == nil {
+		_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, "kaynak dosya bulunamadı: "+item.SrcRelPath)
+		e.maybeFinalizeJob(job, &env)
+		return
+	}
+
+	expectedSize := srcEntry.Size
+	if expectedSize <= 0 && item.Size > 0 {
+		expectedSize = item.Size
+	}
+
+	dstRel := item.DstRelPath
+	dstEntry, dstExists, err := e.backend.Stat(ctx, env.Dst, dstRel)
+	if err != nil {
+		if ctx.Err() != nil {
+			e.handleItemCancellation(job.ID, item.ID)
+			return
+		}
+		if ok, reason := isDriveQuotaError(err); ok {
+			e.pauseForQuota(job, item, reason, err.Error())
+			return
+		}
+		_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, err.Error())
+		e.maybeFinalizeJob(job, &env)
+		return
+	}
+
+	if dstExists && dstEntry != nil {
+		switch job.ConflictPolicy {
+		case ConflictSkip:
+			_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusSkipped, 0, "")
+			e.maybeFinalizeJob(job, &env)
+			return
+		case ConflictRename:
+			uniquePath, uErr := e.findUniqueDstPath(ctx, env.Dst, dstRel)
+			if uErr != nil {
+				_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, uErr.Error())
+				e.maybeFinalizeJob(job, &env)
+				return
+			}
+			dstRel = uniquePath
+		case ConflictSmartSkip:
+			if dstEntry.Size == expectedSize {
+				sameTime := !srcEntry.ModTime.IsZero() && !dstEntry.ModTime.IsZero() &&
+					absDuration(srcEntry.ModTime.Sub(dstEntry.ModTime)) <= 2*time.Second
+				bothMD5 := srcEntry.MD5 != "" && dstEntry.MD5 != ""
+				sameMD5 := bothMD5 && strings.EqualFold(srcEntry.MD5, dstEntry.MD5)
+				diffMD5 := bothMD5 && !strings.EqualFold(srcEntry.MD5, dstEntry.MD5)
+
+				if sameTime || sameMD5 {
+					// Content already matches; for F6 move, safely remove source after verifying.
+					if job.OpType == OpTypeMove {
+						if dErr := e.backend.DeleteFile(ctx, env.Src, item.SrcRelPath); dErr != nil {
+							_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, "kaynak silinemedi: "+dErr.Error())
+							e.maybeFinalizeJob(job, &env)
+							return
+						}
+					}
+					_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusSkipped, 0, "")
+					e.maybeFinalizeJob(job, &env)
+					return
+				}
+				if diffMD5 {
+					uniquePath, uErr := e.findUniqueDstPath(ctx, env.Dst, dstRel)
+					if uErr != nil {
+						_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, uErr.Error())
+						e.maybeFinalizeJob(job, &env)
+						return
+					}
+					dstRel = uniquePath
+				}
+			}
+		case ConflictOverwrite:
+			// Proceed directly to overwrite destination.
+		}
+	}
+
+	var progMu sync.Mutex
+	var lastEmit time.Time
+	var lastRemoteID int64
+
+	remoteJobID, err := e.backend.CopyFile(ctx, job.ID, item.ID, env.Src, env.Dst, item.SrcRelPath, dstRel, expectedSize, func(pr cloudrelay.TransferProgress) {
+		progMu.Lock()
+		shouldEmit := time.Since(lastEmit) >= progressEmitInterval
+		if shouldEmit {
+			lastEmit = time.Now()
+		}
+		rid := lastRemoteID
+		progMu.Unlock()
+		if shouldEmit {
+			_ = e.store.UpdateItemProgress(job.ID, job.ClientID, item.ID, rid, pr.Bytes)
+		}
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			e.handleItemCancellation(job.ID, item.ID)
+			return
+		}
+		if ok, reason := isDriveQuotaError(err); ok {
+			e.pauseForQuota(job, item, reason, err.Error())
+			return
+		}
+		_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, err.Error())
+		e.maybeFinalizeJob(job, &env)
+		return
+	}
+
+	// F6 Move: verify destination existence, size, and MD5 (when both sides report MD5)
+	// before deleting the source file. Never delete source on verification mismatch.
+	if job.OpType == OpTypeMove {
+		verifiedDst, exists, vErr := e.backend.Stat(ctx, env.Dst, dstRel)
+		if vErr != nil {
+			_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, expectedSize, "F6 hedef doğrulama hatası: "+vErr.Error())
+			e.maybeFinalizeJob(job, &env)
+			return
+		}
+		if !exists || verifiedDst == nil {
+			_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, expectedSize, "F6 doğrulama başarısız: hedef dosya bulunamadı")
+			e.maybeFinalizeJob(job, &env)
+			return
+		}
+		if expectedSize > 0 && verifiedDst.Size != expectedSize {
+			_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, verifiedDst.Size,
+				fmt.Sprintf("F6 doğrulama başarısız: boyut uyuşmuyor (kaynak=%d, hedef=%d)", expectedSize, verifiedDst.Size))
+			e.maybeFinalizeJob(job, &env)
+			return
+		}
+		if srcEntry.MD5 != "" && verifiedDst.MD5 != "" && !strings.EqualFold(srcEntry.MD5, verifiedDst.MD5) {
+			_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, verifiedDst.Size,
+				"F6 doğrulama başarısız: MD5 uyuşmuyor")
+			e.maybeFinalizeJob(job, &env)
+			return
+		}
+		if dErr := e.backend.DeleteFile(ctx, env.Src, item.SrcRelPath); dErr != nil {
+			_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, expectedSize, "F6 kaynak silinemedi: "+dErr.Error())
+			e.maybeFinalizeJob(job, &env)
+			return
+		}
+	}
+
+	_ = e.store.UpdateItemProgress(job.ID, job.ClientID, item.ID, remoteJobID, expectedSize)
+	_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusCompleted, expectedSize, "")
+	e.maybeFinalizeJob(job, &env)
+}
+
+func (e *Engine) pauseForQuota(job *RelayJob, item *RelayItem, reason, errMsg string) {
+	_ = e.store.RequeueItem(item.ID)
+	var resumeAfter *time.Time
+	if reason == PauseReasonDailyLimit {
+		t := time.Now().UTC().Add(quotaDailyResumeOffset)
+		resumeAfter = &t
+	}
+	_ = e.store.PauseJobsByDriveAccount(job.DriveAccountKey, job.ID, reason, resumeAfter, errMsg)
+}
+
+func (e *Engine) maybeFinalizeJob(job *RelayJob, env *CredentialEnvelope) {
+	// Before shredding credentials on COMPLETED, run F6 empty source directory cleanup
+	// only when there were zero failures and zero skips.
+	if job.OpType == OpTypeMove && env != nil {
+		remaining, err := e.store.HasPendingOrRunningFiles(job.ID)
+		if err == nil && !remaining {
+			if fresh, gErr := e.store.GetJob(job.ID); gErr == nil &&
+				fresh.Status == JobStatusRunning &&
+				fresh.FailedItems == 0 && fresh.SkippedItems == 0 {
+				if dirs, dErr := e.store.ListCompletedDirItems(job.ID); dErr == nil {
+					for _, dir := range dirs {
+						_ = e.backend.RemoveEmptyDir(e.ctx, env.Src, dir.SrcRelPath)
+					}
+				}
+			}
+		}
+	}
+	_, _, _ = e.store.FinalizeJobIfDone(job.ID)
+}
+
+func absDuration(d time.Duration) time.Duration {
+	if d < 0 {
+		return -d
+	}
+	return d
+}

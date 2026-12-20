@@ -20,6 +20,138 @@ export namespace cloudrelay {
 	        this.error = source["error"];
 	    }
 	}
+	export class RelayClientInfo {
+	    client_id: string;
+	    client_name: string;
+	    // Go type: time
+	    last_seen_at: any;
+	    active_jobs: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new RelayClientInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.client_id = source["client_id"];
+	        this.client_name = source["client_name"];
+	        this.last_seen_at = this.convertValues(source["last_seen_at"], null);
+	        this.active_jobs = source["active_jobs"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class RelayJobInfo {
+	    id: string;
+	    idempotency_key?: string;
+	    client_id: string;
+	    client_name?: string;
+	    op_type: string;
+	    conflict_policy: string;
+	    priority: number;
+	    status: string;
+	    scan_mode: string;
+	    target_dir?: string;
+	    host_key?: string;
+	    drive_account_key?: string;
+	    total_items: number;
+	    completed_items: number;
+	    skipped_items: number;
+	    failed_items: number;
+	    total_bytes: number;
+	    transferred_bytes: number;
+	    pause_reason?: string;
+	    // Go type: time
+	    resume_after?: any;
+	    last_error?: string;
+	    has_credentials: boolean;
+	    credentials_expired: boolean;
+	    // Go type: time
+	    created_at: any;
+	    // Go type: time
+	    updated_at: any;
+	
+	    static createFrom(source: any = {}) {
+	        return new RelayJobInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.idempotency_key = source["idempotency_key"];
+	        this.client_id = source["client_id"];
+	        this.client_name = source["client_name"];
+	        this.op_type = source["op_type"];
+	        this.conflict_policy = source["conflict_policy"];
+	        this.priority = source["priority"];
+	        this.status = source["status"];
+	        this.scan_mode = source["scan_mode"];
+	        this.target_dir = source["target_dir"];
+	        this.host_key = source["host_key"];
+	        this.drive_account_key = source["drive_account_key"];
+	        this.total_items = source["total_items"];
+	        this.completed_items = source["completed_items"];
+	        this.skipped_items = source["skipped_items"];
+	        this.failed_items = source["failed_items"];
+	        this.total_bytes = source["total_bytes"];
+	        this.transferred_bytes = source["transferred_bytes"];
+	        this.pause_reason = source["pause_reason"];
+	        this.resume_after = this.convertValues(source["resume_after"], null);
+	        this.last_error = source["last_error"];
+	        this.has_credentials = source["has_credentials"];
+	        this.credentials_expired = source["credentials_expired"];
+	        this.created_at = this.convertValues(source["created_at"], null);
+	        this.updated_at = this.convertValues(source["updated_at"], null);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class RelaySupervisorStatusResponse {
+	    active: boolean;
+	    password_version: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new RelaySupervisorStatusResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.active = source["active"];
+	        this.password_version = source["password_version"];
+	    }
+	}
 
 }
 
@@ -36,6 +168,12 @@ export namespace config {
 	    ca_cert_pem?: string;
 	    max_concurrent_transfers: number;
 	    ftps_allow_self_signed: boolean;
+	    client_id?: string;
+	    client_name?: string;
+	    supervisor_token?: string;
+	    supervisor_active?: boolean;
+	    clear_supervisor_token?: boolean;
+	    last_relay_event_seq?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new CloudRelayConfig(source);
@@ -53,6 +191,12 @@ export namespace config {
 	        this.ca_cert_pem = source["ca_cert_pem"];
 	        this.max_concurrent_transfers = source["max_concurrent_transfers"];
 	        this.ftps_allow_self_signed = source["ftps_allow_self_signed"];
+	        this.client_id = source["client_id"];
+	        this.client_name = source["client_name"];
+	        this.supervisor_token = source["supervisor_token"];
+	        this.supervisor_active = source["supervisor_active"];
+	        this.clear_supervisor_token = source["clear_supervisor_token"];
+	        this.last_relay_event_seq = source["last_relay_event_seq"];
 	    }
 	}
 	export class ShareServiceConfig {
@@ -2854,6 +2998,51 @@ export namespace shareservice {
 	        this.entries = this.convertValues(source["entries"], AuditEntry);
 	        this.log_dir = source["log_dir"];
 	        this.total = source["total"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class RelaySyncStatus {
+	    enabled: boolean;
+	    connected: boolean;
+	    provider?: string;
+	    last_seq: number;
+	    // Go type: time
+	    last_sync_at?: any;
+	    last_error?: string;
+	    mirrored_jobs: number;
+	    supervisor_invalidated?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new RelaySyncStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.connected = source["connected"];
+	        this.provider = source["provider"];
+	        this.last_seq = source["last_seq"];
+	        this.last_sync_at = this.convertValues(source["last_sync_at"], null);
+	        this.last_error = source["last_error"];
+	        this.mirrored_jobs = source["mirrored_jobs"];
+	        this.supervisor_invalidated = source["supervisor_invalidated"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

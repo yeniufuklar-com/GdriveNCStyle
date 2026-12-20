@@ -491,6 +491,9 @@
                         <button type="button" id="nc-search-status-pill" class="nc-search-status-pill" style="display: none;" data-i18n-title="search_pill_title" title="Arama penceresini aç">
                             <span id="nc-search-status-pill-text"></span>
                         </button>
+                        <button type="button" id="nc-relay-jobs-pill" class="nc-queue-badge-btn" style="display: none; cursor: pointer;" data-i18n-title="relay_jobs_pill_title" title="Bulut Röle İşleri (7/24)">
+                            <span data-i18n="relay_jobs_pill_label">☁️ Bulut İşleri</span>
+                        </button>
                         <button type="button" id="nc-queue-badge" class="nc-queue-badge-btn" title="Aktarım Kuyruğunu Aç/Kapat (Ctrl+J / Alt+Q)" data-i18n-title="nc_queue_toggle_title" style="cursor: pointer;">
                             <span data-i18n="nc_queue_label">📋 Kuyruk:</span> <span id="nc-queue-badge-val">0</span>
                         </button>
@@ -1390,7 +1393,8 @@
                         <div>
                             <label for="cloudrelay-provider-select" class="svc-field-lbl" data-i18n="settings_cloudrelay_provider">Röle Sağlayıcısı</label>
                             <select id="cloudrelay-provider-select" class="form-control svc-input">
-                                <option value="rclone_daemon" data-i18n="settings_cloudrelay_provider_daemon">Rclone Daemon (e2-micro / VPS — Aktif)</option>
+                                <option value="rclone_daemon" data-i18n="settings_cloudrelay_provider_daemon">Rclone Daemon (e2-micro / VPS — Doğrudan)</option>
+                                <option value="relay_server" data-i18n="settings_cloudrelay_provider_relay_server">GDriveTools Bulut Röle Sunucusu (7/24 Kuyruk + Supervisor)</option>
                                 <option value="cloud_run_jobs" disabled data-i18n="settings_cloudrelay_provider_cloudrun">Google Cloud Run Jobs (Yakında)</option>
                             </select>
                         </div>
@@ -1440,11 +1444,71 @@
                             <span data-i18n="settings_cloudrelay_ftps_self_signed" style="font-size: 12.5px; font-weight: 500; color: var(--text-color);">FTPS sunucularında kendi imzalı (self-signed) sertifikalara izin ver</span>
                         </label>
                     </div>
+
+                    <div id="cloudrelay-server-identity-card" class="svc-card" style="display: none;">
+                        <div class="svc-section-title" data-i18n="settings_cloudrelay_device_title">💻 Cihaz Kimliği (Çoklu Bilgisayar)</div>
+                        <div class="svc-grid-2">
+                            <div>
+                                <label for="cloudrelay-client-name" class="svc-field-lbl" data-i18n="settings_cloudrelay_client_name">Cihaz Adı (Görünür Etiket)</label>
+                                <input type="text" id="cloudrelay-client-name" class="form-control svc-input" placeholder="Ofis-PC" />
+                            </div>
+                            <div>
+                                <label for="cloudrelay-client-id" class="svc-field-lbl" data-i18n="settings_cloudrelay_client_id">Cihaz ID (Salt Okunur)</label>
+                                <input type="text" id="cloudrelay-client-id" class="form-control svc-input" readonly style="opacity: 0.75; font-family: monospace; font-size: 11px;" />
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="cloudrelay-supervisor-card" class="svc-card" style="display: none;">
+                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px;">
+                            <div>
+                                <div class="svc-section-title" style="margin: 0;" data-i18n="settings_cloudrelay_sup_title">🛡️ Supervisor Yetkisi</div>
+                                <div style="font-size: 11px; color: var(--text-muted);" data-i18n="settings_cloudrelay_sup_desc">Tüm cihazların bulut işlerini izlemek, iptal etmek, silmek ve parolayı değiştirmek için sunucu tarafından onaylanır.</div>
+                            </div>
+                            <span id="cloudrelay-supervisor-badge" class="svc-badge svc-badge-uninstalled" data-i18n="settings_cloudrelay_sup_inactive">⚪ Pasif</span>
+                        </div>
+                        <div id="cloudrelay-sup-login-row" style="display: flex; gap: 8px; align-items: center; margin-top: 8px;">
+                            <input type="password" id="cloudrelay-sup-password" class="form-control svc-input" data-i18n-placeholder="settings_cloudrelay_sup_pass_ph" placeholder="Supervisor parolası" style="flex: 1;" />
+                            <button type="button" id="btn-cloudrelay-sup-login" class="btn btn-primary btn-sm" style="white-space: nowrap;" data-i18n="settings_cloudrelay_sup_btn_login">🛡️ Onayla / Giriş</button>
+                        </div>
+                        <div id="cloudrelay-sup-active-panel" style="display: none; flex-direction: column; gap: 8px; margin-top: 8px;">
+                            <div style="display: flex; gap: 8px; align-items: center;">
+                                <input type="password" id="cloudrelay-sup-new-password" class="form-control svc-input" data-i18n-placeholder="settings_cloudrelay_sup_new_pass_ph" placeholder="Yeni supervisor parolası (en az 8 karakter)" style="flex: 1;" />
+                                <button type="button" id="btn-cloudrelay-sup-change-pass" class="btn btn-outline btn-sm" style="white-space: nowrap;" data-i18n="settings_cloudrelay_sup_btn_change">🔑 Parolayı Değiştir</button>
+                                <button type="button" id="btn-cloudrelay-sup-logout" class="btn btn-outline btn-sm" style="white-space: nowrap;" data-i18n="settings_cloudrelay_sup_btn_logout">Çıkış</button>
+                            </div>
+                        </div>
+                        <div id="cloudrelay-sup-result" style="font-size: 11.5px; color: var(--text-muted); margin-top: 4px; overflow-wrap: anywhere;"></div>
+                    </div>
                 </div>
             </div>
             <div class="modal-footer" style="padding: 10px 16px; background: #f8fafc; border-top: 1px solid var(--border-color); display: flex; justify-content: flex-end; gap: 8px;">
                 <button id="btn-save-and-close-settings" class="btn btn-primary" data-i18n="btn_save_and_close">Tamam / Kaydet</button>
             </div>
+        </div>
+    </div>
+
+    <!-- CLOUD RELAY JOBS MODAL (7/24 SERVER + SUPERVISOR) -->
+    <div id="modal-cloudrelay-jobs" class="modal-overlay" style="display: none; z-index: 10015;">
+        <div class="modal-card" style="max-width: 960px; width: 95vw; max-height: 86vh; border-radius: 12px; display: flex; flex-direction: column; overflow: hidden;">
+            <div class="modal-header" style="padding: 12px 16px; background: #0f172a; color: #fff; display: flex; justify-content: space-between; align-items: center;">
+                <div style="display: flex; align-items: center; gap: 10px;">
+                    <span style="font-weight: 700; font-size: 14px;" data-i18n="relay_jobs_title">☁️ Bulut Röle İşleri (7/24)</span>
+                    <span id="relay-jobs-sup-indicator" class="svc-badge svc-badge-running" style="display: none;">🛡️ Supervisor</span>
+                </div>
+                <button type="button" id="btn-close-relay-jobs" class="btn btn-sm btn-outline" style="color: #fff; border-color: rgba(255,255,255,0.3);">✕</button>
+            </div>
+            <div style="padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--border-color); flex-wrap: wrap;">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                    <select id="relay-jobs-client-filter" class="form-control svc-input" style="display: none; min-width: 190px;">
+                        <option value="" data-i18n="relay_jobs_filter_own">Sadece bu cihaz</option>
+                        <option value="__ALL__" data-i18n="relay_jobs_filter_all">Tüm cihazlar</option>
+                    </select>
+                    <span id="relay-jobs-sync-info" style="font-size: 11.5px; color: var(--text-muted);"></span>
+                </div>
+                <button type="button" id="btn-relay-jobs-refresh" class="btn btn-outline btn-sm" data-i18n="btn_refresh">🔄 Yenile</button>
+            </div>
+            <div id="relay-jobs-list" style="padding: 12px 14px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 8px;"></div>
         </div>
     </div>
 

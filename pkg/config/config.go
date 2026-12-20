@@ -156,6 +156,7 @@ type AppConfig struct {
 // Cloud relay provider identifiers.
 const (
 	CloudRelayProviderRcloneDaemon = "rclone_daemon"
+	CloudRelayProviderRelayServer  = "relay_server"
 	CloudRelayProviderCloudRunJobs = "cloud_run_jobs"
 
 	DefaultCloudRelayMaxConcurrent = 2
@@ -164,10 +165,11 @@ const (
 )
 
 // CloudRelayConfig holds settings for remote-to-remote cloud relay transfers
-// (e.g. FTP/SFTP <-> Google Drive via an rclone RC daemon or future Cloud Run Jobs).
+// (e.g. FTP/SFTP <-> Google Drive via an rclone RC daemon, 24/7 gdrivetools-relay server,
+// or future Cloud Run Jobs).
 type CloudRelayConfig struct {
 	Enabled                bool   `json:"enabled"`
-	Provider               string `json:"provider"` // "rclone_daemon" (active), "cloud_run_jobs" (future)
+	Provider               string `json:"provider"` // "rclone_daemon", "relay_server", "cloud_run_jobs"
 	EndpointURL            string `json:"endpoint_url,omitempty"`
 	Username               string `json:"username,omitempty"`
 	Password               string `json:"password,omitempty"`
@@ -176,6 +178,14 @@ type CloudRelayConfig struct {
 	CACertPEM              string `json:"ca_cert_pem,omitempty"` // accepts Base64-encoded PEM or raw PEM
 	MaxConcurrentTransfers int    `json:"max_concurrent_transfers"`
 	FTPSAllowSelfSigned    bool   `json:"ftps_allow_self_signed"`
+
+	// 24/7 Relay Server (multi-client + supervisor) settings
+	ClientID             string `json:"client_id,omitempty"`
+	ClientName           string `json:"client_name,omitempty"`
+	SupervisorToken      string `json:"supervisor_token,omitempty"`
+	SupervisorActive     bool   `json:"supervisor_active,omitempty"`
+	ClearSupervisorToken bool   `json:"clear_supervisor_token,omitempty"`
+	LastRelayEventSeq    int64  `json:"last_relay_event_seq,omitempty"`
 }
 
 // DefaultCloudRelayConfig returns safe defaults tuned for an e2-micro (1 GB RAM) relay.
@@ -205,7 +215,15 @@ func (c *CloudRelayConfig) DecryptPassword() (string, error) {
 	return DecryptPassword(c.Password)
 }
 
-// SanitizeForUI removes the encrypted/plaintext relay password before sending config to the frontend.
+// DecryptSupervisorToken decrypts the stored supervisor session token if present.
+func (c *CloudRelayConfig) DecryptSupervisorToken() (string, error) {
+	if c == nil || strings.TrimSpace(c.SupervisorToken) == "" {
+		return "", nil
+	}
+	return DecryptPassword(c.SupervisorToken)
+}
+
+// SanitizeForUI removes encrypted/plaintext secrets before sending config to the frontend.
 func (c *CloudRelayConfig) SanitizeForUI() {
 	if c == nil {
 		return
@@ -213,6 +231,9 @@ func (c *CloudRelayConfig) SanitizeForUI() {
 	c.PasswordSet = strings.TrimSpace(c.Password) != ""
 	c.Password = ""
 	c.ClearPassword = false
+	c.SupervisorActive = strings.TrimSpace(c.SupervisorToken) != ""
+	c.SupervisorToken = ""
+	c.ClearSupervisorToken = false
 }
 
 // CloudRelayConfigValue returns a normalized copy of AppConfig.CloudRelay.
@@ -231,6 +252,8 @@ func NormalizeCloudRelayConfig(c *CloudRelayConfig) {
 		return
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Provider)) {
+	case CloudRelayProviderRelayServer:
+		c.Provider = CloudRelayProviderRelayServer
 	case CloudRelayProviderCloudRunJobs:
 		c.Provider = CloudRelayProviderCloudRunJobs
 	default:
@@ -239,6 +262,11 @@ func NormalizeCloudRelayConfig(c *CloudRelayConfig) {
 	c.EndpointURL = strings.TrimRight(strings.TrimSpace(c.EndpointURL), "/")
 	c.Username = strings.TrimSpace(c.Username)
 	c.CACertPEM = strings.TrimSpace(c.CACertPEM)
+	c.ClientID = strings.TrimSpace(c.ClientID)
+	c.ClientName = strings.TrimSpace(c.ClientName)
+	if c.LastRelayEventSeq < 0 {
+		c.LastRelayEventSeq = 0
+	}
 	c.MaxConcurrentTransfers = clampInt(c.MaxConcurrentTransfers, MinCloudRelayMaxConcurrent, MaxCloudRelayMaxConcurrent, DefaultCloudRelayMaxConcurrent)
 }
 
@@ -715,14 +743,32 @@ func KeepBackendOnlySettings(cfg *AppConfig, onDisk *AppConfig) {
 		if onDisk != nil && onDisk.CloudRelay != nil {
 			cfg.CloudRelay = onDisk.CloudRelay.Clone()
 		}
-	} else if cfg.CloudRelay.ClearPassword {
-		cfg.CloudRelay.Password = ""
-		cfg.CloudRelay.PasswordSet = false
-		cfg.CloudRelay.ClearPassword = false
 	} else {
-		trimmedPwd := strings.TrimSpace(cfg.CloudRelay.Password)
-		if (trimmedPwd == "" || trimmedPwd == "********") && onDisk != nil && onDisk.CloudRelay != nil {
-			cfg.CloudRelay.Password = onDisk.CloudRelay.Password
+		if cfg.CloudRelay.ClearPassword {
+			cfg.CloudRelay.Password = ""
+			cfg.CloudRelay.PasswordSet = false
+			cfg.CloudRelay.ClearPassword = false
+		} else {
+			trimmedPwd := strings.TrimSpace(cfg.CloudRelay.Password)
+			if (trimmedPwd == "" || trimmedPwd == "********") && onDisk != nil && onDisk.CloudRelay != nil {
+				cfg.CloudRelay.Password = onDisk.CloudRelay.Password
+			}
+		}
+		if cfg.CloudRelay.ClearSupervisorToken {
+			cfg.CloudRelay.SupervisorToken = ""
+			cfg.CloudRelay.SupervisorActive = false
+			cfg.CloudRelay.ClearSupervisorToken = false
+		} else {
+			trimmedSup := strings.TrimSpace(cfg.CloudRelay.SupervisorToken)
+			if trimmedSup == "" && onDisk != nil && onDisk.CloudRelay != nil {
+				cfg.CloudRelay.SupervisorToken = onDisk.CloudRelay.SupervisorToken
+			}
+		}
+		if strings.TrimSpace(cfg.CloudRelay.ClientID) == "" && onDisk != nil && onDisk.CloudRelay != nil {
+			cfg.CloudRelay.ClientID = onDisk.CloudRelay.ClientID
+		}
+		if cfg.CloudRelay.LastRelayEventSeq == 0 && onDisk != nil && onDisk.CloudRelay != nil {
+			cfg.CloudRelay.LastRelayEventSeq = onDisk.CloudRelay.LastRelayEventSeq
 		}
 	}
 	NormalizeConfig(cfg)
@@ -863,8 +909,19 @@ func SaveConfigToPath(cfg *AppConfig, configPath string) error {
 				}
 				relayCopy.Password = enc
 			}
+			if relayCopy.ClearSupervisorToken {
+				relayCopy.SupervisorToken = ""
+			} else if strings.TrimSpace(relayCopy.SupervisorToken) != "" && !strings.HasPrefix(relayCopy.SupervisorToken, EncryptedPrefix) {
+				enc, err := EncryptPassword(relayCopy.SupervisorToken)
+				if err != nil {
+					return err
+				}
+				relayCopy.SupervisorToken = enc
+			}
 			relayCopy.ClearPassword = false
 			relayCopy.PasswordSet = false
+			relayCopy.ClearSupervisorToken = false
+			relayCopy.SupervisorActive = false
 			normalized.CloudRelay = relayCopy
 		}
 		NormalizeConfig(&normalized)

@@ -9,6 +9,7 @@ import (
 	"gdrive_mirror_wails/pkg/cloudrelay"
 	"gdrive_mirror_wails/pkg/config"
 	"gdrive_mirror_wails/pkg/gdrive"
+	"github.com/google/uuid"
 )
 
 // CloudRelayBridge connects TransferEngine to a configured cloudrelay.Provider.
@@ -290,4 +291,142 @@ func (b *NCommanderCloudRelayBridge) CopyFile(
 		}
 	})
 	return err
+}
+
+func relayHostKeyForSource(fs FileSource) string {
+	switch s := fs.(type) {
+	case *FTPFileSource:
+		p := s.GetProfile()
+		port := p.Port
+		if port <= 0 {
+			port = 21
+		}
+		scheme := "ftp"
+		if p.TLS || strings.EqualFold(p.Protocol, "ftps") {
+			scheme = "ftps"
+		}
+		return fmt.Sprintf("%s://%s:%d", scheme, strings.ToLower(strings.TrimSpace(p.Host)), port)
+	case *SFTPFileSource:
+		p := s.GetProfile()
+		port := p.Port
+		if port <= 0 {
+			port = 22
+		}
+		return fmt.Sprintf("sftp://%s:%d", strings.ToLower(strings.TrimSpace(p.Host)), port)
+	default:
+		return ""
+	}
+}
+
+func relayConflictString(conflict ConflictAction) string {
+	switch conflict {
+	case ConflictOverwrite:
+		return "overwrite"
+	case ConflictRename:
+		return "rename"
+	case ConflictSkip:
+		return "skip"
+	default:
+		return "smart_skip"
+	}
+}
+
+func relayOpString(op OperationType) string {
+	if op == OpMove {
+		return "move"
+	}
+	return "copy"
+}
+
+// RelayServerClient returns the underlying *cloudrelay.RelayServerClient when configured.
+func (b *NCommanderCloudRelayBridge) RelayServerClient() *cloudrelay.RelayServerClient {
+	if b == nil {
+		return nil
+	}
+	b.mu.RLock()
+	prov := b.provider
+	b.mu.RUnlock()
+	if cli, ok := prov.(*cloudrelay.RelayServerClient); ok {
+		return cli
+	}
+	return nil
+}
+
+// SubmitServerJob submits a server_scan transfer job to gdrivetools-relay and returns immediately (202 Accepted).
+func (b *NCommanderCloudRelayBridge) SubmitServerJob(
+	ctx context.Context,
+	op OperationType,
+	src FileSource,
+	tgt FileSource,
+	items []string,
+	targetDir string,
+	conflict ConflictAction,
+) (*cloudrelay.RelayJobInfo, error) {
+	cli := b.RelayServerClient()
+	if cli == nil {
+		return nil, fmt.Errorf("Bulut Röle Sunucusu istemcisi hazır değil")
+	}
+	b.mu.RLock()
+	allowSelfSigned := b.cfg != nil && b.cfg.FTPSAllowSelfSigned
+	b.mu.RUnlock()
+
+	roots := make([]cloudrelay.RelaySubmitItem, 0, len(items))
+	for _, rawPath := range items {
+		trimmed := strings.TrimSpace(rawPath)
+		if trimmed == "" {
+			continue
+		}
+		isDir := false
+		var size int64
+		if info, sErr := src.Stat(ctx, trimmed); sErr == nil && info != nil {
+			isDir = info.IsDir
+			size = info.Size
+		}
+		rel := strings.Trim(strings.ReplaceAll(trimmed, "\\", "/"), "/")
+		roots = append(roots, cloudrelay.RelaySubmitItem{
+			Path:  rel,
+			Name:  extractBaseName(rel),
+			IsDir: isDir,
+			Size:  size,
+		})
+	}
+	if len(roots) == 0 {
+		return nil, fmt.Errorf("aktarılacak geçerli öğe bulunamadı")
+	}
+
+	srcSpec, err := b.buildRemoteSpec(ctx, src, "", "", "", true, allowSelfSigned)
+	if err != nil {
+		return nil, err
+	}
+	dstSpec, err := b.buildRemoteSpec(ctx, tgt, "", targetDir, "", false, allowSelfSigned)
+	if err != nil {
+		return nil, err
+	}
+
+	driveKey := ""
+	if gd, ok := tgt.(*GDriveFileSource); ok {
+		driveKey = b.resolveAccountID(gd)
+	} else if gd, ok := src.(*GDriveFileSource); ok {
+		driveKey = b.resolveAccountID(gd)
+	}
+	hostKey := relayHostKeyForSource(src)
+	if hostKey == "" {
+		hostKey = relayHostKeyForSource(tgt)
+	}
+
+	req := cloudrelay.RelayCreateJobRequest{
+		IdempotencyKey: uuid.NewString(),
+		OpType:         relayOpString(op),
+		ConflictPolicy: relayConflictString(conflict),
+		ScanMode:       "server_scan",
+		Roots:          roots,
+		TargetDir:      strings.Trim(strings.ReplaceAll(targetDir, "\\", "/"), "/"),
+		Credentials: cloudrelay.RelayCredentialEnvelope{
+			Src:             srcSpec,
+			Dst:             dstSpec,
+			DriveAccountKey: driveKey,
+			HostKey:         hostKey,
+		},
+	}
+	return cli.CreateJob(ctx, req)
 }

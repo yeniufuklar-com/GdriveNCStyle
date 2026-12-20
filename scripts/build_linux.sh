@@ -47,6 +47,10 @@ echo "2b. Linux 7/24 paylaşım servisi (gdrivetools-service) derleniyor..."
 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o build/bin/gdrivetools-service ./cmd/gdrivetools-service
 chmod +x build/bin/gdrivetools-service
 
+echo "2c. Linux 7/24 bulut röle sunucusu (gdrivetools-relay) derleniyor..."
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o build/bin/gdrivetools-relay ./cmd/gdrivetools-relay
+chmod +x build/bin/gdrivetools-relay
+
 # Dil dosyalarını ve korunan JSON yapılandırmalarını geri yükle
 echo "3. Yapılandırma ve dil dosyaları güvenceye alınıyor..."
 mkdir -p build/bin/lang

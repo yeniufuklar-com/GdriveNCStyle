@@ -3794,6 +3794,9 @@ func (a *App) applyCloudRelayConfig(cfg *config.AppConfig) {
 	if a.ncManager == nil || cfg == nil {
 		return
 	}
+	if a.ensureCloudRelayClientIdentity(cfg) {
+		_ = config.SaveConfig(cfg)
+	}
 	relayCfg := cfg.CloudRelayConfigValue()
 	if !relayCfg.Enabled {
 		a.ncManager.SetCloudRelay(ncommander.NewNCommanderCloudRelayBridge(&relayCfg, nil, nil, a.defaultAccountID))

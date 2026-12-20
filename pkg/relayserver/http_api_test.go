@@ -1,0 +1,263 @@
+package relayserver
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"gdrive_mirror_wails/pkg/cloudrelay"
+)
+
+func setupTestAPIServer(t *testing.T) (*Server, *httptest.Server, *Store, *mockBackend) {
+	t.Helper()
+	st := openTestStore(t)
+	if _, err := st.EnsureSupervisorPassword("InitSupPass!1"); err != nil {
+		t.Fatal(err)
+	}
+	key := testMasterKey(t)
+	cipher, _ := NewEnvelopeCipher(key)
+	mb := newMockBackend()
+	cfg := DefaultConfig()
+	cfg.Version = "3.10.02-test"
+	cfg.APIToken = "api-secret-token"
+	eng := NewEngine(st, cipher, mb, cfg)
+	if err := eng.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(eng.Stop)
+
+	srv := NewServer(cfg, st, cipher, eng, key)
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	return srv, ts, st, mb
+}
+
+func doAPIRequest(t *testing.T, method, url, clientID, clientName, supToken string, body any) *http.Response {
+	t.Helper()
+	var reader io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, url, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer api-secret-token")
+	if clientID != "" {
+		req.Header.Set("X-Client-ID", clientID)
+	}
+	if clientName != "" {
+		req.Header.Set("X-Client-Name", clientName)
+	}
+	if supToken != "" {
+		req.Header.Set("X-Supervisor-Token", supToken)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+func TestHTTPAPI_ClientIsolationSupervisorAuthBanAndRotation(t *testing.T) {
+	_, ts, _, mb := setupTestAPIServer(t)
+	mb.putFile("src", "doc.pdf", 42, "md5", time.Now())
+
+	// 1. Client A submits a job -> 202 Accepted, credentials never returned.
+	createResp := doAPIRequest(t, http.MethodPost, ts.URL+"/api/v1/jobs", "pc-a", "Office", "", CreateJobRequest{
+		OpType: OpTypeCopy, ScanMode: ScanModeManifest, ManifestComplete: false,
+		ManifestItems: []SubmitRootItem{{Path: "doc.pdf", Name: "doc.pdf", Size: 42}},
+		Credentials: CredentialEnvelope{
+			Src: cloudrelay.RemoteSpec{Type: "ftp", Label: "src", PlainSecrets: map[string]string{"pass": "never-leak-me"}},
+			Dst: cloudrelay.RemoteSpec{Type: "drive", Label: "dst"},
+		},
+	})
+	defer createResp.Body.Close()
+	if createResp.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202 Accepted, got %d", createResp.StatusCode)
+	}
+	rawBody, _ := io.ReadAll(createResp.Body)
+	if strings.Contains(string(rawBody), "never-leak-me") {
+		t.Fatal("CRITICAL: secret leaked in API response!")
+	}
+	var jobA RelayJob
+	_ = json.Unmarshal(rawBody, &jobA)
+
+	// 2. Client B cannot read, cancel, or delete Client A's job.
+	respB := doAPIRequest(t, http.MethodGet, ts.URL+"/api/v1/jobs/"+jobA.ID, "pc-b", "Home", "", nil)
+	_ = respB.Body.Close()
+	if respB.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for Client B reading Client A job, got %d", respB.StatusCode)
+	}
+	respBCancel := doAPIRequest(t, http.MethodPost, ts.URL+"/api/v1/jobs/"+jobA.ID+"/cancel", "pc-b", "Home", "", nil)
+	_ = respBCancel.Body.Close()
+	if respBCancel.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for Client B cancelling Client A job, got %d", respBCancel.StatusCode)
+	}
+
+	// 3. Brute-force protection: 5 wrong supervisor passwords trigger 429 ban.
+	for i := 1; i <= 5; i++ {
+		r := doAPIRequest(t, http.MethodPost, ts.URL+"/api/v1/supervisor/auth", "pc-b", "Home", "", map[string]string{"password": "wrong"})
+		_ = r.Body.Close()
+		if i < 5 && r.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: expected 401, got %d", i, r.StatusCode)
+		}
+		if i == 5 && r.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("attempt 5: expected 429 rate_limited, got %d", r.StatusCode)
+		}
+	}
+
+	// 4. Supervisor auth from another server IP? Reset guard via new server instance?
+	// Test directly on a fresh server instance for clean supervisor rotation test.
+	_, ts2, st2, mb2 := setupTestAPIServer(t)
+	mb2.putFile("src", "x.rar", 10, "m", time.Now())
+
+	cResp := doAPIRequest(t, http.MethodPost, ts2.URL+"/api/v1/jobs", "pc-a", "Office", "", CreateJobRequest{
+		OpType: OpTypeCopy, ScanMode: ScanModeManifest, ManifestComplete: false,
+		ManifestItems: []SubmitRootItem{{Path: "x.rar", Size: 10}},
+		Credentials: CredentialEnvelope{
+			Src: cloudrelay.RemoteSpec{Type: "ftp", Label: "src"},
+			Dst: cloudrelay.RemoteSpec{Type: "drive", Label: "dst"},
+		},
+	})
+	var j2 RelayJob
+	_ = json.NewDecoder(cResp.Body).Decode(&j2)
+	_ = cResp.Body.Close()
+
+	// Auth two supervisor devices (pc-sup1, pc-sup2)
+	authSup := func(cid, pass string) string {
+		r := doAPIRequest(t, http.MethodPost, ts2.URL+"/api/v1/supervisor/auth", cid, cid, "", map[string]string{"password": pass})
+		defer r.Body.Close()
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("supervisor auth failed for %s: %d", cid, r.StatusCode)
+		}
+		var out struct {
+			SupervisorToken string `json:"supervisor_token"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&out)
+		return out.SupervisorToken
+	}
+	tok1 := authSup("pc-sup1", "InitSupPass!1")
+	tok2 := authSup("pc-sup2", "InitSupPass!1")
+
+	// Supervisor can list all jobs including pc-a's job.
+	listResp := doAPIRequest(t, http.MethodGet, ts2.URL+"/api/v1/jobs?all=1", "pc-sup1", "Sup1", tok1, nil)
+	var listOut struct {
+		Jobs []RelayJob `json:"jobs"`
+	}
+	_ = json.NewDecoder(listResp.Body).Decode(&listOut)
+	_ = listResp.Body.Close()
+	if len(listOut.Jobs) != 1 || listOut.Jobs[0].ID != j2.ID {
+		t.Fatalf("expected supervisor to see pc-a job, got %+v", listOut.Jobs)
+	}
+
+	// Supervisor 1 changes password -> gets fresh token, Supervisor 2's old token immediately gets 401 supervisor_token_invalid!
+	pwResp := doAPIRequest(t, http.MethodPost, ts2.URL+"/api/v1/supervisor/password", "pc-sup1", "Sup1", tok1, map[string]string{
+		"new_password": "NewSupPassword!2",
+	})
+	var pwOut struct {
+		SupervisorToken string `json:"supervisor_token"`
+	}
+	_ = json.NewDecoder(pwResp.Body).Decode(&pwOut)
+	_ = pwResp.Body.Close()
+	if pwResp.StatusCode != http.StatusOK || pwOut.SupervisorToken == "" {
+		t.Fatalf("expected password change success, got status=%d", pwResp.StatusCode)
+	}
+
+	oldResp := doAPIRequest(t, http.MethodGet, ts2.URL+"/api/v1/jobs?all=1", "pc-sup2", "Sup2", tok2, nil)
+	oldBody, _ := io.ReadAll(oldResp.Body)
+	_ = oldResp.Body.Close()
+	if oldResp.StatusCode != http.StatusUnauthorized || !strings.Contains(string(oldBody), "supervisor_token_invalid") {
+		t.Fatalf("expected 401 supervisor_token_invalid for old token, got %d %s", oldResp.StatusCode, string(oldBody))
+	}
+
+	// New supervisor token can delete pc-a's job.
+	delResp := doAPIRequest(t, http.MethodDelete, ts2.URL+"/api/v1/jobs/"+j2.ID, "pc-sup1", "Sup1", pwOut.SupervisorToken, nil)
+	_ = delResp.Body.Close()
+	if delResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected supervisor delete 200, got %d", delResp.StatusCode)
+	}
+	if _, err := st2.GetJob(j2.ID); err == nil {
+		t.Fatal("expected deleted job to be removed from store")
+	}
+}
+
+func TestHTTPAPI_DeltaEventsAndSSE(t *testing.T) {
+	_, ts, st, mb := setupTestAPIServer(t)
+	mb.putFile("src", "ev.bin", 10, "m", time.Now())
+
+	// Create a job so at least one event exists before connecting.
+	resp := doAPIRequest(t, http.MethodPost, ts.URL+"/api/v1/jobs", "pc-1", "PC 1", "", CreateJobRequest{
+		OpType: OpTypeCopy, ScanMode: ScanModeManifest, ManifestComplete: false,
+		ManifestItems: []SubmitRootItem{{Path: "ev.bin", Size: 10}},
+		Credentials: CredentialEnvelope{
+			Src: cloudrelay.RemoteSpec{Type: "ftp", Label: "src"},
+			Dst: cloudrelay.RemoteSpec{Type: "drive", Label: "dst"},
+		},
+	})
+	var j RelayJob
+	_ = json.NewDecoder(resp.Body).Decode(&j)
+	_ = resp.Body.Close()
+
+	// Delta sync with since_seq=0 returns job.created.
+	evResp := doAPIRequest(t, http.MethodGet, ts.URL+"/api/v1/events?since_seq=0", "pc-1", "PC 1", "", nil)
+	var evOut struct {
+		Events  []RelayEvent `json:"events"`
+		NextSeq int64        `json:"next_seq"`
+	}
+	_ = json.NewDecoder(evResp.Body).Decode(&evOut)
+	_ = evResp.Body.Close()
+	if len(evOut.Events) == 0 || evOut.NextSeq <= 0 {
+		t.Fatalf("expected delta events, got %+v", evOut)
+	}
+
+	// Open SSE stream starting at since_seq=0 and verify live event arrival.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/events/stream?since_seq=0", nil)
+	req.Header.Set("Authorization", "Bearer api-secret-token")
+	req.Header.Set("X-Client-ID", "pc-1")
+	sseResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sseResp.Body.Close()
+
+	scanner := bufio.NewScanner(sseResp.Body)
+	gotCreated := false
+	gotLive := false
+	triggered := false
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.Contains(line, "event: job.created") {
+			gotCreated = true
+			if !triggered {
+				triggered = true
+				go func() {
+					_ = st.UpdateJobPriority(j.ID, 5)
+				}()
+			}
+		}
+		if strings.Contains(line, "event: job.updated") {
+			gotLive = true
+			break
+		}
+	}
+	if !gotCreated || !gotLive {
+		t.Fatalf("expected both replayed and live SSE events, gotCreated=%v gotLive=%v", gotCreated, gotLive)
+	}
+}

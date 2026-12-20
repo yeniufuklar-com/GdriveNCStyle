@@ -5,8 +5,8 @@ import {config} from '../models';
 import {main} from '../models';
 import {shareservice} from '../models';
 import {ncommander} from '../models';
-import {gmail} from '../models';
 import {cloudrelay} from '../models';
+import {gmail} from '../models';
 
 export function AddNewGDriveAccount():Promise<gdrive.GDriveAccountProfile>;
 
@@ -279,6 +279,24 @@ export function PauseSync():Promise<void>;
 export function PauseUpload():Promise<void>;
 
 export function RefreshGDriveAccountQuota(arg1:string):Promise<gdrive.GDriveAccountProfile>;
+
+export function RelayGetClients():Promise<Array<cloudrelay.RelayClientInfo>>;
+
+export function RelayGetJobs(arg1:boolean,arg2:string):Promise<Array<cloudrelay.RelayJobInfo>>;
+
+export function RelayGetSyncStatus():Promise<shareservice.RelaySyncStatus>;
+
+export function RelayJobAction(arg1:string,arg2:string,arg3:number):Promise<void>;
+
+export function RelaySupervisorAuth(arg1:string):Promise<cloudrelay.RelaySupervisorStatusResponse>;
+
+export function RelaySupervisorChangePassword(arg1:string,arg2:string):Promise<cloudrelay.RelaySupervisorStatusResponse>;
+
+export function RelaySupervisorLogout():Promise<void>;
+
+export function RelaySupervisorStatus():Promise<cloudrelay.RelaySupervisorStatusResponse>;
+
+export function RelaySyncNow():Promise<shareservice.RelaySyncStatus>;
 
 export function RemoveGDriveAccount(arg1:string):Promise<void>;
 

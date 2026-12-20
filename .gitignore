@@ -30,6 +30,10 @@ config.json
 remote_profiles.json
 favorites.json
 .master_key
+.relay_master_key
+relay_queue.db
+relay_queue.db-*
+relay_data/
 known_hosts.json
 scripts/drive_ids.local.env
 known_hosts.json.tmp-*

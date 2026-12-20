@@ -220,7 +220,7 @@ func NewQueueDB(dbPath string) (*QueueDB, error) {
 // queueDBSchemaVersion is the PRAGMA user_version of the current schema.
 // v0: the original tables (v2.5.x, WP1–WP7); v1 (WP4): pause/resume columns,
 // worker count / speed limit, quota_usage.
-const queueDBSchemaVersion = 1
+const queueDBSchemaVersion = 2
 
 // queueMigration upgrades the schema to version inside one transaction.
 type queueMigration struct {
@@ -243,6 +243,32 @@ var queueDBMigrations = []queueMigration{
 				bucket_start INTEGER NOT NULL,
 				bytes INTEGER NOT NULL DEFAULT 0,
 				PRIMARY KEY(account_id, bucket_start)
+			)`,
+		} {
+			if _, err := tx.Exec(stmt); err != nil {
+				return err
+			}
+		}
+		return nil
+	}},
+	{version: 2, name: "relay_server_sync", apply: func(tx *sql.Tx) error {
+		for _, stmt := range []string{
+			`ALTER TABLE queue_jobs ADD COLUMN remote_job_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE queue_jobs ADD COLUMN origin_client_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE queue_jobs ADD COLUMN origin_client_name TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE queue_jobs ADD COLUMN is_cloud_relay INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE queue_jobs ADD COLUMN last_event_seq INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE queue_jobs ADD COLUMN relay_progress_bytes INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE queue_jobs ADD COLUMN relay_total_bytes INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE queue_jobs ADD COLUMN relay_completed_items INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE queue_jobs ADD COLUMN relay_failed_items INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE queue_jobs ADD COLUMN relay_skipped_items INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE queue_jobs ADD COLUMN relay_total_items INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE queue_jobs ADD COLUMN last_error TEXT NOT NULL DEFAULT ''`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS idx_queue_jobs_remote_job_id ON queue_jobs(remote_job_id) WHERE remote_job_id <> ''`,
+			`CREATE TABLE IF NOT EXISTS queue_meta (
+				key TEXT PRIMARY KEY,
+				value TEXT NOT NULL
 			)`,
 		} {
 			if _, err := tx.Exec(stmt); err != nil {
@@ -504,7 +530,7 @@ func (q *QueueDB) GetPendingJobs() ([]TransferJobRecord, error) {
 	if q.db == nil {
 		return nil, nil
 	}
-	return q.queryJobsLocked(`SELECT ` + jobColumns + ` FROM queue_jobs WHERE status = 'PENDING' ORDER BY priority DESC, created_at ASC;`)
+	return q.queryJobsLocked(`SELECT ` + jobColumns + ` FROM queue_jobs WHERE status = 'PENDING' AND is_cloud_relay = 0 ORDER BY priority DESC, created_at ASC;`)
 }
 
 // GetQueueJobs returns the jobs shown in the queue drawer: PENDING jobs
@@ -535,7 +561,7 @@ func (q *QueueDB) GetUnfinishedJobs() ([]TransferJobRecord, error) {
 	if q.db == nil {
 		return nil, nil
 	}
-	return q.queryJobsLocked(`SELECT ` + jobColumns + ` FROM queue_jobs WHERE status IN ('PENDING', 'RUNNING', 'PAUSED_QUOTA', 'RESUMING') ORDER BY priority DESC, created_at ASC;`)
+	return q.queryJobsLocked(`SELECT ` + jobColumns + ` FROM queue_jobs WHERE status IN ('PENDING', 'RUNNING', 'PAUSED_QUOTA', 'RESUMING') AND is_cloud_relay = 0 ORDER BY priority DESC, created_at ASC;`)
 }
 
 // GetDuePausedJobs returns the PAUSED_QUOTA jobs whose resume time is set and
@@ -550,7 +576,7 @@ func (q *QueueDB) GetDuePausedJobs(now time.Time) ([]TransferJobRecord, error) {
 		if q.db == nil {
 			return nil, nil
 		}
-		return q.queryJobsLocked(`SELECT ` + jobColumns + ` FROM queue_jobs WHERE status = 'PAUSED_QUOTA' AND resume_after IS NOT NULL AND resume_after <> '';`)
+		return q.queryJobsLocked(`SELECT ` + jobColumns + ` FROM queue_jobs WHERE status = 'PAUSED_QUOTA' AND is_cloud_relay = 0 AND resume_after IS NOT NULL AND resume_after <> '';`)
 	}()
 	if err != nil {
 		return nil, err

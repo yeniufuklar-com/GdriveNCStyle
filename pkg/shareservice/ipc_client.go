@@ -263,6 +263,32 @@ func (c *IPCClient) SendReportNow(ctx context.Context) error {
 	return c.doJSON(ctx, http.MethodPost, "/v1/mail/send-now", nil, nil)
 }
 
+func (c *IPCClient) CloudRelayStatus(ctx context.Context) (*RelaySyncStatus, error) {
+	var out RelaySyncStatus
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/cloudrelay/status", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *IPCClient) CloudRelayJobs(ctx context.Context) ([]ncommander.RemoteRelayJobRecord, error) {
+	var out struct {
+		Jobs []ncommander.RemoteRelayJobRecord `json:"jobs"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/cloudrelay/jobs", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Jobs, nil
+}
+
+func (c *IPCClient) CloudRelaySyncNow(ctx context.Context) (*RelaySyncStatus, error) {
+	var out RelaySyncStatus
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/cloudrelay/sync-now", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // SubscribeEvents streams live SSE events until ctx is canceled.
 func (c *IPCClient) SubscribeEvents(ctx context.Context, handler func(SSEEvent)) {
 	if ctx == nil || handler == nil {

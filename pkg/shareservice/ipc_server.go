@@ -179,6 +179,9 @@ func (s *IPCServer) routes() http.Handler {
 	mux.HandleFunc("/v1/logs", s.handleLogs)
 	mux.HandleFunc("/v1/mail/test", s.handleMailTest)
 	mux.HandleFunc("/v1/mail/send-now", s.handleMailSendNow)
+	mux.HandleFunc("/v1/cloudrelay/status", s.handleCloudRelayStatus)
+	mux.HandleFunc("/v1/cloudrelay/jobs", s.handleCloudRelayJobs)
+	mux.HandleFunc("/v1/cloudrelay/sync-now", s.handleCloudRelaySyncNow)
 	mux.HandleFunc("/v1/events", s.handleEvents)
 	return mux
 }
@@ -528,4 +531,53 @@ func (s *IPCServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+}
+
+func (s *IPCServer) handleCloudRelayStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeIPCError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "GET required")
+		return
+	}
+	rs := s.daemon.RelaySync()
+	if rs == nil {
+		writeIPCJSON(w, http.StatusOK, RelaySyncStatus{})
+		return
+	}
+	writeIPCJSON(w, http.StatusOK, rs.Status())
+}
+
+func (s *IPCServer) handleCloudRelayJobs(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeIPCError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "GET required")
+		return
+	}
+	rs := s.daemon.RelaySync()
+	if rs == nil {
+		writeIPCJSON(w, http.StatusOK, map[string]any{"jobs": []ncommander.RemoteRelayJobRecord{}})
+		return
+	}
+	jobs, err := rs.ListJobs()
+	if err != nil {
+		writeIPCError(w, http.StatusInternalServerError, "RELAY_JOBS_ERROR", err.Error())
+		return
+	}
+	writeIPCJSON(w, http.StatusOK, map[string]any{"jobs": jobs})
+}
+
+func (s *IPCServer) handleCloudRelaySyncNow(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeIPCError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "POST required")
+		return
+	}
+	rs := s.daemon.RelaySync()
+	if rs == nil {
+		writeIPCJSON(w, http.StatusOK, RelaySyncStatus{})
+		return
+	}
+	st, err := rs.SyncNow(r.Context())
+	if err != nil {
+		writeIPCError(w, http.StatusBadGateway, "RELAY_SYNC_ERROR", err.Error())
+		return
+	}
+	writeIPCJSON(w, http.StatusOK, st)
 }

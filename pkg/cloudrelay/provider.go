@@ -73,6 +73,30 @@ func NewProvider(cfg *config.CloudRelayConfig) (Provider, error) {
 	switch cp.Provider {
 	case config.CloudRelayProviderCloudRunJobs:
 		return NewCloudRunJobProvider(cp), nil
+	case config.CloudRelayProviderRelayServer:
+		plainPass := ""
+		if strings.TrimSpace(cp.Password) != "" {
+			dec, err := cp.DecryptPassword()
+			if err != nil {
+				return nil, fmt.Errorf("bulut röle parolası çözülemedi: %w", err)
+			}
+			plainPass = dec
+		}
+		plainSup := ""
+		if strings.TrimSpace(cp.SupervisorToken) != "" {
+			if dec, err := cp.DecryptSupervisorToken(); err == nil {
+				plainSup = dec
+			}
+		}
+		return NewRelayServerClient(RelayServerOptions{
+			EndpointURL:     cp.EndpointURL,
+			Username:        cp.Username,
+			Password:        plainPass,
+			CACertRaw:       cp.CACertPEM,
+			ClientID:        cp.ClientID,
+			ClientName:      cp.ClientName,
+			SupervisorToken: plainSup,
+		})
 	case config.CloudRelayProviderRcloneDaemon, "":
 		plainPass := ""
 		if strings.TrimSpace(cp.Password) != "" {

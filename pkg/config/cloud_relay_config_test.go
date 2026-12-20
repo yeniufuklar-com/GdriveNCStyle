@@ -161,3 +161,25 @@ func TestCloudRelayDefaultsAndClamping(t *testing.T) {
 		t.Errorf("MaxConcurrentTransfers = %d, want %d", c2.MaxConcurrentTransfers, MinCloudRelayMaxConcurrent)
 	}
 }
+
+func TestCloudRelayConfig_RelayServerAndSupervisorToken(t *testing.T) {
+	c := &CloudRelayConfig{
+		Enabled:         true,
+		Provider:        "relay_server",
+		ClientID:        "  pc-123  ",
+		ClientName:      "  Office PC  ",
+		SupervisorToken: "v1.secret.sig",
+	}
+	NormalizeCloudRelayConfig(c)
+	if c.Provider != CloudRelayProviderRelayServer {
+		t.Fatalf("Provider = %q, want %q", c.Provider, CloudRelayProviderRelayServer)
+	}
+	if c.ClientID != "pc-123" || c.ClientName != "Office PC" {
+		t.Fatalf("unexpected trimmed client identity: %+v", c)
+	}
+
+	c.SanitizeForUI()
+	if !c.SupervisorActive || c.SupervisorToken != "" {
+		t.Fatalf("expected SupervisorActive=true and cleared token after SanitizeForUI, got %+v", c)
+	}
+}

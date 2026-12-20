@@ -53,6 +53,9 @@ import {
 import {
     applyCloudRelayConfigToUI
 } from './modules/cloudRelaySettings.js';
+import {
+    setupCloudRelayJobsUI
+} from './modules/cloudRelayJobs.js';
 
 import {
     setupDownloadTab,
@@ -814,6 +817,7 @@ async function loadInitialData() {
 function initApp() {
     // Setup context menus
     setupDriveContextMenuListeners();
+    setupCloudRelayJobsUI();
 
     // Setup tabs logic
     setupDownloadTab(switchTab);
