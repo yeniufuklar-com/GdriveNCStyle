@@ -36,6 +36,7 @@ relay_queue.db-*
 relay_data/
 known_hosts.json
 scripts/drive_ids.local.env
+scripts/relay_install.local.env
 known_hosts.json.tmp-*
 
 # Temporary files & editors
