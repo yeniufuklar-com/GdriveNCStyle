@@ -2,13 +2,13 @@
 
 **🌐 Language:** **English** · [Türkçe](README.tr.md)
 
-![Version](https://img.shields.io/badge/version-v3.6.5-2563eb)
+![Version](https://img.shields.io/badge/version-v3.11.1-2563eb)
 ![Go](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)
 ![Wails](https://img.shields.io/badge/Wails-v2.15-df0000)
 ![Frontend](https://img.shields.io/badge/Frontend-Vite%205%20%7C%20Vanilla%20JS-646CFF)
 ![Queue](https://img.shields.io/badge/Queue-SQLite%20WAL-003B57?logo=sqlite&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Linux%20%26%20Windows-0f172a)
-![Languages](https://img.shields.io/badge/UI-9%20languages-10b981)
+![Languages](https://img.shields.io/badge/UI-9%20languages%20(2120%20keys)-10b981)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
 **A dual-pane file commander for Google Drive, local disks, FTP/FTPS/SFTP and peer-to-peer sharing, built with Go and Wails.**
@@ -25,7 +25,8 @@ GDrive Tools & NCommander is a cross-platform desktop application for moving, sy
 - Each pane can open **Local disk**, **multiple Google Drive accounts**, **Shared with me**, external **Drive share links**, **FTP / FTPS / SFTP** and **NCShare P2P** sources.
 - Classic keyboard workflow: `F1–F10`, `Shift+F6` rename, `Ctrl+F3..F6` sorting, `Ctrl+D` favorites, `Alt+Enter` properties, `*` / `+` / `-` selection.
 - Browse inside `.zip` archives like folders and extract or copy their contents.
-- **F9 deep compare:** align missing, different and newer files side by side and transfer only the differences.
+- **F9 unified diff list:** shared comparison engine across all sources (local, Drive, FTP/FTPS/SFTP, NCShare) with snapshot verification before copy/move/delete and configurable auto-hide for completed progress bars.
+- **Alt+F7 recursive file search:** streaming tree scan, wildcard and saved alias filters, fast Google Drive search, and direct copy/move/delete or jump-to-location from results.
 - Safe delete: local deletes go to the OS Recycle Bin / Trash by default; permanent delete is explicit (`Shift+Del`) and disabled on Drive sources.
 - Accent-aware search and wildcard filtering (`*`, `?`), including Turkish characters.
 
@@ -51,6 +52,12 @@ These tabs are made for large jobs. A big download, upload or Gmail archive keep
 - **Five ways to reach your shares:** embedded Tailscale Funnel (`tsnet`), Cloudflare Tunnel, SSH tunnel, DDNS + UPnP port mapping, or LAN-only mode.
 
   **Why tunnels?** Sharing straight from a home or office connection often doesn't work. Many internet providers, including many in Turkey, put customers behind CGNAT or a proxy with an internal IP address, so port forwarding and UPnP can't make your computer reachable from the internet. Tailscale Funnel and Cloudflare Tunnel connect outward instead, so shares and Web Links work without a public IP or open ports. If your connection does allow incoming connections, DDNS + UPnP and LAN mode are still there.
+
+### ☁️ 24/7 Cloud Relay Server (`gdrivetools-relay`)
+- **Zero local bandwidth for Remote ⇄ Cloud:** transfer files directly between FTP/FTPS/SFTP and Google Drive via a remote VPS/relay (`Rclone RC` daemon mode or the dedicated `gdrivetools-relay` server) without routing data through your PC.
+- **Persistent multi-client queue & fair scheduling:** `gdrivetools-relay` runs 24/7 with an SQLite WAL queue, AES-256-GCM encrypted per-job credential envelopes (immediately shredded on completion), round-robin fair scheduling (`max_per_host`), verified F6 move cleanup and SSE/delta sync.
+- **Supervisor & background bridge:** `gdrivetools-service` continuously syncs cloud job status and sends SMTP alerts even when the desktop app is closed; authorized Supervisor sessions can monitor, cancel or delete jobs across multiple PCs and rotate the supervisor password.
+- **One-command VPS setup:** [`scripts/install_relay_server.sh`](scripts/install_relay_server.sh) deploys TLS with CA pinning, loopback `rclone rcd` and systemd services.
 
 ### 🛡️ 24/7 background share service
 - A headless service (`gdrivetools-service` / `GDriveToolsService.exe`) keeps shares and Web Links online after the desktop app is closed.
@@ -135,12 +142,15 @@ flowchart TB
     Core --> GM["Gmail archiver (pkg/gmail)"]
     Core --> CFG["Config & encryption (pkg/config)"]
     Core <-->|"Local IPC"| SVC["24/7 share service (pkg/shareservice)"]
+    Core <-->|"HTTPS + CA Pin"| RELAY["24/7 Cloud Relay (cmd/gdrivetools-relay)"]
+    SVC <-->|"Delta + SSE sync"| RELAY
 
     NC --> FS["Local disk & OS trash"]
     NC --> DB["SQLite job queue (WAL)"]
     NC --> REM["FTP / FTPS / SFTP"]
     NC --> NCS["NCShare & Web Link server"]
     SVC --> NCS
+    RELAY --> RCLONE["Loopback Rclone RC (FTP/SFTP <-> Drive)"]
 
     NCS --> NET["Tailscale / Cloudflare / SSH / UPnP / LAN"]
     GD --> GAPI["Google Drive API v3"]
@@ -149,10 +159,12 @@ flowchart TB
 
 | Package | Purpose |
 | :--- | :--- |
-| [`pkg/ncommander`](pkg/ncommander) | Source abstraction, transfer engine, SQLite queue, NCShare / Web Link server and tunnels |
+| [`pkg/ncommander`](pkg/ncommander) | Source abstraction, transfer engine, SQLite queue, diff/search engines, NCShare / Web Link server and tunnels |
+| [`pkg/relayserver`](pkg/relayserver) | 24/7 Cloud Relay HTTP/SSE API, SQLite fair queue, Argon2id/HMAC supervisor auth and AES-GCM credential envelopes |
+| [`pkg/cloudrelay`](pkg/cloudrelay) | Cloud Relay & Rclone RC client adapters and transfer bridge |
 | [`pkg/gdrive`](pkg/gdrive) | Multi-account OAuth2, Drive v3 transfers, adaptive concurrency, circuit breaker, quota guard |
 | [`pkg/gmail`](pkg/gmail) | Gmail search, attachment filtering and Drive archiving |
-| [`pkg/shareservice`](pkg/shareservice) | Headless share service: daemon, IPC, OS service integration, logging, email reports |
+| [`pkg/shareservice`](pkg/shareservice) | Headless share & relay-sync service: daemon, IPC, OS service integration, logging, email reports |
 | [`pkg/config`](pkg/config) | Settings, favorites, remote profiles and AES-GCM secret encryption |
 | [`pkg/appdir`](pkg/appdir) | Data directory resolution for installed, portable and AppImage builds |
 

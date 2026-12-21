@@ -1,14 +1,14 @@
-# GDrive Araçları & NCommander (`v3.6.5`)
+# GDrive Araçları & NCommander (`v3.11.1`)
 
 **🌐 Dil:** [English](README.md) · **Türkçe**
 
-![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-v3.6.5-2563eb)
+![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-v3.11.1-2563eb)
 ![Go](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)
 ![Wails](https://img.shields.io/badge/Wails-v2.15.0-df0000)
 ![Frontend](https://img.shields.io/badge/Frontend-Vite%205%20%7C%20Vanilla%20JS-646CFF)
 ![Kuyruk](https://img.shields.io/badge/Kuyruk-SQLite%20WAL-003B57?logo=sqlite&logoColor=white)
 ![Tünel](https://img.shields.io/badge/T%C3%BCnel-Tailscale%20tsnet%20%2B%20Cloudflare-4B32C3)
-![Diller](https://img.shields.io/badge/%C3%87oklu%20Dil-9%20Dil%20(813%20Anahtar)-10b981)
+![Diller](https://img.shields.io/badge/%C3%87oklu%20Dil-9%20Dil%20(2120%20Anahtar)-10b981)
 ![Platform](https://img.shields.io/badge/Platform-Linux%20%26%20Windows-0f172a)
 ![Lisans](https://img.shields.io/badge/Lisans-MIT-green)
 
@@ -21,7 +21,7 @@
 
 ---
 
-## Öne Çıkan Özellikler (`v3.6.5`)
+## Öne Çıkan Özellikler (`v3.11.1`)
 
 ### 1. NCommander Çift Panelli Dosya Yöneticisi & Seçimli Sekme Arayüzü
 - **Sade Varsayılan Arayüz:** Açılışta **📁 NCommander** doğrudan ana ekran olarak gelir; **GDrive'dan Lokale**, **Lokalden GDrive'a**, **Karşılaştır & Fark Analizi** ve **Gmail Ek Kaydedici** sekmeleri varsayılan kapalıdır ve Ayarlar penceresinden isteğe bağlı olarak açılabilir veya sekme başlığına sağ tıklanarak (`🙈 Sekmeyi Gizle`) anında gizlenebilir.
@@ -30,7 +30,8 @@
 - **Klasik Norton Commander Klavye Akışı:** `F1–F10`, `Shift+F6` (yeniden adlandır), `Shift+F8` / `Shift+Del` (yerel kalıcı silme), `Ctrl+F3..F6` (sıralama), `Ctrl+J` / `Alt+Q` (kuyruk çekmecesi), `Alt+Enter` (özellikler), `Ctrl+D` (Frecency favori hızlı seçici), `*` / `+` / `-` ve `Shift+↑/↓` seçim kısayolları.
 - **Türkçe-Duyarlı Wildcard Filtreleme:** `İ/ı/I/i`, `Ş/ş`, `Ğ/ğ`, `Ü/ü`, `Ö/ö`, `Ç/ç` karakterlerini normalize eden arama ve `*`, `?` desen eşleşmesi (`filterUtils.js`).
 - **Güvenli Silme Modeli:** Yerel panellerde varsayılan silme (`Del` / `F8`) dosyaları işletim sistemi Çöp Kutusu'na gönderir (`SHFileOperationW` Windows'ta; `gio trash` + `.trashinfo` Linux'ta) ve Çöp Kutusu başarısız olursa kalıcı silmeye düşmez. Yerel panelde kalıcı silme (`Shift+Del` / `Shift+F8`) ise 6 iş parçacıklı paralel motor ve iptal düğmesi ile çalışır; Google Drive ve paylaşılan Drive linklerinde kalıcı silme tamamen kapalıdır.
-- **F9 Derin Karşılaştırma & Senkron Hizalama:** İki panel arasında eksik/farklı/güncel dosyaları yan yana hizalayarak yalnızca farkları aktarma.
+- **F9 Birleşik Fark Listesi (`v3.8.0–v3.8.2`):** Tüm kaynaklar arasında paylaşımlı fark motoru; kopyalama, taşıma ve silme öncesi anlık görüntü (snapshot) doğrulaması ve tamamlanan ilerleme çubuklarını otomatik gizleme.
+- **Alt+F7 Özyinelemeli Dosya Arama (`v3.9.0`):** Akışlı ağaç taraması, wildcard ve kayıtlı takma ad filtreleri, hızlı Google Drive araması, sonuçlardan doğrudan kopyalama/taşıma/silme ve konuma gitme.
 
 **İsteğe bağlı sekmeler:** NCommander'ın yanında dört görev sekmesi bulunur. Varsayılan olarak kapalıdırlar; **Ayarlar → Görünür Sekmeler** bölümünden açılabilir, sekme başlığına sağ tıklanarak yeniden gizlenebilirler.
 - **GDrive'dan Lokale:** Seçilen Drive klasör ve dosyalarını yerel bir klasöre indirir ve eşler.
@@ -66,14 +67,20 @@ Bu sekmeler büyük hacimli işler için uygundur. Büyük bir indirme, yükleme
 - **Mükerrer Temizliği & ACL Paylaşım Yönetimi:** Drive içi aynı ad/MD5'li çift dosya ve klasörleri birleştirme; dosya/klasör erişim yetkilerini (`reader` / `commenter` / `writer` ve genel erişim) düzenleme.
 - **Gmail Ek Kaydedici:** Tarih aralığı, son N gün, gönderen/konu filtresi, dosya uzantısı beyaz listesi ve e-posta gövdesini görsel olarak kaydetme desteğiyle ekleri doğrudan Drive'a arşivleme.
 
-### 5. 7/24 Arka Plan Paylaşım Servisi
+### 5. 7/24 Bulut Röle Sunucusu (`gdrivetools-relay`) (`v3.10.01–v3.11.1`)
+- **Bilgisayara Uğramadan Uzak Sunucu ⇄ Bulut Aktarımı:** FTP/FTPS/SFTP ve Google Drive arasındaki F5 (Kopyala) ve F6 (Taşı) aktarımlarını doğrudan uzak sunucu üzerinden gerçekleştirir (`0 KB` yerel internet kullanımı).
+- **Kalıcı Çoklu İstemci Kuyruğu & Adil Zamanlama:** `gdrivetools-relay` sunucusu SQLite WAL kuyruğu, iş tamamlandığında anında silinen AES-256-GCM kimlik zarfları, cihazlar arası round-robin adil zamanlama (`max_per_host`), doğrulanmış F6 kaynak temizliği ve SSE / delta eşitlemesiyle 7/24 çalışır.
+- **Supervisor Erişimi & Servis Köprüsü:** `gdrivetools-service` masaüstü uygulaması kapalıyken bile bulut işlerini eşitler ve SMTP uyarıları gönderir; yetkili Supervisor oturumları tüm cihazların işlerini izleyebilir, iptal edebilir, silebilir ve parolayı değiştirebilir.
+- **Tek Komutla VPS Kurulumu:** [`scripts/install_relay_server.sh`](scripts/install_relay_server.sh) ile TLS + CA sabitlemeli, yerel `127.0.0.1` Rclone RC bağlantılı ve systemd servisli kurulum.
+
+### 6. 7/24 Arka Plan Paylaşım Servisi
 - **Başsız Servis (`gdrivetools-service` / `GDriveToolsService.exe`):** Masaüstü uygulaması kapatılsa dahi NCShare Magnet ve Web Link paylaşımları tüm kurallarıyla (süre, indirme hakkı, PIN, `ro`/`drop`/`rw` yetkileri) çalışmaya devam eder.
 - **İşletim Sistemi Entegrasyonu:** Linux'ta `systemd --user` (+ `loginctl enable-linger`), Windows'ta SCM servisi (`GDriveToolsShareService`); kurulum, başlatma/durdurma ve açılışta otomatik başlatma Ayarlar penceresinden yönetilir. Uygulama açıldığında paylaşımlar kimlik doğrulamalı yerel IPC üzerinden kesintisiz devralınır.
 - **Güvenlik Duvarı, Günlük & E-posta Raporu:** CIDR izin/engel listeleri, IP başına hız sınırı ve brute-force otomatik engelleme; gizli bilgileri maskeleyen günlük ve denetim kayıtları; şifreli SMTP ile zamanlanmış özet raporlar ve kritik güvenlik uyarıları.
 
-### 6. Güvenlik & 9 Dilli Arayüz
+### 7. Güvenlik & 9 Dilli Arayüz
 - **Güvenlik:** Katı CSP (`default-src 'self'`, sıfır satır içi JS), cihaza özgü 32 bayt rastgele `.master_key` ile AES-GCM (`enc:v1:`) gizli anahtar şifreleme, SFTP ve FTPS için TOFU `known_hosts.json` doğrulaması, NCShare TLS parmak izi sabitleme, PIN oran sınırlaması ve path traversal/symlink koruması.
-- **9 Tam Simetrik Dil (730 Anahtar):** Türkçe (`tr`), İngilizce (`en`), Almanca (`de`), Yunanca (`el`), İspanyolca (`es`), Farsça (`fa`), Fransızca (`fr`), Rusça (`ru`), Arapça (`ar`).
+- **9 Tam Simetrik Dil (2120 Anahtar):** Türkçe (`tr`), İngilizce (`en`), Almanca (`de`), Yunanca (`el`), İspanyolca (`es`), Farsça (`fa`), Fransızca (`fr`), Rusça (`ru`), Arapça (`ar`).
 
 ---
 
@@ -101,11 +108,16 @@ flowchart TB
     Core --> GD["Google Drive Motoru (pkg/gdrive)"]
     Core --> GM["Gmail Ek Arşivleyici (pkg/gmail)"]
     Core --> CFG["Yapılandırma & Şifreleme (pkg/config + pkg/appdir)"]
+    Core <-->|"Yerel IPC"| SVC["7/24 Servis (pkg/shareservice)"]
+    Core <-->|"HTTPS + CA Sabitleme"| RELAY["7/24 Bulut Röle (cmd/gdrivetools-relay)"]
+    SVC <-->|"Delta + SSE Eşitleme"| RELAY
 
     NC --> FS["Yerel Disk & OS Çöp Kutusu"]
     NC --> DB["SQLite Kuyruk (queue.db WAL)"]
     NC --> REM["FTP / FTPS / SFTP (known_hosts.json)"]
     NC --> NCS["NCShare & Web Link Sunucusu (HTTP/TLS)"]
+    SVC --> NCS
+    RELAY --> RCLONE["Loopback Rclone RC (FTP/SFTP <-> Drive)"]
 
     NCS --> NET["5 Kademeli Erişim (Tailscale tsnet / Cloudflare / SSH / UPnP / LAN)"]
     GD --> GAPI["Google Drive API v3 (AIMD + Devre Kesici)"]
@@ -115,7 +127,10 @@ flowchart TB
 ### Paket Yapısı (`pkg/`)
 | Paket | Açıklama |
 | :--- | :--- |
-| [pkg/ncommander](pkg/ncommander) | Çift panelli dosya soyutlama katmanı (`Source`), SQLite kuyruk yöneticisi, NCShare P2P & Web Link HTTP/TLS sunucusu, Tailscale Funnel/Cloudflare/UPnP/SSH tünelleri |
+| [pkg/ncommander](pkg/ncommander) | Çift panelli dosya soyutlama katmanı (`Source`), SQLite kuyruk yöneticisi, fark/arama motorları, NCShare P2P & Web Link sunucusu, tüneller |
+| [pkg/relayserver](pkg/relayserver) | 7/24 Bulut Röle HTTP/SSE API, SQLite adil kuyruk, Argon2id/HMAC Supervisor yetkisi ve AES-GCM kimlik zarfları |
+| [pkg/cloudrelay](pkg/cloudrelay) | Bulut Röle ve Rclone RC istemci bağdaştırıcıları |
+| [pkg/shareservice](pkg/shareservice) | Başsız paylaşım ve bulut röle eşitleme servisi: daemon, IPC, OS servis entegrasyonu, SMTP raporları |
 | [pkg/gdrive](pkg/gdrive) | Çoklu hesap OAuth2 yönetimi, Drive v3 indirme/yükleme/karşılaştırma, AIMD uyarlanabilir eşzamanlılık, devre kesici ve kota koruması |
 | [pkg/gmail](pkg/gmail) | Gmail v1 arama, ek filtreleme ve Drive'a arşivleme akışı |
 | [pkg/config](pkg/config) | `config.json`, `favorites.json`, `remote_profiles.json` ve `.master_key` AES-GCM şifreleme yardımcıları |
@@ -133,11 +148,11 @@ Tam dağıtım derlemesi [`scripts/build_full_distribution.sh`](scripts/build_fu
 | Platform | Çıktı Dosyası | Açıklama |
 | :--- | :--- | :--- |
 | **Windows (Kurulum)** | `build/bin/GDriveTools-x64-setup.exe` (+ `Uninstall.exe`) | NSIS kurulum sihirbazı (kullanıcı verilerini `%LOCALAPPDATA%\GDriveTools` içinde tutar) |
-| **Windows (Taşınabilir)** | `build/bin/GDriveTools-v3.6.5-portable-windows-amd64.zip` | Kurulum gerektirmeyen taşınabilir klasör ve ZIP arşivi (`GDriveToolsService.exe` dahil) |
+| **Windows (Taşınabilir)** | `build/bin/GDriveTools-v3.11.1-portable-windows-amd64.zip` | Kurulum gerektirmeyen taşınabilir klasör ve ZIP arşivi (`GDriveToolsService.exe` dahil) |
 | **Windows (Doğrudan)** | `build/bin/GDriveTools.exe` | Tek başına çalıştırılabilir `windows/amd64` ikili dosyası (+ `GDriveToolsService.exe`) |
-| **Linux (Debian/Ubuntu/Mint)** | `build/bin/GDriveTools_3.6.5_amd64.deb` | Sistem menüsü, simge ve `gdrivetools-service` entegrasyonlu `.deb` paketi |
-| **Linux (Taşınabilir)** | `build/bin/GDriveTools_3.6.5_x86_64.AppImage` | Evrensel taşınabilir AppImage paketi (`gdrivetools-service` dahil) |
-| **Linux (Doğrudan)** | `build/bin/GDriveTools` | Yerel ELF çalıştırılabilir dosyası |
+| **Linux (Debian/Ubuntu/Mint)** | `build/bin/GDriveTools_3.11.1_amd64.deb` | Sistem menüsü, simge ve `gdrivetools-service` entegrasyonlu `.deb` paketi |
+| **Linux (Taşınabilir)** | `build/bin/GDriveTools_3.11.1_x86_64.AppImage` | Evrensel taşınabilir AppImage paketi (`gdrivetools-service` dahil) |
+| **Linux (Doğrudan)** | `build/bin/GDriveTools` | Yerel ELF çalıştırılabilir dosyası (`+ gdrivetools-service`, `gdrivetools-relay`) |
 
 ---
 
