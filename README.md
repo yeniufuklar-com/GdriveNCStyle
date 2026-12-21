@@ -2,7 +2,7 @@
 
 **🌐 Language:** **English** · [Türkçe](README.tr.md)
 
-![Version](https://img.shields.io/badge/version-v3.11.1-2563eb)
+![Version](https://img.shields.io/badge/version-v3.11.10-2563eb)
 ![Go](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)
 ![Wails](https://img.shields.io/badge/Wails-v2.15-df0000)
 ![Frontend](https://img.shields.io/badge/Frontend-Vite%205%20%7C%20Vanilla%20JS-646CFF)

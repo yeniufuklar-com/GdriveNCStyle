@@ -5,6 +5,17 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [3.11.10] - 2026-12-21
+
+### Fixed
+- **NCommander sütun genişliği normalizasyonu:** Bazı sütunlar (`Tür`, `Boyut`, `Paylaşan`) gizlendiğinde kalan görünür sütunların yüzdesi `%100`'e tamamlanmadığı için `Tarih` sütununun tüm boşluğu kaplaması ve `Ad` sütununun daralması giderildi (`computeEffectiveColumnWidths`). Gizlenen sütunların alanı otomatik olarak `Ad` sütununa aktarılır (toplam her zaman `%100`, `Ad` en az `%25`; sürükleme sırasında `Ad` en az `%20`, diğer sütunlar en az `%8`).
+- **Frontend regresyon Suite 18:** `performCopy` / `performMove` içindeki `NCCheckCloudRelay` ön kontrolü sonrası `confirmDriveQuota` sıra testi `callApp('NCStart` ile düzeltildi.
+
+### Added
+- **F9 (Fark Listesi) & Alt+F7 (Dosya Arama) `manifest` modu:** Seçili dosya listeleri `SubmitManifestJob` üzerinden 1000'li batch halinde `gdrivetools-relay` sunucusuna teslim edilir; onay pencerelerinde Bulut Röle bilgisi ve **"Bu işlemde yerel bilgisayar üzerinden aktar"** (`force_local`) seçeneği eklendi.
+- **Servis kapalıyken doğrudan arka plan SSE + delta senkronizasyonu:** `gdrivetools-service` bağlı değilken masaüstü uygulaması açılışta delta eşitleme ve canlı SSE dinleme yaparak yerel `queue.db` aynasını ve `☁️ Bulut İşleri` görünümünü güncel tutar.
+- **7 dil çevirisi & README:** `ar`, `de`, `el`, `es`, `fa`, `fr`, `ru` dil dosyalarındaki eksik/fallback Bulut Röle anahtarları tamamlanarak 9 dil × **2120** simetrik anahtar sağlandı; `README.md` ve `README.tr.md` güncellendi.
+
 ## [3.11.1] - 2026-12-21
 
 ### Fixed

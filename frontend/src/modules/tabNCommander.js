@@ -313,6 +313,52 @@ export function saveColumnConfig() {
     }
 }
 
+export function computeEffectiveColumnWidths(widths, visibleCols) {
+    const src = widths || {};
+    const cols = Array.isArray(visibleCols) && visibleCols.length > 0 ? visibleCols : ['name'];
+    const others = cols.filter(c => c !== 'name');
+    const out = {};
+
+    let rawSum = 0;
+    const rawMap = {};
+    for (const c of others) {
+        const defVal = Number(DEFAULT_COLUMN_CONFIG.widths[c]) || 12;
+        const val = Number(src[c]);
+        const clamped = Math.max(8, Number.isFinite(val) && val > 0 ? val : defVal);
+        rawMap[c] = clamped;
+        rawSum += clamped;
+    }
+
+    const maxOtherSum = 75;
+    if (rawSum > maxOtherSum && rawSum > 0) {
+        const scale = maxOtherSum / rawSum;
+        let scaledSum = 0;
+        let largestKey = others[0];
+        for (const c of others) {
+            const v = Math.max(8, Math.round(rawMap[c] * scale * 10) / 10);
+            out[c] = v;
+            scaledSum += v;
+            if (out[c] > out[largestKey]) largestKey = c;
+        }
+        // Absorb any rounding/clamp overflow on the largest non-name column.
+        const diff = Math.round((scaledSum - maxOtherSum) * 10) / 10;
+        if (diff > 0 && largestKey) {
+            out[largestKey] = Math.max(8, Math.round((out[largestKey] - diff) * 10) / 10);
+        }
+    } else {
+        for (const c of others) {
+            out[c] = Math.round(rawMap[c] * 10) / 10;
+        }
+    }
+
+    let finalOtherSum = 0;
+    for (const c of others) {
+        finalOtherSum += out[c];
+    }
+    out.name = Math.round((100 - finalOtherSum) * 10) / 10;
+    return out;
+}
+
 export function applyColumnConfig() {
     const cfg = ncState.columnConfig;
     if (!cfg || !cfg.widths || !cfg.visible) return;
@@ -321,15 +367,22 @@ export function applyColumnConfig() {
         const table = document.getElementById(`nc-${panelId}-table`);
         if (!table) return;
 
-        ['name', 'owner', 'ext', 'size', 'date'].forEach(colKey => {
+        const showOwner = Boolean(cfg.visible.owner && isGDrivePanelSource(ncState.panels[panelId]?.source));
+        const visibleCols = ['name', 'owner', 'ext', 'size', 'date'].filter(c => {
+            if (c === 'name') return true;
+            if (c === 'owner') return showOwner;
+            return Boolean(cfg.visible[c]);
+        });
+        const effective = computeEffectiveColumnWidths(cfg.widths, visibleCols);
+
+        visibleCols.forEach(colKey => {
             const col = table.querySelector(`col.nc-col-${colKey}`);
             const th = table.querySelector(`th.col-${colKey}`);
-            const w = `${cfg.widths[colKey]}%`;
+            const w = `${effective[colKey]}%`;
             if (col) col.style.width = w;
             if (th) th.style.width = w;
         });
 
-        const showOwner = Boolean(cfg.visible.owner && isGDrivePanelSource(ncState.panels[panelId]?.source));
         table.classList.toggle('nc-hide-col-owner', !showOwner);
         table.classList.toggle('nc-hide-col-ext', !cfg.visible.ext);
         table.classList.toggle('nc-hide-col-size', !cfg.visible.size);
@@ -7266,21 +7319,14 @@ function setupColumnResizers() {
         if (colIdx < 0 || colIdx >= visibleCols.length - 1) return;
 
         const nextCol = visibleCols[colIdx + 1];
-        const minPercent = 8; // min 8% width
+        const minCurrent = resizingCol === 'name' ? 20 : 8;
+        const minNext = nextCol === 'name' ? 20 : 8;
+        const pairTotal = startWidths[resizingCol] + startWidths[nextCol];
 
         let newCurrentWidth = startWidths[resizingCol] + deltaPercent;
-        let newNextWidth = startWidths[nextCol] - deltaPercent;
-
-        if (newCurrentWidth < minPercent) {
-            const diff = minPercent - newCurrentWidth;
-            newCurrentWidth = minPercent;
-            newNextWidth -= diff;
-        }
-        if (newNextWidth < minPercent) {
-            const diff = minPercent - newNextWidth;
-            newNextWidth = minPercent;
-            newCurrentWidth -= diff;
-        }
+        if (newCurrentWidth < minCurrent) newCurrentWidth = minCurrent;
+        if (newCurrentWidth > pairTotal - minNext) newCurrentWidth = pairTotal - minNext;
+        const newNextWidth = pairTotal - newCurrentWidth;
 
         ncState.columnConfig.widths[resizingCol] = Math.round(newCurrentWidth * 10) / 10;
         ncState.columnConfig.widths[nextCol] = Math.round(newNextWidth * 10) / 10;
@@ -7318,7 +7364,7 @@ function setupColumnResizers() {
             resizingCol = col;
             resizingTable = table;
             tableWidth = table.getBoundingClientRect().width || 600;
-            startWidths = Object.assign({}, ncState.columnConfig.widths);
+            startWidths = computeEffectiveColumnWidths(ncState.columnConfig.widths, visibleCols);
 
             resizer.classList.add('nc-col-resizing');
             document.body.style.cursor = 'col-resize';

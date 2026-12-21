@@ -1709,6 +1709,38 @@ console.log('\n--- Suite 22: Configurable Tab Visibility & NCommander Default --
 }
 console.log('✅ Suite 22 passed: Configurable tab visibility markup, NCommander leftmost default & 9-language keys verified.');
 
+// Suite 22b: NCommander column width normalization when columns are hidden/resized
+{
+    assert.ok(tabNCommanderJs.includes('export function computeEffectiveColumnWidths('),
+        'tabNCommander.js must export computeEffectiveColumnWidths');
+    assert.ok(/applyColumnConfig[\s\S]*?computeEffectiveColumnWidths\(cfg\.widths,\s*visibleCols\)/.test(tabNCommanderJs),
+        'applyColumnConfig must normalize visible column widths to 100%');
+    assert.ok(/setupColumnResizers[\s\S]*?startWidths = computeEffectiveColumnWidths\(/.test(tabNCommanderJs),
+        'setupColumnResizers must initialize dragging from effective widths');
+
+    // Evaluate computeEffectiveColumnWidths with default config directly
+    const fnMatch = tabNCommanderJs.match(/export function computeEffectiveColumnWidths\(widths, visibleCols\) \{[\s\S]*?\n\}/);
+    assert.ok(fnMatch, 'computeEffectiveColumnWidths body must be extractable');
+    const DEFAULT_COLUMN_CONFIG = { widths: { name: 38, owner: 20, ext: 14, size: 12, date: 16 } };
+    const compute = new Function('DEFAULT_COLUMN_CONFIG', fnMatch[0].replace(/^export /, '') + '\nreturn computeEffectiveColumnWidths;')(DEFAULT_COLUMN_CONFIG);
+
+    const w1 = compute(DEFAULT_COLUMN_CONFIG.widths, ['name', 'date']);
+    assert.strictEqual(w1.name, 84);
+    assert.strictEqual(w1.date, 16);
+    assert.strictEqual(Math.round((w1.name + w1.date) * 10) / 10, 100);
+
+    const w2 = compute(DEFAULT_COLUMN_CONFIG.widths, ['name', 'size', 'date']);
+    assert.strictEqual(w2.name, 72);
+    assert.strictEqual(w2.size, 12);
+    assert.strictEqual(w2.date, 16);
+    assert.strictEqual(Math.round((w2.name + w2.size + w2.date) * 10) / 10, 100);
+
+    const w3 = compute({ name: 5, owner: 20, ext: 14, size: 12, date: 90 }, ['name', 'date']);
+    assert.ok(w3.name >= 25, `name width must stay >= 25%, got ${w3.name}`);
+    assert.strictEqual(Math.round((w3.name + w3.date) * 10) / 10, 100);
+}
+console.log('✅ Column width normalization checks passed.');
+
 console.log('\n=======================================================');
 console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED (22/22)!');
 console.log('=======================================================\n');
