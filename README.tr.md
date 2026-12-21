@@ -1,8 +1,8 @@
-# GDrive Araçları & NCommander (`v3.11.12`)
+# GDrive Araçları & NCommander (`v3.11.13`)
 
 **🌐 Dil:** [English](README.md) · **Türkçe**
 
-![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-v3.11.12-2563eb)
+![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-v3.11.13-2563eb)
 ![Go](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)
 ![Wails](https://img.shields.io/badge/Wails-v2.15.0-df0000)
 ![Frontend](https://img.shields.io/badge/Frontend-Vite%205%20%7C%20Vanilla%20JS-646CFF)
@@ -21,7 +21,7 @@
 
 ---
 
-## Öne Çıkan Özellikler (`v3.11.12`)
+## Öne Çıkan Özellikler (`v3.11.13`)
 
 ### 1. NCommander Çift Panelli Dosya Yöneticisi & Seçimli Sekme Arayüzü
 - **Sade Varsayılan Arayüz:** Açılışta **📁 NCommander** doğrudan ana ekran olarak gelir; **GDrive'dan Lokale**, **Lokalden GDrive'a**, **Karşılaştır & Fark Analizi** ve **Gmail Ek Kaydedici** sekmeleri varsayılan kapalıdır ve Ayarlar penceresinden isteğe bağlı olarak açılabilir veya sekme başlığına sağ tıklanarak (`🙈 Sekmeyi Gizle`) anında gizlenebilir.
@@ -68,7 +68,7 @@ Bu sekmeler büyük hacimli işler için uygundur. Büyük bir indirme, yükleme
 - **Mükerrer Temizliği & ACL Paylaşım Yönetimi:** Drive içi aynı ad/MD5'li çift dosya ve klasörleri birleştirme; dosya/klasör erişim yetkilerini (`reader` / `commenter` / `writer` ve genel erişim) düzenleme.
 - **Gmail Ek Kaydedici:** Tarih aralığı, son N gün, gönderen/konu filtresi, dosya uzantısı beyaz listesi ve e-posta gövdesini görsel olarak kaydetme desteğiyle ekleri doğrudan Drive'a arşivleme.
 
-### 5. 7/24 Bulut Röle Sunucusu (`gdrivetools-relay`) & ⚡ Röle Merkezi (`v3.10.01–v3.11.12`)
+### 5. 7/24 Bulut Röle Sunucusu (`gdrivetools-relay`) & ⚡ Röle Merkezi (`v3.10.01–v3.11.13`)
 - **Bilgisayara Uğramadan Uzak Sunucu ⇄ Bulut Aktarımı:** FTP/FTPS/SFTP ve Google Drive arasındaki `F5` (Kopyala), `F6` (Taşı) (`server_scan`) ile `F9` Fark Listesi ve `Alt+F7` Dosya Arama (`manifest` modu, 1000'li batch ve onay penceresinde yerel aktarım seçeneği) aktarımlarını doğrudan uzak sunucu üzerinden gerçekleştirir (`0 KB` yerel internet kullanımı).
 - **Kalıcı Çoklu İstemci Kuyruğu & Adil Zamanlama:** `gdrivetools-relay` sunucusu SQLite WAL kuyruğu, iş tamamlandığında anında silinen AES-256-GCM kimlik zarfları, cihazlar arası round-robin adil zamanlama (`max_per_host`), doğrulanmış F6 kaynak temizliği ve SSE / delta eşitlemesiyle 7/24 çalışır.
 - **⚡ Röle Merkezi Canlı Görünürlük & Özet Çekmece:** Sol üstte `🟢 Canlı` göstergesi (ipucunda `seq`), okunaklı `Kaynak → Hedef` klasör başlıkları, kart üzerinde `SCANNING` canlı tarama sayacı, aktif/son biten dosya satırları, anlık aktarım hızı (MB/s) & tahmini kalan süre (ETA) ve karta tıklayınca açılan 4 gruplu hafif özet çekmece (`GET /api/v1/jobs/{id}/summary`: Aktif / Son Tamamlananlar / Sıradakiler / Hatalılar).
@@ -150,10 +150,10 @@ Tam dağıtım derlemesi [`scripts/build_full_distribution.sh`](scripts/build_fu
 | Platform | Çıktı Dosyası | Açıklama |
 | :--- | :--- | :--- |
 | **Windows (Kurulum)** | `build/bin/GDriveTools-x64-setup.exe` (+ `Uninstall.exe`) | NSIS kurulum sihirbazı (kullanıcı verilerini `%LOCALAPPDATA%\GDriveTools` içinde tutar) |
-| **Windows (Taşınabilir)** | `build/bin/GDriveTools-v3.11.12-portable-windows-amd64.zip` | Kurulum gerektirmeyen taşınabilir klasör ve ZIP arşivi (`GDriveToolsService.exe` dahil) |
+| **Windows (Taşınabilir)** | `build/bin/GDriveTools-v3.11.13-portable-windows-amd64.zip` | Kurulum gerektirmeyen taşınabilir klasör ve ZIP arşivi (`GDriveToolsService.exe` dahil) |
 | **Windows (Doğrudan)** | `build/bin/GDriveTools.exe` | Tek başına çalıştırılabilir `windows/amd64` ikili dosyası (+ `GDriveToolsService.exe`) |
-| **Linux (Debian/Ubuntu/Mint)** | `build/bin/GDriveTools_3.11.12_amd64.deb` | Sistem menüsü, simge ve `gdrivetools-service` entegrasyonlu `.deb` paketi |
-| **Linux (Taşınabilir)** | `build/bin/GDriveTools_3.11.12_x86_64.AppImage` | Evrensel taşınabilir AppImage paketi (`gdrivetools-service` dahil) |
+| **Linux (Debian/Ubuntu/Mint)** | `build/bin/GDriveTools_3.11.13_amd64.deb` | Sistem menüsü, simge ve `gdrivetools-service` entegrasyonlu `.deb` paketi |
+| **Linux (Taşınabilir)** | `build/bin/GDriveTools_3.11.13_x86_64.AppImage` | Evrensel taşınabilir AppImage paketi (`gdrivetools-service` dahil) |
 | **Linux (Doğrudan)** | `build/bin/GDriveTools` | Yerel ELF çalıştırılabilir dosyası (`+ gdrivetools-service`, `gdrivetools-relay`) |
 
 ---

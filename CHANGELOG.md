@@ -5,6 +5,11 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [3.11.13] - 2026-12-21
+
+### Changed
+- **9 dilde ⚡ Röle Merkezi rozet ve işlem etiketi yerelleştirmesi (`2140` anahtar):** 8 durum rozeti (`relay_status_*`) ve `F5`/`F6` işlem etiketleri (`relay_op_copy`, `relay_op_move`) tüm 9 dil dosyasına eklendi ve `cloudRelayJobs.js` içinde bağlandı; `README.md` ve `README.tr.md` son özelliklerle güncellendi.
+
 ## [3.11.12] - 2026-12-21
 
 ### Added
