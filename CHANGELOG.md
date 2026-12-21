@@ -5,6 +5,11 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [3.11.11] - 2026-12-21
+
+### Fixed
+- **Bulut Röle Sunucusu (`gdrivetools-relay`) FTP/uzak klasör taramasında çift yol hatası:** `pkg/relayserver/backend.go` (`parseRCEntry`) içinde Rclone `operations/list` yanıtındaki `item.Path` zaten `rootPath` ile başlamışken `rootPath` tekrar öne ekleniyordu (`Windows/NETSISERP/9_0_72_0/Windows/NETSISERP/9_0_72_0/...`). Yol zaten `root` ile başlıyorsa tekrar birleştirilmeyecek şekilde düzeltildi; birim testi (`TestParseRCEntry_AvoidsDoubleRootPrefix`) eklendi.
+
 ## [3.11.10] - 2026-12-21
 
 ### Fixed

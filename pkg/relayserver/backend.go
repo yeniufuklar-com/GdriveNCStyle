@@ -196,7 +196,12 @@ type rcListItem struct {
 func parseRCEntry(rootPath string, item rcListItem) RemoteEntry {
 	rel := strings.Trim(strings.ReplaceAll(item.Path, "\\", "/"), "/")
 	if root := strings.Trim(strings.ReplaceAll(rootPath, "\\", "/"), "/"); root != "" {
-		rel = joinRel(root, rel)
+		// Rclone operations/list returns item.Path already prefixed with the requested
+		// remote directory (e.g. "Windows/NETSISERP/9_0_72_0/NetTLB/file.tlb").
+		// Only prepend root when item.Path is relative to root.
+		if rel != root && !strings.HasPrefix(rel, root+"/") {
+			rel = joinRel(root, rel)
+		}
 	}
 	var mod time.Time
 	if item.ModTime != "" {
