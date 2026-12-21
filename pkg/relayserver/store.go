@@ -1334,7 +1334,7 @@ func (s *Store) FinishItem(jobID, clientID string, itemID int64, status string, 
 		SELECT
 			COALESCE(SUM(CASE WHEN status = 'COMPLETED' AND is_dir = 0 THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN status = 'SKIPPED' AND is_dir = 0 THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN status = 'FAILED' AND is_dir = 0 THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(bytes_transferred), 0)
 		FROM relay_items WHERE job_id = ?
 	`, jobID).Scan(&completed, &skipped, &failed, &sumTransferred); err != nil {
@@ -1374,6 +1374,174 @@ func (s *Store) RequeueItem(itemID int64) error {
 		ItemStatusPending, formatTime(time.Now().UTC()), itemID, ItemStatusRunning,
 	)
 	return err
+}
+
+// ListEmptyDstDirs returns pending directory items of a job that contain no file
+// descendants, ordered shallowest-first so nested empty folders are created safely
+// on FTP/FTPS/SFTP and Google Drive targets.
+func (s *Store) ListEmptyDstDirs(jobID string) ([]RelayItem, error) {
+	dirRows, err := s.db.Query(`
+		SELECT id, job_id, src_rel_path, dst_rel_path, name, is_dir, size,
+		       status, bytes_transferred, remote_job_id, error, attempts, updated_at
+		FROM relay_items
+		WHERE job_id = ? AND is_dir = 1 AND status = ?
+	`, jobID, ItemStatusPending)
+	if err != nil {
+		return nil, err
+	}
+	var dirs []RelayItem
+	for dirRows.Next() {
+		var it RelayItem
+		var isDir int
+		var upd string
+		if err := dirRows.Scan(
+			&it.ID, &it.JobID, &it.SrcRelPath, &it.DstRelPath, &it.Name, &isDir, &it.Size,
+			&it.Status, &it.BytesTransferred, &it.RemoteJobID, &it.Error, &it.Attempts, &upd,
+		); err != nil {
+			_ = dirRows.Close()
+			return nil, err
+		}
+		it.IsDir = true
+		it.UpdatedAt = parseTime(upd)
+		dirs = append(dirs, it)
+	}
+	if err := dirRows.Err(); err != nil {
+		_ = dirRows.Close()
+		return nil, err
+	}
+	_ = dirRows.Close()
+
+	if len(dirs) == 0 {
+		return nil, nil
+	}
+
+	// Collect all file ancestor directories so non-empty folders are skipped (0 redundant mkdir calls).
+	fileRows, err := s.db.Query(`
+		SELECT src_rel_path
+		FROM relay_items
+		WHERE job_id = ? AND is_dir = 0
+	`, jobID)
+	if err != nil {
+		return nil, err
+	}
+	nonEmptyDirs := make(map[string]struct{})
+	for fileRows.Next() {
+		var p string
+		if err := fileRows.Scan(&p); err != nil {
+			_ = fileRows.Close()
+			return nil, err
+		}
+		cur := strings.Trim(strings.ReplaceAll(p, "\\", "/"), "/")
+		for {
+			idx := strings.LastIndex(cur, "/")
+			if idx <= 0 {
+				break
+			}
+			cur = cur[:idx]
+			nonEmptyDirs[cur] = struct{}{}
+		}
+	}
+	if err := fileRows.Err(); err != nil {
+		_ = fileRows.Close()
+		return nil, err
+	}
+	_ = fileRows.Close()
+
+	empty := make([]RelayItem, 0, len(dirs))
+	for _, d := range dirs {
+		srcClean := strings.Trim(strings.ReplaceAll(d.SrcRelPath, "\\", "/"), "/")
+		if _, hasFile := nonEmptyDirs[srcClean]; hasFile {
+			continue
+		}
+		empty = append(empty, d)
+	}
+
+	sort.Slice(empty, func(i, j int) bool {
+		di := strings.Count(strings.Trim(empty[i].DstRelPath, "/"), "/")
+		dj := strings.Count(strings.Trim(empty[j].DstRelPath, "/"), "/")
+		if di != dj {
+			return di < dj
+		}
+		return empty[i].DstRelPath < empty[j].DstRelPath
+	})
+	return empty, nil
+}
+
+// MarkDirItemStatus updates a directory item's status (COMPLETED/FAILED) and
+// refreshes failed_items on the parent job so failed mkdirs block F6 source cleanup.
+func (s *Store) MarkDirItemStatus(jobID, clientID string, itemID int64, status, itemErr string) error {
+	nowStr := formatTime(time.Now().UTC())
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(`
+		UPDATE relay_items
+		SET status = ?, error = ?, updated_at = ?
+		WHERE id = ? AND is_dir = 1 AND status <> ?
+	`, status, itemErr, nowStr, itemID, ItemStatusCancelled); err != nil {
+		return err
+	}
+
+	var failed int64
+	if err := tx.QueryRow(`
+		SELECT COALESCE(SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END), 0)
+		FROM relay_items WHERE job_id = ?
+	`, jobID).Scan(&failed); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+		UPDATE relay_jobs
+		SET failed_items = ?,
+		    last_error = CASE WHEN ? <> '' THEN ? ELSE last_error END,
+		    updated_at = ?
+		WHERE id = ?
+	`, failed, itemErr, itemErr, nowStr, jobID); err != nil {
+		return err
+	}
+
+	ev, err := s.insertEventTx(tx, jobID, clientID, EventItemUpdated, map[string]any{
+		"item_id": itemID,
+		"status":  status,
+		"is_dir":  true,
+		"error":   itemErr,
+	})
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.emitEvent(ev)
+	return nil
+}
+
+// NextEmptyDirOnlyJob returns a PENDING/RUNNING job that has no file items at all
+// but still has pending directory items (e.g. copying an empty folder tree).
+func (s *Store) NextEmptyDirOnlyJob() (*RelayJob, error) {
+	row := s.db.QueryRow(`
+		SELECT `+jobSelectCols+`
+		FROM relay_jobs j
+		WHERE j.status IN (?, ?)
+		  AND j.cred_envelope_enc IS NOT NULL
+		  AND NOT EXISTS (
+		      SELECT 1 FROM relay_items i
+		      WHERE i.job_id = j.id AND i.is_dir = 0
+		  )
+		  AND EXISTS (
+		      SELECT 1 FROM relay_items i
+		      WHERE i.job_id = j.id AND i.is_dir = 1 AND i.status = ?
+		  )
+		ORDER BY j.priority DESC, j.created_at ASC
+		LIMIT 1
+	`, JobStatusPending, JobStatusRunning, ItemStatusPending)
+	j, err := scanJobRow(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return j, err
 }
 
 // HasPendingOrRunningFiles reports whether a job still has runnable or in-flight file items.

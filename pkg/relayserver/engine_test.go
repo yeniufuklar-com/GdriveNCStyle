@@ -20,7 +20,9 @@ type mockFile struct {
 type mockBackend struct {
 	mu             sync.Mutex
 	remotes        map[string]map[string]mockFile // remote label -> relPath -> mockFile
+	createdDirs    []string
 	removedDirs    []string
+	mkdirErrHook   func(dstLabel, relPath string) error
 	active         atomic.Int32
 	maxActive      atomic.Int32
 	copyDelay      time.Duration
@@ -157,6 +159,18 @@ func (m *mockBackend) DeleteFile(_ context.Context, spec cloudrelay.RemoteSpec, 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.remotes[spec.Label], relPath)
+	return nil
+}
+
+func (m *mockBackend) MakeDir(_ context.Context, spec cloudrelay.RemoteSpec, relPath string) error {
+	if m.mkdirErrHook != nil {
+		if err := m.mkdirErrHook(spec.Label, relPath); err != nil {
+			return err
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.createdDirs = append(m.createdDirs, relPath)
 	return nil
 }
 
@@ -385,5 +399,114 @@ func TestEngine_GlobalAndPerHostConcurrencyCap(t *testing.T) {
 	waitForJobStatus(t, st, job.ID, JobStatusCompleted)
 	if mb.maxActive.Load() > 1 {
 		t.Fatalf("expected max_per_host=1 to cap active transfers at 1, got %d", mb.maxActive.Load())
+	}
+}
+
+func TestEngine_CopiesEmptyDirectories(t *testing.T) {
+	st := openTestStore(t)
+	cipher, _ := NewEnvelopeCipher(testMasterKey(t))
+	mb := newMockBackend()
+	mb.putFile("src", "Root/A/file.txt", 42, "md5", time.Now())
+
+	cfg := DefaultConfig()
+	cfg.GlobalMaxConcurrent = 2
+	eng := NewEngine(st, cipher, mb, cfg)
+	if err := eng.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Stop()
+
+	env := CredentialEnvelope{
+		Src: cloudrelay.RemoteSpec{Type: "ftp", Label: "src"},
+		Dst: cloudrelay.RemoteSpec{Type: "drive", Label: "dst"},
+	}
+	blob, _ := cipher.Encrypt(env)
+
+	// 1. Mixed tree: non-empty Root/A plus empty B/empty and nested C/sub/deep_empty
+	mixedJob, _, err := st.CreateJob("pc-1", "PC 1", CreateJobRequest{
+		OpType: OpTypeCopy, ScanMode: ScanModeManifest, ManifestComplete: true,
+		ManifestItems: []SubmitRootItem{
+			{Path: "Root", Name: "Root", IsDir: true},
+			{Path: "Root/A", Name: "A", IsDir: true, RelTarget: "Root"},
+			{Path: "Root/A/file.txt", Name: "file.txt", IsDir: false, RelTarget: "Root/A", Size: 42},
+			{Path: "Root/B", Name: "B", IsDir: true, RelTarget: "Root"},
+			{Path: "Root/B/empty", Name: "empty", IsDir: true, RelTarget: "Root/B"},
+			{Path: "Root/C", Name: "C", IsDir: true, RelTarget: "Root"},
+			{Path: "Root/C/sub", Name: "sub", IsDir: true, RelTarget: "Root/C"},
+			{Path: "Root/C/sub/deep_empty", Name: "deep_empty", IsDir: true, RelTarget: "Root/C/sub"},
+		},
+		Credentials: env,
+	}, blob, time.Now().UTC().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.Wake()
+	waitForJobStatus(t, st, mixedJob.ID, JobStatusCompleted)
+
+	mb.mu.Lock()
+	created := append([]string(nil), mb.createdDirs...)
+	mb.mu.Unlock()
+	wantCreated := []string{"Root/B", "Root/C", "Root/B/empty", "Root/C/sub", "Root/C/sub/deep_empty"}
+	if len(created) != len(wantCreated) {
+		t.Fatalf("expected createdDirs %v, got %v", wantCreated, created)
+	}
+	for i, want := range wantCreated {
+		if created[i] != want {
+			t.Fatalf("createdDirs[%d] = %q, want %q (all: %v)", i, created[i], want, created)
+		}
+	}
+
+	// 2. Empty-dir-only job (zero files)
+	mb.mu.Lock()
+	mb.createdDirs = nil
+	mb.mu.Unlock()
+	emptyOnlyJob, _, err := st.CreateJob("pc-1", "PC 1", CreateJobRequest{
+		OpType: OpTypeCopy, ScanMode: ScanModeManifest, ManifestComplete: true,
+		ManifestItems: []SubmitRootItem{
+			{Path: "OnlyEmpty", Name: "OnlyEmpty", IsDir: true},
+			{Path: "OnlyEmpty/NestedEmpty", Name: "NestedEmpty", IsDir: true, RelTarget: "OnlyEmpty"},
+		},
+		Credentials: env,
+	}, blob, time.Now().UTC().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.Wake()
+	waitForJobStatus(t, st, emptyOnlyJob.ID, JobStatusCompleted)
+
+	mb.mu.Lock()
+	created2 := append([]string(nil), mb.createdDirs...)
+	mb.mu.Unlock()
+	want2 := []string{"OnlyEmpty", "OnlyEmpty/NestedEmpty"}
+	if len(created2) != len(want2) || created2[0] != want2[0] || created2[1] != want2[1] {
+		t.Fatalf("expected empty-only createdDirs %v, got %v", want2, created2)
+	}
+
+	// 3. F6 Move with MakeDir failure must mark job FAILED and NOT remove source empty dir
+	mb.mu.Lock()
+	mb.createdDirs = nil
+	mb.removedDirs = nil
+	mb.mu.Unlock()
+	mb.mkdirErrHook = func(_, _ string) error {
+		return errors.New("permission denied")
+	}
+	failMoveJob, _, err := st.CreateJob("pc-1", "PC 1", CreateJobRequest{
+		OpType: OpTypeMove, ScanMode: ScanModeManifest, ManifestComplete: true,
+		ManifestItems: []SubmitRootItem{
+			{Path: "FailEmpty", Name: "FailEmpty", IsDir: true},
+		},
+		Credentials: env,
+	}, blob, time.Now().UTC().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.Wake()
+	waitForJobStatus(t, st, failMoveJob.ID, JobStatusFailed)
+
+	mb.mu.Lock()
+	removed := append([]string(nil), mb.removedDirs...)
+	mb.mu.Unlock()
+	if len(removed) != 0 {
+		t.Fatalf("expected NO source empty dirs removed on mkdir failure, got %v", removed)
 	}
 }

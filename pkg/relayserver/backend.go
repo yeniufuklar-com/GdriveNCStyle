@@ -32,6 +32,7 @@ type TransferBackend interface {
 	Stat(ctx context.Context, spec cloudrelay.RemoteSpec, relPath string) (*RemoteEntry, bool, error)
 	CopyFile(ctx context.Context, jobID string, itemID int64, src, dst cloudrelay.RemoteSpec, srcRel, dstRel string, expectedSize int64, onProgress func(cloudrelay.TransferProgress)) (int64, error)
 	DeleteFile(ctx context.Context, spec cloudrelay.RemoteSpec, relPath string) error
+	MakeDir(ctx context.Context, spec cloudrelay.RemoteSpec, relPath string) error
 	RemoveEmptyDir(ctx context.Context, spec cloudrelay.RemoteSpec, relPath string) error
 }
 
@@ -443,6 +444,22 @@ func (r *RcloneBackend) DeleteFile(ctx context.Context, spec cloudrelay.RemoteSp
 	return r.postRC(ctx, "operations/deletefile", map[string]any{
 		"fs":     fsMap,
 		"remote": strings.Trim(strings.ReplaceAll(relPath, "\\", "/"), "/"),
+	}, nil)
+}
+
+// MakeDir creates a directory (and any missing parents) via operations/mkdir.
+func (r *RcloneBackend) MakeDir(ctx context.Context, spec cloudrelay.RemoteSpec, relPath string) error {
+	fsMap, err := r.materializeSpec(ctx, spec)
+	if err != nil {
+		return err
+	}
+	remote := strings.Trim(strings.ReplaceAll(relPath, "\\", "/"), "/")
+	if remote == "" {
+		return nil
+	}
+	return r.postRC(ctx, "operations/mkdir", map[string]any{
+		"fs":     fsMap,
+		"remote": remote,
 	}, nil)
 }
 

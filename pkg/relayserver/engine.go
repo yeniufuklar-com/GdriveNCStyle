@@ -452,6 +452,10 @@ func (e *Engine) scheduleLoop() {
 			continue
 		}
 		if job == nil || item == nil {
+			if dirJob, dErr := e.store.NextEmptyDirOnlyJob(); dErr == nil && dirJob != nil {
+				e.runEmptyDirOnlyJob(dirJob)
+				continue
+			}
 			if !e.sleepOrWake(schedulerIdleSleep) {
 				return
 			}
@@ -733,18 +737,71 @@ func (e *Engine) pauseForQuota(job *RelayJob, item *RelayItem, reason, errMsg st
 	_ = e.store.PauseJobsByDriveAccount(job.DriveAccountKey, job.ID, reason, resumeAfter, errMsg)
 }
 
+func (e *Engine) ensureEmptyDirs(ctx context.Context, job *RelayJob, env *CredentialEnvelope) {
+	if env == nil {
+		return
+	}
+	dirs, err := e.store.ListEmptyDstDirs(job.ID)
+	if err != nil || len(dirs) == 0 {
+		return
+	}
+	for _, dir := range dirs {
+		if ctx.Err() != nil {
+			return
+		}
+		if mkErr := e.backend.MakeDir(ctx, env.Dst, dir.DstRelPath); mkErr != nil {
+			_ = e.store.MarkDirItemStatus(job.ID, job.ClientID, dir.ID, ItemStatusFailed, "boş klasör oluşturulamadı: "+mkErr.Error())
+			continue
+		}
+		_ = e.store.MarkDirItemStatus(job.ID, job.ClientID, dir.ID, ItemStatusCompleted, "")
+	}
+}
+
+func (e *Engine) runEmptyDirOnlyJob(job *RelayJob) {
+	blob, expired, err := e.store.GetJobCredentials(job.ID)
+	if err != nil || len(blob) == 0 {
+		msg := "kimlik bilgileri mevcut değil"
+		if expired {
+			msg = "kimlik bilgilerinin süresi doldu"
+		}
+		_ = e.store.MarkJobTerminal(job.ID, JobStatusFailed, msg)
+		return
+	}
+	env, err := e.cipher.Decrypt(blob)
+	if err != nil {
+		_ = e.store.MarkJobTerminal(job.ID, JobStatusFailed, "kimlik zarfı çözülemedi")
+		return
+	}
+	e.ensureEmptyDirs(e.ctx, job, &env)
+	if job.OpType == OpTypeMove {
+		if fresh, gErr := e.store.GetJob(job.ID); gErr == nil && fresh.FailedItems == 0 && fresh.SkippedItems == 0 {
+			if dirs, dErr := e.store.ListCompletedDirItems(job.ID); dErr == nil {
+				for _, dir := range dirs {
+					_ = e.backend.RemoveEmptyDir(e.ctx, env.Src, dir.SrcRelPath)
+				}
+			}
+		}
+	}
+	_, _, _ = e.store.FinalizeJobIfDone(job.ID)
+}
+
 func (e *Engine) maybeFinalizeJob(job *RelayJob, env *CredentialEnvelope) {
-	// Before shredding credentials on COMPLETED, run F6 empty source directory cleanup
-	// only when there were zero failures and zero skips.
-	if job.OpType == OpTypeMove && env != nil {
-		remaining, err := e.store.HasPendingOrRunningFiles(job.ID)
-		if err == nil && !remaining {
-			if fresh, gErr := e.store.GetJob(job.ID); gErr == nil &&
-				fresh.Status == JobStatusRunning &&
-				fresh.FailedItems == 0 && fresh.SkippedItems == 0 {
-				if dirs, dErr := e.store.ListCompletedDirItems(job.ID); dErr == nil {
-					for _, dir := range dirs {
-						_ = e.backend.RemoveEmptyDir(e.ctx, env.Src, dir.SrcRelPath)
+	remaining, err := e.store.HasPendingOrRunningFiles(job.ID)
+	if err == nil && !remaining && env != nil {
+		if fresh, gErr := e.store.GetJob(job.ID); gErr == nil &&
+			(fresh.Status == JobStatusPending || fresh.Status == JobStatusRunning) {
+			// Mirror empty source directories onto the target (matching local NCommander behavior).
+			e.ensureEmptyDirs(e.ctx, job, env)
+
+			// Before shredding credentials on COMPLETED, run F6 empty source directory cleanup
+			// only when there were zero failures and zero skips.
+			if job.OpType == OpTypeMove {
+				if freshAfter, aErr := e.store.GetJob(job.ID); aErr == nil &&
+					freshAfter.FailedItems == 0 && freshAfter.SkippedItems == 0 {
+					if dirs, dErr := e.store.ListCompletedDirItems(job.ID); dErr == nil {
+						for _, dir := range dirs {
+							_ = e.backend.RemoveEmptyDir(e.ctx, env.Src, dir.SrcRelPath)
+						}
 					}
 				}
 			}

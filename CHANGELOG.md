@@ -5,6 +5,11 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [3.11.14] - 2026-12-21
+
+### Fixed
+- **Bulut Röle Sunucusu (`gdrivetools-relay`) içi boş klasörlerin kopyalanması:** `pkg/relayserver` artık `operations/mkdir` (`MakeDir`) ile dosya içermeyen tüm boş klasörleri (iç içe boş klasörler dahil, sığdan derine sıralı) hedefte oluşturur ve yalnızca boş klasör içeren işleri de (`NextEmptyDirOnlyJob`) eksiksiz tamamlar. Dolu klasörlerde gereksiz `mkdir` çağrısı yapılmaz; `mkdir` hatası durumunda `F6` modunda kaynak boş klasör silinmez.
+
 ## [3.11.13] - 2026-12-21
 
 ### Changed
