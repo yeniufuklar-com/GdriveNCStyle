@@ -2,13 +2,13 @@
 
 **🌐 Language:** **English** · [Türkçe](README.tr.md)
 
-![Version](https://img.shields.io/badge/version-v3.11.11-2563eb)
+![Version](https://img.shields.io/badge/version-v3.11.12-2563eb)
 ![Go](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)
 ![Wails](https://img.shields.io/badge/Wails-v2.15-df0000)
 ![Frontend](https://img.shields.io/badge/Frontend-Vite%205%20%7C%20Vanilla%20JS-646CFF)
 ![Queue](https://img.shields.io/badge/Queue-SQLite%20WAL-003B57?logo=sqlite&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Linux%20%26%20Windows-0f172a)
-![Languages](https://img.shields.io/badge/UI-9%20languages%20(2120%20keys)-10b981)
+![Languages](https://img.shields.io/badge/UI-9%20languages%20(2130%20keys)-10b981)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
 **A dual-pane file commander for Google Drive, local disks, FTP/FTPS/SFTP and peer-to-peer sharing, built with Go and Wails.**

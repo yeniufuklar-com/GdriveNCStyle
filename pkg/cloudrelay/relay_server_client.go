@@ -63,6 +63,8 @@ type RelayCreateJobRequest struct {
 	ManifestItems    []RelaySubmitItem       `json:"manifest_items,omitempty"`
 	ManifestComplete bool                    `json:"manifest_complete,omitempty"`
 	TargetDir        string                  `json:"target_dir,omitempty"`
+	SourceLabel      string                  `json:"source_label,omitempty"`
+	TargetLabel      string                  `json:"target_label,omitempty"`
 	Credentials      RelayCredentialEnvelope `json:"credentials"`
 }
 
@@ -76,17 +78,22 @@ type RelayJobInfo struct {
 	ConflictPolicy     string     `json:"conflict_policy"`
 	Priority           int        `json:"priority"`
 	Status             string     `json:"status"`
-	ScanMode           string     `json:"scan_mode"`
-	TargetDir          string     `json:"target_dir,omitempty"`
-	HostKey            string     `json:"host_key,omitempty"`
-	DriveAccountKey    string     `json:"drive_account_key,omitempty"`
-	TotalItems         int64      `json:"total_items"`
-	CompletedItems     int64      `json:"completed_items"`
-	SkippedItems       int64      `json:"skipped_items"`
-	FailedItems        int64      `json:"failed_items"`
-	TotalBytes         int64      `json:"total_bytes"`
-	TransferredBytes   int64      `json:"transferred_bytes"`
-	PauseReason        string     `json:"pause_reason,omitempty"`
+	ScanMode           string                `json:"scan_mode"`
+	TargetDir          string                `json:"target_dir,omitempty"`
+	SourceLabel        string                `json:"source_label,omitempty"`
+	TargetLabel        string                `json:"target_label,omitempty"`
+	HostKey            string                `json:"host_key,omitempty"`
+	DriveAccountKey    string                `json:"drive_account_key,omitempty"`
+	TotalItems         int64                 `json:"total_items"`
+	CompletedItems     int64                 `json:"completed_items"`
+	SkippedItems       int64                 `json:"skipped_items"`
+	FailedItems        int64                 `json:"failed_items"`
+	TotalBytes         int64                 `json:"total_bytes"`
+	TransferredBytes   int64                 `json:"transferred_bytes"`
+	ActiveItems        []RelayActiveItemInfo `json:"active_items,omitempty"`
+	LastCompletedPath  string                `json:"last_completed_path,omitempty"`
+	LastScannedPath    string                `json:"last_scanned_path,omitempty"`
+	PauseReason        string                `json:"pause_reason,omitempty"`
 	ResumeAfter        *time.Time `json:"resume_after,omitempty"`
 	LastError          string     `json:"last_error,omitempty"`
 	HasCredentials     bool       `json:"has_credentials"`
@@ -148,6 +155,35 @@ type RelaySupervisorStatusResponse struct {
 type RelayEventsResponse struct {
 	Events  []RelayEventInfo `json:"events"`
 	NextSeq int64            `json:"next_seq"`
+}
+
+// RelayActiveItemInfo mirrors relayserver.RelayActiveItem.
+type RelayActiveItemInfo struct {
+	ID               int64  `json:"id"`
+	SrcRelPath       string `json:"src_rel_path"`
+	DstRelPath       string `json:"dst_rel_path"`
+	Name             string `json:"name"`
+	Size             int64  `json:"size"`
+	BytesTransferred int64  `json:"bytes_transferred"`
+}
+
+// RelayJobStatusCounts mirrors relayserver.RelayJobStatusCounts.
+type RelayJobStatusCounts struct {
+	Running   int64 `json:"running"`
+	Pending   int64 `json:"pending"`
+	Completed int64 `json:"completed"`
+	Skipped   int64 `json:"skipped"`
+	Failed    int64 `json:"failed"`
+}
+
+// RelayJobSummaryResponse is returned by GET /api/v1/jobs/{id}/summary.
+type RelayJobSummaryResponse struct {
+	Job             RelayJobInfo         `json:"job"`
+	Counts          RelayJobStatusCounts `json:"counts"`
+	Active          []RelayItemInfo      `json:"active"`
+	RecentCompleted []RelayItemInfo      `json:"recent_completed"`
+	Upcoming        []RelayItemInfo      `json:"upcoming"`
+	Failed          []RelayItemInfo      `json:"failed"`
 }
 
 // RelayJobDetailResponse is returned by GET /api/v1/jobs/{id}.
@@ -425,6 +461,27 @@ func (c *RelayServerClient) GetJob(ctx context.Context, jobID string, offset, li
 	var out RelayJobDetailResponse
 	if _, err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
 		return nil, err
+	}
+	return &out, nil
+}
+
+// GetJobSummary retrieves a compact categorized snapshot of a job for the expandable UI drawer.
+func (c *RelayServerClient) GetJobSummary(ctx context.Context, jobID string) (*RelayJobSummaryResponse, error) {
+	var out RelayJobSummaryResponse
+	if _, err := c.doJSON(ctx, http.MethodGet, "/api/v1/jobs/"+url.PathEscape(jobID)+"/summary", nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Active == nil {
+		out.Active = []RelayItemInfo{}
+	}
+	if out.RecentCompleted == nil {
+		out.RecentCompleted = []RelayItemInfo{}
+	}
+	if out.Upcoming == nil {
+		out.Upcoming = []RelayItemInfo{}
+	}
+	if out.Failed == nil {
+		out.Failed = []RelayItemInfo{}
 	}
 	return &out, nil
 }

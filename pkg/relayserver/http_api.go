@@ -140,6 +140,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/jobs", s.withAPIAuth(s.handleCreateJob))
 	s.mux.HandleFunc("GET /api/v1/jobs", s.withAPIAuth(s.handleListJobs))
 	s.mux.HandleFunc("GET /api/v1/jobs/{id}", s.withAPIAuth(s.handleGetJob))
+	s.mux.HandleFunc("GET /api/v1/jobs/{id}/summary", s.withAPIAuth(s.handleGetJobSummary))
 	s.mux.HandleFunc("POST /api/v1/jobs/{id}/items", s.withAPIAuth(s.handleAppendItems))
 	s.mux.HandleFunc("POST /api/v1/jobs/{id}/pause", s.withAPIAuth(s.handlePauseJob))
 	s.mux.HandleFunc("POST /api/v1/jobs/{id}/resume", s.withAPIAuth(s.handleResumeJob))
@@ -526,6 +527,19 @@ func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request, id reqIden
 		"job":   job,
 		"items": items,
 	})
+}
+
+func (s *Server) handleGetJobSummary(w http.ResponseWriter, r *http.Request, id reqIdentity) {
+	jobID := r.PathValue("id")
+	if _, ok := s.authorizeJob(w, jobID, id); !ok {
+		return
+	}
+	summary, err := s.store.GetJobSummary(jobID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, summary)
 }
 
 func (s *Server) handleAppendItems(w http.ResponseWriter, r *http.Request, id reqIdentity) {

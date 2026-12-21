@@ -282,6 +282,8 @@ export function RefreshGDriveAccountQuota(arg1:string):Promise<gdrive.GDriveAcco
 
 export function RelayGetClients():Promise<Array<cloudrelay.RelayClientInfo>>;
 
+export function RelayGetJobSummary(arg1:string):Promise<cloudrelay.RelayJobSummaryResponse>;
+
 export function RelayGetJobs(arg1:boolean,arg2:string):Promise<Array<cloudrelay.RelayJobInfo>>;
 
 export function RelayGetSyncStatus():Promise<shareservice.RelaySyncStatus>;

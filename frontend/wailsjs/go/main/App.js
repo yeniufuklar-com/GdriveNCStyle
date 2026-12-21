@@ -550,6 +550,10 @@ export function RelayGetClients() {
   return window['go']['main']['App']['RelayGetClients']();
 }
 
+export function RelayGetJobSummary(arg1) {
+  return window['go']['main']['App']['RelayGetJobSummary'](arg1);
+}
+
 export function RelayGetJobs(arg1, arg2) {
   return window['go']['main']['App']['RelayGetJobs'](arg1, arg2);
 }

@@ -486,6 +486,48 @@ func buildManifestSubmitItems(src FileSource, details []QueueItemDetail) []cloud
 	return out
 }
 
+func relaySourceLabel(src FileSource) string {
+	switch s := src.(type) {
+	case *FTPFileSource:
+		p := s.GetProfile()
+		proto := "FTP"
+		if p.TLS || strings.EqualFold(p.Protocol, "ftps") {
+			proto = "FTPS"
+		}
+		name := strings.TrimSpace(p.Name)
+		if name == "" {
+			name = strings.TrimSpace(p.Host)
+		}
+		return fmt.Sprintf("[%s] %s", proto, name)
+	case *SFTPFileSource:
+		p := s.GetProfile()
+		name := strings.TrimSpace(p.Name)
+		if name == "" {
+			name = strings.TrimSpace(p.Host)
+		}
+		return "[SFTP] " + name
+	case *GDriveFileSource:
+		return "GDrive"
+	default:
+		return ""
+	}
+}
+
+func relayTargetLabel(tgt FileSource, targetDir string) string {
+	base := relaySourceLabel(tgt)
+	clean := strings.Trim(strings.ReplaceAll(strings.TrimSpace(targetDir), "\\", "/"), "/")
+	if base == "" {
+		if clean == "" {
+			return "/"
+		}
+		return clean
+	}
+	if clean == "" {
+		return base + " /"
+	}
+	return base + " / " + clean
+}
+
 // SubmitServerJob submits a server_scan transfer job to gdrivetools-relay and returns immediately (202 Accepted).
 func (b *NCommanderCloudRelayBridge) SubmitServerJob(
 	ctx context.Context,
@@ -521,6 +563,8 @@ func (b *NCommanderCloudRelayBridge) SubmitServerJob(
 		ScanMode:       "server_scan",
 		Roots:          roots,
 		TargetDir:      reqTargetDir,
+		SourceLabel:    relaySourceLabel(src),
+		TargetLabel:    relayTargetLabel(tgt, targetDir),
 		Credentials: cloudrelay.RelayCredentialEnvelope{
 			Src:             srcSpec,
 			Dst:             dstSpec,
@@ -575,6 +619,8 @@ func (b *NCommanderCloudRelayBridge) SubmitManifestJob(
 		ManifestItems:    manifestItems[:firstEnd],
 		ManifestComplete: complete,
 		TargetDir:        reqTargetDir,
+		SourceLabel:      relaySourceLabel(src),
+		TargetLabel:      relayTargetLabel(tgt, targetDir),
 		Credentials: cloudrelay.RelayCredentialEnvelope{
 			Src:             srcSpec,
 			Dst:             dstSpec,

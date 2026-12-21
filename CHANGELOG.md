@@ -5,6 +5,15 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [3.11.12] - 2026-12-21
+
+### Added
+- **⚡ Röle Merkezi (`⚡ Relay Hub`) canlı dosya görünürlüğü & açılır özet çekmece:**
+  - `pkg/relayserver/`: `source_label`, `target_label` (geriye uyumlu `ALTER TABLE`), `active_items`, `last_completed_path`, `last_scanned_path` alanları ve hafif `GET /api/v1/jobs/{id}/summary` endpoint'i (Aktif / Son 5 Biten / Sıradaki 5 / ilk 20 Hatalı + durum sayıları, cihaz izolasyonu ve Supervisor yetkili).
+  - `pkg/cloudrelay/` & `pkg/ncommander/cloud_relay_bridge.go` & `app_cloudrelay.go`: `GetJobSummary` / `RelayGetJobSummary` ve Google Drive hedefinde gerçek klasör yolunu koruyan okunaklı `SourceLabel` / `TargetLabel`.
+  - `frontend/src/modules/cloudRelayJobs.js`: sol üstte **`🟢 Canlı`** / **`⚪ Yerel önbellek`** (`seq=...` fare ipucu), kart üzerinde `SCANNING` sayacı ve son taranan yol, aktif dosya(lar) + dosya içi yüzde, son biten dosya, istemci tarafı yumuşatılmış **anlık hız (MB/s) + ETA** ve tıklanabilir 4 gruplu özet çekmece (yalnızca açık kart 3 sn'de bir yenilenir).
+  - Üst düğme **`⚡ Röle Merkezi`**, pencere başlığı **`⚡ Bulut Röle Merkezi (7/24)`** olarak yenilendi; tüm 9 dil **2130** simetrik anahtara güncellendi.
+
 ## [3.11.11] - 2026-12-21
 
 ### Fixed

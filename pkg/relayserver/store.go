@@ -119,6 +119,8 @@ func (s *Store) migrate() error {
 			scan_mode         TEXT NOT NULL,
 			roots_json        TEXT NOT NULL DEFAULT '[]',
 			target_dir        TEXT NOT NULL DEFAULT '',
+			source_label      TEXT NOT NULL DEFAULT '',
+			target_label      TEXT NOT NULL DEFAULT '',
 			host_key          TEXT NOT NULL DEFAULT '',
 			drive_account_key TEXT NOT NULL DEFAULT '',
 			cred_envelope_enc BLOB,
@@ -160,6 +162,8 @@ func (s *Store) migrate() error {
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_items_job_status_id
 			ON relay_items(job_id, status, id);`,
+		`CREATE INDEX IF NOT EXISTS idx_items_job_status_updated
+			ON relay_items(job_id, status, updated_at DESC, id DESC);`,
 		`CREATE TABLE IF NOT EXISTS relay_events (
 			seq          INTEGER PRIMARY KEY AUTOINCREMENT,
 			job_id       TEXT NOT NULL DEFAULT '',
@@ -174,6 +178,15 @@ func (s *Store) migrate() error {
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return fmt.Errorf("şema oluşturma hatası: %w", err)
+		}
+	}
+	// Backwards-compatible column migrations for existing relay_queue.db installations.
+	for _, alter := range []string{
+		`ALTER TABLE relay_jobs ADD COLUMN source_label TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE relay_jobs ADD COLUMN target_label TEXT NOT NULL DEFAULT ''`,
+	} {
+		if _, err := s.db.Exec(alter); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return fmt.Errorf("şema sütun güncelleme hatası: %w", err)
 		}
 	}
 	_, _ = s.db.Exec(`INSERT OR IGNORE INTO relay_meta(key, value) VALUES (?, ?), (?, ?)`,
@@ -392,7 +405,7 @@ func (s *Store) ListClients() ([]RelayClient, error) {
 
 const jobSelectCols = `
 	id, idempotency_key, client_id, client_name, op_type, conflict_policy,
-	priority, status, scan_mode, target_dir, host_key, drive_account_key,
+	priority, status, scan_mode, target_dir, source_label, target_label, host_key, drive_account_key,
 	total_items, completed_items, skipped_items, failed_items,
 	total_bytes, transferred_bytes, pause_reason, resume_after, last_error,
 	(cred_envelope_enc IS NOT NULL) AS has_credentials,
@@ -406,7 +419,7 @@ func scanJobRow(scanner interface{ Scan(dest ...any) error }) (*RelayJob, error)
 	var createdAt, updatedAt string
 	err := scanner.Scan(
 		&j.ID, &j.IdempotencyKey, &j.ClientID, &j.ClientName, &j.OpType, &j.ConflictPolicy,
-		&j.Priority, &j.Status, &j.ScanMode, &j.TargetDir, &j.HostKey, &j.DriveAccountKey,
+		&j.Priority, &j.Status, &j.ScanMode, &j.TargetDir, &j.SourceLabel, &j.TargetLabel, &j.HostKey, &j.DriveAccountKey,
 		&j.TotalItems, &j.CompletedItems, &j.SkippedItems, &j.FailedItems,
 		&j.TotalBytes, &j.TransferredBytes, &j.PauseReason, &resumeAfter, &j.LastError,
 		&hasCreds, &credExpired, &createdAt, &updatedAt,
@@ -494,15 +507,16 @@ func (s *Store) CreateJob(
 	_, err = tx.Exec(`
 		INSERT INTO relay_jobs(
 			id, idempotency_key, client_id, client_name, op_type, conflict_policy,
-			priority, status, scan_mode, roots_json, target_dir, host_key, drive_account_key,
+			priority, status, scan_mode, roots_json, target_dir, source_label, target_label, host_key, drive_account_key,
 			cred_envelope_enc, cred_expires_at, cred_expired,
 			total_items, completed_items, skipped_items, failed_items,
 			total_bytes, transferred_bytes, pause_reason, resume_after, last_error,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, 0, ?, 0, '', NULL, '', ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, 0, ?, 0, '', NULL, '', ?, ?)
 	`,
 		jobID, idemKey, clientID, clientName, opType, conflict,
 		req.Priority, status, scanMode, string(rootsJSON), req.TargetDir,
+		strings.TrimSpace(req.SourceLabel), strings.TrimSpace(req.TargetLabel),
 		strings.TrimSpace(req.Credentials.HostKey),
 		strings.TrimSpace(req.Credentials.DriveAccountKey),
 		credBlob, expStr,
@@ -540,6 +554,8 @@ func (s *Store) CreateJob(
 		Status:          status,
 		ScanMode:        scanMode,
 		TargetDir:       req.TargetDir,
+		SourceLabel:     strings.TrimSpace(req.SourceLabel),
+		TargetLabel:     strings.TrimSpace(req.TargetLabel),
 		HostKey:         strings.TrimSpace(req.Credentials.HostKey),
 		DriveAccountKey: strings.TrimSpace(req.Credentials.DriveAccountKey),
 		TotalItems:      totalItems,
@@ -817,7 +833,154 @@ func (s *Store) ListJobs(f JobListFilter) ([]RelayJob, error) {
 		}
 		out = append(out, *j)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	_ = rows.Close()
+
+	// Enrich active/scanning/completed job cards with ultra-lightweight indexed lookups
+	// AFTER rows is closed (SQLite SetMaxOpenConns(1)).
+	for i := range out {
+		s.enrichJobLiveSummary(&out[i])
+	}
+	return out, nil
+}
+
+func (s *Store) enrichJobLiveSummary(j *RelayJob) {
+	if j == nil || j.ID == "" {
+		return
+	}
+	if j.Status == JobStatusRunning || j.Status == JobStatusPaused || j.Status == JobStatusPausedQuota {
+		rows, err := s.db.Query(`
+			SELECT id, src_rel_path, dst_rel_path, name, size, bytes_transferred
+			FROM relay_items
+			WHERE job_id = ? AND status = ?
+			ORDER BY id ASC
+			LIMIT 4
+		`, j.ID, ItemStatusRunning)
+		if err == nil {
+			for rows.Next() {
+				var it RelayActiveItem
+				if rows.Scan(&it.ID, &it.SrcRelPath, &it.DstRelPath, &it.Name, &it.Size, &it.BytesTransferred) == nil {
+					j.ActiveItems = append(j.ActiveItems, it)
+				}
+			}
+			_ = rows.Close()
+		}
+	}
+	if j.CompletedItems > 0 || j.SkippedItems > 0 {
+		var p string
+		err := s.db.QueryRow(`
+			SELECT src_rel_path
+			FROM relay_items
+			WHERE job_id = ? AND status IN (?, ?) AND is_dir = 0
+			ORDER BY updated_at DESC, id DESC
+			LIMIT 1
+		`, j.ID, ItemStatusCompleted, ItemStatusSkipped).Scan(&p)
+		if err == nil {
+			j.LastCompletedPath = p
+		}
+	}
+	if j.Status == JobStatusScanning && j.TotalItems > 0 {
+		var p string
+		err := s.db.QueryRow(`
+			SELECT src_rel_path
+			FROM relay_items
+			WHERE job_id = ?
+			ORDER BY id DESC
+			LIMIT 1
+		`, j.ID).Scan(&p)
+		if err == nil {
+			j.LastScannedPath = p
+		}
+	}
+}
+
+func (s *Store) queryJobItems(query string, args ...any) ([]RelayItem, error) {
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []RelayItem{}
+	for rows.Next() {
+		var it RelayItem
+		var isDir int
+		var upd string
+		if err := rows.Scan(
+			&it.ID, &it.JobID, &it.SrcRelPath, &it.DstRelPath, &it.Name, &isDir, &it.Size,
+			&it.Status, &it.BytesTransferred, &it.RemoteJobID, &it.Error, &it.Attempts, &upd,
+		); err != nil {
+			return nil, err
+		}
+		it.IsDir = isDir != 0
+		it.UpdatedAt = parseTime(upd)
+		out = append(out, it)
+	}
 	return out, rows.Err()
+}
+
+// GetJobSummary returns a compact categorized snapshot of a job for the expandable UI drawer.
+func (s *Store) GetJobSummary(jobID string) (*RelayJobSummary, error) {
+	job, err := s.GetJob(jobID)
+	if err != nil {
+		return nil, err
+	}
+	s.enrichJobLiveSummary(job)
+
+	summary := &RelayJobSummary{
+		Job:             *job,
+		Active:          []RelayItem{},
+		RecentCompleted: []RelayItem{},
+		Upcoming:        []RelayItem{},
+		Failed:          []RelayItem{},
+	}
+
+	cRows, err := s.db.Query(`
+		SELECT status, COUNT(*)
+		FROM relay_items
+		WHERE job_id = ? AND is_dir = 0
+		GROUP BY status
+	`, jobID)
+	if err != nil {
+		return nil, err
+	}
+	for cRows.Next() {
+		var st string
+		var cnt int64
+		if err := cRows.Scan(&st, &cnt); err != nil {
+			_ = cRows.Close()
+			return nil, err
+		}
+		switch st {
+		case ItemStatusRunning:
+			summary.Counts.Running = cnt
+		case ItemStatusPending:
+			summary.Counts.Pending = cnt
+		case ItemStatusCompleted:
+			summary.Counts.Completed = cnt
+		case ItemStatusSkipped:
+			summary.Counts.Skipped = cnt
+		case ItemStatusFailed:
+			summary.Counts.Failed = cnt
+		}
+	}
+	_ = cRows.Close()
+
+	const itemCols = `id, job_id, src_rel_path, dst_rel_path, name, is_dir, size, status, bytes_transferred, remote_job_id, error, attempts, updated_at`
+	if items, err := s.queryJobItems(`SELECT `+itemCols+` FROM relay_items WHERE job_id = ? AND status = ? ORDER BY id ASC LIMIT 16`, jobID, ItemStatusRunning); err == nil {
+		summary.Active = items
+	}
+	if items, err := s.queryJobItems(`SELECT `+itemCols+` FROM relay_items WHERE job_id = ? AND status IN (?, ?) AND is_dir = 0 ORDER BY updated_at DESC, id DESC LIMIT 5`, jobID, ItemStatusCompleted, ItemStatusSkipped); err == nil {
+		summary.RecentCompleted = items
+	}
+	if items, err := s.queryJobItems(`SELECT `+itemCols+` FROM relay_items WHERE job_id = ? AND status = ? AND is_dir = 0 ORDER BY id ASC LIMIT 5`, jobID, ItemStatusPending); err == nil {
+		summary.Upcoming = items
+	}
+	if items, err := s.queryJobItems(`SELECT `+itemCols+` FROM relay_items WHERE job_id = ? AND status = ? ORDER BY updated_at DESC, id DESC LIMIT 20`, jobID, ItemStatusFailed); err == nil {
+		summary.Failed = items
+	}
+	return summary, nil
 }
 
 // ListJobItems returns a page of items belonging to a job.

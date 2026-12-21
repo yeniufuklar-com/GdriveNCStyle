@@ -1,14 +1,14 @@
-# GDrive Araçları & NCommander (`v3.11.11`)
+# GDrive Araçları & NCommander (`v3.11.12`)
 
 **🌐 Dil:** [English](README.md) · **Türkçe**
 
-![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-v3.11.11-2563eb)
+![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-v3.11.12-2563eb)
 ![Go](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)
 ![Wails](https://img.shields.io/badge/Wails-v2.15.0-df0000)
 ![Frontend](https://img.shields.io/badge/Frontend-Vite%205%20%7C%20Vanilla%20JS-646CFF)
 ![Kuyruk](https://img.shields.io/badge/Kuyruk-SQLite%20WAL-003B57?logo=sqlite&logoColor=white)
 ![Tünel](https://img.shields.io/badge/T%C3%BCnel-Tailscale%20tsnet%20%2B%20Cloudflare-4B32C3)
-![Diller](https://img.shields.io/badge/%C3%87oklu%20Dil-9%20Dil%20(2120%20Anahtar)-10b981)
+![Diller](https://img.shields.io/badge/%C3%87oklu%20Dil-9%20Dil%20(2130%20Anahtar)-10b981)
 ![Platform](https://img.shields.io/badge/Platform-Linux%20%26%20Windows-0f172a)
 ![Lisans](https://img.shields.io/badge/Lisans-MIT-green)
 
@@ -21,7 +21,7 @@
 
 ---
 
-## Öne Çıkan Özellikler (`v3.11.11`)
+## Öne Çıkan Özellikler (`v3.11.12`)
 
 ### 1. NCommander Çift Panelli Dosya Yöneticisi & Seçimli Sekme Arayüzü
 - **Sade Varsayılan Arayüz:** Açılışta **📁 NCommander** doğrudan ana ekran olarak gelir; **GDrive'dan Lokale**, **Lokalden GDrive'a**, **Karşılaştır & Fark Analizi** ve **Gmail Ek Kaydedici** sekmeleri varsayılan kapalıdır ve Ayarlar penceresinden isteğe bağlı olarak açılabilir veya sekme başlığına sağ tıklanarak (`🙈 Sekmeyi Gizle`) anında gizlenebilir.
@@ -67,7 +67,7 @@ Bu sekmeler büyük hacimli işler için uygundur. Büyük bir indirme, yükleme
 - **Mükerrer Temizliği & ACL Paylaşım Yönetimi:** Drive içi aynı ad/MD5'li çift dosya ve klasörleri birleştirme; dosya/klasör erişim yetkilerini (`reader` / `commenter` / `writer` ve genel erişim) düzenleme.
 - **Gmail Ek Kaydedici:** Tarih aralığı, son N gün, gönderen/konu filtresi, dosya uzantısı beyaz listesi ve e-posta gövdesini görsel olarak kaydetme desteğiyle ekleri doğrudan Drive'a arşivleme.
 
-### 5. 7/24 Bulut Röle Sunucusu (`gdrivetools-relay`) (`v3.10.01–v3.11.11`)
+### 5. 7/24 Bulut Röle Sunucusu (`gdrivetools-relay`) (`v3.10.01–v3.11.12`)
 - **Bilgisayara Uğramadan Uzak Sunucu ⇄ Bulut Aktarımı:** FTP/FTPS/SFTP ve Google Drive arasındaki F5 (Kopyala) ve F6 (Taşı) aktarımlarını doğrudan uzak sunucu üzerinden gerçekleştirir (`0 KB` yerel internet kullanımı).
 - **Kalıcı Çoklu İstemci Kuyruğu & Adil Zamanlama:** `gdrivetools-relay` sunucusu SQLite WAL kuyruğu, iş tamamlandığında anında silinen AES-256-GCM kimlik zarfları, cihazlar arası round-robin adil zamanlama (`max_per_host`), doğrulanmış F6 kaynak temizliği ve SSE / delta eşitlemesiyle 7/24 çalışır.
 - **Supervisor Erişimi & Servis Köprüsü:** `gdrivetools-service` masaüstü uygulaması kapalıyken bile bulut işlerini eşitler ve SMTP uyarıları gönderir; yetkili Supervisor oturumları tüm cihazların işlerini izleyebilir, iptal edebilir, silebilir ve parolayı değiştirebilir.
@@ -80,7 +80,7 @@ Bu sekmeler büyük hacimli işler için uygundur. Büyük bir indirme, yükleme
 
 ### 7. Güvenlik & 9 Dilli Arayüz
 - **Güvenlik:** Katı CSP (`default-src 'self'`, sıfır satır içi JS), cihaza özgü 32 bayt rastgele `.master_key` ile AES-GCM (`enc:v1:`) gizli anahtar şifreleme, SFTP ve FTPS için TOFU `known_hosts.json` doğrulaması, NCShare TLS parmak izi sabitleme, PIN oran sınırlaması ve path traversal/symlink koruması.
-- **9 Tam Simetrik Dil (2120 Anahtar):** Türkçe (`tr`), İngilizce (`en`), Almanca (`de`), Yunanca (`el`), İspanyolca (`es`), Farsça (`fa`), Fransızca (`fr`), Rusça (`ru`), Arapça (`ar`).
+- **9 Tam Simetrik Dil (2130 Anahtar):** Türkçe (`tr`), İngilizce (`en`), Almanca (`de`), Yunanca (`el`), İspanyolca (`es`), Farsça (`fa`), Fransızca (`fr`), Rusça (`ru`), Arapça (`ar`).
 
 ---
 
@@ -148,10 +148,10 @@ Tam dağıtım derlemesi [`scripts/build_full_distribution.sh`](scripts/build_fu
 | Platform | Çıktı Dosyası | Açıklama |
 | :--- | :--- | :--- |
 | **Windows (Kurulum)** | `build/bin/GDriveTools-x64-setup.exe` (+ `Uninstall.exe`) | NSIS kurulum sihirbazı (kullanıcı verilerini `%LOCALAPPDATA%\GDriveTools` içinde tutar) |
-| **Windows (Taşınabilir)** | `build/bin/GDriveTools-v3.11.11-portable-windows-amd64.zip` | Kurulum gerektirmeyen taşınabilir klasör ve ZIP arşivi (`GDriveToolsService.exe` dahil) |
+| **Windows (Taşınabilir)** | `build/bin/GDriveTools-v3.11.12-portable-windows-amd64.zip` | Kurulum gerektirmeyen taşınabilir klasör ve ZIP arşivi (`GDriveToolsService.exe` dahil) |
 | **Windows (Doğrudan)** | `build/bin/GDriveTools.exe` | Tek başına çalıştırılabilir `windows/amd64` ikili dosyası (+ `GDriveToolsService.exe`) |
-| **Linux (Debian/Ubuntu/Mint)** | `build/bin/GDriveTools_3.11.11_amd64.deb` | Sistem menüsü, simge ve `gdrivetools-service` entegrasyonlu `.deb` paketi |
-| **Linux (Taşınabilir)** | `build/bin/GDriveTools_3.11.11_x86_64.AppImage` | Evrensel taşınabilir AppImage paketi (`gdrivetools-service` dahil) |
+| **Linux (Debian/Ubuntu/Mint)** | `build/bin/GDriveTools_3.11.12_amd64.deb` | Sistem menüsü, simge ve `gdrivetools-service` entegrasyonlu `.deb` paketi |
+| **Linux (Taşınabilir)** | `build/bin/GDriveTools_3.11.12_x86_64.AppImage` | Evrensel taşınabilir AppImage paketi (`gdrivetools-service` dahil) |
 | **Linux (Doğrudan)** | `build/bin/GDriveTools` | Yerel ELF çalıştırılabilir dosyası (`+ gdrivetools-service`, `gdrivetools-relay`) |
 
 ---

@@ -99,6 +99,8 @@ type CreateJobRequest struct {
 	ManifestItems    []SubmitRootItem   `json:"manifest_items,omitempty"`
 	ManifestComplete bool               `json:"manifest_complete,omitempty"`
 	TargetDir        string             `json:"target_dir,omitempty"`
+	SourceLabel      string             `json:"source_label,omitempty"`
+	TargetLabel      string             `json:"target_label,omitempty"`
 	Credentials      CredentialEnvelope `json:"credentials"`
 }
 
@@ -119,23 +121,57 @@ type RelayJob struct {
 	ConflictPolicy     string     `json:"conflict_policy"`
 	Priority           int        `json:"priority"`
 	Status             string     `json:"status"`
-	ScanMode           string     `json:"scan_mode"`
-	TargetDir          string     `json:"target_dir,omitempty"`
-	HostKey            string     `json:"host_key,omitempty"`
-	DriveAccountKey    string     `json:"drive_account_key,omitempty"`
-	TotalItems         int64      `json:"total_items"`
-	CompletedItems     int64      `json:"completed_items"`
-	SkippedItems       int64      `json:"skipped_items"`
-	FailedItems        int64      `json:"failed_items"`
-	TotalBytes         int64      `json:"total_bytes"`
-	TransferredBytes   int64      `json:"transferred_bytes"`
-	PauseReason        string     `json:"pause_reason,omitempty"`
+	ScanMode           string            `json:"scan_mode"`
+	TargetDir          string            `json:"target_dir,omitempty"`
+	SourceLabel        string            `json:"source_label,omitempty"`
+	TargetLabel        string            `json:"target_label,omitempty"`
+	HostKey            string            `json:"host_key,omitempty"`
+	DriveAccountKey    string            `json:"drive_account_key,omitempty"`
+	TotalItems         int64             `json:"total_items"`
+	CompletedItems     int64             `json:"completed_items"`
+	SkippedItems       int64             `json:"skipped_items"`
+	FailedItems        int64             `json:"failed_items"`
+	TotalBytes         int64             `json:"total_bytes"`
+	TransferredBytes   int64             `json:"transferred_bytes"`
+	ActiveItems        []RelayActiveItem `json:"active_items,omitempty"`
+	LastCompletedPath  string            `json:"last_completed_path,omitempty"`
+	LastScannedPath    string            `json:"last_scanned_path,omitempty"`
+	PauseReason        string            `json:"pause_reason,omitempty"`
 	ResumeAfter        *time.Time `json:"resume_after,omitempty"`
 	LastError          string     `json:"last_error,omitempty"`
 	HasCredentials     bool       `json:"has_credentials"`
 	CredentialsExpired bool       `json:"credentials_expired"`
 	CreatedAt          time.Time  `json:"created_at"`
 	UpdatedAt          time.Time  `json:"updated_at"`
+}
+
+// RelayActiveItem is a compact snapshot of a currently transferring item for job cards.
+type RelayActiveItem struct {
+	ID               int64  `json:"id"`
+	SrcRelPath       string `json:"src_rel_path"`
+	DstRelPath       string `json:"dst_rel_path"`
+	Name             string `json:"name"`
+	Size             int64  `json:"size"`
+	BytesTransferred int64  `json:"bytes_transferred"`
+}
+
+// RelayJobStatusCounts aggregates per-status item counts for a job summary drawer.
+type RelayJobStatusCounts struct {
+	Running   int64 `json:"running"`
+	Pending   int64 `json:"pending"`
+	Completed int64 `json:"completed"`
+	Skipped   int64 `json:"skipped"`
+	Failed    int64 `json:"failed"`
+}
+
+// RelayJobSummary is returned by GET /api/v1/jobs/{id}/summary for lightweight UI drill-down.
+type RelayJobSummary struct {
+	Job             RelayJob             `json:"job"`
+	Counts          RelayJobStatusCounts `json:"counts"`
+	Active          []RelayItem          `json:"active"`
+	RecentCompleted []RelayItem          `json:"recent_completed"`
+	Upcoming        []RelayItem          `json:"upcoming"`
+	Failed          []RelayItem          `json:"failed"`
 }
 
 // RelayItem represents a single file or directory task inside a RelayJob.

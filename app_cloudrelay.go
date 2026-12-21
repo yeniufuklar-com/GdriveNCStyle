@@ -358,6 +358,23 @@ func (a *App) RelayGetJobs(includeAll bool, filterClientID string) ([]cloudrelay
 	return jobs, nil
 }
 
+// RelayGetJobSummary returns a lightweight categorized snapshot (active, recent completed,
+// upcoming, failed) for an expanded job drawer in the Relay Hub modal.
+func (a *App) RelayGetJobSummary(remoteJobID string) (*cloudrelay.RelayJobSummaryResponse, error) {
+	cli, err := a.activeRelayServerClient()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(a.opCtx(), 8*time.Second)
+	defer cancel()
+	sum, err := cli.GetJobSummary(ctx, remoteJobID)
+	if errors.Is(err, cloudrelay.ErrSupervisorTokenInvalid) {
+		a.clearLocalSupervisorToken()
+		return nil, err
+	}
+	return sum, err
+}
+
 func (a *App) mirroredRelayJobsAsInfo() []cloudrelay.RelayJobInfo {
 	if a.ncManager == nil || a.ncManager.GetQueueDB() == nil {
 		return []cloudrelay.RelayJobInfo{}
