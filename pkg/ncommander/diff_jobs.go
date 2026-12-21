@@ -29,6 +29,7 @@ type DiffJobRequest struct {
 	ScopePaths   []string `json:"scope_paths"`
 	WorkerCount  int      `json:"worker_count"`
 	MaxSpeedMBps int      `json:"max_speed_mbps"`
+	ForceLocal   bool     `json:"force_local,omitempty"`
 }
 
 // DiffJobPreview onay penceresinin verisi. Items en fazla 500 öğedir;
@@ -689,8 +690,8 @@ func (m *Manager) StartDiffJob(ctx context.Context, req DiffJobRequest) ([]strin
 		if sp.op == OpDelete {
 			id, err = m.StartDeleteJob(ctx, srcRoot.SourceKind, sp.details, set.ID)
 		} else {
-			id, err = m.StartTransferDetailed(ctx, sp.op, srcRoot.SourceKind, sp.details, tgtRoot.SourceKind, tgtRoot.RootPath,
-				sp.conflict, req.WorkerCount, req.MaxSpeedMBps, set.ID, sp.cleanup)
+			id, err = m.StartTransferDetailedWithOptions(ctx, sp.op, srcRoot.SourceKind, sp.details, tgtRoot.SourceKind, tgtRoot.RootPath,
+				sp.conflict, req.WorkerCount, req.MaxSpeedMBps, set.ID, sp.cleanup, req.ForceLocal)
 		}
 		if err != nil {
 			s.rebuildLockAncLocked()
@@ -699,7 +700,11 @@ func (m *Manager) StartDiffJob(ctx context.Context, req DiffJobRequest) ([]strin
 			}
 			return nil, err
 		}
-		m.registerDiffJobLocked(id, sp, srcRoot, tgtRoot)
+		// Remote relay jobs are tracked asynchronously in the Cloud Jobs view;
+		// do not lock local diff items waiting for a local engine callback.
+		if !strings.HasPrefix(id, "relay:") {
+			m.registerDiffJobLocked(id, sp, srcRoot, tgtRoot)
+		}
 		ids = append(ids, id)
 		m.diffLog("INFO", i18n.Tf("log_diff_022", "NCommander: Fark listesinden %s işi kuyruğa eklendi (%d öğe, %s → %s, İş ID: %s).",
 			string(sp.op), len(sp.details), srcRoot.Display, diffTargetDisplay(sp.op, tgtRoot), id))

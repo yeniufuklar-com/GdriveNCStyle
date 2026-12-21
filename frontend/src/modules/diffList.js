@@ -2,12 +2,13 @@
 // events, and the confirm dialog. Pure helpers live in diffListCore.js.
 import {
     NCDiffCompare, NCDiffCancel, NCDiffCurrent, NCDiffClear,
-    NCDiffDirMarks, NCDiffPreview, NCDiffStartJob
+    NCDiffDirMarks, NCDiffPreview, NCDiffStartJob, NCCheckCloudRelay
 } from '../../wailsjs/go/main/App.js';
 import { EventsOn } from '../../wailsjs/runtime/runtime.js';
 import { showAppConfirm } from './dialogs.js';
 import { t, tf } from './i18n.js';
 import { getEffectiveMaxSpeedMBps } from './settings.js';
+import { openRelayJobsModal } from './cloudRelayJobs.js';
 import {
     defaultCategories, buildSummaryText, statusClass, categoryDefsFor, categoryCountFor, makeSeq,
     panelSideForDiff, relPathInRoot, skipReasonText,
@@ -135,6 +136,8 @@ export function openDiffJobDialog({ op, side, scopePaths = [], scopeLabel = '', 
         let preview = null;
         let debounce = null;
         let busy = false;
+        let closed = false;
+        let relayUnavailableForceLocal = false;
         let scope = Array.isArray(scopePaths) ? scopePaths.slice() : [];
         const narrowed = () => scope.length > 0;
         const catLabels = new Map();
@@ -153,6 +156,12 @@ export function openDiffJobDialog({ op, side, scopePaths = [], scopeLabel = '', 
                 <div class="nc-diff-dlg-excluded"></div>
                 <div class="nc-diff-dlg-empty"></div>
                 <div class="nc-diff-dlg-warning"></div>
+                <div class="nc-diff-dlg-relay" style="display:none;margin:8px 0;padding:8px 10px;border-radius:6px;border:1px solid var(--border-color);font-size:12px;">
+                    <div class="nc-diff-dlg-relay-msg"></div>
+                    <label class="nc-diff-dlg-relay-local" style="display:none;margin-top:6px;gap:6px;align-items:center;cursor:pointer;">
+                        <input type="checkbox" class="nc-diff-dlg-relay-local-cb"> <span></span>
+                    </label>
+                </div>
                 <label class="nc-diff-dlg-legacy"><input type="checkbox"> <span></span></label>
                 <div class="nc-diff-dlg-error"></div>
                 <div class="nc-diff-dlg-buttons">
@@ -161,6 +170,53 @@ export function openDiffJobDialog({ op, side, scopePaths = [], scopeLabel = '', 
                 </div>
             </div>`;
         const q = (s) => overlay.querySelector(s);
+        const relayBox = q('.nc-diff-dlg-relay');
+        const relayMsg = q('.nc-diff-dlg-relay-msg');
+        const relayLocalLabel = q('.nc-diff-dlg-relay-local');
+        const relayLocalCb = q('.nc-diff-dlg-relay-local-cb');
+        q('.nc-diff-dlg-relay-local span').textContent =
+            t('nc_relay_use_local_instead', 'Bu işlemde Rclone yerine yerel bilgisayar üzerinden aktar');
+
+        async function checkRelay() {
+            if (op === 'delete' || !diffState.current) return;
+            const leftKind = diffState.current.left && diffState.current.left.source_kind;
+            const rightKind = diffState.current.right && diffState.current.right.source_kind;
+            if (!leftKind || !rightKind) return;
+            const pairs = op === 'sync'
+                ? [[leftKind, rightKind], [rightKind, leftKind]]
+                : (side === 'right' ? [[rightKind, leftKind]] : [[leftKind, rightKind]]);
+            try {
+                let matched = null;
+                for (const [sk, tk] of pairs) {
+                    const rc = await NCCheckCloudRelay(sk, tk);
+                    if (closed) return;
+                    if (rc && rc.enabled && rc.eligible && rc.provider === 'relay_server') {
+                        matched = rc;
+                        if (!rc.available) break;
+                    }
+                }
+                if (!matched || closed) return;
+                relayBox.style.display = '';
+                if (matched.available) {
+                    relayUnavailableForceLocal = false;
+                    relayBox.style.background = 'rgba(37,99,235,0.08)';
+                    relayBox.style.borderColor = 'rgba(37,99,235,0.35)';
+                    relayMsg.textContent = `⚡ ${t('settings_cloudrelay_provider_relay_server', 'GDriveTools Cloud Relay Server (24/7)')}${matched.version ? ' — ' + matched.version : ''}`;
+                    relayLocalLabel.style.display = 'flex';
+                    relayLocalCb.checked = false;
+                } else {
+                    relayUnavailableForceLocal = true;
+                    relayBox.style.background = 'rgba(217,119,6,0.10)';
+                    relayBox.style.borderColor = 'rgba(217,119,6,0.45)';
+                    const reason = matched.error || t('nc_relay_err_unknown', 'Bilinmeyen bağlantı hatası');
+                    relayMsg.textContent = `⚠️ ${t('settings_cloudrelay_badge_err', 'Bağlantı Hatası')}: ${reason}`;
+                    relayLocalLabel.style.display = 'none';
+                    relayLocalCb.checked = true;
+                }
+            } catch {
+                // Ignore precheck failure; backend handles normal path.
+            }
+        }
         q('.nc-diff-dlg-title').textContent = t(tk, tfb);
         q('.nc-diff-dlg-legacy span').textContent =
             t('diff_dlg_legacy', 'Fark listesini kullanmadan uygula');
@@ -294,7 +350,8 @@ export function openDiffJobDialog({ op, side, scopePaths = [], scopeLabel = '', 
                 categories: Array.from(selected),
                 scope_paths: scope,
                 worker_count: currentWorkerCount(),
-                max_speed_mbps: getEffectiveMaxSpeedMBps() || 0
+                max_speed_mbps: getEffectiveMaxSpeedMBps() || 0,
+                force_local: Boolean(relayUnavailableForceLocal || (relayLocalCb && relayLocalCb.checked))
             };
         }
 
@@ -321,6 +378,7 @@ export function openDiffJobDialog({ op, side, scopePaths = [], scopeLabel = '', 
         }
 
         function close(result) {
+            closed = true;
             if (debounce) clearTimeout(debounce);
             seq.next(); // invalidate in-flight previews
             document.removeEventListener('keydown', onKey, true);
@@ -381,6 +439,9 @@ export function openDiffJobDialog({ op, side, scopePaths = [], scopeLabel = '', 
                         'İş kuyruğa eklendi ({n} iş).', { n: ids.length }), false, queuedText ? 6000 : 3500);
                 }
                 close(ids);
+                if (ids.some((id) => typeof id === 'string' && id.startsWith('relay:'))) {
+                    openRelayJobsModal();
+                }
             } catch (e) {
                 q('.nc-diff-dlg-error').textContent = String((e && e.message) || e);
                 busy = false;
@@ -395,6 +456,7 @@ export function openDiffJobDialog({ op, side, scopePaths = [], scopeLabel = '', 
         renderCats();
         renderPreview();
         loadPreview();
+        checkRelay();
         setTimeout(() => btnCancel.focus(), 30);
     });
 }

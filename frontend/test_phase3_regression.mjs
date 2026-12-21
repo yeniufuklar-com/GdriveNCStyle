@@ -1294,7 +1294,7 @@ assert.ok(!dueM[2].includes('innerHTML'), 'resume prompt must not write innerHTM
 // 6. Pre-flight wired into copy / move / upload, never through innerHTML
 for (const fn of ['performCopy', 'performMove']) {
     const fm = tabNCommanderJs.match(new RegExp(`export async function ${fn}\\(\\)\\s*\\{([\\s\\S]*?)\\n\\}`));
-    assert.ok(fm && fm[1].includes('confirmDriveQuota(') && fm[1].indexOf('confirmDriveQuota(') < fm[1].indexOf("callApp('NC"),
+    assert.ok(fm && fm[1].includes('confirmDriveQuota(') && fm[1].indexOf('confirmDriveQuota(') < fm[1].indexOf("callApp('NCStart"),
         `${fn} must run the quota pre-flight before starting`);
 }
 const tabUploadJs = fs.readFileSync(path.join(__dirname, 'src', 'modules', 'tabUpload.js'), 'utf8');

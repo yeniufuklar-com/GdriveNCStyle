@@ -135,6 +135,11 @@ type App struct {
 	shareSvcClient    *shareservice.IPCClient
 	shareSvcSSECancel context.CancelFunc
 
+	// Direct-mode background SSE+delta sync (active only when gdrivetools-service is not attached).
+	directRelayMu     sync.Mutex
+	directRelayCancel context.CancelFunc
+	directRelayStatus shareservice.RelaySyncStatus
+
 	// Package-internal seams (nil = production default) so tests never reach
 	// real OAuth, credentials, tokens or the user's config files.
 	driveServiceFactory   func(ctx context.Context, tokenFile string, logger func(string, string)) (*drive.Service, error)
@@ -1058,6 +1063,7 @@ func (a *App) stopTrayWatcher() <-chan struct{} {
 
 // shutdown is called when the app closes
 func (a *App) shutdown(ctx context.Context) {
+	a.stopDirectRelaySyncLoop()
 	a.detachShareService()
 	a.stopTrayWatcher()
 	a.stopQuotaResumeWatcher()
@@ -3800,6 +3806,7 @@ func (a *App) applyCloudRelayConfig(cfg *config.AppConfig) {
 	relayCfg := cfg.CloudRelayConfigValue()
 	if !relayCfg.Enabled {
 		a.ncManager.SetCloudRelay(ncommander.NewNCommanderCloudRelayBridge(&relayCfg, nil, nil, a.defaultAccountID))
+		a.stopDirectRelaySyncLoop()
 		return
 	}
 	prov, err := cloudrelay.NewProvider(&relayCfg)
@@ -3808,12 +3815,14 @@ func (a *App) applyCloudRelayConfig(cfg *config.AppConfig) {
 		bridge := ncommander.NewNCommanderCloudRelayBridge(&relayCfg, nil, nil, a.defaultAccountID)
 		bridge.SetInitError(err)
 		a.ncManager.SetCloudRelay(bridge)
+		a.stopDirectRelaySyncLoop()
 		return
 	}
 	exporter := func(ctx context.Context, accountID string) (*gdrive.RelayOAuthCredentials, error) {
 		return a.accounts().ExportOAuthCredentialsForRelay(ctx, accountID)
 	}
 	a.ncManager.SetCloudRelay(ncommander.NewNCommanderCloudRelayBridge(&relayCfg, prov, exporter, a.defaultAccountID))
+	a.restartDirectRelaySyncLoop(cfg)
 }
 
 // NCGetTunnelCapabilities reports whether cloudflared, embedded Tailscale Funnel and SSH reverse tunneling are available.

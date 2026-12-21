@@ -736,6 +736,25 @@ func (m *Manager) StartTransferDetailed(
 	diffID string,
 	cleanupDirs []string,
 ) (string, error) {
+	return m.StartTransferDetailedWithOptions(ctx, op, srcKind, details, tgtKind, targetDir, conflict, workerCount, maxSpeedMBps, diffID, cleanupDirs, false)
+}
+
+// StartTransferDetailedWithOptions is like StartTransferDetailed with an explicit
+// forceLocal flag that bypasses the cloud relay server for this job only.
+func (m *Manager) StartTransferDetailedWithOptions(
+	ctx context.Context,
+	op OperationType,
+	srcKind string,
+	details []QueueItemDetail,
+	tgtKind string,
+	targetDir string,
+	conflict ConflictAction,
+	workerCount int,
+	maxSpeedMBps int,
+	diffID string,
+	cleanupDirs []string,
+	forceLocal bool,
+) (string, error) {
 	if op != OpCopy && op != OpMove {
 		return "", fmt.Errorf("desteklenmeyen aktarım türü: %s", op)
 	}
@@ -761,6 +780,28 @@ func (m *Manager) StartTransferDetailed(
 	src, tgt, err := m.transferSources(srcKind, tgtKind)
 	if err != nil {
 		return "", err
+	}
+	if !forceLocal && m.transferEngine != nil {
+		if bridge := m.transferEngine.GetCloudRelay(); bridge != nil &&
+			bridge.IsEnabled() &&
+			bridge.ProviderName() == config.CloudRelayProviderRelayServer &&
+			bridge.SupportsPair(src, tgt) {
+			if rb, ok := bridge.(*NCommanderCloudRelayBridge); ok {
+				info, rErr := rb.SubmitManifestJob(ctx, op, src, tgt, items, targetDir, conflict)
+				if rErr != nil {
+					return "", rErr
+				}
+				if m.transferEngine.queueDB != nil && info != nil {
+					_ = m.transferEngine.queueDB.UpsertRemoteRelayJob(*info, 0)
+				}
+				if info != nil {
+					m.emitEvent("cloudrelay:jobs-changed", map[string]string{"action": "created", "remote_job_id": info.ID})
+					m.transferEngine.log("INFO", fmt.Sprintf("☁️ Manifest işi Bulut Röle Sunucusuna teslim edildi (job=%s, %d öğe). Uygulamayı kapatabilirsiniz.", info.ID, len(items)))
+					return "relay:" + info.ID, nil
+				}
+				return "", fmt.Errorf("bulut röle sunucusundan iş kimliği alınamadı")
+			}
+		}
 	}
 	var cleanup []string
 	if len(cleanupDirs) > 0 {

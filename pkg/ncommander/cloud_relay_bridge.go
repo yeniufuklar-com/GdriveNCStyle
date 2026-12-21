@@ -404,6 +404,88 @@ func parseRelaySubmitRoots(ctx context.Context, src FileSource, items []string) 
 	return roots
 }
 
+const relayManifestBatchSize = 1000
+
+func (b *NCommanderCloudRelayBridge) buildServerJobEnvelope(
+	ctx context.Context,
+	src FileSource,
+	tgt FileSource,
+	targetDir string,
+	allowSelfSigned bool,
+) (srcSpec cloudrelay.RemoteSpec, dstSpec cloudrelay.RemoteSpec, driveKey string, hostKey string, reqTargetDir string, err error) {
+	if gdSrc, ok := src.(*GDriveFileSource); ok {
+		if b.tokenExporter == nil {
+			return srcSpec, dstSpec, "", "", "", fmt.Errorf("Google Drive OAuth aktarım sağlayıcısı bağlı değil")
+		}
+		creds, cErr := b.tokenExporter(ctx, b.resolveAccountID(gdSrc))
+		if cErr != nil {
+			return srcSpec, dstSpec, "", "", "", fmt.Errorf("Google Drive OAuth token alınamadı: %w", cErr)
+		}
+		srcSpec, err = cloudrelay.BuildAdapterSpec(cloudrelay.EndpointGDrive, cloudrelay.GDriveAdapterInput{
+			Creds: creds,
+		})
+	} else {
+		srcSpec, err = b.buildRemoteSpec(ctx, src, "", "", "", true, allowSelfSigned)
+	}
+	if err != nil {
+		return srcSpec, dstSpec, "", "", "", err
+	}
+	dstSpec, err = b.buildRemoteSpec(ctx, tgt, "", targetDir, "", false, allowSelfSigned)
+	if err != nil {
+		return srcSpec, dstSpec, "", "", "", err
+	}
+
+	reqTargetDir = strings.Trim(strings.ReplaceAll(targetDir, "\\", "/"), "/")
+	if gd, ok := tgt.(*GDriveFileSource); ok {
+		driveKey = b.resolveAccountID(gd)
+		// dstSpec is already rooted at targetDir via root_folder_id; keep TargetDir empty
+		// so relayserver writes directly inside that Drive folder instead of nesting it twice.
+		reqTargetDir = ""
+	} else if gd, ok := src.(*GDriveFileSource); ok {
+		driveKey = b.resolveAccountID(gd)
+	}
+	hostKey = relayHostKeyForSource(src)
+	if hostKey == "" {
+		hostKey = relayHostKeyForSource(tgt)
+	}
+	return srcSpec, dstSpec, driveKey, hostKey, reqTargetDir, nil
+}
+
+func buildManifestSubmitItems(src FileSource, details []QueueItemDetail) []cloudrelay.RelaySubmitItem {
+	_, isGDriveSrc := src.(*GDriveFileSource)
+	out := make([]cloudrelay.RelaySubmitItem, 0, len(details))
+	for _, d := range details {
+		p := strings.TrimSpace(d.Path)
+		if p == "" {
+			continue
+		}
+		rel := strings.Trim(strings.ReplaceAll(p, "\\", "/"), "/")
+		if isGDriveSrc {
+			rel = strings.TrimPrefix(rel, "root/")
+			if rel == "root" {
+				rel = ""
+			}
+		}
+		name := strings.TrimSpace(d.Name)
+		if name == "" {
+			name = extractBaseName(rel)
+		}
+		var size int64
+		if d.Snapshot != nil && d.Snapshot.Size > 0 {
+			size = d.Snapshot.Size
+		}
+		out = append(out, cloudrelay.RelaySubmitItem{
+			Path:       rel,
+			Name:       name,
+			IsDir:      d.IsDir,
+			RelTarget:  strings.Trim(strings.ReplaceAll(d.RelTarget, "\\", "/"), "/"),
+			TargetName: strings.TrimSpace(d.TargetName),
+			Size:       size,
+		})
+	}
+	return out
+}
+
 // SubmitServerJob submits a server_scan transfer job to gdrivetools-relay and returns immediately (202 Accepted).
 func (b *NCommanderCloudRelayBridge) SubmitServerJob(
 	ctx context.Context,
@@ -427,43 +509,9 @@ func (b *NCommanderCloudRelayBridge) SubmitServerJob(
 		return nil, fmt.Errorf("aktarılacak geçerli öğe bulunamadı")
 	}
 
-	var srcSpec cloudrelay.RemoteSpec
-	var err error
-	if gdSrc, ok := src.(*GDriveFileSource); ok {
-		if b.tokenExporter == nil {
-			return nil, fmt.Errorf("Google Drive OAuth aktarım sağlayıcısı bağlı değil")
-		}
-		creds, cErr := b.tokenExporter(ctx, b.resolveAccountID(gdSrc))
-		if cErr != nil {
-			return nil, fmt.Errorf("Google Drive OAuth token alınamadı: %w", cErr)
-		}
-		srcSpec, err = cloudrelay.BuildAdapterSpec(cloudrelay.EndpointGDrive, cloudrelay.GDriveAdapterInput{
-			Creds: creds,
-		})
-	} else {
-		srcSpec, err = b.buildRemoteSpec(ctx, src, "", "", "", true, allowSelfSigned)
-	}
+	srcSpec, dstSpec, driveKey, hostKey, reqTargetDir, err := b.buildServerJobEnvelope(ctx, src, tgt, targetDir, allowSelfSigned)
 	if err != nil {
 		return nil, err
-	}
-	dstSpec, err := b.buildRemoteSpec(ctx, tgt, "", targetDir, "", false, allowSelfSigned)
-	if err != nil {
-		return nil, err
-	}
-
-	driveKey := ""
-	reqTargetDir := strings.Trim(strings.ReplaceAll(targetDir, "\\", "/"), "/")
-	if gd, ok := tgt.(*GDriveFileSource); ok {
-		driveKey = b.resolveAccountID(gd)
-		// dstSpec is already rooted at targetDir via root_folder_id; keep TargetDir empty
-		// so relayserver writes directly inside that Drive folder instead of nesting it twice.
-		reqTargetDir = ""
-	} else if gd, ok := src.(*GDriveFileSource); ok {
-		driveKey = b.resolveAccountID(gd)
-	}
-	hostKey := relayHostKeyForSource(src)
-	if hostKey == "" {
-		hostKey = relayHostKeyForSource(tgt)
 	}
 
 	req := cloudrelay.RelayCreateJobRequest{
@@ -481,4 +529,82 @@ func (b *NCommanderCloudRelayBridge) SubmitServerJob(
 		},
 	}
 	return cli.CreateJob(ctx, req)
+}
+
+// SubmitManifestJob submits an explicit manifest transfer job (e.g. from F9 Diff List or Alt+F7 Search)
+// to gdrivetools-relay in batches of up to 1000 items.
+func (b *NCommanderCloudRelayBridge) SubmitManifestJob(
+	ctx context.Context,
+	op OperationType,
+	src FileSource,
+	tgt FileSource,
+	details []QueueItemDetail,
+	targetDir string,
+	conflict ConflictAction,
+) (*cloudrelay.RelayJobInfo, error) {
+	cli := b.RelayServerClient()
+	if cli == nil {
+		return nil, fmt.Errorf("Bulut Röle Sunucusu istemcisi hazır değil")
+	}
+	b.mu.RLock()
+	allowSelfSigned := b.cfg != nil && b.cfg.FTPSAllowSelfSigned
+	b.mu.RUnlock()
+
+	manifestItems := buildManifestSubmitItems(src, details)
+	if len(manifestItems) == 0 {
+		return nil, fmt.Errorf("aktarılacak geçerli öğe bulunamadı")
+	}
+
+	srcSpec, dstSpec, driveKey, hostKey, reqTargetDir, err := b.buildServerJobEnvelope(ctx, src, tgt, targetDir, allowSelfSigned)
+	if err != nil {
+		return nil, err
+	}
+
+	firstEnd := len(manifestItems)
+	complete := true
+	if firstEnd > relayManifestBatchSize {
+		firstEnd = relayManifestBatchSize
+		complete = false
+	}
+
+	req := cloudrelay.RelayCreateJobRequest{
+		IdempotencyKey:   uuid.NewString(),
+		OpType:           relayOpString(op),
+		ConflictPolicy:   relayConflictString(conflict),
+		ScanMode:         "manifest",
+		ManifestItems:    manifestItems[:firstEnd],
+		ManifestComplete: complete,
+		TargetDir:        reqTargetDir,
+		Credentials: cloudrelay.RelayCredentialEnvelope{
+			Src:             srcSpec,
+			Dst:             dstSpec,
+			DriveAccountKey: driveKey,
+			HostKey:         hostKey,
+		},
+	}
+	info, err := cli.CreateJob(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if complete || info == nil {
+		return info, nil
+	}
+
+	for offset := firstEnd; offset < len(manifestItems); offset += relayManifestBatchSize {
+		end := offset + relayManifestBatchSize
+		isLast := false
+		if end >= len(manifestItems) {
+			end = len(manifestItems)
+			isLast = true
+		}
+		updated, aErr := cli.AppendJobItems(ctx, info.ID, manifestItems[offset:end], isLast)
+		if aErr != nil {
+			_, _ = cli.CancelJob(ctx, info.ID)
+			return nil, fmt.Errorf("manifest öğeleri sunucuya yüklenemedi (%d/%d): %w", offset, len(manifestItems), aErr)
+		}
+		if updated != nil {
+			info = updated
+		}
+	}
+	return info, nil
 }

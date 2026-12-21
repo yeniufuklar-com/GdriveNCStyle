@@ -1318,6 +1318,7 @@ export namespace ncommander {
 	    scope_paths: string[];
 	    worker_count: number;
 	    max_speed_mbps: number;
+	    force_local?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new DiffJobRequest(source);
@@ -1332,6 +1333,7 @@ export namespace ncommander {
 	        this.scope_paths = source["scope_paths"];
 	        this.worker_count = source["worker_count"];
 	        this.max_speed_mbps = source["max_speed_mbps"];
+	        this.force_local = source["force_local"];
 	    }
 	}
 	export class DiffJobStartResult {
@@ -2480,6 +2482,7 @@ export namespace ncommander {
 	    target_drive_folder_id: string;
 	    worker_count: number;
 	    max_speed_mbps: number;
+	    force_local?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new SearchJobRequest(source);
@@ -2498,6 +2501,7 @@ export namespace ncommander {
 	        this.target_drive_folder_id = source["target_drive_folder_id"];
 	        this.worker_count = source["worker_count"];
 	        this.max_speed_mbps = source["max_speed_mbps"];
+	        this.force_local = source["force_local"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

@@ -13,12 +13,14 @@ import {
     NCSearchSelectAllButOne,
     NCSearchAliasesGet,
     NCSearchAliasesSave,
+    NCCheckCloudRelay,
 } from '../../wailsjs/go/main/App.js';
 import { EventsOn } from '../../wailsjs/runtime/runtime.js';
 import { showAppConfirm } from './dialogs.js';
 import { t, tf } from './i18n.js';
 import { getEffectiveMaxSpeedMBps } from './settings.js';
 import { compileSearchQuery } from './filterUtils.js';
+import { openRelayJobsModal } from './cloudRelayJobs.js';
 import {
     setSearchTranslator,
     selectionReduce,
@@ -1020,7 +1022,7 @@ async function handleSelectAllButOne(keep) {
     }
 }
 
-function buildJobRequest(op, target, layout, conflict, scope = null) {
+function buildJobRequest(op, target, layout, conflict, scope = null, forceLocal = false) {
     const { ids, view } = scope || getOperationScope();
     const workers = workerCountProvider ? (Number(workerCountProvider()) || 6) : 6;
     const maxSpeed = Number(getEffectiveMaxSpeedMBps?.()) || 0;
@@ -1036,6 +1038,7 @@ function buildJobRequest(op, target, layout, conflict, scope = null) {
         target_drive_folder_id: target?.driveFolderId || '',
         worker_count: workers,
         max_speed_mbps: maxSpeed,
+        force_local: Boolean(forceLocal),
     };
 }
 
@@ -1151,6 +1154,7 @@ function renderTargetChoices(choices) {
                 return;
             }
             confirmState.target = opt.target;
+            refreshConfirmRelayCheck();
             refreshConfirmPreview();
         });
         const text = document.createElement('span');
@@ -1195,6 +1199,7 @@ function openConfirmJobDialog(op) {
         layout: 'keep_tree',
         conflict: 'smart_skip',
         preview: null,
+        relayUnavailableForceLocal: false,
     };
 
     if (op === 'copy') {
@@ -1213,16 +1218,68 @@ function openConfirmJobDialog(op) {
     dom.conflictSelect.value = 'smart_skip';
     dom.confirmBtn.classList.remove('btn-danger');
     dom.confirmError.textContent = '';
+    dom.confirmRelayBox.style.display = 'none';
+    dom.confirmRelayLocalCb.checked = false;
     dom.confirmOverlay.style.display = 'flex';
 
+    refreshConfirmRelayCheck();
     refreshConfirmPreview();
+}
+
+let relayCheckSeq = 0;
+
+async function refreshConfirmRelayCheck() {
+    if (!dom || !confirmState || confirmState.op === 'delete' || !currentSearch || !currentSearch.root) {
+        if (dom && dom.confirmRelayBox) {
+            dom.confirmRelayBox.style.display = 'none';
+        }
+        return;
+    }
+    const seq = ++relayCheckSeq;
+    const srcKind = currentSearch.root.source_kind || '';
+    const tgtKind = confirmState.target?.kind || '';
+    dom.confirmRelayBox.style.display = 'none';
+    dom.confirmRelayLocalCb.checked = false;
+    confirmState.relayUnavailableForceLocal = false;
+    if (!srcKind || !tgtKind) {
+        return;
+    }
+    try {
+        const rc = await NCCheckCloudRelay(srcKind, tgtKind);
+        if (seq !== relayCheckSeq || !confirmState) {
+            return;
+        }
+        if (!rc || !rc.enabled || !rc.eligible || rc.provider !== 'relay_server') {
+            return;
+        }
+        dom.confirmRelayBox.style.display = '';
+        if (rc.available) {
+            confirmState.relayUnavailableForceLocal = false;
+            dom.confirmRelayBox.style.background = 'rgba(37,99,235,0.08)';
+            dom.confirmRelayBox.style.borderColor = 'rgba(37,99,235,0.35)';
+            dom.confirmRelayMsg.textContent = `⚡ ${t('settings_cloudrelay_provider_relay_server', 'GDriveTools Cloud Relay Server (24/7)')}${rc.version ? ' — ' + rc.version : ''}`;
+            dom.confirmRelayLocalLabel.style.display = 'flex';
+            dom.confirmRelayLocalCb.checked = false;
+        } else {
+            confirmState.relayUnavailableForceLocal = true;
+            dom.confirmRelayBox.style.background = 'rgba(217,119,6,0.10)';
+            dom.confirmRelayBox.style.borderColor = 'rgba(217,119,6,0.45)';
+            const reason = rc.error || t('nc_relay_err_unknown', 'Bilinmeyen bağlantı hatası');
+            dom.confirmRelayMsg.textContent = `⚠️ ${t('settings_cloudrelay_badge_err', 'Bağlantı Hatası')}: ${reason}`;
+            dom.confirmRelayLocalLabel.style.display = 'none';
+            dom.confirmRelayLocalCb.checked = true;
+        }
+    } catch {
+        // Ignore precheck failure; backend handles normal path.
+    }
 }
 
 async function submitConfirmJob() {
     if (!confirmState || !currentSearch || !currentSearch.id) {
         return;
     }
-    const { op, target, layout, conflict } = confirmState;
+    const { op, target, layout, conflict, relayUnavailableForceLocal } = confirmState;
+    const forceLocal = Boolean(relayUnavailableForceLocal || (dom.confirmRelayLocalCb && dom.confirmRelayLocalCb.checked));
     dom.confirmBtn.disabled = true;
     dom.confirmError.textContent = '';
     try {
@@ -1231,10 +1288,13 @@ async function submitConfirmJob() {
         if (!scope) {
             throw new Error(t('search_job_start_error', 'İş başlatılamadı'));
         }
-        const req = buildJobRequest(op, target, layout, conflict, scope);
-        await NCSearchStartJob(req);
+        const req = buildJobRequest(op, target, layout, conflict, scope, forceLocal);
+        const ids = await NCSearchStartJob(req);
         closeConfirmDialog();
         showStatusMessage(t('search_job_queued', 'İş kuyruğa eklendi'));
+        if (Array.isArray(ids) && ids.some((id) => typeof id === 'string' && id.startsWith('relay:'))) {
+            openRelayJobsModal();
+        }
     } catch (err) {
         dom.confirmError.textContent = String(err?.message || err || t('search_job_start_error', 'İş başlatılamadı'));
         dom.confirmBtn.disabled = false;
@@ -1908,6 +1968,28 @@ function buildDom() {
     const confirmList = document.createElement('div');
     confirmList.className = 'nc-diff-dlg-list';
 
+    const confirmRelayBox = document.createElement('div');
+    confirmRelayBox.className = 'nc-search-dlg-relay';
+    confirmRelayBox.style.display = 'none';
+    confirmRelayBox.style.margin = '8px 0';
+    confirmRelayBox.style.padding = '8px 10px';
+    confirmRelayBox.style.borderRadius = '6px';
+    confirmRelayBox.style.border = '1px solid var(--border-color)';
+    confirmRelayBox.style.fontSize = '12px';
+    const confirmRelayMsg = document.createElement('div');
+    const confirmRelayLocalLabel = document.createElement('label');
+    confirmRelayLocalLabel.style.display = 'none';
+    confirmRelayLocalLabel.style.marginTop = '6px';
+    confirmRelayLocalLabel.style.gap = '6px';
+    confirmRelayLocalLabel.style.alignItems = 'center';
+    confirmRelayLocalLabel.style.cursor = 'pointer';
+    const confirmRelayLocalCb = document.createElement('input');
+    confirmRelayLocalCb.type = 'checkbox';
+    const confirmRelayLocalText = document.createElement('span');
+    confirmRelayLocalText.textContent = t('nc_relay_use_local_instead', 'Bu işlemde Rclone yerine yerel bilgisayar üzerinden aktar');
+    confirmRelayLocalLabel.append(confirmRelayLocalCb, confirmRelayLocalText);
+    confirmRelayBox.append(confirmRelayMsg, confirmRelayLocalLabel);
+
     const confirmError = document.createElement('div');
     confirmError.className = 'nc-diff-dlg-error';
 
@@ -1932,6 +2014,7 @@ function buildDom() {
         confirmOptions,
         confirmSummary,
         confirmList,
+        confirmRelayBox,
         confirmError,
         confirmButtons
     );
@@ -2060,6 +2143,10 @@ function buildDom() {
         conflictSelect,
         confirmSummary,
         confirmList,
+        confirmRelayBox,
+        confirmRelayMsg,
+        confirmRelayLocalLabel,
+        confirmRelayLocalCb,
         confirmError,
         confirmBtn,
         aliasOverlay,

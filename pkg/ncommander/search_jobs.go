@@ -30,6 +30,7 @@ type SearchJobRequest struct {
 	TargetDriveFolderID string         `json:"target_drive_folder_id"`
 	WorkerCount         int            `json:"worker_count"`
 	MaxSpeedMBps        int            `json:"max_speed_mbps"`
+	ForceLocal          bool           `json:"force_local,omitempty"`
 }
 
 // SearchJobPreview onay penceresinin verisi; Items en fazla 500 öğedir,
@@ -317,11 +318,15 @@ func (m *Manager) StartSearchJob(ctx context.Context, req SearchJobRequest) ([]s
 	if plan.op == OpDelete {
 		id, err = m.StartDeleteJob(ctx, plan.srcKind, plan.details, "")
 	} else {
-		id, err = m.StartTransferDetailed(ctx, plan.op, plan.srcKind, plan.details, plan.tgtKind, plan.tgtRoot,
-			plan.conflict, req.WorkerCount, req.MaxSpeedMBps, "", nil)
+		id, err = m.StartTransferDetailedWithOptions(ctx, plan.op, plan.srcKind, plan.details, plan.tgtKind, plan.tgtRoot,
+			plan.conflict, req.WorkerCount, req.MaxSpeedMBps, "", nil, req.ForceLocal)
 	}
 	if err != nil {
 		return nil, err
+	}
+	if strings.HasPrefix(id, "relay:") {
+		m.diffLog("INFO", i18n.Tf("log_search_004", "NCommander: Arama sonuçlarından %s işi kuyruğa eklendi (%d öğe, İş ID: %s).", string(plan.op), len(plan.details), id))
+		return []string{id}, nil
 	}
 
 	j := &searchJob{setID: plan.setID, op: plan.op, srcFs: plan.srcFs}
