@@ -2128,5 +2128,15 @@
   "relay_jobs_sec_upcoming": "Siguientes",
   "relay_jobs_sec_failed": "Fallidos",
   "relay_jobs_click_details": "Haz clic para ver detalles",
-  "relay_jobs_no_items_group": "Ninguno"
+  "relay_jobs_no_items_group": "Ninguno",
+  "relay_status_pending": "PENDIENTE",
+  "relay_status_scanning": "ESCANEANDO",
+  "relay_status_running": "EN CURSO",
+  "relay_status_paused": "PAUSADO",
+  "relay_status_paused_quota": "CUOTA",
+  "relay_status_completed": "COMPLETADO",
+  "relay_status_failed": "FALLIDO",
+  "relay_status_cancelled": "CANCELADO",
+  "relay_op_copy": "F5 Copiar",
+  "relay_op_move": "F6 Mover"
 }

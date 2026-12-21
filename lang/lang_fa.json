@@ -2128,5 +2128,15 @@
   "relay_jobs_sec_upcoming": "در صف بعدی",
   "relay_jobs_sec_failed": "ناموفق",
   "relay_jobs_click_details": "برای جزئیات کلیک کنید",
-  "relay_jobs_no_items_group": "موردی نیست"
+  "relay_jobs_no_items_group": "موردی نیست",
+  "relay_status_pending": "در انتظار",
+  "relay_status_scanning": "در حال پویش",
+  "relay_status_running": "در حال اجرا",
+  "relay_status_paused": "متوقف‌شده",
+  "relay_status_paused_quota": "سهمیه",
+  "relay_status_completed": "تکمیل‌شده",
+  "relay_status_failed": "ناموفق",
+  "relay_status_cancelled": "لغوشده",
+  "relay_op_copy": "F5 کپی",
+  "relay_op_move": "F6 انتقال"
 }

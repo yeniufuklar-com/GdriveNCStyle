@@ -2128,5 +2128,15 @@
   "relay_jobs_sec_upcoming": "Sıradakiler",
   "relay_jobs_sec_failed": "Hatalılar",
   "relay_jobs_click_details": "Detaylar için tıklayın",
-  "relay_jobs_no_items_group": "Kayıt yok"
+  "relay_jobs_no_items_group": "Kayıt yok",
+  "relay_status_pending": "BEKLİYOR",
+  "relay_status_scanning": "TARANIYOR",
+  "relay_status_running": "ÇALIŞIYOR",
+  "relay_status_paused": "DURAKLATILDI",
+  "relay_status_paused_quota": "KOTA",
+  "relay_status_completed": "TAMAMLANDI",
+  "relay_status_failed": "HATALI",
+  "relay_status_cancelled": "İPTAL",
+  "relay_op_copy": "F5 Kopyala",
+  "relay_op_move": "F6 Taşı"
 }

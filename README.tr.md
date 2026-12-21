@@ -8,7 +8,7 @@
 ![Frontend](https://img.shields.io/badge/Frontend-Vite%205%20%7C%20Vanilla%20JS-646CFF)
 ![Kuyruk](https://img.shields.io/badge/Kuyruk-SQLite%20WAL-003B57?logo=sqlite&logoColor=white)
 ![Tünel](https://img.shields.io/badge/T%C3%BCnel-Tailscale%20tsnet%20%2B%20Cloudflare-4B32C3)
-![Diller](https://img.shields.io/badge/%C3%87oklu%20Dil-9%20Dil%20(2130%20Anahtar)-10b981)
+![Diller](https://img.shields.io/badge/%C3%87oklu%20Dil-9%20Dil%20(2140%20Anahtar)-10b981)
 ![Platform](https://img.shields.io/badge/Platform-Linux%20%26%20Windows-0f172a)
 ![Lisans](https://img.shields.io/badge/Lisans-MIT-green)
 
@@ -32,6 +32,7 @@
 - **Güvenli Silme Modeli:** Yerel panellerde varsayılan silme (`Del` / `F8`) dosyaları işletim sistemi Çöp Kutusu'na gönderir (`SHFileOperationW` Windows'ta; `gio trash` + `.trashinfo` Linux'ta) ve Çöp Kutusu başarısız olursa kalıcı silmeye düşmez. Yerel panelde kalıcı silme (`Shift+Del` / `Shift+F8`) ise 6 iş parçacıklı paralel motor ve iptal düğmesi ile çalışır; Google Drive ve paylaşılan Drive linklerinde kalıcı silme tamamen kapalıdır.
 - **F9 Birleşik Fark Listesi (`v3.8.0–v3.8.2`):** Tüm kaynaklar arasında paylaşımlı fark motoru; kopyalama, taşıma ve silme öncesi anlık görüntü (snapshot) doğrulaması ve tamamlanan ilerleme çubuklarını otomatik gizleme.
 - **Alt+F7 Özyinelemeli Dosya Arama (`v3.9.0`):** Akışlı ağaç taraması, wildcard ve kayıtlı takma ad filtreleri, hızlı Google Drive araması, sonuçlardan doğrudan kopyalama/taşıma/silme ve konuma gitme.
+- **Akıllı Sütun Genişliği Normalizasyonu:** `Paylaşan`, `Tür` veya `Boyut` sütunları gizlendiğinde boşa çıkan alan otomatik olarak `Ad` sütununa aktarılır (toplam her zaman `%100`, sürükleme sırasında alt sınır korumalı).
 
 **İsteğe bağlı sekmeler:** NCommander'ın yanında dört görev sekmesi bulunur. Varsayılan olarak kapalıdırlar; **Ayarlar → Görünür Sekmeler** bölümünden açılabilir, sekme başlığına sağ tıklanarak yeniden gizlenebilirler.
 - **GDrive'dan Lokale:** Seçilen Drive klasör ve dosyalarını yerel bir klasöre indirir ve eşler.
@@ -67,10 +68,11 @@ Bu sekmeler büyük hacimli işler için uygundur. Büyük bir indirme, yükleme
 - **Mükerrer Temizliği & ACL Paylaşım Yönetimi:** Drive içi aynı ad/MD5'li çift dosya ve klasörleri birleştirme; dosya/klasör erişim yetkilerini (`reader` / `commenter` / `writer` ve genel erişim) düzenleme.
 - **Gmail Ek Kaydedici:** Tarih aralığı, son N gün, gönderen/konu filtresi, dosya uzantısı beyaz listesi ve e-posta gövdesini görsel olarak kaydetme desteğiyle ekleri doğrudan Drive'a arşivleme.
 
-### 5. 7/24 Bulut Röle Sunucusu (`gdrivetools-relay`) (`v3.10.01–v3.11.12`)
-- **Bilgisayara Uğramadan Uzak Sunucu ⇄ Bulut Aktarımı:** FTP/FTPS/SFTP ve Google Drive arasındaki F5 (Kopyala) ve F6 (Taşı) aktarımlarını doğrudan uzak sunucu üzerinden gerçekleştirir (`0 KB` yerel internet kullanımı).
+### 5. 7/24 Bulut Röle Sunucusu (`gdrivetools-relay`) & ⚡ Röle Merkezi (`v3.10.01–v3.11.12`)
+- **Bilgisayara Uğramadan Uzak Sunucu ⇄ Bulut Aktarımı:** FTP/FTPS/SFTP ve Google Drive arasındaki `F5` (Kopyala), `F6` (Taşı) (`server_scan`) ile `F9` Fark Listesi ve `Alt+F7` Dosya Arama (`manifest` modu, 1000'li batch ve onay penceresinde yerel aktarım seçeneği) aktarımlarını doğrudan uzak sunucu üzerinden gerçekleştirir (`0 KB` yerel internet kullanımı).
 - **Kalıcı Çoklu İstemci Kuyruğu & Adil Zamanlama:** `gdrivetools-relay` sunucusu SQLite WAL kuyruğu, iş tamamlandığında anında silinen AES-256-GCM kimlik zarfları, cihazlar arası round-robin adil zamanlama (`max_per_host`), doğrulanmış F6 kaynak temizliği ve SSE / delta eşitlemesiyle 7/24 çalışır.
-- **Supervisor Erişimi & Servis Köprüsü:** `gdrivetools-service` masaüstü uygulaması kapalıyken bile bulut işlerini eşitler ve SMTP uyarıları gönderir; yetkili Supervisor oturumları tüm cihazların işlerini izleyebilir, iptal edebilir, silebilir ve parolayı değiştirebilir.
+- **⚡ Röle Merkezi Canlı Görünürlük & Özet Çekmece:** Sol üstte `🟢 Canlı` göstergesi (ipucunda `seq`), okunaklı `Kaynak → Hedef` klasör başlıkları, kart üzerinde `SCANNING` canlı tarama sayacı, aktif/son biten dosya satırları, anlık aktarım hızı (MB/s) & tahmini kalan süre (ETA) ve karta tıklayınca açılan 4 gruplu hafif özet çekmece (`GET /api/v1/jobs/{id}/summary`: Aktif / Son Tamamlananlar / Sıradakiler / Hatalılar).
+- **Supervisor Erişimi & Çift Modlu Arka Plan Senkronizasyonu:** `gdrivetools-service` çalışırken masaüstü uygulaması kapalı olsa bile bulut işlerini eşitler ve SMTP uyarıları gönderir; servis kapalıyken masaüstü uygulaması doğrudan arka plan SSE + delta senkronizasyonu (`Direct Mode`) yürütür. Yetkili Supervisor oturumları tüm cihazların işlerini izleyebilir, iptal edebilir, silebilir ve parolayı değiştirebilir.
 - **Tek Komutla VPS Kurulumu:** [`scripts/install_relay_server.sh`](scripts/install_relay_server.sh) ile TLS + CA sabitlemeli, yerel `127.0.0.1` Rclone RC bağlantılı ve systemd servisli kurulum.
 
 ### 6. 7/24 Arka Plan Paylaşım Servisi
@@ -80,7 +82,7 @@ Bu sekmeler büyük hacimli işler için uygundur. Büyük bir indirme, yükleme
 
 ### 7. Güvenlik & 9 Dilli Arayüz
 - **Güvenlik:** Katı CSP (`default-src 'self'`, sıfır satır içi JS), cihaza özgü 32 bayt rastgele `.master_key` ile AES-GCM (`enc:v1:`) gizli anahtar şifreleme, SFTP ve FTPS için TOFU `known_hosts.json` doğrulaması, NCShare TLS parmak izi sabitleme, PIN oran sınırlaması ve path traversal/symlink koruması.
-- **9 Tam Simetrik Dil (2130 Anahtar):** Türkçe (`tr`), İngilizce (`en`), Almanca (`de`), Yunanca (`el`), İspanyolca (`es`), Farsça (`fa`), Fransızca (`fr`), Rusça (`ru`), Arapça (`ar`).
+- **9 Tam Simetrik Dil (2140 Anahtar):** Türkçe (`tr`), İngilizce (`en`), Almanca (`de`), Yunanca (`el`), İspanyolca (`es`), Farsça (`fa`), Fransızca (`fr`), Rusça (`ru`), Arapça (`ar`).
 
 ---
 

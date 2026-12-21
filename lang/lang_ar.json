@@ -2128,5 +2128,15 @@
   "relay_jobs_sec_upcoming": "التالي",
   "relay_jobs_sec_failed": "الفاشلة",
   "relay_jobs_click_details": "انقر لعرض التفاصيل",
-  "relay_jobs_no_items_group": "لا يوجد"
+  "relay_jobs_no_items_group": "لا يوجد",
+  "relay_status_pending": "قيد الانتظار",
+  "relay_status_scanning": "جارٍ الفحص",
+  "relay_status_running": "قيد التشغيل",
+  "relay_status_paused": "متوقف مؤقتاً",
+  "relay_status_paused_quota": "الحصة",
+  "relay_status_completed": "مكتمل",
+  "relay_status_failed": "فشل",
+  "relay_status_cancelled": "ملغى",
+  "relay_op_copy": "F5 نسخ",
+  "relay_op_move": "F6 نقل"
 }

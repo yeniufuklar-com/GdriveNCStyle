@@ -14,14 +14,14 @@ let jobSpeedMap = new Map();
 
 function statusBadgeHTML(status) {
     const map = {
-        PENDING: ['#f59e0b', '⏳ PENDING'],
-        SCANNING: ['#3b82f6', '🔎 SCANNING'],
-        RUNNING: ['#2563eb', '▶️ RUNNING'],
-        PAUSED: ['#64748b', '⏸ PAUSED'],
-        PAUSED_QUOTA: ['#d97706', '⚠️ QUOTA'],
-        COMPLETED: ['#16a34a', '✅ COMPLETED'],
-        FAILED: ['#dc2626', '❌ FAILED'],
-        CANCELLED: ['#6b7280', '⛔ CANCELLED']
+        PENDING: ['#f59e0b', `⏳ ${escapeHtml(t('relay_status_pending', 'BEKLİYOR'))}`],
+        SCANNING: ['#3b82f6', `🔎 ${escapeHtml(t('relay_status_scanning', 'TARANIYOR'))}`],
+        RUNNING: ['#2563eb', `▶️ ${escapeHtml(t('relay_status_running', 'ÇALIŞIYOR'))}`],
+        PAUSED: ['#64748b', `⏸ ${escapeHtml(t('relay_status_paused', 'DURAKLATILDI'))}`],
+        PAUSED_QUOTA: ['#d97706', `⚠️ ${escapeHtml(t('relay_status_paused_quota', 'KOTA'))}`],
+        COMPLETED: ['#16a34a', `✅ ${escapeHtml(t('relay_status_completed', 'TAMAMLANDI'))}`],
+        FAILED: ['#dc2626', `❌ ${escapeHtml(t('relay_status_failed', 'HATALI'))}`],
+        CANCELLED: ['#6b7280', `⛔ ${escapeHtml(t('relay_status_cancelled', 'İPTAL'))}`]
     };
     const [color, label] = map[status] || ['#64748b', escapeHtml(status || '?')];
     return `<span style="background:${color};color:#fff;padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:600;white-space:nowrap;">${label}</span>`;
@@ -292,7 +292,9 @@ export async function refreshRelayJobsModal() {
                 ? Math.min(100, Math.round((j.transferred_bytes || 0) * 100 / j.total_bytes))
                 : (j.total_items > 0 ? Math.min(100, Math.round(((j.completed_items || 0) + (j.skipped_items || 0)) * 100 / j.total_items)) : 0);
             const deviceLabel = j.client_name || j.client_id || '?';
-            const opLabel = j.op_type === 'move' ? 'F6 Move' : 'F5 Copy';
+            const opLabel = j.op_type === 'move'
+                ? t('relay_op_move', 'F6 Taşı')
+                : t('relay_op_copy', 'F5 Kopyala');
             const titleText = formatJobTitle(j, opLabel);
             const { speedText, etaText } = computeSpeedAndETA(j, nowMs);
             const canPause = ['PENDING', 'SCANNING', 'RUNNING'].includes(j.status);

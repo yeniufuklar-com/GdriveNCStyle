@@ -2128,5 +2128,15 @@
   "relay_jobs_sec_upcoming": "Επόμενα",
   "relay_jobs_sec_failed": "Αποτυχημένα",
   "relay_jobs_click_details": "Κλικ για λεπτομέρειες",
-  "relay_jobs_no_items_group": "Κανένα"
+  "relay_jobs_no_items_group": "Κανένα",
+  "relay_status_pending": "ΣΕ ΑΝΑΜΟΝΗ",
+  "relay_status_scanning": "ΣΑΡΩΣΗ",
+  "relay_status_running": "ΣΕ ΕΞΕΛΙΞΗ",
+  "relay_status_paused": "ΣΕ ΠΑΥΣΗ",
+  "relay_status_paused_quota": "ΟΡΙΟ",
+  "relay_status_completed": "ΟΛΟΚΛΗΡΩΘΗΚΕ",
+  "relay_status_failed": "ΑΠΟΤΥΧΙΑ",
+  "relay_status_cancelled": "ΑΚΥΡΩΘΗΚΕ",
+  "relay_op_copy": "F5 Αντιγραφή",
+  "relay_op_move": "F6 Μετακίνηση"
 }

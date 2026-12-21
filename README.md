@@ -8,7 +8,7 @@
 ![Frontend](https://img.shields.io/badge/Frontend-Vite%205%20%7C%20Vanilla%20JS-646CFF)
 ![Queue](https://img.shields.io/badge/Queue-SQLite%20WAL-003B57?logo=sqlite&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Linux%20%26%20Windows-0f172a)
-![Languages](https://img.shields.io/badge/UI-9%20languages%20(2130%20keys)-10b981)
+![Languages](https://img.shields.io/badge/UI-9%20languages%20(2140%20keys)-10b981)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
 **A dual-pane file commander for Google Drive, local disks, FTP/FTPS/SFTP and peer-to-peer sharing, built with Go and Wails.**
@@ -29,6 +29,7 @@ GDrive Tools & NCommander is a cross-platform desktop application for moving, sy
 - **Alt+F7 recursive file search:** streaming tree scan, wildcard and saved alias filters, fast Google Drive search, and direct copy/move/delete or jump-to-location from results.
 - Safe delete: local deletes go to the OS Recycle Bin / Trash by default; permanent delete is explicit (`Shift+Del`) and disabled on Drive sources.
 - Accent-aware search and wildcard filtering (`*`, `?`), including Turkish characters.
+- Smart column width normalization: hiding columns (`Owner`, `Type`, `Size`) automatically expands the `Name` column to keep total width at `100%` with smooth resize bounds.
 
 ### 🗂️ Optional tabs
 Next to NCommander there are four task tabs. They are off by default: turn them on under **Settings → Visible Tabs**, and right-click a tab title to hide it again.
@@ -53,10 +54,11 @@ These tabs are made for large jobs. A big download, upload or Gmail archive keep
 
   **Why tunnels?** Sharing straight from a home or office connection often doesn't work. Many internet providers, including many in Turkey, put customers behind CGNAT or a proxy with an internal IP address, so port forwarding and UPnP can't make your computer reachable from the internet. Tailscale Funnel and Cloudflare Tunnel connect outward instead, so shares and Web Links work without a public IP or open ports. If your connection does allow incoming connections, DDNS + UPnP and LAN mode are still there.
 
-### ☁️ 24/7 Cloud Relay Server (`gdrivetools-relay`)
-- **Zero local bandwidth for Remote ⇄ Cloud:** transfer files directly between FTP/FTPS/SFTP and Google Drive via a remote VPS/relay (`Rclone RC` daemon mode or the dedicated `gdrivetools-relay` server) without routing data through your PC.
+### ☁️ 24/7 Cloud Relay Server (`gdrivetools-relay`) & ⚡ Relay Hub
+- **Zero local bandwidth for Remote ⇄ Cloud:** transfer files directly between FTP/FTPS/SFTP and Google Drive via a remote VPS/relay (`Rclone RC` daemon mode or the dedicated `gdrivetools-relay` server) without routing data through your PC — supporting both `F5`/`F6` (`server_scan`) and `F9` Diff List / `Alt+F7` File Search (`manifest` mode in 1,000-item batches, with per-job local fallback opt-out).
 - **Persistent multi-client queue & fair scheduling:** `gdrivetools-relay` runs 24/7 with an SQLite WAL queue, AES-256-GCM encrypted per-job credential envelopes (immediately shredded on completion), round-robin fair scheduling (`max_per_host`), verified F6 move cleanup and SSE/delta sync.
-- **Supervisor & background bridge:** `gdrivetools-service` continuously syncs cloud job status and sends SMTP alerts even when the desktop app is closed; authorized Supervisor sessions can monitor, cancel or delete jobs across multiple PCs and rotate the supervisor password.
+- **⚡ Relay Hub live visibility & summary drawer:** shows `🟢 Live` status (`seq` cursor on hover), readable `Source → Target` labels, live `SCANNING` progress, active/last-completed file paths, client-side transfer speed (MB/s) & ETA, and a click-to-expand 4-group summary drawer (`GET /api/v1/jobs/{id}/summary`: Active, Recently Completed, Up Next, Failed) with zero extra load on closed cards.
+- **Supervisor & dual-mode background sync:** `gdrivetools-service` continuously syncs cloud job status and sends SMTP alerts even when the desktop app is closed; when the service is off, the desktop app automatically runs a lightweight direct-mode background SSE + delta sync loop. Authorized Supervisor sessions can monitor, cancel or delete jobs across multiple PCs and rotate the supervisor password.
 - **One-command VPS setup:** [`scripts/install_relay_server.sh`](scripts/install_relay_server.sh) deploys TLS with CA pinning, loopback `rclone rcd` and systemd services.
 
 ### 🛡️ 24/7 background share service

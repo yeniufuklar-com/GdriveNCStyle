@@ -2128,5 +2128,15 @@
   "relay_jobs_sec_upcoming": "Далее в очереди",
   "relay_jobs_sec_failed": "С ошибкой",
   "relay_jobs_click_details": "Нажмите для подробностей",
-  "relay_jobs_no_items_group": "Нет записей"
+  "relay_jobs_no_items_group": "Нет записей",
+  "relay_status_pending": "ОЖИДАНИЕ",
+  "relay_status_scanning": "СКАНИРОВАНИЕ",
+  "relay_status_running": "ВЫПОЛНЯЕТСЯ",
+  "relay_status_paused": "ПАУЗА",
+  "relay_status_paused_quota": "КВОТА",
+  "relay_status_completed": "ЗАВЕРШЕНО",
+  "relay_status_failed": "ОШИБКА",
+  "relay_status_cancelled": "ОТМЕНЕНО",
+  "relay_op_copy": "F5 Копировать",
+  "relay_op_move": "F6 Переместить"
 }
