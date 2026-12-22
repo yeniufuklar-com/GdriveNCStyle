@@ -122,6 +122,8 @@ func targetDirKey(kind FileSourceKind, p string) string {
 			return p
 		}
 		return normalizeVirtualPath(p)
+	case SourceDropbox:
+		return normalizeVirtualPath(p)
 	default:
 		c := path.Clean(strings.ReplaceAll(p, "\\", "/"))
 		if !strings.HasPrefix(c, "/") {

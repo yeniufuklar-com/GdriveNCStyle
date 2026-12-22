@@ -399,7 +399,7 @@ export function compareBadgeCounts(summary) {
     return out;
 }
 
-// NC source key → 'local' | 'gdrive' | 'gdrive_link' | 'ftp' | 'sftp' |
+// NC source key → 'local' | 'gdrive' | 'gdrive_link' | 'dropbox' | 'ftp' | 'sftp' |
 // 'ncshare' | 'unknown' (profiles = ncState.remoteProfiles).
 export function sourceKindClass(kind, profiles) {
     const k = String(kind || '').trim();
@@ -407,6 +407,7 @@ export function sourceKindClass(kind, profiles) {
     if (!k) return 'unknown';
     if (lower === 'local') return 'local';
     if (lower === 'gdrive' || lower.startsWith('gdrive:')) return 'gdrive';
+    if (lower === 'dropbox' || lower.startsWith('dropbox:')) return 'dropbox';
     if (lower.startsWith('gdrive_link:')) return 'gdrive_link';
     const list = Array.isArray(profiles) ? profiles : [];
     const p = list.find((x) => x && (x.id === k || String(x.id || '').toLowerCase() === lower));

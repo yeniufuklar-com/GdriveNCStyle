@@ -286,7 +286,7 @@ func cleanupDirAllowed(kind FileSourceKind, items []QueueItemDetail, dir string)
 // sourceFolderKey: the key that identifies a source folder in the move
 // cleanup (same normalization as the tainted set).
 func sourceFolderKey(kind FileSourceKind, p string) string {
-	if kind == SourceGDrive {
+	if kind == SourceGDrive || kind == SourceDropbox {
 		return normalizeVirtualPath(p)
 	}
 	if runtime.GOOS == "windows" {

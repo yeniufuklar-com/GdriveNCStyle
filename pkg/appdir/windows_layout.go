@@ -139,7 +139,7 @@ func WindowsInstalledDataDir(env Env, exeDir string) (string, WindowsLayout) {
 
 // userDirStateFiles mark a per-user data directory as in use: app data or a
 // migration state (names as in pkg/datamigrate).
-var userDirStateFiles = []string{"config.json", "accounts.json", ".migrated-from-programfiles", ".migration-journal", ".migration-pending"}
+var userDirStateFiles = []string{"config.json", "accounts.json", "dropbox_accounts.json", ".migrated-from-programfiles", ".migration-journal", ".migration-pending"}
 
 func hasUserDirState(env Env, dir string) bool {
 	if env.FileExists == nil {

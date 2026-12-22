@@ -4,6 +4,27 @@ Bu projedeki tüm önemli değişiklikler bu dosyada belgelenecektir.
 Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve [SemVer](https://semver.org/lang/tr/) sürümleme modeline dayanır.
 
 ## [Unreleased]
+## [3.11.20] - 2026-12-22
+
+### Changed
+- **Kurumsal e-posta kimliği:** Paylaşım servisi test, rapor ve uyarı e-postaları artık `GDrive Araçları Rapor Servis Hizmeti` kimliğiyle gönderiliyor. Mesajlara `Message-ID`, `Organization`, `Reply-To`, `X-Mailer` ve `Auto-Submitted` başlıkları eklendi; gönderen görünen adı ve gövde altbilgisi kurumsallaştırıldı. Test e-postasındaki “Test” ifadesi kaldırıldı ve konu başlıkları sistem bildirimi formatına getirildi.
+
+## [3.11.19] - 2026-12-22
+
+### Changed
+- **NCommander sağlayıcı etiketleri:** Kaynak seçici, panel başlığı, breadcrumb, iş/kuyruk ve karşılaştırma/favori etiketleri Google Drive / Dropbox sağlayıcı adı ve hesabı birlikte gösterir; Dropbox erişim modu (Full Dropbox / App Folder) korunur. Kaynak seçicide iki sağlayıcı için ortak bulut ikonu yerine sağlayıcıya özel ikonlar kullanılır.
+
+## [3.11.17] - 2026-12-22
+
+### Added
+- **Dropbox hesapları (NCommander):** Ayarlar → Hesap bölümünde Google Drive hesaplarının yanında Dropbox hesapları eklendi. **Full Dropbox** ve **App Folder** erişim modları ayrı Dropbox uygulamalarıyla desteklenir; OAuth 2.0 PKCE ile bağlanır, yenileme token'ı saklanır, kota yenilenebilir ve hesap kaldırılabilir. Dropbox hesapları NCommander'da kaynak/hedef olarak seçilebilir; listeleme, indirme, yükleme (büyük dosyalar için oturumlu yükleme), klasör oluşturma, yeniden adlandırma, kopyalama, taşıma, silme (Dropbox silinen dosyalar), arama, karşılaştırma ve kuyruk işlemleri desteklenir. Birden fazla Dropbox hesabı ve aynı e-postanın iki erişim modu ayrı hesaplar olarak tutulur.
+- **Bulut Hesapları bölümü:** Hesap bölümü sağlayıcı gruplarına ayrıldı (Google Drive / Dropbox); Dropbox hesap kartları e-posta, erişim modu rozeti, kota çubuğu, kota yenileme ve kaldırma işlemlerini gösterir. NCommander kaynak seçicisi ve karşılaştırma kaynak listesi Dropbox hesaplarını da içerir.
+- **Dropbox App Key derleme entegrasyonu:** `scripts/dropbox_app_keys.local.env` üzerinden `DROPBOX_FULL_APP_KEY` ve `DROPBOX_APP_FOLDER_APP_KEY` değerleri derlemeye `-ldflags -X` ile gömülür; App Secret gerekmez. Anahtarlar yoksa Dropbox ekleme devre dışı kalır ve arayüzde yapılandırma uyarısı gösterilir.
+
+### Fixed
+- **`gdrivetools-relay` Pause → Resume / Retry:** `ResumeJob` ve `RetryFailedItems` artık `cred_envelope_enc` alanını `sql.RawBytes` ile `QueryRow().Scan` yapmıyor; kimlik bilgisi varlığı SQL içinde `0/1` olarak kontrol ediliyor. Bu, duraklatılmış bir işi devam ettirirken veya başarısız öğeleri yeniden denerken oluşan `HTTP 500: sql: RawBytes isn't allowed on RowScan` hatasını giderir.
+- **NCommander USB sürücü algılama:** Yerel panelde **Yenile** artık sürücü listesini de yeniler; NCommander görünürken yaklaşık 2,5 saniyelik hafif bir kontrol, pencere odağı ve sekme geri gelişi sürücü listesini tazeler. Eklenen/çıkarılan USB sürücüleri sürücü düğmelerine ve "Bu Bilgisayar" kök listesine otomatik yansır.
+
 ## [3.11.16] - 2026-12-22
 
 ### Fixed

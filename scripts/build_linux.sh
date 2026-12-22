@@ -10,9 +10,29 @@ cd "$PROJECT_ROOT"
 
 echo "=== GDrive Araçları Linux Derlemesi Başlatılıyor ==="
 
+# Dropbox uygulama anahtarları (opsiyonel; yoksa Dropbox ekleme devre dışıdır)
+if [ -f "scripts/dropbox_app_keys.local.env" ]; then
+    set -a
+    # shellcheck disable=SC1091
+    . "scripts/dropbox_app_keys.local.env"
+    set +a
+fi
+DROPBOX_LDFLAGS=""
+if [ -n "${DROPBOX_FULL_APP_KEY:-}" ]; then
+    DROPBOX_LDFLAGS="$DROPBOX_LDFLAGS -X gdrive_mirror_wails/pkg/dropbox.FullDropboxAppKey=${DROPBOX_FULL_APP_KEY}"
+fi
+if [ -n "${DROPBOX_APP_FOLDER_APP_KEY:-}" ]; then
+    DROPBOX_LDFLAGS="$DROPBOX_LDFLAGS -X gdrive_mirror_wails/pkg/dropbox.AppFolderDropboxAppKey=${DROPBOX_APP_FOLDER_APP_KEY}"
+fi
+APP_LDFLAGS="-extldflags '-Wl,--allow-shlib-undefined'"
+if [ -n "$DROPBOX_LDFLAGS" ]; then
+    APP_LDFLAGS="$APP_LDFLAGS $DROPBOX_LDFLAGS"
+fi
+echo "Dropbox App Keys: Full=$([ -n "${DROPBOX_FULL_APP_KEY:-}" ] && echo yes || echo no), App Folder=$([ -n "${DROPBOX_APP_FOLDER_APP_KEY:-}" ] && echo yes || echo no)"
+
 # 0. Mevcut JSON ve yapılandırma dosyalarını koruma altına al
 BACKUP_DIR=$(mktemp -d 2>/dev/null || mktemp -d -t 'gdrive_bak')
-for f in config.json token.json credentials.json remote_profiles.json; do
+for f in config.json token.json credentials.json remote_profiles.json dropbox_accounts.json; do
     if [ -f "build/bin/$f" ]; then
         cp "build/bin/$f" "$BACKUP_DIR/$f"
     elif [ -f "$f" ]; then
@@ -35,12 +55,12 @@ if [ -d "/home/antigravity/local_root/usr/lib/x86_64-linux-gnu/pkgconfig" ]; the
 fi
 
 if command -v wails >/dev/null 2>&1; then
-    wails build -s -trimpath -platform linux/amd64 -tags webkit2_41 -ldflags "-extldflags '-Wl,--allow-shlib-undefined'"
+    wails build -s -trimpath -platform linux/amd64 -tags webkit2_41 -ldflags "$APP_LDFLAGS"
 elif [ -f "$HOME/go/bin/wails" ]; then
-    "$HOME/go/bin/wails" build -s -trimpath -platform linux/amd64 -tags webkit2_41 -ldflags "-extldflags '-Wl,--allow-shlib-undefined'"
+    "$HOME/go/bin/wails" build -s -trimpath -platform linux/amd64 -tags webkit2_41 -ldflags "$APP_LDFLAGS"
 else
     echo "Wails CLI doğrudan bulunamadı, standart Go derleyicisi deneniyor..."
-    go build -trimpath -tags desktop,production,webkit2_41 -ldflags "-extldflags '-Wl,--allow-shlib-undefined'" -o build/bin/GDriveTools .
+    go build -trimpath -tags desktop,production,webkit2_41 -ldflags "$APP_LDFLAGS" -o build/bin/GDriveTools .
 fi
 
 echo "2b. Linux 7/24 paylaşım servisi (gdrivetools-service) derleniyor..."
@@ -56,7 +76,7 @@ echo "3. Yapılandırma ve dil dosyaları güvenceye alınıyor..."
 mkdir -p build/bin/lang
 cp -r lang/* build/bin/lang/ 2>/dev/null || true
 
-for f in config.json token.json credentials.json remote_profiles.json; do
+for f in config.json token.json credentials.json remote_profiles.json dropbox_accounts.json; do
     if [ -f "$BACKUP_DIR/$f" ]; then
         cp "$BACKUP_DIR/$f" "build/bin/$f"
     elif [ -f "$f" ]; then

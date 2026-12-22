@@ -282,7 +282,7 @@ func TestHasAppData(t *testing.T) {
 	if HasAppData(dir) {
 		t.Fatal("unrelated file counted as app data")
 	}
-	for _, name := range []string{"config.json", "accounts.json", "credentials.json", "queue.db"} {
+	for _, name := range []string{"config.json", "accounts.json", "dropbox_accounts.json", "credentials.json", "queue.db"} {
 		d := t.TempDir()
 		if err := os.WriteFile(filepath.Join(d, name), nil, 0o600); err != nil {
 			t.Fatal(err)

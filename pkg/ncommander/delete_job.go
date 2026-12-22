@@ -323,6 +323,11 @@ func (e *TransferEngine) deleteJobItem(ctx context.Context, srcFs FileSource, it
 			// Other sources of the account must drop the folder's IDs.
 			e.afterDriveTrash()
 		}
+	case SourceDropbox:
+		// files/delete_v2 moves the item to Dropbox's deleted files, so the
+		// delete is recoverable (never use permanent delete here).
+		out.err = srcFs.Delete(ctx, target)
+		out.trashed = true
 	default:
 		out.err = srcFs.Delete(ctx, target)
 	}

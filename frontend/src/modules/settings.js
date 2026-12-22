@@ -5,6 +5,7 @@ import { GetConfig, SaveConfig } from '../../wailsjs/go/main/App.js';
 import { Quit } from '../../wailsjs/runtime/runtime.js';
 import { state } from './state.js';
 import { t, tf } from './i18n.js';
+import { providerIconHtml } from './sourceIdentity.js';
 import { showAppAlert } from './dialogs.js';
 import { logAction } from './logger.js';
 import { normalizeAutoHideSec } from './progressAutoHideCore.js';
@@ -361,6 +362,7 @@ export function setupSettingsUI(switchTabFn = null) {
         btnOpenSettings.addEventListener('click', () => {
             settingsModal.style.display = 'flex';
             loadAndRenderGDriveAccounts();
+            loadAndRenderDropboxAccounts();
             refreshNCShareTunnelCapabilities();
             refreshShareServiceStatusUI();
             refreshServiceLogsUI();
@@ -592,6 +594,29 @@ export function setupSettingsUI(switchTabFn = null) {
             }
         };
     }
+
+    const setupDropboxAddButton = (id, mode) => {
+        const btn = document.getElementById(id);
+        if (!btn) return;
+        btn.onclick = async () => {
+            if (btn.disabled) return;
+            try {
+                showAppAlert(t('acc_dropbox_browser_opening', 'Tarayıcı açılıyor. Lütfen eklemek istediğiniz Dropbox hesabına giriş yapıp izin verin...'), t('acc_dropbox_login_title', 'Dropbox Girişi'));
+                if (window.go?.main?.App?.AddNewDropboxAccount) {
+                    const newAcc = await window.go.main.App.AddNewDropboxAccount(mode);
+                    if (newAcc) {
+                        await loadAndRenderDropboxAccounts();
+                        if (window.ncReloadDropboxAccounts) window.ncReloadDropboxAccounts();
+                        showAppAlert(`${t('acc_dropbox_added', 'Dropbox hesabı başarıyla bağlandı')}: ${newAcc.email || newAcc.display_name}`, t('title_success', 'Başarılı'));
+                    }
+                }
+            } catch (err) {
+                showAppAlert(`${t('acc_add_failed', 'Hesap eklenemedi')}: ${err.message || String(err)}`, t('title_error', 'Hata'));
+            }
+        };
+    };
+    setupDropboxAddButton('btn-add-dropbox-full', 'full');
+    setupDropboxAddButton('btn-add-dropbox-appfolder', 'app_folder');
 
     if (btnCloseSettingsModal && settingsModal) {
         btnCloseSettingsModal.addEventListener('click', () => {
@@ -912,7 +937,7 @@ export async function loadAndRenderGDriveAccounts() {
         const accounts = await window.go.main.App.GetGDriveAccounts() || [];
 
         if (accounts.length === 0) {
-            listEl.innerHTML = `<div style="font-size: 12px; color: var(--text-muted); text-align: center; padding: 10px;">${escapeHtml(t('acc_none', 'Bağlı hesap bulunmuyor. "➕ Yeni Hesap Ekle" butonuna basarak Google hesabınızı bağlayabilirsiniz.'))}</div>`;
+            listEl.innerHTML = `<div style="font-size: 12px; color: var(--text-muted); text-align: center; padding: 10px;">${escapeHtml(t('acc_google_none', 'Bağlı Google Drive hesabı bulunmuyor. "➕ Google Hesabı Ekle" butonuna basarak bağlayabilirsiniz.'))}</div>`;
             return;
         }
 
@@ -935,7 +960,7 @@ export async function loadAndRenderGDriveAccounts() {
                 <div class="gdrive-account-card" style="display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 6px; gap: 8px;">
                     <div style="flex: 1; min-width: 0;">
                         <div style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--text-color);">
-                            <span>☁️</span>
+                            <span class="cloud-account-provider-icon provider-gdrive" aria-hidden="true">${providerIconHtml('gdrive')}</span>
                             <span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(email)}${escapeHtml(name)}</span>
                             ${isDef ? '<span style="font-size: 10px; background: #2563eb; color: #fff; padding: 1px 6px; border-radius: 10px; font-weight: 600;">' + escapeHtml(t('acc_main_badge', 'ANA HESAP')) + '</span>' : ''}
                         </div>
@@ -1009,6 +1034,123 @@ export async function loadAndRenderGDriveAccounts() {
             };
         });
 
+    } catch (err) {
+        listEl.innerHTML = `<div style="font-size: 12px; color: #ef4444; padding: 10px;">${escapeHtml(t('acc_load_failed', 'Hesaplar yüklenirken hata'))}: ${escapeHtml(err.message || String(err))}</div>`;
+    }
+}
+
+function dropboxAccessModeLabel(mode) {
+    return String(mode || '').toLowerCase() === 'app_folder'
+        ? t('acc_dropbox_access_appfolder', 'App Folder')
+        : t('acc_dropbox_access_full', 'Full Dropbox');
+}
+
+export async function loadAndRenderDropboxAccounts() {
+    const listEl = document.getElementById('dropbox-accounts-list');
+    if (!listEl) return;
+    const fullBtn = document.getElementById('btn-add-dropbox-full');
+    const appFolderBtn = document.getElementById('btn-add-dropbox-appfolder');
+    const hintEl = document.getElementById('dropbox-integration-hint');
+
+    try {
+        if (!window.go?.main?.App?.GetDropboxAccounts) return;
+
+        let status = null;
+        if (window.go.main.App.GetDropboxIntegrationStatus) {
+            try {
+                status = await window.go.main.App.GetDropboxIntegrationStatus();
+            } catch (_) {
+                status = null;
+            }
+        }
+        const fullOk = status ? Boolean(status.full_configured) : true;
+        const appFolderOk = status ? Boolean(status.app_folder_configured) : true;
+        if (fullBtn) fullBtn.disabled = !fullOk;
+        if (appFolderBtn) appFolderBtn.disabled = !appFolderOk;
+        if (hintEl) {
+            if (status && !fullOk && !appFolderOk) {
+                hintEl.textContent = t('acc_dropbox_not_configured', 'Dropbox entegrasyonu yapılandırılmamış. Full Dropbox ve App Folder uygulama anahtarları derleme sırasında tanımlanmalıdır.');
+                hintEl.style.display = 'block';
+            } else {
+                hintEl.style.display = 'none';
+            }
+        }
+
+        const accounts = await window.go.main.App.GetDropboxAccounts() || [];
+        if (accounts.length === 0) {
+            listEl.innerHTML = `<div style="font-size: 12px; color: var(--text-muted); text-align: center; padding: 10px;">${escapeHtml(t('acc_dropbox_none', 'Bağlı Dropbox hesabı bulunmuyor. "➕ Full Dropbox Ekle" veya "➕ App Folder Ekle" butonuyla bağlayabilirsiniz.'))}</div>`;
+            return;
+        }
+
+        let html = '';
+        accounts.forEach(acc => {
+            const email = acc.email || acc.display_name || t('acc_dropbox_generic', 'Dropbox Hesabı');
+            const name = acc.display_name && acc.display_name !== email ? ` (${acc.display_name})` : '';
+            const modeLabel = dropboxAccessModeLabel(acc.access_mode);
+
+            let quotaStr = '';
+            let percent = 0;
+            if (acc.storage_total > 0) {
+                const usedGB = (acc.storage_used / (1024 * 1024 * 1024)).toFixed(1);
+                const totalGB = (acc.storage_total / (1024 * 1024 * 1024)).toFixed(1);
+                percent = Math.min(100, Math.round((acc.storage_used / acc.storage_total) * 100));
+                quotaStr = `${usedGB} GB / ${totalGB} GB (%${percent})`;
+            }
+
+            html += `
+                <div class="gdrive-account-card" style="display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 6px; gap: 8px;">
+                    <div style="flex: 1; min-width: 0;">
+                        <div style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--text-color);">
+                            <span class="cloud-account-provider-icon provider-dropbox" aria-hidden="true">${providerIconHtml('dropbox')}</span>
+                            <span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(email)}${escapeHtml(name)}</span>
+                            <span style="font-size: 10px; background: #0ea5e9; color: #fff; padding: 1px 6px; border-radius: 10px; font-weight: 600;">${escapeHtml(modeLabel)}</span>
+                        </div>
+                        ${acc.storage_total > 0 ? `
+                            <div style="margin-top: 3px; display: flex; align-items: center; gap: 8px;">
+                                <div style="flex: 1; height: 5px; background: #e2e8f0; border-radius: 3px; overflow: hidden;">
+                                    <div style="width: ${percent}%; height: 100%; background: ${percent > 90 ? '#ef4444' : percent > 75 ? '#f59e0b' : '#10b981'};"></div>
+                                </div>
+                                <span style="font-size: 10.5px; color: var(--text-muted);">${quotaStr}</span>
+                            </div>
+                        ` : ''}
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0;">
+                        <button type="button" class="btn btn-outline btn-sm btn-refresh-dropbox-acc-quota" data-id="${escapeHtml(acc.id)}" style="font-size: 11px; padding: 2px 6px;" title="${escapeHtml(t('acc_refresh_quota_title', 'Kotayı Yenile'))}">🔄</button>
+                        <button type="button" class="btn btn-outline-danger btn-sm btn-remove-dropbox-acc" data-id="${escapeHtml(acc.id)}" data-email="${escapeHtml(email)}" style="font-size: 11px; padding: 2px 6px;" title="${escapeHtml(t('acc_remove_title', 'Hesabı Kaldır'))}">🗑️</button>
+                    </div>
+                </div>
+            `;
+        });
+        listEl.innerHTML = html;
+
+        listEl.querySelectorAll('.btn-refresh-dropbox-acc-quota').forEach(btn => {
+            btn.onclick = async (e) => {
+                e.stopPropagation();
+                btn.textContent = '⏳';
+                try {
+                    await window.go.main.App.RefreshDropboxAccountQuota(btn.dataset.id);
+                    await loadAndRenderDropboxAccounts();
+                } catch (err) {
+                    showAppAlert(`${t('acc_quota_failed', 'Kota güncellenemedi')}: ${err.message || String(err)}`, t('title_error', 'Hata'));
+                }
+            };
+        });
+
+        listEl.querySelectorAll('.btn-remove-dropbox-acc').forEach(btn => {
+            btn.onclick = async (e) => {
+                e.stopPropagation();
+                const email = btn.dataset.email;
+                const confirmed = confirm(tf('acc_dropbox_remove_confirm', '"{email}" Dropbox hesabını uygulamadan kaldırmak istiyor musunuz?', { email }));
+                if (!confirmed) return;
+                try {
+                    await window.go.main.App.RemoveDropboxAccount(btn.dataset.id);
+                    await loadAndRenderDropboxAccounts();
+                    if (window.ncReloadDropboxAccounts) window.ncReloadDropboxAccounts();
+                } catch (err) {
+                    showAppAlert(`${t('acc_remove_failed', 'Hesap kaldırılamadı')}: ${err.message || String(err)}`, t('title_error', 'Hata'));
+                }
+            };
+        });
     } catch (err) {
         listEl.innerHTML = `<div style="font-size: 12px; color: #ef4444; padding: 10px;">${escapeHtml(t('acc_load_failed', 'Hesaplar yüklenirken hata'))}: ${escapeHtml(err.message || String(err))}</div>`;
     }

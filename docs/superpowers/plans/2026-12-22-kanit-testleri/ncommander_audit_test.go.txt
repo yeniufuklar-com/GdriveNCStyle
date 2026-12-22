@@ -1,0 +1,50 @@
+package ncommander
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"testing"
+	"time"
+)
+
+func TestAuditDropboxMtime(t *testing.T) {
+	src := newDropboxTestSource(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{".tag":"file","name":"a.txt","path_display":"/a.txt","size":5,"client_modified":"2020-01-01T00:00:00Z","server_modified":"2026-12-22T10:00:00Z"}`)
+	})
+	e, err := src.Stat(context.Background(), "/a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	st, newer, _ := ClassifyFile(FileFacts{Size: 5, Mtime: &m}, FileFacts{Size: 5, Mtime: e.ModifiedUtc}, ProfileFor(SourceLocal, SourceDropbox, DiffOptions{}))
+	if st != "" {
+		t.Fatalf("identical just-uploaded file classified %q newer=%s", st, newer)
+	}
+}
+
+type hangProv struct{ *MockTunnelProvider }
+
+func (h hangProv) Start(ctx context.Context, _ int) (string, error) {
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+func TestAuditTunnelLost(t *testing.T) {
+	lost := 0
+	for i := 0; i < 20; i++ {
+		fail := NewMockTunnelProvider("ts", "")
+		fail.startErr = io.EOF
+		m := NewTunnelManager(4000, "https")
+		m.AddProvider(NewPriorityFallbackProvider("https", fail, NewMockTunnelProvider("cf", "https://ok.example"), hangProv{NewMockTunnelProvider("ssh", "")}))
+		ctx, c := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		_, _ = m.Start(ctx)
+		if len(m.GetTunnelURLs()) == 0 {
+			lost++
+		}
+		c()
+		m.Stop()
+	}
+	if lost > 0 {
+		t.Fatalf("working fallback URL lost in %d/20 runs because another fallback hung", lost)
+	}
+}

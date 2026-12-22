@@ -16,6 +16,7 @@ const (
 	SourceLocal      FileSourceKind = "local"
 	SourceGDrive     FileSourceKind = "gdrive"
 	SourceGDriveLink FileSourceKind = "gdrive_link"
+	SourceDropbox    FileSourceKind = "dropbox"
 	SourceFTP        FileSourceKind = "ftp"
 	SourceSFTP       FileSourceKind = "sftp"
 	SourceNCShare    FileSourceKind = "ncshare"

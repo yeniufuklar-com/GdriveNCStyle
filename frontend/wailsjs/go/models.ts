@@ -793,6 +793,53 @@ export namespace config {
 
 }
 
+export namespace dropbox {
+	
+	export class AccountProfile {
+	    id: string;
+	    access_mode: string;
+	    email: string;
+	    display_name: string;
+	    account_type?: string;
+	    avatar_url?: string;
+	    storage_used: number;
+	    storage_total: number;
+	    token_path: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AccountProfile(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.access_mode = source["access_mode"];
+	        this.email = source["email"];
+	        this.display_name = source["display_name"];
+	        this.account_type = source["account_type"];
+	        this.avatar_url = source["avatar_url"];
+	        this.storage_used = source["storage_used"];
+	        this.storage_total = source["storage_total"];
+	        this.token_path = source["token_path"];
+	    }
+	}
+	export class IntegrationStatus {
+	    full_configured: boolean;
+	    app_folder_configured: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new IntegrationStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.full_configured = source["full_configured"];
+	        this.app_folder_configured = source["app_folder_configured"];
+	    }
+	}
+
+}
+
 export namespace gdrive {
 	
 	export class DuplicateFolderGroup {
@@ -3304,3 +3351,4 @@ export namespace shareservice {
 	}
 
 }
+

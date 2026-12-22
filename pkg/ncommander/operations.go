@@ -1075,7 +1075,7 @@ func relUnder(kind FileSourceKind, parent, child string) (string, bool) {
 
 // taintDirAndAncestors marks dirPath and all its ancestor directories as tainted so they are not deleted during OpMove cleanup
 func (e *TransferEngine) taintDirAndAncestors(kind FileSourceKind, dirPath string) {
-	if kind == SourceGDrive {
+	if kind == SourceGDrive || kind == SourceDropbox {
 		dir := normalizeVirtualPath(dirPath)
 		for dir != "" && dir != "/" && dir != "." {
 			e.taintedDirs.Store(dir, true)
@@ -1106,7 +1106,7 @@ func (e *TransferEngine) taintDirAndAncestors(kind FileSourceKind, dirPath strin
 
 // taintPath marks the parent directory of sourcePath and all its ancestors as tainted so they are not deleted during OpMove cleanup
 func (e *TransferEngine) taintPath(kind FileSourceKind, sourcePath string) {
-	if kind == SourceGDrive {
+	if kind == SourceGDrive || kind == SourceDropbox {
 		e.taintDirAndAncestors(kind, path.Dir(normalizeVirtualPath(sourcePath)))
 		return
 	}
@@ -1129,6 +1129,13 @@ func isSameFileSystem(srcFs, tgtFs FileSource) bool {
 		tgtGDrive, okTgt := tgtFs.(*GDriveFileSource)
 		if okSrc && okTgt {
 			return srcGDrive.AccountID() == tgtGDrive.AccountID()
+		}
+		return true
+	case SourceDropbox:
+		srcDropbox, okSrc := srcFs.(*DropboxFileSource)
+		tgtDropbox, okTgt := tgtFs.(*DropboxFileSource)
+		if okSrc && okTgt {
+			return strings.EqualFold(srcDropbox.AccountID(), tgtDropbox.AccountID())
 		}
 		return true
 	case SourceFTP:
@@ -1178,8 +1185,10 @@ func getSourceKindLabel(fs FileSource) string {
 		return ""
 	}
 	label := string(fs.Kind())
-	if gFs, ok := fs.(*GDriveFileSource); ok && gFs.AccountID() != "" {
-		label = "gdrive:" + gFs.AccountID()
+	if accountSource, ok := fs.(interface{ AccountID() string }); ok {
+		if accountID := accountSource.AccountID(); accountID != "" {
+			label = string(fs.Kind()) + ":" + accountID
+		}
 	}
 	return label
 }

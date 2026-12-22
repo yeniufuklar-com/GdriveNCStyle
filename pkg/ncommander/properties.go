@@ -2,9 +2,11 @@ package ncommander
 
 import (
 	"context"
+	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"hash"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
@@ -616,7 +618,17 @@ func (m *Manager) CalculateFileHash(ctx context.Context, sourceKind string, file
 				return f.Md5Checksum, nil
 			}
 		}
-		return "", fmt.Errorf("bu kaynak için anlık hash hesaplama desteklenmiyor")
+		var h hash.Hash
+		switch strings.ToLower(strings.TrimSpace(hashType)) {
+		case "md5":
+			h = md5.New()
+		default:
+			h = sha256.New()
+		}
+		if err := src.Download(ctx, filePath, h, nil); err != nil {
+			return "", err
+		}
+		return hex.EncodeToString(h.Sum(nil)), nil
 	}
 
 	if strings.EqualFold(hashType, "md5") {

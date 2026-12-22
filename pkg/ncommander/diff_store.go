@@ -127,7 +127,7 @@ func diffGuessKind(kind string) FileSourceKind {
 		k = k[:i]
 	}
 	switch FileSourceKind(k) {
-	case SourceLocal, SourceGDrive, SourceGDriveLink, SourceFTP, SourceSFTP, SourceNCShare:
+	case SourceLocal, SourceGDrive, SourceGDriveLink, SourceDropbox, SourceFTP, SourceSFTP, SourceNCShare:
 		return FileSourceKind(k)
 	}
 	return ""

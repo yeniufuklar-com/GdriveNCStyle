@@ -1,0 +1,50 @@
+package shareservice
+
+import (
+	"context"
+	"errors"
+	"gdrive_mirror_wails/pkg/config"
+	"net"
+	"net/mail"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+func TestAuditRelayAlert(t *testing.T) {
+	cfg := *config.DefaultShareServiceConfig()
+	cfg.MailEnabled = true
+	cfg.SMTPHost = "x"
+	cfg.MailRecipients = "a@example.com"
+	cfg.MailFrom = "b@example.com"
+	var n atomic.Int32
+	m := NewSMTPMailer()
+	m.dialFunc = func(context.Context, string, string) (net.Conn, error) { n.Add(1); return nil, errors.New("x") }
+	d := NewAlertDispatcher(cfg, m, nil, t.TempDir()+"/s.json")
+	d.Notify("service", "k", "s", "d")
+	if n.Load() != 1 {
+		t.Fatalf("control failed: %d", n.Load())
+	}
+	d.Notify("cloudrelay", "failed:1", "s", "d")
+	if n.Load() != 2 {
+		t.Fatal("cloudrelay alert silently dropped")
+	}
+}
+func TestAuditHTMLFooter(t *testing.T) {
+	_, _, h := RenderDigestEmail(DigestStats{})
+	full := h + mailFooterHTML("a@example.com")
+	if strings.Index(full, "</html>") < strings.Index(full, "Destek:") {
+		t.Fatal("footer placed after </html>")
+	}
+}
+func TestAuditEncodedWord(t *testing.T) {
+	raw, err := buildMIMEMessage(&mail.Address{Address: "a@example.com"}, []string{"b@example.com"}, MailMessage{Subject: brandedMailSubject("Paylaşım Servisi Başlatıldı", ""), TextBody: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range strings.Split(string(raw), "\r\n") {
+		if i := strings.Index(l, "=?"); i >= 0 && len(l)-i > 75 {
+			t.Errorf("encoded-word %d chars (max 75): %.30s", len(l)-i, l)
+		}
+	}
+}

@@ -119,6 +119,7 @@ var (
 var Items = []string{
 	"config.json",
 	"accounts.json",
+	"dropbox_accounts.json",
 	"credentials.json",
 	"tokens",
 	"token.json",
@@ -143,7 +144,7 @@ var queueUnit = []string{"queue.db", "queue.db-wal", "queue.db-shm"}
 
 // triggerItems mark a source as holding data worth migrating and the target
 // as already having data.
-var triggerItems = []string{"config.json", "accounts.json"}
+var triggerItems = []string{"config.json", "accounts.json", "dropbox_accounts.json"}
 
 // ErrBusy: another instance kept the migration lock for longer than
 // lockWaitMax while staying alive.

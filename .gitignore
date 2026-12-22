@@ -26,6 +26,7 @@ credentials.json
 token.json
 tokens/
 accounts.json
+dropbox_accounts.json
 config.json
 remote_profiles.json
 favorites.json
@@ -36,6 +37,7 @@ relay_queue.db-*
 relay_data/
 known_hosts.json
 scripts/drive_ids.local.env
+scripts/dropbox_app_keys.local.env
 scripts/relay_install.local.env
 known_hosts.json.tmp-*
 

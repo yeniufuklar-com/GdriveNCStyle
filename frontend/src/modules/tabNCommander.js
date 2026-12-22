@@ -5,6 +5,7 @@ import { EventsOn } from '../../wailsjs/runtime/runtime.js';
 import { showAppAlert, showAppConfirm, showAppConfirmWithOption } from './dialogs.js';
 import { state, formatBytesProgress, setProgressFileText, formatFileSize } from './state.js';
 import { t, tf } from './i18n.js';
+import { formatCloudSourceLabel, getProviderForSource, getProviderMeta, isCloudProvider } from './sourceIdentity.js';
 import { autoSaveConfig, getEffectiveMaxSpeedMBps, formatConcurrencyStatus } from './settings.js';
 import {
     diffState, onDiffChanged, runDiffCompare, cancelDiffCompare, clearDiff, getDirMarks,
@@ -61,6 +62,11 @@ setSearchWorkerCountProvider(() => getWorkerCount());
 // File search entry points (Alt+F7, toolbar, context menu, status pill)
 // ---------------------------------------------------------------------------
 let lastSearchOpenArgs = null;
+
+let drivesRefreshTimer = null;
+let drivesRefreshInFlight = false;
+let lastDrivesSignature = null;
+let drivesRefreshListenersWired = false;
 
 function openSearchFromPanel(fromContext = false) {
     const panelId = ncState.activePanelId || 'left';
@@ -145,6 +151,8 @@ export const ncState = {
     currentTheme: null,
     themeSlots: [null, null, null, null, null],
     remoteProfiles: [],
+    dropboxAccounts: [],
+    dropboxIntegrationStatus: { full_configured: false, app_folder_configured: false },
     activeJobId: '',
     isBusy: false,
     isComparing: false,
@@ -478,8 +486,10 @@ export function setupNCommanderTab(switchTabCallback) {
     try { initColumnConfig(); } catch (err) { console.error('[NCommander] initColumnConfig error:', err); }
     try { applyColumnConfig(); } catch (err) { console.error('[NCommander] applyColumnConfig error:', err); }
     try { loadDrives(); } catch (err) { console.error('[NCommander] loadDrives error:', err); }
+    try { startDriveAutoRefresh(); } catch (err) { console.error('[NCommander] drive auto-refresh error:', err); }
     try { loadRemoteProfiles(); } catch (err) { console.error('[NCommander] loadRemoteProfiles error:', err); }
     try { loadGDriveAccounts(); } catch (err) { console.error('[NCommander] loadGDriveAccounts error:', err); }
+    try { loadDropboxAccounts(); } catch (err) { console.error('[NCommander] loadDropboxAccounts error:', err); }
     try { setupDOMListeners(); } catch (err) { console.error('[NCommander] setupDOMListeners error:', err); }
     try { setupHeaderClickSorting(); } catch (err) { console.error('[NCommander] setupHeaderClickSorting error:', err); }
     try { setupColumnResizers(); } catch (err) { console.error('[NCommander] setupColumnResizers error:', err); }
@@ -508,6 +518,7 @@ export function onNCommanderTabActivated() {
         loadDrives();
         loadRemoteProfiles();
         loadGDriveAccounts();
+        loadDropboxAccounts();
         updateNCShareGlobalPill();
         setupHeaderClickSorting();
         setupColumnResizers();
@@ -932,16 +943,71 @@ function saveSlotsToStorage() {
 /**
  * Fetch available Windows drives
  */
+export function driveListSignature(drives) {
+    return (Array.isArray(drives) ? drives : [])
+        .map(drv => `${drv?.full_path || ''}|${drv?.name || ''}|${drv?.type_label || ''}`)
+        .join('||');
+}
+
+function isNCommanderVisible() {
+    if (typeof document === 'undefined') return false;
+    if (document.visibilityState === 'hidden') return false;
+    const tabPanel = document.getElementById('tab-panel-ncommander');
+    if (!tabPanel) return false;
+    // Tab switching uses the .active class; getComputedStyle also reflects
+    // any inline display override.
+    try {
+        if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+            return window.getComputedStyle(tabPanel).display !== 'none';
+        }
+    } catch (_) {}
+    return tabPanel.style.display !== 'none';
+}
+
+function startDriveAutoRefresh() {
+    if (!drivesRefreshTimer) {
+        drivesRefreshTimer = setInterval(() => {
+            if (isNCommanderVisible()) loadDrives();
+        }, 2500);
+    }
+    if (!drivesRefreshListenersWired) {
+        drivesRefreshListenersWired = true;
+        window.addEventListener('focus', () => {
+            if (isNCommanderVisible()) loadDrives();
+        });
+        document.addEventListener('visibilitychange', () => {
+            if (isNCommanderVisible()) loadDrives();
+        });
+    }
+}
+
 async function loadDrives() {
+    if (drivesRefreshInFlight) return;
+    drivesRefreshInFlight = true;
     try {
         const drives = await callApp('NCGetDrives');
-        if (Array.isArray(drives) && drives.length > 0) {
-            ncState.drives = drives;
-            renderDriveButtons('left');
-            renderDriveButtons('right');
+        if (!Array.isArray(drives)) return;
+        const signature = driveListSignature(drives);
+        if (signature === lastDrivesSignature) return;
+        const hadDrivesSnapshot = lastDrivesSignature !== null;
+        lastDrivesSignature = signature;
+        ncState.drives = drives;
+        renderDriveButtons('left');
+        renderDriveButtons('right');
+        // If a local panel is showing the computer root, refresh its listing
+        // so a newly attached/removed drive appears without another click.
+        if (hadDrivesSnapshot) {
+            ['left', 'right'].forEach(panelId => {
+                const panel = ncState.panels[panelId];
+                if (panel && panel.source === 'local' && isComputerRoot(panel)) {
+                    loadPanel(panelId, panel.currentPath, true);
+                }
+            });
         }
     } catch (err) {
         console.warn('Sürücüler alınırken hata:', err);
+    } finally {
+        drivesRefreshInFlight = false;
     }
 }
 
@@ -1101,13 +1167,13 @@ export function renderBreadcrumbs(panelId) {
             }
         }
     } else if (source === 'gdrive' || source.startsWith('gdrive:')) {
-        let driveLabel = '☁️ Google Drive';
+        let driveLabel = getProviderMeta('gdrive').name;
         if (ncState.gdriveAccounts && ncState.gdriveAccounts.length > 0) {
             const accId = source.startsWith('gdrive:') ? source.substring(7) : null;
             const acc = accId ? ncState.gdriveAccounts.find(a => a.id === accId) : (ncState.gdriveAccounts.find(a => a.is_default) || ncState.gdriveAccounts[0]);
             if (acc) {
-                const mail = acc.email || acc.display_name || 'Google Drive';
-                driveLabel = `☁️ ${mail}`;
+                const mail = acc.email || acc.display_name;
+                if (mail) driveLabel = formatCloudSourceLabel('gdrive', mail);
             }
         }
         segments.push({
@@ -1128,6 +1194,36 @@ export function renderBreadcrumbs(panelId) {
                 segments.push({
                     label: segLabel,
                     targetPath: acc
+                });
+            });
+        }
+    } else if (source.startsWith('dropbox:')) {
+        let dropboxLabel = getProviderMeta('dropbox').name;
+        const accId = source.substring(8);
+        const acc = (ncState.dropboxAccounts || []).find(a => String(a?.id || '').toLowerCase() === accId.toLowerCase());
+        if (acc) {
+            const email = acc.email || acc.display_name;
+            if (email) {
+                const mode = String(acc.access_mode || '').toLowerCase() === 'app_folder'
+                    ? t('acc_dropbox_access_appfolder', 'App Folder')
+                    : t('acc_dropbox_access_full', 'Full Dropbox');
+                dropboxLabel = formatCloudSourceLabel('dropbox', email, mode);
+            }
+        }
+        segments.push({
+            label: dropboxLabel,
+            targetPath: '/',
+            isRoot: true
+        });
+        const clean = (currentPath || '').replace(/^\/+/, '').replace(/\/+$/, '');
+        if (clean) {
+            const parts = clean.split(/\/+/).filter(Boolean);
+            let accPath = '';
+            parts.forEach(part => {
+                accPath += '/' + part;
+                segments.push({
+                    label: part,
+                    targetPath: accPath
                 });
             });
         }
@@ -1405,24 +1501,85 @@ export async function loadGDriveAccounts() {
 }
 window.ncReloadGDriveAccounts = loadGDriveAccounts;
 
+export async function loadDropboxAccounts() {
+    try {
+        if (window.go?.main?.App?.GetDropboxAccounts) {
+            const accs = await window.go.main.App.GetDropboxAccounts();
+            ncState.dropboxAccounts = Array.isArray(accs) ? accs : [];
+        }
+        if (window.go?.main?.App?.GetDropboxIntegrationStatus) {
+            const status = await window.go.main.App.GetDropboxIntegrationStatus();
+            ncState.dropboxIntegrationStatus = {
+                full_configured: Boolean(status && status.full_configured),
+                app_folder_configured: Boolean(status && status.app_folder_configured)
+            };
+        }
+        updateSourceSelects();
+    } catch (err) {
+        console.warn('Dropbox hesapları alınamadı:', err);
+    }
+}
+window.ncReloadDropboxAccounts = loadDropboxAccounts;
+
+function updateProviderBadge(panelId) {
+    const badge = document.getElementById(`nc-${panelId}-provider-badge`);
+    if (!badge) return;
+    const panel = ncState.panels[panelId];
+    const sourceKey = panel?.source || 'local';
+    const provider = getProviderForSource(sourceKey, ncState.remoteProfiles || []);
+    if (!isCloudProvider(provider.id)) {
+        badge.className = 'nc-provider-badge';
+        badge.innerHTML = '';
+        badge.title = '';
+        return;
+    }
+    badge.className = `nc-provider-badge provider-${provider.id}`;
+    badge.innerHTML = `${provider.iconHtml}<span class="nc-provider-badge__name"></span>`;
+    const nameEl = badge.querySelector('.nc-provider-badge__name');
+    if (nameEl) nameEl.textContent = provider.name;
+    const fullLabel = getSourceLabel(sourceKey) || provider.name;
+    badge.title = fullLabel;
+}
+
 export function getSourceLabel(sourceKey) {
     if (!sourceKey) return '';
     const lower = sourceKey.toLowerCase();
+    const gdriveName = getProviderMeta('gdrive').name;
+    const dropboxName = getProviderMeta('dropbox').name;
     if (lower === 'local') return t('nc_source_local', 'Yerel Disk');
     if (lower === 'gdrive') {
         if (ncState.gdriveAccounts && ncState.gdriveAccounts.length > 0) {
             const defAcc = ncState.gdriveAccounts.find(a => a.is_default) || ncState.gdriveAccounts[0];
-            return defAcc.email || defAcc.display_name || 'Google Drive';
+            const account = defAcc.email || defAcc.display_name;
+            if (account) return formatCloudSourceLabel('gdrive', account, '', ':');
         }
-        return 'Google Drive';
+        return gdriveName;
+    }
+    if (lower === 'dropbox') return dropboxName;
+    if (lower.startsWith('dropbox:')) {
+        const accId = sourceKey.substring(8);
+        if (Array.isArray(ncState.dropboxAccounts)) {
+            const found = ncState.dropboxAccounts.find(a => String(a?.id || '').toLowerCase() === accId.toLowerCase());
+            if (found) {
+                const email = found.email || found.display_name || t('acc_dropbox_generic', 'Dropbox Hesabı');
+                const mode = String(found.access_mode || '').toLowerCase() === 'app_folder'
+                    ? t('acc_dropbox_access_appfolder', 'App Folder')
+                    : t('acc_dropbox_access_full', 'Full Dropbox');
+                return formatCloudSourceLabel('dropbox', email, mode, ':');
+            }
+        }
+        return `${dropboxName} (${accId})`;
     }
     if (lower.startsWith('gdrive:')) {
         const accId = sourceKey.substring(7);
         if (Array.isArray(ncState.gdriveAccounts)) {
             const found = ncState.gdriveAccounts.find(a => String(a?.id || '').toLowerCase() === accId.toLowerCase());
-            if (found) return found.email || found.display_name || 'Google Drive';
+            if (found) {
+                const account = found.email || found.display_name;
+                if (account) return formatCloudSourceLabel('gdrive', account, '', ':');
+            }
         }
-        return `Google Drive (${accId})`;
+        return `${gdriveName} (${accId})`;
     }
     if (Array.isArray(ncState.remoteProfiles)) {
         const found = ncState.remoteProfiles.find(p => p && (p.id === sourceKey || String(p.id || '').toLowerCase() === sourceKey.toLowerCase()));
@@ -1462,24 +1619,47 @@ export async function handleAddNewGDriveAccountFromNC(panelId) {
     }
 }
 
+export async function handleAddNewDropboxAccountFromNC(panelId, mode) {
+    const accessMode = mode === 'app_folder' ? 'app_folder' : 'full';
+    try {
+        logAction('INFO', t('log_ui_tabncommander_dropbox_add', 'NCommander: Yeni Dropbox hesabı ekleniyor...'));
+        showAppAlert(t('acc_dropbox_browser_opening', 'Tarayıcı açılıyor. Lütfen eklemek istediğiniz Dropbox hesabına giriş yapıp izin verin...'), t('acc_dropbox_login_title', 'Dropbox Girişi'));
+        if (window.go?.main?.App?.AddNewDropboxAccount) {
+            const newAcc = await window.go.main.App.AddNewDropboxAccount(accessMode);
+            if (newAcc) {
+                await loadDropboxAccounts();
+                ncState.panels[panelId].source = `dropbox:${newAcc.id}`;
+                const sel = document.getElementById(`nc-${panelId}-source-select`);
+                if (sel) sel.value = `dropbox:${newAcc.id}`;
+                loadPanel(panelId, '/');
+                showAppAlert(`${t('acc_dropbox_added', 'Dropbox hesabı başarıyla bağlandı')}: ${newAcc.email || newAcc.display_name}`, t('title_success', 'Başarılı'));
+            }
+        }
+    } catch (err) {
+        showAppAlert(`${t('acc_add_failed', 'Hesap eklenemedi')}: ${err.message || String(err)}`, t('title_error', 'Hata'));
+        updateSourceSelects();
+    }
+}
+
 // Options of the NC source picker (local, Drive accounts, Drive links, NCShare,
 // FTP/SFTP profiles). Also used by the Compare tab with includeAddNew=false.
 export function buildSourceOptionsHtml({ includeAddNew = true } = {}) {
     const rawLocal = t('nc_source_local', '💻 Yerel Disk / Bu Bilgisayar');
     const localLabel = rawLocal.replace(/^(?:💻\s*)+/, '💻 ').trim();
-    const rawGDrive = t('nc_source_gdrive', '☁️ Google Drive');
-    const gdriveLabel = rawGDrive.replace(/^(?:☁️\s*)+/, '☁️ ').trim();
+    const gdriveName = getProviderMeta('gdrive').name;
+    const dropboxName = getProviderMeta('dropbox').name;
+    const gdriveLabel = t('nc_source_gdrive', gdriveName).replace(/^(?:☁️\s*)+/, '').trim();
 
     let html = `
         <option value="local">${escapeHtml(localLabel)}</option>
     `;
 
     if (ncState.gdriveAccounts && ncState.gdriveAccounts.length > 0) {
-        html += `<optgroup label="${escapeHtml(tf('nc_gdrive_accounts_group', '☁️ Google Drive ({count} Hesap)', { count: ncState.gdriveAccounts.length }))}">`;
+        html += `<optgroup label="${escapeHtml(tf('nc_gdrive_accounts_group', 'Google Drive ({count} Hesap)', { count: ncState.gdriveAccounts.length }))}">`;
         ncState.gdriveAccounts.forEach(acc => {
             const isDef = acc.is_default ? ' ★' : '';
-            const email = acc.email || acc.display_name || 'Google Drive';
-            const label = `☁️ ${email}${isDef}`;
+            const email = acc.email || acc.display_name || t('acc_google_generic', 'Google Hesabı');
+            const label = `${gdriveName} — ${email}${isDef}`;
             html += `<option value="gdrive:${escapeHtml(acc.id)}">${escapeHtml(label)}</option>`;
         });
         if (includeAddNew) html += `<option value="gdrive:add_new">${escapeHtml(t('nc_add_gdrive_account', '➕ Yeni Google Hesabı Ekle...'))}</option>`;
@@ -1487,6 +1667,34 @@ export function buildSourceOptionsHtml({ includeAddNew = true } = {}) {
     } else {
         html += `<option value="gdrive">${escapeHtml(gdriveLabel)}</option>`;
         if (includeAddNew) html += `<option value="gdrive:add_new">${escapeHtml(t('nc_add_gdrive_account', '➕ Yeni Google Hesabı Ekle...'))}</option>`;
+    }
+
+    const dbxAccounts = Array.isArray(ncState.dropboxAccounts) ? ncState.dropboxAccounts : [];
+    const dbxStatus = ncState.dropboxIntegrationStatus || {};
+    let dbxAddOptions = '';
+    if (includeAddNew) {
+        if (dbxStatus.full_configured) {
+            dbxAddOptions += `<option value="dropbox:add_new_full">${escapeHtml(t('nc_add_dropbox_full', '➕ Yeni Full Dropbox Hesabı Ekle...'))}</option>`;
+        }
+        if (dbxStatus.app_folder_configured) {
+            dbxAddOptions += `<option value="dropbox:add_new_app_folder">${escapeHtml(t('nc_add_dropbox_app_folder', '➕ Yeni App Folder Hesabı Ekle...'))}</option>`;
+        }
+    }
+    if (dbxAccounts.length > 0 || dbxAddOptions) {
+        const dbxGroupLabel = dbxAccounts.length > 0
+            ? tf('nc_dropbox_accounts_group', 'Dropbox ({count} Hesap)', { count: dbxAccounts.length })
+            : t('nc_source_dropbox', dropboxName);
+        html += `<optgroup label="${escapeHtml(dbxGroupLabel)}">`;
+        dbxAccounts.forEach(acc => {
+            const email = acc.email || acc.display_name || t('acc_dropbox_generic', 'Dropbox Hesabı');
+            const mode = String(acc.access_mode || '').toLowerCase() === 'app_folder'
+                ? t('acc_dropbox_access_appfolder', 'App Folder')
+                : t('acc_dropbox_access_full', 'Full Dropbox');
+            const label = `${dropboxName} — ${email} (${mode})`;
+            html += `<option value="dropbox:${escapeHtml(acc.id)}">${escapeHtml(label)}</option>`;
+        });
+        html += dbxAddOptions;
+        html += `</optgroup>`;
     }
 
     const { gdriveLinkProfiles, ncshareProfiles, ftpServerProfiles } = partitionRemoteProfiles(ncState.remoteProfiles);
@@ -1545,6 +1753,8 @@ export function updateSourceSelects() {
             sel.value = 'local';
             ncState.panels[panelId].source = 'local';
         }
+        sel.title = getSourceLabel(ncState.panels[panelId].source || sel.value);
+        updateProviderBadge(panelId);
     });
 }
 
@@ -2238,6 +2448,9 @@ export function setActivePanel(panelId) {
  */
 export async function loadPanel(panelId, targetPath, keepSelection = false) {
     const panel = ncState.panels[panelId];
+    updateProviderBadge(panelId);
+    const sourceSelect = document.getElementById(`nc-${panelId}-source-select`);
+    if (sourceSelect) sourceSelect.title = getSourceLabel(panel.source);
     panel.isLoading = true;
     if (!keepSelection) {
         panel.selectedItems.clear();
@@ -3024,6 +3237,13 @@ export function showContextMenu(clientX, clientY) {
     if (ncCtxDelete) ncCtxDelete.style.display = includesVirtualRoot ? 'none' : '';
     if (ncCtxDeletePerm) ncCtxDeletePerm.style.display = (isLocalPanel && !includesVirtualRoot && !isVirtualCurrentDir) ? '' : 'none';
     if (ncCtxMkdir) ncCtxMkdir.style.display = (isVirtualCurrentDir || includesVirtualRoot) ? 'none' : '';
+    // Merge/dedup actions are Drive-oriented and may need Drive IDs/MD5;
+    // keep them out of the Dropbox context menu for this release.
+    const isDropboxPanel = Boolean(panel && String(panel.source || '').toLowerCase().startsWith('dropbox:'));
+    const ncCtxMerge = document.getElementById('nc-ctx-merge-folders');
+    const ncCtxDedup = document.getElementById('nc-ctx-dedup-files');
+    if (ncCtxMerge) ncCtxMerge.style.display = isDropboxPanel ? 'none' : '';
+    if (ncCtxDedup) ncCtxDedup.style.display = isDropboxPanel ? 'none' : '';
     const ncCtxDiffClear = document.getElementById('nc-ctx-diff-clear');
     if (ncCtxDiffClear) ncCtxDiffClear.style.display = (diffState.current && !ncState.isComparing) ? '' : 'none';
 
@@ -6489,6 +6709,11 @@ function setupDOMListeners() {
                     await handleAddNewGDriveAccountFromNC(panelId);
                     return;
                 }
+                if (val === 'dropbox:add_new_full' || val === 'dropbox:add_new_app_folder') {
+                    sel.value = ncState.panels[panelId].source || 'local';
+                    await handleAddNewDropboxAccountFromNC(panelId, val === 'dropbox:add_new_app_folder' ? 'app_folder' : 'full');
+                    return;
+                }
                 if (val === 'gdrive_link:add_new') {
                     sel.value = ncState.panels[panelId].source || 'local';
                     openRemoteModal(panelId, { defaultProtocol: 'gdrive_link' });
@@ -6512,7 +6737,12 @@ function setupDOMListeners() {
 
         const refreshBtn = document.getElementById(`nc-${panelId}-btn-refresh`);
         if (refreshBtn) {
-            refreshBtn.onclick = () => loadPanel(panelId, ncState.panels[panelId].currentPath, true);
+            refreshBtn.onclick = async () => {
+                if (ncState.panels[panelId].source === 'local') {
+                    await loadDrives();
+                }
+                loadPanel(panelId, ncState.panels[panelId].currentPath, true);
+            };
         }
 
         const upBtn = document.getElementById(`nc-${panelId}-btn-up`);
@@ -8320,6 +8550,7 @@ export function sortFavorites(favList) {
 function getDefaultFavoriteTitle(path, source) {
     if (!path || path === '/' || path === '\\') {
         if (source === 'gdrive' || source?.startsWith('gdrive:')) return 'Google Drive Kök';
+        if (source?.startsWith('dropbox:')) return 'Dropbox Kök';
         if (source === 'local') return 'Kök Dizin';
         return 'Uzak Sunucu Kök';
     }
@@ -8330,7 +8561,8 @@ function getDefaultFavoriteTitle(path, source) {
 
 function getSourceBadgeLabel(source) {
     if (!source || source === 'local') return '💻 LOKAL';
-    if (source === 'gdrive' || source.startsWith('gdrive:')) return '☁️ GDRIVE';
+    if (source === 'gdrive' || source.startsWith('gdrive:')) return getProviderMeta('gdrive').name;
+    if (source === 'dropbox' || source.startsWith('dropbox:')) return getProviderMeta('dropbox').name;
     const profile = (ncState.remoteProfiles || []).find(p => p.id === source);
     if (profile) {
         if (isGDriveLinkProfile(profile)) return '🔗 DRIVE-LINK';
@@ -8766,4 +8998,3 @@ function renderManageFavoritesList() {
         });
     });
 }
-

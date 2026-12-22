@@ -93,6 +93,8 @@ func diffScanConcurrency(kind FileSourceKind) int {
 		return 2
 	case SourceSFTP, SourceNCShare:
 		return 4
+	case SourceDropbox:
+		return 4
 	case SourceGDrive, SourceGDriveLink:
 		return 6
 	}

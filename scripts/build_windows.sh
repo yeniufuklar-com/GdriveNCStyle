@@ -10,9 +10,25 @@ cd "$PROJECT_ROOT"
 
 echo "=== GDrive Araçları Windows (.exe) Derlemesi Başlatılıyor ==="
 
+# Dropbox uygulama anahtarları (opsiyonel; yoksa Dropbox ekleme devre dışıdır)
+if [ -f "scripts/dropbox_app_keys.local.env" ]; then
+    set -a
+    # shellcheck disable=SC1091
+    . "scripts/dropbox_app_keys.local.env"
+    set +a
+fi
+DROPBOX_LDFLAGS=""
+if [ -n "${DROPBOX_FULL_APP_KEY:-}" ]; then
+    DROPBOX_LDFLAGS="$DROPBOX_LDFLAGS -X gdrive_mirror_wails/pkg/dropbox.FullDropboxAppKey=${DROPBOX_FULL_APP_KEY}"
+fi
+if [ -n "${DROPBOX_APP_FOLDER_APP_KEY:-}" ]; then
+    DROPBOX_LDFLAGS="$DROPBOX_LDFLAGS -X gdrive_mirror_wails/pkg/dropbox.AppFolderDropboxAppKey=${DROPBOX_APP_FOLDER_APP_KEY}"
+fi
+echo "Dropbox App Keys: Full=$([ -n "${DROPBOX_FULL_APP_KEY:-}" ] && echo yes || echo no), App Folder=$([ -n "${DROPBOX_APP_FOLDER_APP_KEY:-}" ] && echo yes || echo no)"
+
 # 0. Mevcut JSON ve yapılandırma dosyalarını koruma altına al
 BACKUP_DIR=$(mktemp -d 2>/dev/null || mktemp -d -t 'gdrive_bak')
-for f in config.json token.json credentials.json remote_profiles.json favorites.json; do
+for f in config.json token.json credentials.json remote_profiles.json favorites.json dropbox_accounts.json; do
     if [ -f "build/bin/$f" ]; then
         cp "build/bin/$f" "$BACKUP_DIR/$f"
     elif [ -f "$f" ]; then
@@ -48,17 +64,22 @@ fi
 
 export PATH="$HOME/go/bin:$PATH"
 
+WAILS_LDFLAGS=()
+if [ -n "$DROPBOX_LDFLAGS" ]; then
+    WAILS_LDFLAGS=(-ldflags "$DROPBOX_LDFLAGS")
+fi
+
 echo "2a. Windows 7/24 paylaşım servisi (GDriveToolsService.exe) derleniyor..."
 mkdir -p build/bin
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o build/bin/GDriveToolsService.exe ./cmd/gdrivetools-service
 
 if command -v wails >/dev/null 2>&1; then
-    LC_ALL=C wails build -s -trimpath -platform windows/amd64 ${NSIS_FLAG}
+    LC_ALL=C wails build -s -trimpath -platform windows/amd64 ${NSIS_FLAG} "${WAILS_LDFLAGS[@]}"
 elif [ -f "$HOME/go/bin/wails" ]; then
-    LC_ALL=C "$HOME/go/bin/wails" build -s -trimpath -platform windows/amd64 ${NSIS_FLAG}
+    LC_ALL=C "$HOME/go/bin/wails" build -s -trimpath -platform windows/amd64 ${NSIS_FLAG} "${WAILS_LDFLAGS[@]}"
 else
     echo "Wails CLI doğrudan bulunamadı, standart Go GUI derleyicisi kullanılıyor..."
-    GOOS=windows go build -trimpath -tags desktop,wv2runtime.download,production -ldflags "-H windowsgui -s -w" -o build/bin/GDriveTools.exe .
+    GOOS=windows go build -trimpath -tags desktop,wv2runtime.download,production -ldflags "-H windowsgui -s -w $DROPBOX_LDFLAGS" -o build/bin/GDriveTools.exe .
 fi
 
 if [ -f "build/bin/GDriveTools-amd64-installer.exe" ]; then
@@ -83,7 +104,7 @@ echo "3. Yapılandırma ve dil dosyaları güvenceye alınıyor..."
 mkdir -p build/bin/lang
 cp -r lang/* build/bin/lang/ 2>/dev/null || true
 
-for f in config.json token.json credentials.json remote_profiles.json favorites.json; do
+for f in config.json token.json credentials.json remote_profiles.json favorites.json dropbox_accounts.json; do
     if [ -f "$BACKUP_DIR/$f" ]; then
         cp "$BACKUP_DIR/$f" "build/bin/$f"
     elif [ -f "$f" ]; then
@@ -96,4 +117,3 @@ echo "=== Windows Derlemesi Tamamlandı: build/bin/GDriveTools.exe ==="
 echo ""
 echo "Derlenen Windows programları Google Drive'a kopyalanıyor..."
 bash "$PROJECT_ROOT/scripts/sync_build_to_drive.sh" || echo "[UYARI] Drive senkronizasyonu tamamlanamadı."
-

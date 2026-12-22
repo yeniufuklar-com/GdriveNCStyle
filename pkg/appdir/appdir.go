@@ -1,6 +1,6 @@
 // Package appdir is the single source of truth for the application's data
 // directory: the folder that holds config.json, accounts.json,
-// credentials.json, tokens/, queue.db, logs/, favorites.json,
+// dropbox_accounts.json, credentials.json, tokens/, queue.db, logs/, favorites.json,
 // remote_profiles.json, known_hosts.json, .master_key and lang/.
 //
 // Rule:
@@ -139,7 +139,7 @@ type Env struct {
 
 // appDataMarkers are the entries whose presence marks a directory as an
 // existing data directory.
-var appDataMarkers = []string{"config.json", "accounts.json", "credentials.json", "tokens", "queue.db"}
+var appDataMarkers = []string{"config.json", "accounts.json", "dropbox_accounts.json", "credentials.json", "tokens", "queue.db"}
 
 // HasAppData reports whether dir contains any of the app data markers.
 func HasAppData(dir string) bool {

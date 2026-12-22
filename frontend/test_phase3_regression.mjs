@@ -16,6 +16,12 @@ import {
     escapeHtml,
     state
 } from './src/modules/state.js';
+import {
+    formatCloudSourceLabel,
+    getProviderIdForSource,
+    getProviderMeta,
+    isCloudProvider
+} from './src/modules/sourceIdentity.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -546,7 +552,8 @@ function testGetSourceDisplayName(sourceKey, gdriveAccounts = [], remoteProfiles
     if (lower === 'gdrive') {
         if (Array.isArray(gdriveAccounts) && gdriveAccounts.length > 0) {
             const defAcc = gdriveAccounts.find(a => a.is_default) || gdriveAccounts[0];
-            return defAcc.email || defAcc.display_name || 'Google Drive';
+            const label = defAcc.email || defAcc.display_name;
+            return label ? `Google Drive: ${label}` : 'Google Drive';
         }
         return 'Google Drive';
     }
@@ -554,7 +561,10 @@ function testGetSourceDisplayName(sourceKey, gdriveAccounts = [], remoteProfiles
         const accId = sourceKey.substring(7);
         if (Array.isArray(gdriveAccounts)) {
             const found = gdriveAccounts.find(a => String(a?.id || '').toLowerCase() === accId.toLowerCase());
-            if (found) return found.email || found.display_name || 'Google Drive';
+            if (found) {
+                const label = found.email || found.display_name;
+                if (label) return `Google Drive: ${label}`;
+            }
         }
         return `Google Drive (${accId})`;
     }
@@ -569,9 +579,9 @@ const accounts = [
     { email: 'no_id@example.com' }, // malformed entry without id
     { id: 'ACC_1789258000000', email: 'user@example.com', display_name: 'Test User', is_default: true }
 ];
-assert.equal(testGetSourceDisplayName('gdrive:ACC_1789258000000', accounts), 'user@example.com', 'gdrive:ACC_... must resolve to account email');
-assert.equal(testGetSourceDisplayName('GDRIVE:ACC_1789258000000', accounts), 'user@example.com', 'GDRIVE:ACC_... (uppercase) must resolve to account email');
-assert.equal(testGetSourceDisplayName('gdrive', accounts), 'user@example.com', 'gdrive generic must resolve to default account email');
+assert.equal(testGetSourceDisplayName('gdrive:ACC_1789258000000', accounts), 'Google Drive: user@example.com', 'gdrive:ACC_... must include provider and account');
+assert.equal(testGetSourceDisplayName('GDRIVE:ACC_1789258000000', accounts), 'Google Drive: user@example.com', 'GDRIVE:ACC_... (uppercase) must include provider and account');
+assert.equal(testGetSourceDisplayName('gdrive', accounts), 'Google Drive: user@example.com', 'gdrive generic must include provider and default account');
 assert.equal(testGetSourceDisplayName('local', accounts), 'Yerel Disk', 'local must resolve to Yerel Disk');
 assert.equal(testGetSourceDisplayName('gdrive:nonexistent', accounts), 'Google Drive (nonexistent)', 'missing account fallback');
 
@@ -597,7 +607,7 @@ assert.ok(/\.nc-header-row-1\s*\{[^}]*overflow:\s*hidden;/s.test(currentStyleCss
 assert.ok(/\.nc-drive-buttons\s*\{[^}]*flex-wrap:\s*nowrap;/s.test(currentStyleCss), '.nc-drive-buttons must have flex-wrap: nowrap');
 assert.ok(/\.nc-drive-buttons\s*\{[^}]*scrollbar-width:\s*none;/s.test(currentStyleCss), '.nc-drive-buttons must have scrollbar-width: none');
 assert.ok(/\.nc-btn-drive\s*\{[^}]*max-width:\s*80px;/s.test(currentStyleCss), '.nc-btn-drive must have max-width: 80px');
-assert.ok(/\.nc-source-select\s*\{[^}]*max-width:\s*140px;/s.test(currentStyleCss), '.nc-source-select must have max-width: 140px');
+assert.ok(/\.nc-source-select\s*\{[^}]*max-width:\s*190px;/s.test(currentStyleCss), '.nc-source-select must have max-width: 190px');
 assert.ok(/\.nc-header-row-1\s*>\s*button\s*\{[^}]*flex-shrink:\s*0;/s.test(currentStyleCss), '.nc-header-row-1 > button must have flex-shrink: 0');
 assert.ok(/@media\s*\(max-width:\s*1024px\)\s*\{[^}]*\.nc-source-select\s*\{[^}]*max-width:\s*110px;/s.test(currentStyleCss), '@media (max-width: 1024px) must limit .nc-source-select to max-width: 110px');
 
@@ -1805,9 +1815,214 @@ console.log('\n--- Suite 23: Admin verification gate, badges and language refres
 }
 console.log('✅ Suite 23 passed: Admin verify gate, dynamic badges and 9-language keys verified.');
 
+// =========================================================================
+console.log('\n--- Suite 24: NCommander USB drive detection/refresh ---');
+{
+    const fnMatch = tabNCommanderJs.match(/export function driveListSignature\(drives\) \{[\s\S]*?\n\}/);
+    assert.ok(fnMatch, 'driveListSignature must be extractable from tabNCommander.js');
+    const driveListSignature = new Function(fnMatch[0].replace(/^export /, '') + '\nreturn driveListSignature;')();
+
+    const drives = [
+        { full_path: 'C:\\', name: 'C: (Sürücü)', type_label: 'Yerel Disk' },
+        { full_path: 'D:\\', name: 'D: (Sürücü)', type_label: 'Yerel Disk' },
+    ];
+    assert.equal(driveListSignature(drives), driveListSignature(drives.map(d => ({ ...d }))),
+        'unchanged drive lists must have the same signature');
+    assert.notEqual(driveListSignature(drives), driveListSignature([...drives, { full_path: 'E:\\', name: 'E: (Sürücü)', type_label: 'Yerel Disk' }]),
+        'a newly attached USB drive must change the signature');
+    assert.notEqual(driveListSignature(drives), driveListSignature([drives[0]]),
+        'a removed drive must change the signature');
+
+    assert.ok(/refreshBtn\.onclick = async \(\) => \{[\s\S]*?await loadDrives\(\)/.test(tabNCommanderJs),
+        'the local panel Refresh button must reload the drive list');
+    assert.ok(tabNCommanderJs.includes('startDriveAutoRefresh()') &&
+        tabNCommanderJs.includes('setInterval(') &&
+        tabNCommanderJs.includes("addEventListener('visibilitychange'") &&
+        tabNCommanderJs.includes("addEventListener('focus'"),
+        'NCommander must poll and focus-refresh the drive list');
+    assert.ok(/if \(hadDrivesSnapshot\)[\s\S]*?isComputerRoot\(panel\)[\s\S]*?loadPanel\(panelId/.test(tabNCommanderJs),
+        'a drive-list change must refresh local panels at the computer root');
+}
+console.log('✅ Suite 24 passed: USB drive list refresh, polling and add/remove-signature checks verified.');
+
+// =========================================================================
+console.log('\n--- Suite 25: Dropbox cloud accounts and NCommander integration ---');
+{
+    assert.ok(indexHtml.includes('id="btn-add-gdrive-account"'), 'Google account add button must remain');
+    assert.ok(indexHtml.includes('id="btn-add-dropbox-full"'), 'Full Dropbox add button must exist');
+    assert.ok(indexHtml.includes('id="btn-add-dropbox-appfolder"'), 'App Folder add button must exist');
+    assert.ok(indexHtml.includes('id="dropbox-accounts-list"'), 'Dropbox account list must exist');
+    assert.ok(indexHtml.includes('id="dropbox-integration-hint"'), 'Dropbox configuration hint must exist');
+    assert.ok(indexHtml.includes('data-i18n="acc_section_title"') &&
+        indexHtml.includes('data-i18n="acc_dropbox_group"'), 'cloud account section translations must be wired');
+
+    const settingsSrc = fs.readFileSync(path.join(__dirname, 'src', 'modules', 'settings.js'), 'utf8');
+    assert.ok(settingsSrc.includes('export async function loadAndRenderDropboxAccounts()'),
+        'settings.js must export the Dropbox account renderer');
+    assert.ok(settingsSrc.includes("loadAndRenderDropboxAccounts();"),
+        'opening settings must load Dropbox accounts');
+    assert.ok(settingsSrc.includes("AddNewDropboxAccount(mode)") &&
+        settingsSrc.includes("RemoveDropboxAccount(btn.dataset.id)") &&
+        settingsSrc.includes("RefreshDropboxAccountQuota(btn.dataset.id)"),
+        'settings.js must call all Dropbox account lifecycle methods');
+    assert.ok(settingsSrc.includes('GetDropboxIntegrationStatus'),
+        'settings.js must query the Dropbox integration status');
+    assert.ok(settingsSrc.includes('window.ncReloadDropboxAccounts'),
+        'settings.js must refresh NCommander after Dropbox account changes');
+
+    assert.ok(tabNCommanderJs.includes('dropboxAccounts: []'), 'NCommander state must hold Dropbox accounts');
+    assert.ok(tabNCommanderJs.includes('dropboxIntegrationStatus'),
+        'NCommander state must hold Dropbox integration modes');
+    assert.ok(tabNCommanderJs.includes('export async function loadDropboxAccounts()'),
+        'NCommander must load Dropbox accounts');
+    assert.ok(tabNCommanderJs.includes('window.ncReloadDropboxAccounts = loadDropboxAccounts'),
+        'NCommander must expose the Dropbox account reload hook');
+    assert.ok(tabNCommanderJs.includes('export async function handleAddNewDropboxAccountFromNC'),
+        'NCommander must add Dropbox accounts from its source picker');
+    assert.ok(tabNCommanderJs.includes('dropbox:add_new_full') &&
+        tabNCommanderJs.includes('dropbox:add_new_app_folder'),
+        'NCommander must offer separate Full Dropbox and App Folder add options');
+    assert.ok(tabNCommanderJs.includes('nc_source_dropbox') &&
+        tabNCommanderJs.includes('nc_dropbox_accounts_group'),
+        'NCommander must render the Dropbox source group');
+    assert.ok(/isDropboxPanel[\s\S]*?ncCtxMerge\.style\.display[\s\S]*?ncCtxDedup\.style\.display/.test(tabNCommanderJs),
+        'Drive-only merge/dedup menu items must be hidden for Dropbox panels');
+    assert.ok(/function getSourceBadgeLabel[\s\S]*?getProviderMeta\('dropbox'\)/.test(tabNCommanderJs),
+        'Dropbox must have a source badge');
+    assert.ok(/if \(source\.startsWith\('dropbox:'\)\) \{[\s\S]*?Dropbox/.test(tabNCommanderJs),
+        'Dropbox must have breadcrumb support');
+    assert.ok(tabCompareJs.includes('ncState.dropboxAccounts'),
+        'Compare tab source signature must include Dropbox accounts');
+
+    const diffListCoreJs = fs.readFileSync(path.join(__dirname, 'src', 'modules', 'diffListCore.js'), 'utf8');
+    const fnMatch = diffListCoreJs.match(/export function sourceKindClass\(kind, profiles\) \{[\s\S]*?\n\}/);
+    assert.ok(fnMatch, 'sourceKindClass must be extractable from diffListCore.js');
+    const sourceKindClass = new Function(fnMatch[0].replace(/^export /, '') + '\nreturn sourceKindClass;')();
+    assert.equal(sourceKindClass('dropbox:acc-1', []), 'dropbox');
+    assert.equal(sourceKindClass('DROPBOX:ACC-1', []), 'dropbox');
+    assert.equal(sourceKindClass('gdrive:acc-1', []), 'gdrive');
+    assert.notEqual(sourceKindClass('dropbox:acc-1', []), 'gdrive',
+        'Dropbox must be a distinct compare source class');
+
+    const newKeys = [
+        'acc_section_title',
+        'acc_section_desc',
+        'acc_google_group',
+        'acc_add_google',
+        'acc_google_none',
+        'acc_dropbox_group',
+        'acc_dropbox_generic',
+        'acc_add_dropbox_full',
+        'acc_add_dropbox_appfolder',
+        'acc_dropbox_access_full',
+        'acc_dropbox_access_appfolder',
+        'acc_dropbox_none',
+        'acc_dropbox_not_configured',
+        'acc_dropbox_browser_opening',
+        'acc_dropbox_login_title',
+        'acc_dropbox_added',
+        'acc_dropbox_remove_confirm',
+        'nc_source_dropbox',
+        'nc_dropbox_accounts_group',
+        'nc_add_dropbox_full',
+        'nc_add_dropbox_app_folder',
+        'log_ui_tabncommander_dropbox_add',
+    ];
+    for (const lang of supportedLangs) {
+        const dict = JSON.parse(fs.readFileSync(path.join(rootDir, 'lang', `lang_${lang}.json`), 'utf8'));
+        for (const key of newKeys) {
+            assert.ok(typeof dict[key] === 'string' && dict[key].trim().length > 0,
+                `lang_${lang}.json must define ${key}`);
+        }
+        assert.ok(dict.nc_dropbox_accounts_group.includes('{count}'),
+            `lang_${lang}.json nc_dropbox_accounts_group must keep {count}`);
+        assert.ok(dict.acc_dropbox_remove_confirm.includes('{email}'),
+            `lang_${lang}.json acc_dropbox_remove_confirm must keep {email}`);
+    }
+}
+console.log('✅ Suite 25 passed: Dropbox account UI, NCommander source picker, compare classification and 9-language keys verified.');
+
+// =========================================================================
+console.log('\n--- Suite 26: Provider identity, labels and panel badges ---');
+{
+    assert.equal(getProviderIdForSource('local', []), 'local');
+    assert.equal(getProviderIdForSource('gdrive:acc-1', []), 'gdrive');
+    assert.equal(getProviderIdForSource('GDRIVE:ACC-1', []), 'gdrive');
+    assert.equal(getProviderIdForSource('dropbox:acc-1', []), 'dropbox');
+    assert.equal(getProviderIdForSource('DROPBOX:ACC-1', []), 'dropbox');
+    assert.equal(getProviderIdForSource('gdrive_link:profile-1', []), 'gdrive');
+    assert.equal(getProviderIdForSource('link-profile', [{ id: 'link-profile', protocol: 'gdrive_link' }]), 'gdrive');
+    assert.equal(getProviderIdForSource('sftp-profile', [{ id: 'sftp-profile', protocol: 'sftp' }]), 'sftp');
+    assert.equal(getProviderIdForSource('nc-profile', [{ id: 'nc-profile', protocol: 'ncshare' }]), 'ncshare');
+    assert.equal(getProviderIdForSource('ftp-profile', [{ id: 'ftp-profile', protocol: 'ftp' }]), 'ftp');
+
+    const gdriveMeta = getProviderMeta('gdrive');
+    const dropboxMeta = getProviderMeta('dropbox');
+    assert.equal(gdriveMeta.name, 'Google Drive');
+    assert.equal(dropboxMeta.name, 'Dropbox');
+    assert.ok(gdriveMeta.iconHtml.includes('<svg') && gdriveMeta.iconHtml.includes('provider-svg'),
+        'Google Drive must have an SVG provider glyph');
+    assert.ok(dropboxMeta.iconHtml.includes('<svg') && dropboxMeta.iconHtml.includes('provider-svg'),
+        'Dropbox must have an SVG provider glyph');
+    assert.ok(isCloudProvider('gdrive') && isCloudProvider('dropbox'));
+    assert.ok(!isCloudProvider('local') && !isCloudProvider('ftp'));
+
+    assert.equal(formatCloudSourceLabel('gdrive', 'user@example.com'),
+        'Google Drive — user@example.com');
+    assert.equal(formatCloudSourceLabel('gdrive', 'user@example.com', '', ':'),
+        'Google Drive: user@example.com');
+    assert.equal(formatCloudSourceLabel('dropbox', 'user@example.com', 'Full Dropbox'),
+        'Dropbox — user@example.com (Full Dropbox)');
+    assert.equal(formatCloudSourceLabel('dropbox', 'user@example.com', 'App Folder', ':'),
+        'Dropbox: user@example.com (App Folder)');
+    assert.equal(formatCloudSourceLabel('gdrive', ''), 'Google Drive');
+
+    assert.ok(indexHtml.includes('id="nc-left-provider-badge"') &&
+        indexHtml.includes('id="nc-right-provider-badge"'),
+        'both NCommander panels must have provider badges');
+    assert.ok(tabNCommanderJs.includes('function updateProviderBadge') &&
+        tabNCommanderJs.includes('updateProviderBadge(panelId)'),
+        'NCommander must update the panel provider badge');
+    assert.ok(tabNCommanderJs.includes('formatCloudSourceLabel'),
+        'NCommander labels must use the shared provider formatter');
+    assert.ok(tabNCommanderJs.includes('${gdriveName} — ${email}${isDef}') &&
+        tabNCommanderJs.includes('${dropboxName} — ${email} (${mode})'),
+        'source options must include provider name and account');
+    assert.ok(!tabNCommanderJs.includes('☁️ ${email} (${mode})'),
+        'Dropbox source options must not reuse the generic cloud icon');
+    assert.ok(tabNCommanderJs.includes("getProviderMeta('gdrive').name") &&
+        tabNCommanderJs.includes("getProviderMeta('dropbox').name"),
+        'source labels must use provider names');
+
+    assert.ok(styleCss.includes('.nc-provider-badge') &&
+        styleCss.includes('.nc-provider-badge:empty') &&
+        styleCss.includes('.nc-provider-badge__name') &&
+        styleCss.includes('.provider-gdrive .provider-svg') &&
+        styleCss.includes('.provider-dropbox .provider-svg'),
+        'provider badge and provider icon styles must exist');
+
+    const providerTranslationKeys = [
+        'nc_source_gdrive',
+        'nc_source_dropbox',
+        'nc_gdrive_accounts_group',
+        'nc_dropbox_accounts_group'
+    ];
+    for (const lang of supportedLangs) {
+        const dict = JSON.parse(fs.readFileSync(path.join(rootDir, 'lang', `lang_${lang}.json`), 'utf8'));
+        for (const key of providerTranslationKeys) {
+            assert.ok(typeof dict[key] === 'string' && dict[key].trim().length > 0,
+                `lang_${lang}.json must define ${key}`);
+            assert.ok(!dict[key].includes('☁️'),
+                `lang_${lang}.json ${key} must not use the ambiguous cloud icon`);
+        }
+        assert.ok(dict.nc_gdrive_accounts_group.includes('{count}'),
+            `lang_${lang}.json nc_gdrive_accounts_group must keep {count}`);
+        assert.ok(dict.nc_dropbox_accounts_group.includes('{count}'),
+            `lang_${lang}.json nc_dropbox_accounts_group must keep {count}`);
+    }
+}
+console.log('✅ Suite 26 passed: Provider glyphs, labels, panel badges, source options and 9-language labels verified.');
+
 console.log('\n=======================================================');
-console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED (23/23)!');
+console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED (26/26)!');
 console.log('=======================================================\n');
-
-
-

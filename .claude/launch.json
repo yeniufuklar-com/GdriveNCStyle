@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "wails-dev",
+      "runtimeExecutable": "/bin/bash",
+      "runtimeArgs": ["-c", "PATH=$HOME/.local/bin:$PATH exec $HOME/go/bin/wails dev -tags webkit2_41 -ldflags \"-extldflags '-Wl,--allow-shlib-undefined'\" -noreload"],
+      "port": 34115
+    }
+  ]
+}

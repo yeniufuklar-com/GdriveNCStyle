@@ -127,8 +127,9 @@ function applyPair(entry) {
 
 function sourcesSignature() {
     const accs = (ncState.gdriveAccounts || []).map(a => `${a && a.id}:${a && a.is_default ? 1 : 0}`);
+    const dbx = (ncState.dropboxAccounts || []).map(a => `${a && a.id}:${a && a.access_mode}`);
     const profs = (ncState.remoteProfiles || []).map(p => `${p && p.id}:${p && p.protocol}:${p && p.name}`);
-    return accs.join(',') + '|' + profs.join(',');
+    return accs.join(',') + '|' + dbx.join(',') + '|' + profs.join(',');
 }
 
 // Fill both source pickers from the NC source list (keeps the selection).

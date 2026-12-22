@@ -2271,13 +2271,76 @@ kbd {
     background: #ffffff;
     color: #0f172a;
     outline: none;
-    max-width: 140px;
+    max-width: 190px;
     text-overflow: ellipsis;
     white-space: nowrap;
     overflow: hidden;
     flex-shrink: 0;
     height: 26px;
     box-sizing: border-box;
+}
+
+.nc-provider-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    height: 26px;
+    max-width: 132px;
+    padding: 0 7px;
+    border: 1px solid var(--nc-inactive-border, var(--border-color, #cbd5e1));
+    border-radius: 5px;
+    background: var(--nc-panel-bg, #ffffff);
+    color: var(--nc-panel-fg, #0f172a);
+    font-family: 'Consolas', monospace;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    box-sizing: border-box;
+}
+
+.nc-provider-badge:empty {
+    display: none;
+}
+
+.nc-provider-badge__name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.nc-provider-badge .provider-svg {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 14px;
+}
+
+.provider-emoji {
+    font-size: 13px;
+    line-height: 1;
+}
+
+.provider-gdrive .provider-svg {
+    color: #4285F4;
+}
+
+.provider-dropbox .provider-svg {
+    color: #0061FF;
+}
+
+.cloud-account-provider-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    flex: 0 0 16px;
+}
+
+.cloud-account-provider-icon .provider-svg {
+    width: 16px;
+    height: 16px;
 }
 
 .nc-drive-buttons {
@@ -3650,6 +3713,18 @@ kbd {
 @media (max-width: 1024px) {
     .nc-source-select {
         max-width: 110px;
+    }
+}
+
+@media (max-width: 1200px) {
+    .nc-provider-badge__name {
+        display: none;
+    }
+
+    .nc-provider-badge {
+        width: 26px;
+        padding: 0;
+        justify-content: center;
     }
 }
 

@@ -20,6 +20,7 @@ import (
 	"gdrive_mirror_wails/pkg/appdir"
 	"gdrive_mirror_wails/pkg/cloudrelay"
 	"gdrive_mirror_wails/pkg/config"
+	"gdrive_mirror_wails/pkg/dropbox"
 	"gdrive_mirror_wails/pkg/gdrive"
 	"gdrive_mirror_wails/pkg/gmail"
 	"gdrive_mirror_wails/pkg/i18n"
@@ -36,7 +37,7 @@ import (
 //go:embed lang/*.json
 var langFS embed.FS
 
-const AppVersion = "3.11.16"
+const AppVersion = "3.11.20"
 
 func (a *App) GetAppVersion() string {
 	return AppVersion
@@ -87,14 +88,15 @@ type App struct {
 	stateMu  sync.RWMutex
 
 	// Guarded by stateMu.
-	srv            *drive.Service
-	gmailSrv       *gmailapi.Service
-	syncEngine     *gdrive.SyncEngine
-	uploadEngine   *gdrive.UploadEngine
-	dedupEngine    *gdrive.DedupEngine
-	gmailEngine    *gmail.GmailAttachmentEngine
-	accountManager *gdrive.AccountManager
-	trayManager    *tray.TrayManager
+	srv                   *drive.Service
+	gmailSrv              *gmailapi.Service
+	syncEngine            *gdrive.SyncEngine
+	uploadEngine          *gdrive.UploadEngine
+	dedupEngine           *gdrive.DedupEngine
+	gmailEngine           *gmail.GmailAttachmentEngine
+	accountManager        *gdrive.AccountManager
+	dropboxAccountManager *dropbox.AccountManager
+	trayManager           *tray.TrayManager
 
 	fileLogger          *logger.FileLogger
 	ncManager           *ncommander.Manager
@@ -275,6 +277,24 @@ func (a *App) accounts() *gdrive.AccountManager {
 		a.accountManager = gdrive.NewAccountManager(a.LogToUI)
 	}
 	return a.accountManager
+}
+
+func (a *App) currentDropboxAccountManager() *dropbox.AccountManager {
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
+	return a.dropboxAccountManager
+}
+
+func (a *App) dropboxAccounts() *dropbox.AccountManager {
+	if m := a.currentDropboxAccountManager(); m != nil {
+		return m
+	}
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
+	if a.dropboxAccountManager == nil {
+		a.dropboxAccountManager = dropbox.NewAccountManager(a.LogToUI)
+	}
+	return a.dropboxAccountManager
 }
 
 // setServices installs the Drive service (and, when setGmail is true, the
@@ -2215,6 +2235,38 @@ func (a *App) ensureSourceAuthenticated(sourceKind string) bool {
 		return a.EnsureAuthenticated()
 	}
 
+	if k == "dropbox" || strings.HasPrefix(k, "dropbox:") {
+		if k == "dropbox" {
+			a.LogToUI("ERROR", "Dropbox kaynağı için hesap kimliği belirtilmedi")
+			return false
+		}
+		accID := strings.TrimSpace(trimmed[len("dropbox:"):])
+		if accID == "" {
+			a.LogToUI("ERROR", "Dropbox kaynağı için hesap kimliği belirtilmedi")
+			return false
+		}
+		m := a.dropboxAccounts()
+		prof, err := m.GetAccount(accID)
+		if err != nil {
+			a.LogToUI("ERROR", i18n.Tf("log_app_046", "Dropbox hesabı doğrulanamadı (%s): %v", accID, err))
+			return false
+		}
+		if a.ncManager == nil {
+			a.LogToUI("ERROR", "NCommander yöneticisi başlatılmadı")
+			return false
+		}
+		if _, getErr := a.ncManager.GetSource(trimmed); getErr == nil {
+			return true
+		}
+		client, err := m.ClientForAccount(a.opCtx(), prof.ID)
+		if err != nil {
+			a.LogToUI("ERROR", i18n.Tf("log_app_046", "Dropbox hesabı doğrulanamadı (%s): %v", prof.ID, err))
+			return false
+		}
+		a.ncManager.RegisterDropboxAccount(prof.ID, prof.Email, prof.AccessMode, client)
+		return true
+	}
+
 	profID := trimmed
 	hasGDriveLinkPrefix := strings.HasPrefix(k, "gdrive_link:")
 	if hasGDriveLinkPrefix {
@@ -2368,6 +2420,62 @@ func (a *App) RefreshGDriveAccountQuota(accountID string) (*gdrive.GDriveAccount
 	m := a.currentAccountManager()
 	if m == nil {
 		return nil, fmt.Errorf("hesap yöneticisi başlatılmadı")
+	}
+	return m.RefreshQuota(a.opCtx(), accountID)
+}
+
+// GetDropboxIntegrationStatus reports which Dropbox OAuth modes have an app key.
+func (a *App) GetDropboxIntegrationStatus() dropbox.IntegrationStatus {
+	return dropbox.GetIntegrationStatus()
+}
+
+// GetDropboxAccounts returns all registered Dropbox accounts.
+func (a *App) GetDropboxAccounts() []dropbox.AccountProfile {
+	return a.dropboxAccounts().GetAccounts()
+}
+
+// AddNewDropboxAccount runs the Dropbox OAuth flow for the requested access
+// mode ("full" or "app_folder") and registers the new account as an
+// NCommander source.
+func (a *App) AddNewDropboxAccount(mode string) (*dropbox.AccountProfile, error) {
+	accessMode, err := dropbox.ParseAccessMode(mode)
+	if err != nil {
+		return nil, err
+	}
+	m := a.dropboxAccounts()
+	a.authMu.Lock()
+	defer a.authMu.Unlock()
+	prof, err := m.AddNewAccount(a.opCtx(), accessMode)
+	if err != nil {
+		a.LogToUI("ERROR", fmt.Sprintf("Yeni Dropbox hesabı eklenemedi: %v", err))
+		return nil, err
+	}
+	if client, clientErr := m.ClientForAccount(a.opCtx(), prof.ID); clientErr != nil {
+		a.LogToUI("WARNING", fmt.Sprintf("Dropbox hesabı eklendi ancak NCommander kaynağı şimdilik bağlanamadı: %v", clientErr))
+	} else if a.ncManager != nil {
+		a.ncManager.RegisterDropboxAccount(prof.ID, prof.Email, prof.AccessMode, client)
+	}
+	return prof, nil
+}
+
+// RemoveDropboxAccount removes a Dropbox account and its NCommander source.
+func (a *App) RemoveDropboxAccount(accountID string) error {
+	m := a.currentDropboxAccountManager()
+	if m == nil {
+		return nil
+	}
+	err := m.RemoveAccount(accountID)
+	if err == nil && a.ncManager != nil {
+		a.ncManager.UnregisterDropboxAccount(accountID)
+	}
+	return err
+}
+
+// RefreshDropboxAccountQuota refreshes the stored Dropbox storage usage.
+func (a *App) RefreshDropboxAccountQuota(accountID string) (*dropbox.AccountProfile, error) {
+	m := a.currentDropboxAccountManager()
+	if m == nil {
+		return nil, fmt.Errorf("Dropbox hesap yöneticisi başlatılmadı")
 	}
 	return m.RefreshQuota(a.opCtx(), accountID)
 }

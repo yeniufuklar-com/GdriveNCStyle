@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v3.11.16**
+- **Güncel Sürüm:** **v3.11.20**
 - **Sürümleme Kuralı:** SemVer (`MAJOR.MINOR.PATCH`). Hedef sürüm numarası her derleme ve sürüm artırımından önce proje sahibine sorulur (AGENTS.md); derleme, Drive senkronu ve push için ayrıca açık onay gerekir. (Eski `2.0.XX` yazımı v2.4.0 öncesine aittir.)
 - **Çalışma Alanı:** Repo kök dizini (`GdriveNCStyle/`)
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,27 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 59. Kurumsal E-Posta Kimliği & 3.11.20 Derlemesi
+- **Marka:** E-posta konusu, `From` görünen adı, `Organization`, `Reply-To`, `X-Mailer` ve altbilgi için **`GDrive Araçları Rapor Servis Hizmeti`** kullanılıyor; mail kimliğinden `Yeni Ufuklar Bilgisayar Bilişim Teknolojileri` kaldırıldı.
+- **Teknik başlıklar:** Her mesaja tekil `Message-ID` (`<hex@domain>`), `Organization`, `Reply-To`, `X-Mailer` ve `Auto-Submitted: auto-generated` eklendi. Düz metin ve HTML gövdelere kurumsal altbilgi eklendi.
+- **Konu başlıkları:** Rapor `[GDrive Araçları Rapor Servis Hizmeti] Sistem Raporu — GG.AA.YYYY`; SMTP doğrulama `[...] SMTP Bağlantı Doğrulaması`; güvenlik, servis, paylaşım, tünel ve bulut uyarıları aynı marka altında standartlaştırıldı. Test mailindeki "Test" ifadesi kaldırıldı.
+- **Testler:** `go test ./pkg/shareservice` ve frontend regresyon suite'i 26/26 geçti. `go test ./...` içindeki `pkg/ncommander` ağ/tünel testleri ve NSIS upgrade testi bu ortamda ayrıca başarısız (bu değişikliklerle ilgisiz).
+- **Derleme:** Full dağıtım **3.11.20** başarılı: Linux binary/deb/AppImage; Windows exe/service/NSIS setup/portable ZIP. Build artifact Drive senkronizasyonu ortamda `gdrive` CLI bulunmadığı için yapılamadı.
+- **Teslimat doğrulaması:** 22.12.2026 17:39'da gönderilen `[GDrive Araçları Rapor Servis Hizmeti] Paylaşım Servisi Başlatıldı` bildirimi Gmail Gelen Kutusu'na ulaştı (`GDrive Araçları Rapor Servis Hizmeti <service@yeniufuklar.net>`). Bu, mailin MailChannels/PMG filtresini bu alıcı için geçtiğini doğruluyor.
+- **Sürüm politikası:** Bu derleme **3.11.20**; sonraki derleme **3.11.21**.
+
+### 58. NCommander Sağlayıcı Etiketleri & 3.11.19 Derlemesi
+- Google Drive ve Dropbox için sağlayıcı rozeti + tam sağlayıcı adı + hesap yaklaşımı uygulandı. `sourceIdentity.js` sağlayıcı ikonlarını (Simple Icons CC0), adları ve etiket formatını merkezîleştirdi; panel başlığı, kaynak menüsü, breadcrumb, iş/kuyruk, karşılaştırma/favori etiketleri ve hesap kartları güncellendi.
+- 9 dilde sağlayıcı grubu/kaynak adlarındaki ortak bulut emojisi kaldırıldı; `Full Dropbox` / `App Folder` mod etiketleri korundu. Frontend regresyon testleri 26/26 geçti.
+- **Sürüm politikası:** Her derlemede son sürüm numarası +1 artırılır. Bu derleme **3.11.19**; sonraki derleme **3.11.20**.
+- Full dağıtım derlemesi tamamlandı: Linux EXE/DEB/AppImage; Windows EXE/service/NSIS setup/portable ZIP. Dropbox App Key'leri binary'lere gömüldü. Build artifact Drive senkronizasyonu ortamda `gdrive` CLI bulunmadığı için yapılamadı.
+
+### 57. Dropbox Hesapları + NCommander USB Algılama (v3.11.17)
+- `pkg/dropbox/`: OAuth 2.0 PKCE (Full Dropbox ve App Folder ayrı uygulama anahtarları), `dropbox_accounts.json` çoklu hesap yöneticisi, 0600 token dosyaları, yenileme token'ı, Dropbox API istemcisi (sayfalı listeleme, indirme, tek/oturumlu yükleme, get_metadata, klasör oluşturma, taşıma, `delete_v2`, kota, hesap bilgisi, 429/5xx yeniden deneme).
+- `pkg/ncommander/dropbox_source.go`: `SourceDropbox`, `dropbox:<hesap-id>` kaynak çözümlemesi, `FileSource` işlemleri, `DirCreationTracker` / `CreatedDirCleaner`, kuyruk kaynak etiketi, karşılaştırma/arama uyumu, silme işleminde Dropbox silinen dosyalar semantiği. Dropbox kalıcı silme, paylaşım linkleri ve Bulut Röle adaptörü bu sürümde kapsam dışı.
+- Ayarlar → Hesap bölümü sağlayıcı gruplarına ayrıldı; Google Drive + Dropbox kartları, Full Dropbox/App Folder ekleme butonları, kota yenileme/kaldırma. NCommander kaynak seçici, karşılaştırma kaynak listesi ve kaynak imzası Dropbox hesaplarını içerir. NCommander USB algılama: Yenile sürücüleri yeniler, görünürken 2,5 sn periyodik + odak/sekme tazeleme, kök listesi otomatik yenileme.
+- 9 dilde 22 yeni anahtar; `pkg/dropbox` ve `pkg/ncommander` birim testleri, frontend Suite 25. Masaüstü sürümü **3.11.17**'ye yükseltildi. Dropbox App Key'leri `scripts/dropbox_app_keys.local.env` üzerinden `-ldflags -X` ile derlemeye gömüldü. Full dağıtım derlemesi tamamlandı: Linux EXE/DEB/AppImage; Windows EXE/service/NSIS setup/portable ZIP. Build artifact Drive senkronizasyonu ortamda `gdrive` CLI bulunmadığı için yapılamadı.
 
 ### 56. 7/24 Bağımsız Bulut Röle Sunucusu (`gdrivetools-relay`) & Supervisor Yetki Sistemi (v3.11.0)
 - `pkg/relayserver/` & `cmd/gdrivetools-relay/`: SQLite WAL (`relay_queue.db`), loopback `rclone rcd`, AES-256-GCM iş bazlı şifreli kimlik zarfı (anında imha / 7 gün TTL), round-robin + `global_max_concurrent` + `max_per_host`, `server_scan`/`manifest`, F6 boyut/MD5 doğrulamalı silme ve Drive hesap bazlı `PAUSED_QUOTA`.

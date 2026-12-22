@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"gdrive_mirror_wails/pkg/config"
+	"gdrive_mirror_wails/pkg/dropbox"
 	"gdrive_mirror_wails/pkg/gdrive"
 	"gdrive_mirror_wails/pkg/i18n"
 	"google.golang.org/api/drive/v3"
@@ -23,6 +24,7 @@ type Manager struct {
 	localSource    *LocalFileSource
 	gdriveSource   *GDriveFileSource
 	gdriveSources  map[string]*GDriveFileSource
+	dropboxSources map[string]*DropboxFileSource
 	remoteSources  map[string]FileSource
 	search         searchStore // etkin dosya araması (search_store.go)
 	transferEngine *TransferEngine
@@ -50,6 +52,7 @@ func NewManager(driveSrv *drive.Service, logger func(string, string), eventEmitt
 		localSource:    NewLocalFileSource(),
 		gdriveSource:   NewGDriveFileSource(driveSrv),
 		gdriveSources:  make(map[string]*GDriveFileSource),
+		dropboxSources: make(map[string]*DropboxFileSource),
 		remoteSources:  make(map[string]FileSource),
 		transferEngine: NewTransferEngine(logger, eventEmitter),
 		logger:         logger,
@@ -97,6 +100,22 @@ func (m *Manager) UnregisterGDriveAccount(accountID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.gdriveSources, accountID)
+}
+
+// RegisterDropboxAccount registers (or replaces) one Dropbox account source.
+func (m *Manager) RegisterDropboxAccount(accountID, email string, mode dropbox.AccessMode, client *dropbox.Client) *DropboxFileSource {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	src := NewDropboxFileSource(accountID, email, mode, client)
+	m.dropboxSources[accountID] = src
+	return src
+}
+
+// UnregisterDropboxAccount removes a Dropbox account source.
+func (m *Manager) UnregisterDropboxAccount(accountID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.dropboxSources, accountID)
 }
 
 // InvalidateAllGDriveCaches clears folder ID and index caches for all registered Google Drive sources
@@ -461,7 +480,27 @@ func (m *Manager) GetSource(kind string) (FileSource, error) {
 		return m.localSource, nil
 	case string(SourceGDrive):
 		return m.gdriveSource, nil
+	case string(SourceDropbox):
+		return nil, fmt.Errorf("Dropbox hesabı belirtilmedi; dropbox:<hesap-id> kullanın")
 	default:
+		// Dropbox with account ID: "dropbox:<id>". Dropbox has no implicit
+		// default account, so a bare "dropbox" is not resolved.
+		if strings.HasPrefix(k, "dropbox:") {
+			accID := strings.TrimSpace(k[len("dropbox:"):])
+			if accID == "" {
+				return nil, fmt.Errorf("Dropbox hesabı belirtilmedi: %s", kind)
+			}
+			if src, ok := m.dropboxSources[accID]; ok {
+				return src, nil
+			}
+			for id, src := range m.dropboxSources {
+				if strings.EqualFold(id, accID) {
+					return src, nil
+				}
+			}
+			return nil, fmt.Errorf("Dropbox hesabı bulunamadı: %s", accID)
+		}
+
 		// 1. Google Drive with account ID: "gdrive:<id>"
 		if strings.HasPrefix(k, "gdrive:") {
 			accID := strings.TrimPrefix(kind, "gdrive:")
