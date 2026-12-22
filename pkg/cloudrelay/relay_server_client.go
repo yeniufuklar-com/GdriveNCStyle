@@ -70,14 +70,14 @@ type RelayCreateJobRequest struct {
 
 // RelayJobInfo mirrors relayserver.RelayJob.
 type RelayJobInfo struct {
-	ID                 string     `json:"id"`
-	IdempotencyKey     string     `json:"idempotency_key,omitempty"`
-	ClientID           string     `json:"client_id"`
-	ClientName         string     `json:"client_name,omitempty"`
-	OpType             string     `json:"op_type"`
-	ConflictPolicy     string     `json:"conflict_policy"`
-	Priority           int        `json:"priority"`
-	Status             string     `json:"status"`
+	ID                 string                `json:"id"`
+	IdempotencyKey     string                `json:"idempotency_key,omitempty"`
+	ClientID           string                `json:"client_id"`
+	ClientName         string                `json:"client_name,omitempty"`
+	OpType             string                `json:"op_type"`
+	ConflictPolicy     string                `json:"conflict_policy"`
+	Priority           int                   `json:"priority"`
+	Status             string                `json:"status"`
 	ScanMode           string                `json:"scan_mode"`
 	TargetDir          string                `json:"target_dir,omitempty"`
 	SourceLabel        string                `json:"source_label,omitempty"`
@@ -94,12 +94,12 @@ type RelayJobInfo struct {
 	LastCompletedPath  string                `json:"last_completed_path,omitempty"`
 	LastScannedPath    string                `json:"last_scanned_path,omitempty"`
 	PauseReason        string                `json:"pause_reason,omitempty"`
-	ResumeAfter        *time.Time `json:"resume_after,omitempty"`
-	LastError          string     `json:"last_error,omitempty"`
-	HasCredentials     bool       `json:"has_credentials"`
-	CredentialsExpired bool       `json:"credentials_expired"`
-	CreatedAt          time.Time  `json:"created_at"`
-	UpdatedAt          time.Time  `json:"updated_at"`
+	ResumeAfter        *time.Time            `json:"resume_after,omitempty"`
+	LastError          string                `json:"last_error,omitempty"`
+	HasCredentials     bool                  `json:"has_credentials"`
+	CredentialsExpired bool                  `json:"credentials_expired"`
+	CreatedAt          time.Time             `json:"created_at"`
+	UpdatedAt          time.Time             `json:"updated_at"`
 }
 
 // RelayItemInfo mirrors relayserver.RelayItem.
@@ -147,9 +147,10 @@ type RelaySupervisorAuthResponse struct {
 
 // RelaySupervisorStatusResponse is returned by GET /api/v1/supervisor/status.
 type RelaySupervisorStatusResponse struct {
-	Active          bool  `json:"active"`
-	PasswordVersion int64 `json:"password_version"`
-	Remember        bool  `json:"remember"`
+	Active                bool  `json:"active"`
+	PasswordVersion       int64 `json:"password_version"`
+	Remember              bool  `json:"remember"`
+	AdminSameAsSupervisor bool  `json:"admin_same_as_supervisor"`
 }
 
 // RelayEventsResponse is returned by GET /api/v1/events.
@@ -598,6 +599,16 @@ func (c *RelayServerClient) AdminChangePassword(ctx context.Context, currentAdmi
 	_, err := c.doJSON(ctx, http.MethodPost, "/api/v1/admin/password", map[string]string{
 		"current_admin_password": currentAdminPassword,
 		"new_admin_password":     newAdminPassword,
+	}, nil)
+	return err
+}
+
+// VerifyAdminPassword checks the Admin password against the relay server. It
+// does not change any credential and is used by the desktop UI to unlock the
+// Admin operations for the current settings panel session.
+func (c *RelayServerClient) VerifyAdminPassword(ctx context.Context, adminPassword string) error {
+	_, err := c.doJSON(ctx, http.MethodPost, "/api/v1/admin/verify", map[string]string{
+		"admin_password": adminPassword,
 	}, nil)
 	return err
 }

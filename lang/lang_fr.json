@@ -2098,7 +2098,7 @@
   "settings_cloudrelay_client_name": "Nom de l'appareil (Libellé)",
   "settings_cloudrelay_client_id": "ID de l'appareil (Lecture seule)",
   "settings_cloudrelay_sup_title": "🛡️ Accès Superviseur",
-  "settings_cloudrelay_sup_desc": "Vérifié par le serveur relais pour consulter, annuler, supprimer les tâches de tous les appareils et changer le mot de passe superviseur.",
+  "settings_cloudrelay_sup_desc": "Vérifié par le serveur relais pour consulter, annuler et supprimer les tâches de tous les appareils.",
   "settings_cloudrelay_sup_active": "Actif",
   "settings_cloudrelay_sup_inactive": "Inactif",
   "settings_cloudrelay_sup_pass_ph": "Mot de passe superviseur",
@@ -2162,5 +2162,12 @@
   "settings_cloudrelay_admin_confirm_admin": "Le mot de passe Admin sera modifié. Continuer ?",
   "settings_cloudrelay_admin_ok_sup": "✅ Mot de passe Supervisor modifié ; les sessions des autres appareils ont été terminées.",
   "settings_cloudrelay_admin_ok_revoke": "✅ Toutes les sessions Supervisor ont été terminées.",
-  "settings_cloudrelay_admin_ok_admin": "✅ Mot de passe Admin modifié."
+  "settings_cloudrelay_admin_ok_admin": "✅ Mot de passe Admin modifié.",
+  "settings_cloudrelay_sup_badge_relay_off": "Actif (Relais désactivé)",
+  "settings_cloudrelay_admin_btn_verify": "Vérifier",
+  "settings_cloudrelay_admin_verifying": "Vérification...",
+  "settings_cloudrelay_admin_verify_required": "Vérifiez d'abord le mot de passe administrateur actuel pour utiliser les autres opérations.",
+  "settings_cloudrelay_admin_verify_ok": "✅ Mot de passe administrateur vérifié.",
+  "settings_cloudrelay_admin_verify_bad": "❌ Le mot de passe administrateur est incorrect.",
+  "settings_cloudrelay_admin_same_hint": "⚠️ Votre mot de passe administrateur est identique à celui du superviseur. Définissez un mot de passe administrateur distinct pour la sécurité."
 }

@@ -289,6 +289,7 @@ export namespace cloudrelay {
 	    active: boolean;
 	    password_version: number;
 	    remember: boolean;
+	    admin_same_as_supervisor: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new RelaySupervisorStatusResponse(source);
@@ -299,6 +300,7 @@ export namespace cloudrelay {
 	        this.active = source["active"];
 	        this.password_version = source["password_version"];
 	        this.remember = source["remember"];
+	        this.admin_same_as_supervisor = source["admin_same_as_supervisor"];
 	    }
 	}
 
@@ -3302,4 +3304,3 @@ export namespace shareservice {
 	}
 
 }
-

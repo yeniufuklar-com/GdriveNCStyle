@@ -341,6 +341,221 @@ func TestHTTPAPI_AdminRBAC(t *testing.T) {
 	}
 }
 
+func TestHTTPAPI_AdminVerifyWorksWithStaleSupervisorToken(t *testing.T) {
+	_, ts, _, _ := setupTestAPIServer(t)
+	auth := func(cid, pass string) string {
+		r := doAPIRequest(t, http.MethodPost, ts.URL+"/api/v1/supervisor/auth", cid, cid, "", map[string]string{"password": pass})
+		defer r.Body.Close()
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("supervisor auth failed: %d", r.StatusCode)
+		}
+		var out struct {
+			SupervisorToken string `json:"supervisor_token"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&out)
+		if out.SupervisorToken == "" {
+			t.Fatal("supervisor token missing")
+		}
+		return out.SupervisorToken
+	}
+
+	staleTok := auth("pc-1", "InitSupPass!1")
+	// Rotate the supervisor password so staleTok becomes invalid server-side.
+	r := doAPIRequest(t, http.MethodPost, ts.URL+"/api/v1/supervisor/password", "pc-admin", "Admin", staleTok, map[string]any{
+		"admin_password": "AdminPass!1", "new_password": "NewSupPassword!2",
+	})
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("supervisor password rotation expected 200, got %d", r.StatusCode)
+	}
+
+	// The stale token must still fail on a supervisor-authorized endpoint.
+	r = doAPIRequest(t, http.MethodGet, ts.URL+"/api/v1/jobs?all=1", "pc-x", "X", staleTok, nil)
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("stale supervisor token must be 401 on jobs, got %d", r.StatusCode)
+	}
+
+	// But it must not mask the Admin-password check on Admin endpoints.
+	r = doAPIRequest(t, http.MethodPost, ts.URL+"/api/v1/admin/verify", "pc-x", "X", staleTok, map[string]any{
+		"admin_password": "AdminPass!1",
+	})
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("admin verify with stale supervisor token expected 200, got %d", r.StatusCode)
+	}
+
+	// Wrong Admin password still reports invalid_admin_password, not supervisor_token_invalid.
+	r = doAPIRequest(t, http.MethodPost, ts.URL+"/api/v1/admin/verify", "pc-x", "X", staleTok, map[string]any{
+		"admin_password": "wrong-admin",
+	})
+	var errOut struct {
+		Error string `json:"error"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&errOut)
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusUnauthorized || errOut.Error != "invalid_admin_password" {
+		t.Fatalf("wrong admin verify expected 401 invalid_admin_password, got %d %q", r.StatusCode, errOut.Error)
+	}
+
+	// Reset the per-IP failure counter with a successful check, then five failures
+	// must trigger the shared ban.
+	r = doAPIRequest(t, http.MethodPost, ts.URL+"/api/v1/admin/verify", "pc-x", "X", staleTok, map[string]any{
+		"admin_password": "AdminPass!1",
+	})
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("successful admin verify expected 200, got %d", r.StatusCode)
+	}
+	for i := 0; i < maxSupervisorFailures; i++ {
+		r = doAPIRequest(t, http.MethodPost, ts.URL+"/api/v1/admin/verify", "pc-x", "X", staleTok, map[string]any{
+			"admin_password": "wrong-admin",
+		})
+		_ = r.Body.Close()
+		want := http.StatusUnauthorized
+		if i == maxSupervisorFailures-1 {
+			want = http.StatusTooManyRequests
+		}
+		if r.StatusCode != want {
+			t.Fatalf("admin verify failure %d: expected %d, got %d", i+1, want, r.StatusCode)
+		}
+	}
+}
+
+func TestHTTPAPI_SupervisorStatusReportsAdminSameAsSupervisor(t *testing.T) {
+	_, ts, st, _ := setupTestAPIServer(t)
+	r := doAPIRequest(t, http.MethodPost, ts.URL+"/api/v1/supervisor/auth", "pc-1", "PC-1", "", map[string]string{
+		"password": "InitSupPass!1",
+	})
+	var authOut struct {
+		SupervisorToken string `json:"supervisor_token"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&authOut)
+	_ = r.Body.Close()
+	if authOut.SupervisorToken == "" {
+		t.Fatal("supervisor token missing")
+	}
+
+	readFlag := func() bool {
+		res := doAPIRequest(t, http.MethodGet, ts.URL+"/api/v1/supervisor/status", "pc-1", "PC-1", authOut.SupervisorToken, nil)
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("supervisor status expected 200, got %d", res.StatusCode)
+		}
+		var out struct {
+			AdminSame bool `json:"admin_same_as_supervisor"`
+		}
+		if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out.AdminSame
+	}
+
+	if readFlag() {
+		t.Fatal("freshly separated admin/supervisor passwords must not be reported as equal")
+	}
+	supHash, _, err := st.GetSupervisorAuthState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateAdminPassword(supHash); err != nil {
+		t.Fatal(err)
+	}
+	if !readFlag() {
+		t.Fatal("migrated installation with identical hashes must report admin_same_as_supervisor=true")
+	}
+
+	// Change the Admin password (it currently equals the supervisor password).
+	r = doAPIRequest(t, http.MethodPost, ts.URL+"/api/v1/admin/password", "pc-1", "PC-1", authOut.SupervisorToken, map[string]any{
+		"current_admin_password": "InitSupPass!1",
+		"new_admin_password":     "SeparateAdmin!2",
+	})
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("admin password change expected 200, got %d", r.StatusCode)
+	}
+	if readFlag() {
+		t.Fatal("separate admin password must clear admin_same_as_supervisor")
+	}
+}
+
+func TestHTTPAPI_AdminPasswordChangeWithStaleSupervisorToken(t *testing.T) {
+	_, ts, _, _ := setupTestAPIServer(t)
+	r := doAPIRequest(t, http.MethodPost, ts.URL+"/api/v1/supervisor/auth", "pc-1", "PC-1", "", map[string]string{
+		"password": "InitSupPass!1",
+	})
+	var authOut struct {
+		SupervisorToken string `json:"supervisor_token"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&authOut)
+	_ = r.Body.Close()
+	if authOut.SupervisorToken == "" {
+		t.Fatal("supervisor token missing")
+	}
+
+	// Invalidate the token by rotating the Supervisor password.
+	r = doAPIRequest(t, http.MethodPost, ts.URL+"/api/v1/supervisor/password", "pc-admin", "Admin", authOut.SupervisorToken, map[string]any{
+		"admin_password": "AdminPass!1", "new_password": "RotatedSup!2",
+	})
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("supervisor password rotation expected 200, got %d", r.StatusCode)
+	}
+
+	// Admin password changes must still authenticate with the Admin password, not the stale token.
+	r = doAPIRequest(t, http.MethodPost, ts.URL+"/api/v1/admin/password", "pc-admin", "Admin", authOut.SupervisorToken, map[string]any{
+		"current_admin_password": "AdminPass!1",
+		"new_admin_password":     "RotatedAdmin!3",
+	})
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("admin password rotation with stale supervisor token expected 200, got %d", r.StatusCode)
+	}
+
+	r = doAPIRequest(t, http.MethodPost, ts.URL+"/api/v1/admin/verify", "pc-admin", "Admin", authOut.SupervisorToken, map[string]any{
+		"admin_password": "AdminPass!1",
+	})
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("old admin password expected 401, got %d", r.StatusCode)
+	}
+	r = doAPIRequest(t, http.MethodPost, ts.URL+"/api/v1/admin/verify", "pc-admin", "Admin", authOut.SupervisorToken, map[string]any{
+		"admin_password": "RotatedAdmin!3",
+	})
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("new admin password with stale supervisor token expected 200, got %d", r.StatusCode)
+	}
+}
+
+func TestStore_BumpSupervisorVersionKeepsHash(t *testing.T) {
+	st := openTestStore(t)
+	if _, err := st.EnsureSupervisorPassword("LegacySup!123"); err != nil {
+		t.Fatal(err)
+	}
+	hashBefore, verBefore, err := st.GetSupervisorAuthState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	verAfter, err := st.BumpSupervisorVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hashAfter, currentVer, err := st.GetSupervisorAuthState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hashAfter != hashBefore {
+		t.Fatal("bump must not rewrite the supervisor password hash")
+	}
+	if verAfter != verBefore+1 || currentVer != verAfter {
+		t.Fatalf("expected version %d, got returned=%d stored=%d", verBefore+1, verAfter, currentVer)
+	}
+	if ok, err := VerifyPassword("LegacySup!123", hashAfter); err != nil || !ok {
+		t.Fatalf("supervisor password must remain valid after bump: ok=%v err=%v", ok, err)
+	}
+}
+
 func TestStore_AdminPasswordMigrationSeedsFromSupervisor(t *testing.T) {
 	st := openTestStore(t)
 	if _, err := st.EnsureSupervisorPassword("LegacySup!123"); err != nil {
@@ -352,5 +567,18 @@ func TestStore_AdminPasswordMigrationSeedsFromSupervisor(t *testing.T) {
 	h, _ := st.GetAdminHash()
 	if ok, _ := VerifyPassword("LegacySup!123", h); !ok {
 		t.Fatal("admin password must initially equal legacy supervisor password")
+	}
+	if same, err := st.IsAdminSameAsSupervisor(); err != nil || !same {
+		t.Fatalf("migrated admin must be reported as same as supervisor: same=%v err=%v", same, err)
+	}
+	newHash, err := HashPassword("SeparateAdmin!2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateAdminPassword(newHash); err != nil {
+		t.Fatal(err)
+	}
+	if same, err := st.IsAdminSameAsSupervisor(); err != nil || same {
+		t.Fatalf("separate admin must not be reported as same as supervisor: same=%v err=%v", same, err)
 	}
 }

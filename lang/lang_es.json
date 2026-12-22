@@ -2098,7 +2098,7 @@
   "settings_cloudrelay_client_name": "Nombre del dispositivo (Etiqueta visible)",
   "settings_cloudrelay_client_id": "ID del dispositivo (Solo lectura)",
   "settings_cloudrelay_sup_title": "🛡️ Acceso de Supervisor",
-  "settings_cloudrelay_sup_desc": "Verificado por el servidor relé para ver, cancelar y eliminar tareas de todos los dispositivos y rotar la contraseña de supervisor.",
+  "settings_cloudrelay_sup_desc": "Verificado por el servidor relé para ver, cancelar y eliminar tareas de todos los dispositivos.",
   "settings_cloudrelay_sup_active": "Activo",
   "settings_cloudrelay_sup_inactive": "Inactivo",
   "settings_cloudrelay_sup_pass_ph": "Contraseña de supervisor",
@@ -2162,5 +2162,12 @@
   "settings_cloudrelay_admin_confirm_admin": "Se cambiará la contraseña de Admin. ¿Continuar?",
   "settings_cloudrelay_admin_ok_sup": "✅ Contraseña de Supervisor cambiada; se cerraron las sesiones de otros dispositivos.",
   "settings_cloudrelay_admin_ok_revoke": "✅ Todas las sesiones de Supervisor se cerraron.",
-  "settings_cloudrelay_admin_ok_admin": "✅ Contraseña de Admin cambiada."
+  "settings_cloudrelay_admin_ok_admin": "✅ Contraseña de Admin cambiada.",
+  "settings_cloudrelay_sup_badge_relay_off": "Activo (Relay desactivado)",
+  "settings_cloudrelay_admin_btn_verify": "Verificar",
+  "settings_cloudrelay_admin_verifying": "Verificando...",
+  "settings_cloudrelay_admin_verify_required": "Verifique primero la contraseña de administrador actual para usar las demás operaciones.",
+  "settings_cloudrelay_admin_verify_ok": "✅ Contraseña de administrador verificada.",
+  "settings_cloudrelay_admin_verify_bad": "❌ La contraseña de administrador es incorrecta.",
+  "settings_cloudrelay_admin_same_hint": "⚠️ Su contraseña de administrador es la misma que la de supervisor. Establezca una contraseña de administrador separada por seguridad."
 }

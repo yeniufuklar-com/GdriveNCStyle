@@ -37,6 +37,30 @@ func (a *App) ensureCloudRelayClientIdentity(cfg *config.AppConfig) bool {
 	return changed
 }
 
+func (a *App) setSessionSupervisorToken(token string) {
+	a.relaySupSessionMu.Lock()
+	a.relaySessionSupToken = strings.TrimSpace(token)
+	a.relaySupSessionMu.Unlock()
+}
+
+func (a *App) sessionSupervisorToken() string {
+	a.relaySupSessionMu.Lock()
+	defer a.relaySupSessionMu.Unlock()
+	return a.relaySessionSupToken
+}
+
+// applySessionSupervisorToken injects the temporary in-memory Supervisor token
+// into an in-memory provider config. DecryptPassword returns plaintext as-is, so
+// this stays memory-only and never touches config.json.
+func (a *App) applySessionSupervisorToken(rc *config.CloudRelayConfig) {
+	if rc == nil {
+		return
+	}
+	if tok := a.sessionSupervisorToken(); tok != "" {
+		rc.SupervisorToken = tok
+	}
+}
+
 func (a *App) activeRelayServerClient() (*cloudrelay.RelayServerClient, error) {
 	cfg, err := config.LoadConfig()
 	if err != nil {
@@ -44,6 +68,7 @@ func (a *App) activeRelayServerClient() (*cloudrelay.RelayServerClient, error) {
 	}
 	a.ensureCloudRelayClientIdentity(cfg)
 	rc := cfg.CloudRelayConfigValue()
+	a.applySessionSupervisorToken(&rc)
 	if !rc.Enabled || rc.Provider != config.CloudRelayProviderRelayServer {
 		return nil, fmt.Errorf("GDriveTools Bulut Röle Sunucusu etkin değil")
 	}
@@ -59,6 +84,7 @@ func (a *App) activeRelayServerClient() (*cloudrelay.RelayServerClient, error) {
 }
 
 func (a *App) clearLocalSupervisorToken() {
+	a.setSessionSupervisorToken("")
 	cfg, err := config.LoadConfig()
 	if err != nil || cfg == nil {
 		return
@@ -67,6 +93,7 @@ func (a *App) clearLocalSupervisorToken() {
 		cfg.CloudRelay = config.DefaultCloudRelayConfig()
 	}
 	cfg.CloudRelay.SupervisorToken = ""
+	cfg.CloudRelay.SupervisorRemember = false
 	cfg.CloudRelay.ClearSupervisorToken = true
 	_ = config.SaveConfig(cfg)
 	a.applyCloudRelayConfig(cfg)
@@ -117,6 +144,7 @@ func (a *App) restartDirectRelaySyncLoop(cfg *config.AppConfig) {
 		return
 	}
 	rc := cfg.CloudRelayConfigValue()
+	a.applySessionSupervisorToken(&rc)
 	active := rc.Enabled && rc.Provider == config.CloudRelayProviderRelayServer && strings.TrimSpace(rc.EndpointURL) != ""
 	a.directRelayMu.Lock()
 	a.directRelayStatus = shareservice.RelaySyncStatus{
@@ -478,6 +506,7 @@ func (a *App) supervisorRelayClient() (*cloudrelay.RelayServerClient, error) {
 	}
 	a.ensureCloudRelayClientIdentity(cfg)
 	rc := cfg.CloudRelayConfigValue()
+	a.applySessionSupervisorToken(&rc)
 	if rc.Provider != config.CloudRelayProviderRelayServer || strings.TrimSpace(rc.EndpointURL) == "" {
 		return nil, fmt.Errorf("GDriveTools Bulut Röle Sunucusu yapılandırılmamış")
 	}
@@ -493,9 +522,11 @@ func (a *App) supervisorRelayClient() (*cloudrelay.RelayServerClient, error) {
 	return cli, nil
 }
 
-// storeSupervisorToken persists (or clears, when token is empty) this device's supervisor session.
-// remember=false keeps the token only for the current app run (cleared on startup/shutdown).
+// storeSupervisorToken stores this device's supervisor session. remember=true
+// persists the token encrypted in config.json; remember=false keeps it only in
+// memory and removes any previously persisted token.
 func (a *App) storeSupervisorToken(token string, remember bool) error {
+	token = strings.TrimSpace(token)
 	cfg, err := config.LoadConfig()
 	if err != nil {
 		return err
@@ -503,14 +534,21 @@ func (a *App) storeSupervisorToken(token string, remember bool) error {
 	if cfg.CloudRelay == nil {
 		cfg.CloudRelay = config.DefaultCloudRelayConfig()
 	}
-	if strings.TrimSpace(token) == "" {
+	if token == "" {
+		a.setSessionSupervisorToken("")
 		cfg.CloudRelay.SupervisorToken = ""
 		cfg.CloudRelay.SupervisorRemember = false
 		cfg.CloudRelay.ClearSupervisorToken = true
-	} else {
+	} else if remember {
+		a.setSessionSupervisorToken("")
 		cfg.CloudRelay.SupervisorToken = token
-		cfg.CloudRelay.SupervisorRemember = remember
+		cfg.CloudRelay.SupervisorRemember = true
 		cfg.CloudRelay.ClearSupervisorToken = false
+	} else {
+		a.setSessionSupervisorToken(token)
+		cfg.CloudRelay.SupervisorToken = ""
+		cfg.CloudRelay.SupervisorRemember = false
+		cfg.CloudRelay.ClearSupervisorToken = true
 	}
 	if err := config.SaveConfig(cfg); err != nil {
 		return err
@@ -522,17 +560,27 @@ func (a *App) storeSupervisorToken(token string, remember bool) error {
 	return nil
 }
 
-// dropSessionOnlySupervisorToken removes a non-remembered supervisor token (app start / exit).
+// dropSessionOnlySupervisorToken clears the in-memory token and removes legacy
+// session-only tokens that older versions may have left on disk.
 func (a *App) dropSessionOnlySupervisorToken() {
+	a.setSessionSupervisorToken("")
 	cfg, err := config.LoadConfig()
 	if err != nil || cfg == nil || cfg.CloudRelay == nil {
 		return
 	}
-	if strings.TrimSpace(cfg.CloudRelay.SupervisorToken) == "" || cfg.CloudRelay.SupervisorRemember {
+	changed := false
+	if strings.TrimSpace(cfg.CloudRelay.SupervisorToken) != "" && !cfg.CloudRelay.SupervisorRemember {
+		cfg.CloudRelay.SupervisorToken = ""
+		cfg.CloudRelay.ClearSupervisorToken = true
+		changed = true
+	}
+	if strings.TrimSpace(cfg.CloudRelay.SupervisorToken) == "" && cfg.CloudRelay.SupervisorRemember {
+		cfg.CloudRelay.SupervisorRemember = false
+		changed = true
+	}
+	if !changed {
 		return
 	}
-	cfg.CloudRelay.SupervisorToken = ""
-	cfg.CloudRelay.ClearSupervisorToken = true
 	_ = config.SaveConfig(cfg)
 }
 
@@ -573,9 +621,10 @@ func (a *App) RelaySupervisorAuth(password string, remember bool) (*cloudrelay.R
 // (works even while the relay checkbox is off).
 func (a *App) RelaySupervisorStatus() (*cloudrelay.RelaySupervisorStatusResponse, error) {
 	cli, err := a.supervisorRelayClient()
-	if err != nil || !cli.HasSupervisorToken() {
+	if err != nil {
 		return &cloudrelay.RelaySupervisorStatusResponse{Active: false}, nil
 	}
+	hadToken := cli.HasSupervisorToken()
 	ctx, cancel := context.WithTimeout(a.opCtx(), 6*time.Second)
 	defer cancel()
 
@@ -588,8 +637,11 @@ func (a *App) RelaySupervisorStatus() (*cloudrelay.RelaySupervisorStatusResponse
 		return nil, err
 	}
 	if st != nil && !st.Active {
-		a.clearLocalSupervisorToken()
-		return &cloudrelay.RelaySupervisorStatusResponse{Active: false}, nil
+		if hadToken {
+			a.clearLocalSupervisorToken()
+		}
+		st.Remember = false
+		return st, nil
 	}
 	if st != nil {
 		st.Remember = supervisorRememberFromConfig()
@@ -653,25 +705,21 @@ func (a *App) RelayAdminChangePassword(currentAdminPassword, newAdminPassword st
 	return cli.AdminChangePassword(ctx, currentAdminPassword, newAdminPassword)
 }
 
-// RelaySupervisorLogout clears the locally stored supervisor session token.
+// RelaySupervisorLogout clears both the in-memory and persisted supervisor session.
 func (a *App) RelaySupervisorLogout() error {
-	cfg, err := config.LoadConfig()
+	return a.storeSupervisorToken("", false)
+}
+
+// RelayVerifyAdminPassword validates the Admin password server-side without
+// changing it. The UI gates the destructive Admin operations on this check.
+func (a *App) RelayVerifyAdminPassword(adminPassword string) error {
+	cli, err := a.supervisorRelayClient()
 	if err != nil {
 		return err
 	}
-	if cfg.CloudRelay == nil {
-		cfg.CloudRelay = config.DefaultCloudRelayConfig()
-	}
-	cfg.CloudRelay.SupervisorToken = ""
-	cfg.CloudRelay.ClearSupervisorToken = true
-	if err := config.SaveConfig(cfg); err != nil {
-		return err
-	}
-	a.applyCloudRelayConfig(cfg)
-	if svc := a.activeShareServiceClient(); svc != nil {
-		_, _ = svc.ReloadConfig(a.opCtx())
-	}
-	return nil
+	ctx, cancel := context.WithTimeout(a.opCtx(), 8*time.Second)
+	defer cancel()
+	return cli.VerifyAdminPassword(ctx, adminPassword)
 }
 
 // RelaySyncNow triggers an immediate delta sync (through gdrivetools-service if attached, else direct).

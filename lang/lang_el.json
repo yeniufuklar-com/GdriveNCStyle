@@ -2098,7 +2098,7 @@
   "settings_cloudrelay_client_name": "Όνομα συσκευής (Ετικέτα εμφάνισης)",
   "settings_cloudrelay_client_id": "ID συσκευής (Μόνο για ανάγνωση)",
   "settings_cloudrelay_sup_title": "🛡️ Πρόσβαση Επόπτη (Supervisor)",
-  "settings_cloudrelay_sup_desc": "Επαληθεύεται από τον διακομιστή αναμετάδοσης για προβολή, ακύρωση, διαγραφή εργασιών όλων των συσκευών και αλλαγή κωδικού επόπτη.",
+  "settings_cloudrelay_sup_desc": "Επαληθεύεται από τον διακομιστή αναμετάδοσης για προβολή, ακύρωση και διαγραφή εργασιών όλων των συσκευών.",
   "settings_cloudrelay_sup_active": "Ενεργό",
   "settings_cloudrelay_sup_inactive": "Ανενεργό",
   "settings_cloudrelay_sup_pass_ph": "Κωδικός επόπτη",
@@ -2162,5 +2162,12 @@
   "settings_cloudrelay_admin_confirm_admin": "Ο κωδικός Admin θα αλλάξει. Συνέχεια;",
   "settings_cloudrelay_admin_ok_sup": "✅ Ο κωδικός Supervisor άλλαξε· οι συνεδρίες των άλλων συσκευών τερματίστηκαν.",
   "settings_cloudrelay_admin_ok_revoke": "✅ Όλες οι συνεδρίες Supervisor τερματίστηκαν.",
-  "settings_cloudrelay_admin_ok_admin": "✅ Ο κωδικός Admin άλλαξε."
+  "settings_cloudrelay_admin_ok_admin": "✅ Ο κωδικός Admin άλλαξε.",
+  "settings_cloudrelay_sup_badge_relay_off": "Ενεργό (Ρελέ κλειστό)",
+  "settings_cloudrelay_admin_btn_verify": "Επαλήθευση",
+  "settings_cloudrelay_admin_verifying": "Επαλήθευση...",
+  "settings_cloudrelay_admin_verify_required": "Επαληθεύστε πρώτα τον τρέχοντα κωδικό διαχειριστή για να χρησιμοποιήσετε τις άλλες ενέργειες.",
+  "settings_cloudrelay_admin_verify_ok": "✅ Ο κωδικός διαχειριστή επαληθεύτηκε.",
+  "settings_cloudrelay_admin_verify_bad": "❌ Ο κωδικός διαχειριστή είναι λάθος.",
+  "settings_cloudrelay_admin_same_hint": "⚠️ Ο κωδικός διαχειριστή είναι ίδιος με τον κωδικό επόπτη. Ορίστε ξεχωριστό κωδικό διαχειριστή για ασφάλεια."
 }

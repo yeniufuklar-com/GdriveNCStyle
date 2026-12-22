@@ -2098,7 +2098,7 @@
   "settings_cloudrelay_client_name": "Cihaz Adı (Görünür Etiket)",
   "settings_cloudrelay_client_id": "Cihaz ID (Salt Okunur)",
   "settings_cloudrelay_sup_title": "🛡️ Supervisor Yetkisi",
-  "settings_cloudrelay_sup_desc": "Tüm cihazların bulut işlerini izlemek, iptal etmek, silmek ve parolayı değiştirmek için sunucu tarafından onaylanır.",
+  "settings_cloudrelay_sup_desc": "Tüm cihazların bulut işlerini izlemek, iptal etmek ve silmek için sunucu tarafından onaylanır.",
   "settings_cloudrelay_sup_active": "Aktif",
   "settings_cloudrelay_sup_inactive": "Pasif",
   "settings_cloudrelay_sup_pass_ph": "Supervisor parolası",
@@ -2162,5 +2162,12 @@
   "settings_cloudrelay_admin_confirm_admin": "Admin parolası değiştirilecek. Devam edilsin mi?",
   "settings_cloudrelay_admin_ok_sup": "✅ Supervisor parolası değiştirildi; diğer cihazların oturumları sonlandırıldı.",
   "settings_cloudrelay_admin_ok_revoke": "✅ Tüm Supervisor oturumları sonlandırıldı.",
-  "settings_cloudrelay_admin_ok_admin": "✅ Admin parolası değiştirildi."
+  "settings_cloudrelay_admin_ok_admin": "✅ Admin parolası değiştirildi.",
+  "settings_cloudrelay_sup_badge_relay_off": "Aktif (Röle Kapalı)",
+  "settings_cloudrelay_admin_btn_verify": "Doğrula",
+  "settings_cloudrelay_admin_verifying": "Doğrulanıyor...",
+  "settings_cloudrelay_admin_verify_required": "Diğer işlemler için önce mevcut Admin parolasını doğrulayın.",
+  "settings_cloudrelay_admin_verify_ok": "✅ Admin parolası doğrulandı.",
+  "settings_cloudrelay_admin_verify_bad": "❌ Admin parolası hatalı.",
+  "settings_cloudrelay_admin_same_hint": "⚠️ Admin parolanız Supervisor parolanızla aynı. Güvenlik için ayrı bir Admin parolası belirleyin."
 }

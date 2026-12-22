@@ -594,6 +594,10 @@ export function RelaySyncNow() {
   return window['go']['main']['App']['RelaySyncNow']();
 }
 
+export function RelayVerifyAdminPassword(arg1) {
+  return window['go']['main']['App']['RelayVerifyAdminPassword'](arg1);
+}
+
 export function RemoveGDriveAccount(arg1) {
   return window['go']['main']['App']['RemoveGDriveAccount'](arg1);
 }

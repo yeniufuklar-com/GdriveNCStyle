@@ -2098,7 +2098,7 @@
   "settings_cloudrelay_client_name": "اسم الجهاز (تسمية العرض)",
   "settings_cloudrelay_client_id": "معرّف الجهاز (للقراءة فقط)",
   "settings_cloudrelay_sup_title": "🛡️ صلاحية المشرف",
-  "settings_cloudrelay_sup_desc": "يتم التحقق منه عبر خادم المرحّل لعرض مهام جميع الأجهزة وإلغائها وحذفها وتغيير كلمة مرور المشرف.",
+  "settings_cloudrelay_sup_desc": "يتم التحقق منه عبر خادم المرحّل لعرض مهام جميع الأجهزة وإلغائها وحذفها.",
   "settings_cloudrelay_sup_active": "نشط",
   "settings_cloudrelay_sup_inactive": "غير نشط",
   "settings_cloudrelay_sup_pass_ph": "كلمة مرور المشرف",
@@ -2162,5 +2162,12 @@
   "settings_cloudrelay_admin_confirm_admin": "سيتم تغيير كلمة مرور المسؤول. هل تريد المتابعة؟",
   "settings_cloudrelay_admin_ok_sup": "✅ تم تغيير كلمة مرور Supervisor؛ وتم إنهاء جلسات الأجهزة الأخرى.",
   "settings_cloudrelay_admin_ok_revoke": "✅ تم إنهاء جميع جلسات Supervisor.",
-  "settings_cloudrelay_admin_ok_admin": "✅ تم تغيير كلمة مرور المسؤول."
+  "settings_cloudrelay_admin_ok_admin": "✅ تم تغيير كلمة مرور المسؤول.",
+  "settings_cloudrelay_sup_badge_relay_off": "نشط (الترحيل متوقف)",
+  "settings_cloudrelay_admin_btn_verify": "تحقق",
+  "settings_cloudrelay_admin_verifying": "جارٍ التحقق...",
+  "settings_cloudrelay_admin_verify_required": "تحقق من كلمة مرور المدير الحالية أولاً لاستخدام العمليات الأخرى.",
+  "settings_cloudrelay_admin_verify_ok": "✅ تم التحقق من كلمة مرور المدير.",
+  "settings_cloudrelay_admin_verify_bad": "❌ كلمة مرور المدير غير صحيحة.",
+  "settings_cloudrelay_admin_same_hint": "⚠️ كلمة مرور المدير مطابقة لكلمة مرور المشرف. عيّن كلمة مرور مدير منفصلة للأمان."
 }

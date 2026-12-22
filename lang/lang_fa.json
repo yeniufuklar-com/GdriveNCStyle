@@ -2098,7 +2098,7 @@
   "settings_cloudrelay_client_name": "نام دستگاه (برچسب نمایش)",
   "settings_cloudrelay_client_id": "شناسه دستگاه (فقط خواندنی)",
   "settings_cloudrelay_sup_title": "🛡️ دسترسی سرپرست (Supervisor)",
-  "settings_cloudrelay_sup_desc": "توسط سرور رله تأیید می‌شود تا کارهای همه دستگاه‌ها را مشاهده، لغو و حذف کرده و گذرواژه سرپرست را تغییر دهد.",
+  "settings_cloudrelay_sup_desc": "توسط سرور رله تأیید می‌شود تا کارهای همه دستگاه‌ها را مشاهده، لغو و حذف کند.",
   "settings_cloudrelay_sup_active": "فعال",
   "settings_cloudrelay_sup_inactive": "غیرفعال",
   "settings_cloudrelay_sup_pass_ph": "گذرواژه سرپرست",
@@ -2162,5 +2162,12 @@
   "settings_cloudrelay_admin_confirm_admin": "گذرواژه Admin تغییر می‌کند. ادامه می‌دهید؟",
   "settings_cloudrelay_admin_ok_sup": "✅ گذرواژه Supervisor تغییر کرد؛ نشست‌های دستگاه‌های دیگر پایان یافت.",
   "settings_cloudrelay_admin_ok_revoke": "✅ همه نشست‌های Supervisor پایان یافت.",
-  "settings_cloudrelay_admin_ok_admin": "✅ گذرواژه Admin تغییر کرد."
+  "settings_cloudrelay_admin_ok_admin": "✅ گذرواژه Admin تغییر کرد.",
+  "settings_cloudrelay_sup_badge_relay_off": "فعال (رله غیرفعال)",
+  "settings_cloudrelay_admin_btn_verify": "تأیید",
+  "settings_cloudrelay_admin_verifying": "در حال تأیید...",
+  "settings_cloudrelay_admin_verify_required": "برای استفاده از سایر عملیات، ابتدا رمز عبور فعلی مدیر را تأیید کنید.",
+  "settings_cloudrelay_admin_verify_ok": "✅ رمز عبور مدیر تأیید شد.",
+  "settings_cloudrelay_admin_verify_bad": "❌ رمز عبور مدیر نادرست است.",
+  "settings_cloudrelay_admin_same_hint": "⚠️ رمز عبور مدیر شما با رمز عبور ناظر یکسان است. برای امنیت، رمز عبور مدیر جداگانه‌ای تعیین کنید."
 }

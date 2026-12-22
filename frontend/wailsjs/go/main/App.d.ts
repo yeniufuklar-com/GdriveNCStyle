@@ -304,6 +304,8 @@ export function RelaySupervisorStatus():Promise<cloudrelay.RelaySupervisorStatus
 
 export function RelaySyncNow():Promise<shareservice.RelaySyncStatus>;
 
+export function RelayVerifyAdminPassword(arg1:string):Promise<void>;
+
 export function RemoveGDriveAccount(arg1:string):Promise<void>;
 
 export function RenameDriveFolder(arg1:string,arg2:string):Promise<void>;

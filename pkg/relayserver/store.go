@@ -408,13 +408,53 @@ func (s *Store) UpdateAdminPassword(newHash string) error {
 	return tx.Commit()
 }
 
+// IsAdminSameAsSupervisor reports whether Admin and Supervisor currently share
+// the same stored hash. This is true for installations upgraded from the single
+// Supervisor-password layout until a distinct Admin password is set.
+func (s *Store) IsAdminSameAsSupervisor() (bool, error) {
+	adminHash, err := s.GetAdminHash()
+	if err != nil {
+		return false, err
+	}
+	supHash, _, err := s.GetSupervisorAuthState()
+	if err != nil {
+		return false, err
+	}
+	return adminHash != "" && adminHash == supHash, nil
+}
+
 // BumpSupervisorVersion invalidates every issued supervisor token without changing the password.
 func (s *Store) BumpSupervisorVersion() (int64, error) {
-	hash, _, err := s.GetSupervisorAuthState()
+	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
 	}
-	return s.UpdateSupervisorPassword(hash)
+	defer func() { _ = tx.Rollback() }()
+
+	// Require an existing supervisor password so a bump cannot silently create
+	// state for an uninitialised database. Crucially, the hash itself is never
+	// rewritten here; a concurrent password rotation must not be clobbered.
+	var hash string
+	if err := tx.QueryRow(`SELECT value FROM relay_meta WHERE key = ?`, metaSupervisorHash).Scan(&hash); err != nil {
+		return 0, err
+	}
+	var verStr string
+	var curVer int64 = 1
+	if err := tx.QueryRow(`SELECT value FROM relay_meta WHERE key = ?`, metaSupervisorVersion).Scan(&verStr); err == nil {
+		if parsed, pErr := strconv.ParseInt(strings.TrimSpace(verStr), 10, 64); pErr == nil && parsed >= 1 {
+			curVer = parsed
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	newVer := curVer + 1
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO relay_meta(key, value) VALUES (?, ?)`, metaSupervisorVersion, FormatInt64(newVer)); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return newVer, nil
 }
 
 // GetSupervisorAuthState returns the stored Argon2id hash and current password version.

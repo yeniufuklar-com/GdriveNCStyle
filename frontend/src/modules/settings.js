@@ -18,7 +18,8 @@ import {
 import {
     setupCloudRelaySettingsUI,
     collectCloudRelayConfigFromUI,
-    refreshCloudRelaySupervisorStatusUI
+    refreshCloudRelaySupervisorStatusUI,
+    resetCloudRelayAdminGate
 } from './cloudRelaySettings.js';
 
 let autoSaveTimer = null;
@@ -363,6 +364,7 @@ export function setupSettingsUI(switchTabFn = null) {
             refreshNCShareTunnelCapabilities();
             refreshShareServiceStatusUI();
             refreshServiceLogsUI();
+            resetCloudRelayAdminGate();
             refreshCloudRelaySupervisorStatusUI();
         });
     }
@@ -596,6 +598,7 @@ export function setupSettingsUI(switchTabFn = null) {
             stopTailscaleLoginPolling();
             stopServiceStatusPolling();
             settingsModal.style.display = 'none';
+            resetCloudRelayAdminGate();
         });
     }
 
@@ -606,6 +609,7 @@ export function setupSettingsUI(switchTabFn = null) {
                 stopTailscaleLoginPolling();
                 stopServiceStatusPolling();
                 settingsModal.style.display = 'none';
+                resetCloudRelayAdminGate();
                 logAction('INFO', t('msg_config_saved') || 'Ayarlar kaydedildi.');
                 await showAppAlert(t('msg_config_saved') || 'Ayarlar başarıyla kaydedildi!');
             } catch (err) {
@@ -620,6 +624,7 @@ export function setupSettingsUI(switchTabFn = null) {
                 stopTailscaleLoginPolling();
                 stopServiceStatusPolling();
                 settingsModal.style.display = 'none';
+                resetCloudRelayAdminGate();
             }
         });
     }

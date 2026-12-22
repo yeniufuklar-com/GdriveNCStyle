@@ -136,6 +136,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/supervisor/password", s.withAPIAuth(s.handleSupervisorPassword))
 	s.mux.HandleFunc("POST /api/v1/supervisor/revoke-all", s.withAPIAuth(s.handleSupervisorRevokeAll))
 	s.mux.HandleFunc("POST /api/v1/admin/password", s.withAPIAuth(s.handleAdminPassword))
+	s.mux.HandleFunc("POST /api/v1/admin/verify", s.withAPIAuth(s.handleAdminVerify))
 
 	s.mux.HandleFunc("GET /api/v1/clients", s.withAPIAuth(s.handleListClients))
 
@@ -227,9 +228,11 @@ func (s *Server) withAPIAuth(next func(http.ResponseWriter, *http.Request, reqId
 			clientName: clientName,
 		}
 
-		// Optional X-Supervisor-Token header. If present on endpoints other than
-		// supervisor/status, an invalid/outdated token returns 401 supervisor_token_invalid
-		// so clients immediately detect password rotation.
+		// Optional X-Supervisor-Token header. On supervisor-authorized endpoints an
+		// invalid/outdated token returns 401 supervisor_token_invalid so clients
+		// immediately detect password rotation. Admin-password-authenticated endpoints
+		// (plus login/status) must keep working even when the client still carries an
+		// old Supervisor token after a password reset or rotation.
 		if supToken := strings.TrimSpace(r.Header.Get("X-Supervisor-Token")); supToken != "" {
 			_, ver, err := s.store.GetSupervisorAuthState()
 			if err != nil {
@@ -237,7 +240,7 @@ func (s *Server) withAPIAuth(next func(http.ResponseWriter, *http.Request, reqId
 				return
 			}
 			if _, vErr := VerifySupervisorToken(s.masterKey, supToken, ver, s.nowFunc()); vErr != nil {
-				if r.URL.Path != "/api/v1/supervisor/status" && r.URL.Path != "/api/v1/supervisor/auth" {
+				if !supervisorTokenOptionalPath(r.URL.Path) {
 					writeError(w, http.StatusUnauthorized, "supervisor_token_invalid", "supervisor oturumu geçersiz veya parola değiştirildi")
 					return
 				}
@@ -247,6 +250,23 @@ func (s *Server) withAPIAuth(next func(http.ResponseWriter, *http.Request, reqId
 		}
 
 		next(w, r, id)
+	}
+}
+
+// supervisorTokenOptionalPath lists endpoints that authenticate their own
+// credentials (Supervisor login or Admin password) or report session state, so
+// a stale X-Supervisor-Token header must not mask the real authentication result.
+func supervisorTokenOptionalPath(path string) bool {
+	switch path {
+	case "/api/v1/supervisor/auth",
+		"/api/v1/supervisor/status",
+		"/api/v1/supervisor/password",
+		"/api/v1/supervisor/revoke-all",
+		"/api/v1/admin/password",
+		"/api/v1/admin/verify":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -328,9 +348,15 @@ func (s *Server) handleSupervisorStatus(w http.ResponseWriter, _ *http.Request, 
 		writeError(w, http.StatusInternalServerError, "internal_error", "supervisor durumu okunamadı")
 		return
 	}
+	adminSame, err := s.store.IsAdminSameAsSupervisor()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "admin durumu okunamadı")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"active":           id.isSupervisor,
-		"password_version": ver,
+		"active":                   id.isSupervisor,
+		"password_version":         ver,
+		"admin_same_as_supervisor": adminSame,
 	})
 }
 
@@ -464,6 +490,30 @@ func (s *Server) handleAdminPassword(w http.ResponseWriter, r *http.Request, _ r
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleAdminVerify checks the Admin password without changing it. The UI uses
+// this to unlock the destructive Admin operations for the current panel session.
+func (s *Server) handleAdminVerify(w http.ResponseWriter, r *http.Request, _ reqIdentity) {
+	var req struct {
+		AdminPassword string `json:"admin_password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "geçersiz JSON gövdesi")
+		return
+	}
+	if !s.verifyAdmin(w, r, req.AdminPassword) {
+		return
+	}
+	adminSame, err := s.store.IsAdminSameAsSupervisor()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "admin durumu okunamadı")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                       true,
+		"admin_same_as_supervisor": adminSame,
+	})
 }
 
 func (s *Server) handleListClients(w http.ResponseWriter, _ *http.Request, id reqIdentity) {

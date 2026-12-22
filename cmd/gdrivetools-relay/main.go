@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -19,7 +20,14 @@ import (
 	"gdrive_mirror_wails/pkg/relayserver"
 )
 
-const RelayServerVersion = "3.11.15"
+const RelayServerVersion = "3.11.16"
+
+const installedRelayEnvFile = "/etc/gdrivetools-relay/relay.env"
+
+var (
+	errResetPasswordWeak  = errors.New("parola en az 8 karakter olmalıdır")
+	errResetPasswordBlank = errors.New("parola yalnızca boşluklardan oluşamaz")
+)
 
 func envOr(key, fallback string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
@@ -35,6 +43,124 @@ func envIntOr(key string, fallback int) int {
 		}
 	}
 	return fallback
+}
+
+// resolveRelayDataDir finds the relay data directory using the same precedence
+// for the server and the reset commands: explicit flag > RELAY_DATA_DIR >
+// installed /etc/gdrivetools-relay/relay.env > portable default.
+func resolveRelayDataDir(explicit, envValue, envFile string) string {
+	if v := strings.TrimSpace(explicit); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(envValue); v != "" {
+		return v
+	}
+	if v := readEnvFileValue(envFile, "RELAY_DATA_DIR"); v != "" {
+		return v
+	}
+	return relayserver.DefaultDataDir
+}
+
+func readEnvFileValue(path, key string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
+		k, v, ok := strings.Cut(line, "=")
+		if !ok || strings.TrimSpace(k) != key {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if len(v) >= 2 {
+			if (v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'') {
+				v = v[1 : len(v)-1]
+			}
+		}
+		return strings.TrimSpace(v)
+	}
+	return ""
+}
+
+func relayDatabasePath(dataDir string) string {
+	dir := strings.TrimSpace(dataDir)
+	if dir == "" {
+		dir = relayserver.DefaultDataDir
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	return filepath.Join(dir, relayserver.DatabaseFileName)
+}
+
+func openExistingStoreForReset(dbPath string) (*relayserver.Store, error) {
+	st, err := os.Stat(dbPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("veritabanı bulunamadı: %s (yanlış veri dizini olabilir; kurulu VPS'te --data-dir /var/lib/gdrivetools-relay kullanın)", dbPath)
+		}
+		return nil, err
+	}
+	if st.IsDir() {
+		return nil, fmt.Errorf("veritabanı yolu bir dizin: %s", dbPath)
+	}
+	return relayserver.OpenStore(dbPath)
+}
+
+func chooseResetPassword(raw string) (plain, generated string, err error) {
+	if raw == "" {
+		g, gErr := relayserver.GenerateRandomPassword(20)
+		if gErr != nil {
+			return "", "", fmt.Errorf("rastgele parola üretilemedi: %w", gErr)
+		}
+		return g, g, nil
+	}
+	if strings.TrimSpace(raw) == "" {
+		return "", "", errResetPasswordBlank
+	}
+	if len(raw) < 8 {
+		return "", "", errResetPasswordWeak
+	}
+	return raw, "", nil
+}
+
+func resetSupervisorPasswordInStore(store *relayserver.Store, raw string) (int64, string, error) {
+	plain, generated, err := chooseResetPassword(raw)
+	if err != nil {
+		return 0, "", err
+	}
+	hash, err := relayserver.HashPassword(plain)
+	if err != nil {
+		return 0, "", fmt.Errorf("parola hash'lenemedi: %w", err)
+	}
+	newVer, err := store.UpdateSupervisorPassword(hash)
+	if err != nil {
+		return 0, "", fmt.Errorf("parola güncellenemedi: %w", err)
+	}
+	return newVer, generated, nil
+}
+
+func resetAdminPasswordInStore(store *relayserver.Store, raw string) (string, error) {
+	plain, generated, err := chooseResetPassword(raw)
+	if err != nil {
+		return "", err
+	}
+	hash, err := relayserver.HashPassword(plain)
+	if err != nil {
+		return "", fmt.Errorf("parola hash'lenemedi: %w", err)
+	}
+	if err := store.UpdateAdminPassword(hash); err != nil {
+		return "", fmt.Errorf("parola güncellenemedi: %w", err)
+	}
+	return generated, nil
 }
 
 func main() {
@@ -62,89 +188,63 @@ func main() {
 
 func runResetSupervisorPassword(args []string) int {
 	fs := flag.NewFlagSet("reset-supervisor-password", flag.ContinueOnError)
-	dataDir := fs.String("data-dir", envOr("RELAY_DATA_DIR", relayserver.DefaultDataDir), "Röle veri dizini")
+	dataDir := fs.String("data-dir", "", "Röle veri dizini (boşsa RELAY_DATA_DIR veya /etc/gdrivetools-relay/relay.env kullanılır)")
 	newPass := fs.String("password", "", "Yeni supervisor parolası (boşsa rastgele üretilir)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 
-	dbPath := filepath.Join(*dataDir, relayserver.DatabaseFileName)
-	store, err := relayserver.OpenStore(dbPath)
+	dbPath := relayDatabasePath(resolveRelayDataDir(*dataDir, os.Getenv("RELAY_DATA_DIR"), installedRelayEnvFile))
+	store, err := openExistingStoreForReset(dbPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Veritabanı açılamadı: %v\n", err)
 		return 1
 	}
 	defer store.Close()
 
-	plain := strings.TrimSpace(*newPass)
-	if plain == "" {
-		g, gErr := relayserver.GenerateRandomPassword(20)
-		if gErr != nil {
-			fmt.Fprintf(os.Stderr, "Rastgele parola üretilemedi: %v\n", gErr)
-			return 1
+	newVer, generated, err := resetSupervisorPasswordInStore(store, *newPass)
+	if err != nil {
+		if errors.Is(err, errResetPasswordWeak) || errors.Is(err, errResetPasswordBlank) {
+			fmt.Fprintf(os.Stderr, "Hata: %v.\n", err)
+			return 2
 		}
-		plain = g
-	}
-	if len(plain) < 8 {
-		fmt.Fprintln(os.Stderr, "Hata: supervisor parolası en az 8 karakter olmalıdır.")
-		return 2
-	}
-	hash, err := relayserver.HashPassword(plain)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Parola hash'lenemedi: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Hata: %v\n", err)
 		return 1
 	}
-	newVer, err := store.UpdateSupervisorPassword(hash)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Parola güncellenemedi: %v\n", err)
-		return 1
-	}
-	fmt.Printf("Supervisor parolası sıfırlandı (password_version=%d).\n", newVer)
-	if strings.TrimSpace(*newPass) == "" {
-		fmt.Printf("Yeni rastgele parola: %s\n", plain)
+	fmt.Printf("Supervisor parolası sıfırlandı (password_version=%d).\nVeritabanı: %s\n", newVer, dbPath)
+	if generated != "" {
+		fmt.Printf("Yeni rastgele parola: %s\n", generated)
 	}
 	return 0
 }
 
 func runResetAdminPassword(args []string) int {
 	fs := flag.NewFlagSet("reset-admin-password", flag.ContinueOnError)
-	dataDir := fs.String("data-dir", envOr("RELAY_DATA_DIR", relayserver.DefaultDataDir), "Röle veri dizini")
+	dataDir := fs.String("data-dir", "", "Röle veri dizini (boşsa RELAY_DATA_DIR veya /etc/gdrivetools-relay/relay.env kullanılır)")
 	newPass := fs.String("password", "", "Yeni admin parolası (boşsa rastgele üretilir)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	store, err := relayserver.OpenStore(filepath.Join(*dataDir, relayserver.DatabaseFileName))
+	dbPath := relayDatabasePath(resolveRelayDataDir(*dataDir, os.Getenv("RELAY_DATA_DIR"), installedRelayEnvFile))
+	store, err := openExistingStoreForReset(dbPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Veritabanı açılamadı: %v\n", err)
 		return 1
 	}
 	defer store.Close()
 
-	plain := strings.TrimSpace(*newPass)
-	if plain == "" {
-		g, gErr := relayserver.GenerateRandomPassword(20)
-		if gErr != nil {
-			fmt.Fprintf(os.Stderr, "Rastgele parola üretilemedi: %v\n", gErr)
-			return 1
-		}
-		plain = g
-	}
-	if len(plain) < 8 {
-		fmt.Fprintln(os.Stderr, "Hata: admin parolası en az 8 karakter olmalıdır.")
-		return 2
-	}
-	hash, err := relayserver.HashPassword(plain)
+	generated, err := resetAdminPasswordInStore(store, *newPass)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Parola hash'lenemedi: %v\n", err)
+		if errors.Is(err, errResetPasswordWeak) || errors.Is(err, errResetPasswordBlank) {
+			fmt.Fprintf(os.Stderr, "Hata: %v.\n", err)
+			return 2
+		}
+		fmt.Fprintf(os.Stderr, "Hata: %v\n", err)
 		return 1
 	}
-	if err := store.UpdateAdminPassword(hash); err != nil {
-		fmt.Fprintf(os.Stderr, "Parola güncellenemedi: %v\n", err)
-		return 1
-	}
-	fmt.Println("Admin parolası sıfırlandı.")
-	if strings.TrimSpace(*newPass) == "" {
-		fmt.Printf("Yeni rastgele admin parolası: %s\n", plain)
+	fmt.Printf("Admin parolası sıfırlandı.\nVeritabanı: %s\n", dbPath)
+	if generated != "" {
+		fmt.Printf("Yeni rastgele admin parolası: %s\n", generated)
 	}
 	return 0
 }
@@ -155,7 +255,7 @@ func runServer(args []string) int {
 
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.StringVar(&cfg.ListenAddr, "listen", envOr("RELAY_LISTEN", cfg.ListenAddr), "HTTP/TLS dinleme adresi")
-	fs.StringVar(&cfg.DataDir, "data-dir", envOr("RELAY_DATA_DIR", cfg.DataDir), "Röle veri dizini")
+	dataDirFlag := fs.String("data-dir", "", "Röle veri dizini (boşsa RELAY_DATA_DIR veya /etc/gdrivetools-relay/relay.env kullanılır)")
 	fs.StringVar(&cfg.TLSCertFile, "tls-cert", envOr("RELAY_TLS_CERT", ""), "TLS sertifika dosyası (PEM)")
 	fs.StringVar(&cfg.TLSKeyFile, "tls-key", envOr("RELAY_TLS_KEY", ""), "TLS özel anahtar dosyası (PEM)")
 	fs.StringVar(&cfg.APIUsername, "api-user", envOr("RELAY_API_USER", ""), "API Basic Auth kullanıcı adı")
@@ -171,6 +271,10 @@ func runServer(args []string) int {
 	fs.IntVar(&cfg.MaxPerHost, "max-per-host", envIntOr("RELAY_MAX_PER_HOST", cfg.MaxPerHost), "Host başına maksimum eşzamanlı aktarım")
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+	cfg.DataDir = resolveRelayDataDir(*dataDirFlag, os.Getenv("RELAY_DATA_DIR"), installedRelayEnvFile)
+	if abs, err := filepath.Abs(cfg.DataDir); err == nil {
+		cfg.DataDir = abs
 	}
 	cfg.Normalize()
 
@@ -189,6 +293,7 @@ func runServer(args []string) int {
 		log.Fatalf("[gdrivetools-relay] veritabanı hatası: %v", err)
 	}
 	defer store.Close()
+	log.Printf("[gdrivetools-relay] veritabanı: %s", dbPath)
 
 	supExisted := store.HasSupervisorPassword()
 	generatedPass, err := store.EnsureSupervisorPassword(cfg.InitialSupervisorPassword)

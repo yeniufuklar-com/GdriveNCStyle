@@ -4,6 +4,22 @@ Bu projedeki tüm önemli değişiklikler bu dosyada belgelenecektir.
 Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve [SemVer](https://semver.org/lang/tr/) sürümleme modeline dayanır.
 
 ## [Unreleased]
+## [3.11.16] - 2026-12-22
+
+### Fixed
+- **`gdrivetools-relay` parola sıfırlama:** `reset-supervisor-password` ve `reset-admin-password` artık kurulu `/etc/gdrivetools-relay/relay.env` içindeki `RELAY_DATA_DIR` değerini otomatik kullanır; olmayan veritabanında yeni DB oluşturmaz, parolaları kırpmaz ve kullandığı veritabanı yolunu yazar.
+- Eski bir Supervisor token'ı, Admin parolasıyla yetkilendirilen doğrulama ve parola değiştirme uç noktalarını artık engellemez.
+- Supervisor parola sürümü artırılırken parola hash'i yeniden yazılmaz (eşzamanlı parola değişimiyle yarış önlenir).
+
+### Added
+- **Admin parola doğrulama ucu:** `POST /api/v1/admin/verify` ve `GET /api/v1/supervisor/status` yanıtında `admin_same_as_supervisor` bilgisi.
+- **Masaüstü Admin doğrulama kilidi:** Ana Yönetici işlemleri, mevcut Admin parolası `/api/v1/admin/verify` ile doğrulanmadan pasif kalır; parola diske yazılmaz, panel kapanınca veya mevcut parola alanı değişince kilitlenir.
+- **Bellek içi geçici Supervisor oturumu:** “Bu cihazda hatırla” işaretsizken token yalnızca uygulama belleğinde tutulur; işaretliyken 30 gün şifreli saklanır. Eski sürümlerden kalan geçici disk token’ları açılışta temizlenir.
+- **İlk geçiş uyarısı:** Admin ve Supervisor parolasının aynı olduğu durumlar için `admin_same_as_supervisor` bilgisi kullanılarak uyarı gösterilir.
+
+### Changed
+- Supervisor oturum rozetleri “Aktif (Röle Kapalı)” durumunu gösterir ve dil değişiminde dinamik olarak yenilenir.
+- 9 dilde Supervisor açıklaması güncellendi; Supervisor’ın parola değiştirebildiği ifadesi kaldırıldı.
 ## [3.11.15] - 2026-12-22
 
 ### Added

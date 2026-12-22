@@ -56,6 +56,21 @@ func TestRelayServerClient_LifecycleSupervisorAndSSE(t *testing.T) {
 			OK: true, SupervisorToken: "tok-v2", PasswordVersion: 2,
 		})
 	})
+	mux.HandleFunc("GET /api/v1/supervisor/status", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(RelaySupervisorStatusResponse{
+			Active: true, PasswordVersion: 2, AdminSameAsSupervisor: true,
+		})
+	})
+	mux.HandleFunc("POST /api/v1/admin/verify", func(w http.ResponseWriter, r *http.Request) {
+		var in map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if in["admin_password"] != "admin-pass" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "invalid_admin_password", "msg": "bad"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "admin_same_as_supervisor": false})
+	})
 	mux.HandleFunc("GET /api/v1/jobs", func(w http.ResponseWriter, r *http.Request) {
 		if tok := r.Header.Get("X-Supervisor-Token"); tok == "tok-v1" && ver.Load() == 2 {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -106,6 +121,16 @@ func TestRelayServerClient_LifecycleSupervisorAndSSE(t *testing.T) {
 	auth, err := cli.SupervisorAuth(context.Background(), "good-pass")
 	if err != nil || auth.SupervisorToken != "tok-v1" {
 		t.Fatalf("SupervisorAuth failed: %+v err=%v", auth, err)
+	}
+	status, err := cli.SupervisorStatus(context.Background())
+	if err != nil || !status.Active || !status.AdminSameAsSupervisor {
+		t.Fatalf("SupervisorStatus failed: %+v err=%v", status, err)
+	}
+	if err := cli.VerifyAdminPassword(context.Background(), "admin-pass"); err != nil {
+		t.Fatalf("VerifyAdminPassword failed: %v", err)
+	}
+	if err := cli.VerifyAdminPassword(context.Background(), "wrong-admin"); err == nil {
+		t.Fatal("VerifyAdminPassword must surface invalid_admin_password")
 	}
 
 	// Rotate password -> old token rejected with ErrSupervisorTokenInvalid.

@@ -2098,7 +2098,7 @@
   "settings_cloudrelay_client_name": "Device Name (Display Label)",
   "settings_cloudrelay_client_id": "Device ID (Read-only)",
   "settings_cloudrelay_sup_title": "🛡️ Supervisor Access",
-  "settings_cloudrelay_sup_desc": "Verified by the relay server to view, cancel, delete all devices' jobs, and rotate the supervisor password.",
+  "settings_cloudrelay_sup_desc": "Verified by the relay server to view, cancel, and delete all devices' jobs.",
   "settings_cloudrelay_sup_active": "Active",
   "settings_cloudrelay_sup_inactive": "Inactive",
   "settings_cloudrelay_sup_pass_ph": "Supervisor password",
@@ -2162,5 +2162,12 @@
   "settings_cloudrelay_admin_confirm_admin": "The Admin password will be changed. Continue?",
   "settings_cloudrelay_admin_ok_sup": "✅ Supervisor password changed; other devices' sessions were terminated.",
   "settings_cloudrelay_admin_ok_revoke": "✅ All Supervisor sessions were terminated.",
-  "settings_cloudrelay_admin_ok_admin": "✅ Admin password changed."
+  "settings_cloudrelay_admin_ok_admin": "✅ Admin password changed.",
+  "settings_cloudrelay_sup_badge_relay_off": "Active (Relay Off)",
+  "settings_cloudrelay_admin_btn_verify": "Verify",
+  "settings_cloudrelay_admin_verifying": "Verifying...",
+  "settings_cloudrelay_admin_verify_required": "Verify the current Admin password first to use the other operations.",
+  "settings_cloudrelay_admin_verify_ok": "✅ Admin password verified.",
+  "settings_cloudrelay_admin_verify_bad": "❌ Admin password is incorrect.",
+  "settings_cloudrelay_admin_same_hint": "⚠️ Your Admin password is the same as your Supervisor password. Set a separate Admin password for security."
 }

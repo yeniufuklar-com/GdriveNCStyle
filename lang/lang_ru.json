@@ -2098,7 +2098,7 @@
   "settings_cloudrelay_client_name": "Имя устройства (Отображаемая метка)",
   "settings_cloudrelay_client_id": "ID устройства (Только чтение)",
   "settings_cloudrelay_sup_title": "🛡️ Доступ супервизора",
-  "settings_cloudrelay_sup_desc": "Подтверждается сервером ретрансляции для просмотра, отмены и удаления задач всех устройств и смены пароля супервизора.",
+  "settings_cloudrelay_sup_desc": "Подтверждается сервером ретрансляции для просмотра, отмены и удаления задач всех устройств.",
   "settings_cloudrelay_sup_active": "Активно",
   "settings_cloudrelay_sup_inactive": "Неактивно",
   "settings_cloudrelay_sup_pass_ph": "Пароль супервизора",
@@ -2162,5 +2162,12 @@
   "settings_cloudrelay_admin_confirm_admin": "Пароль Admin будет изменён. Продолжить?",
   "settings_cloudrelay_admin_ok_sup": "✅ Пароль Supervisor изменён; сессии других устройств завершены.",
   "settings_cloudrelay_admin_ok_revoke": "✅ Все сессии Supervisor завершены.",
-  "settings_cloudrelay_admin_ok_admin": "✅ Пароль Admin изменён."
+  "settings_cloudrelay_admin_ok_admin": "✅ Пароль Admin изменён.",
+  "settings_cloudrelay_sup_badge_relay_off": "Активно (Relay выключен)",
+  "settings_cloudrelay_admin_btn_verify": "Проверить",
+  "settings_cloudrelay_admin_verifying": "Проверка...",
+  "settings_cloudrelay_admin_verify_required": "Сначала подтвердите текущий пароль администратора, чтобы использовать остальные операции.",
+  "settings_cloudrelay_admin_verify_ok": "✅ Пароль администратора подтверждён.",
+  "settings_cloudrelay_admin_verify_bad": "❌ Неверный пароль администратора.",
+  "settings_cloudrelay_admin_same_hint": "⚠️ Ваш пароль администратора совпадает с паролем супервизора. Для безопасности задайте отдельный пароль администратора."
 }

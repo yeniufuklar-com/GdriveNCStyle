@@ -1741,11 +1741,73 @@ console.log('✅ Suite 22 passed: Configurable tab visibility markup, NCommander
 }
 console.log('✅ Column width normalization checks passed.');
 
+// =========================================================================
+console.log('\n--- Suite 23: Admin verification gate, badges and language refresh ---');
+{
+    const indexHtml = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+    const cloudRelaySettingsJs = fs.readFileSync(path.join(__dirname, 'src', 'modules', 'cloudRelaySettings.js'), 'utf8');
+    const settingsJs = fs.readFileSync(path.join(__dirname, 'src', 'modules', 'settings.js'), 'utf8');
+    const mainJs = fs.readFileSync(path.join(__dirname, 'src', 'main.js'), 'utf8');
+
+    assert.ok(/<fieldset id="cloudrelay-admin-protected" disabled/.test(indexHtml),
+        'Admin-only fields must be inside a default-disabled fieldset');
+    const verifyPos = indexHtml.indexOf('id="btn-cloudrelay-admin-verify"');
+    const adminPassPos = indexHtml.indexOf('id="cloudrelay-admin-password"');
+    const protectedPos = indexHtml.indexOf('id="cloudrelay-admin-protected"');
+    assert.ok(verifyPos > 0 && adminPassPos > 0 && verifyPos > adminPassPos && verifyPos < protectedPos,
+        'Current Admin password and its Verify button must remain outside the protected fieldset');
+    assert.ok(indexHtml.includes('id="cloudrelay-admin-same-hint"'),
+        'index.html must include the admin_same_as_supervisor warning');
+    assert.ok(indexHtml.includes('id="cloudrelay-admin-gate-hint"'),
+        'index.html must include the verify-first hint');
+
+    assert.ok(cloudRelaySettingsJs.includes('RelayVerifyAdminPassword'),
+        'cloudRelaySettings.js must call RelayVerifyAdminPassword');
+    assert.ok(cloudRelaySettingsJs.includes('resetCloudRelayAdminGate(') &&
+        cloudRelaySettingsJs.includes('setCloudRelayAdminLocked('),
+        'cloudRelaySettings.js must implement the admin gate state');
+    assert.ok(/resetCloudRelayAdminGate\(\{ keepResult: true \}\)/.test(cloudRelaySettingsJs),
+        'Admin password change must clear and relock the gate while keeping the result message');
+    assert.ok(cloudRelaySettingsJs.includes('admin_same_as_supervisor'),
+        'cloudRelaySettings.js must consume admin_same_as_supervisor');
+    assert.ok(cloudRelaySettingsJs.includes('settings_cloudrelay_sup_badge_relay_off'),
+        'cloudRelaySettings.js must render the Active (Relay Off) badge state');
+    assert.ok(settingsJs.includes('resetCloudRelayAdminGate()'),
+        'settings.js must reset the admin gate on settings open/close');
+    assert.ok(mainJs.includes('refreshCloudRelayBadgeTexts()'),
+        'main.js must refresh dynamic relay badge text on language change');
+
+    for (const badgeId of ['cloudrelay-supervisor-badge', 'cloudrelay-status-badge']) {
+        const tag = indexHtml.match(new RegExp(`<span[^>]*id="${badgeId}"[^>]*>`));
+        assert.ok(tag, `index.html must define ${badgeId}`);
+        assert.ok(!tag[0].includes('data-i18n'),
+            `${badgeId} must not carry a static data-i18n label (it overwrites live state)`);
+    }
+
+    const newKeys = [
+        'settings_cloudrelay_sup_badge_relay_off',
+        'settings_cloudrelay_admin_btn_verify',
+        'settings_cloudrelay_admin_verifying',
+        'settings_cloudrelay_admin_verify_required',
+        'settings_cloudrelay_admin_verify_ok',
+        'settings_cloudrelay_admin_verify_bad',
+        'settings_cloudrelay_admin_same_hint'
+    ];
+    for (const lang of supportedLangs) {
+        const dict = JSON.parse(fs.readFileSync(path.join(rootDir, 'lang', `lang_${lang}.json`), 'utf8'));
+        for (const key of newKeys) {
+            assert.ok(typeof dict[key] === 'string' && dict[key].trim().length > 0,
+                `lang_${lang}.json must define ${key}`);
+        }
+        assert.ok(!/parolayı değiştirmek|rotate the supervisor password|Supervisor-Passwort zu ändern/i.test(dict.settings_cloudrelay_sup_desc),
+            `lang_${lang}.json supervisor description must not claim password rotation`);
+    }
+}
+console.log('✅ Suite 23 passed: Admin verify gate, dynamic badges and 9-language keys verified.');
+
 console.log('\n=======================================================');
-console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED (22/22)!');
+console.log('🎉 ALL FRONTEND REGRESSION & SECURITY TESTS PASSED (23/23)!');
 console.log('=======================================================\n');
-
-
 
 
 

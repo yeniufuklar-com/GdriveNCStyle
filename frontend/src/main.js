@@ -51,7 +51,8 @@ import {
     renderServiceStatusInfo
 } from './modules/serviceSettings.js';
 import {
-    applyCloudRelayConfigToUI
+    applyCloudRelayConfigToUI,
+    refreshCloudRelayBadgeTexts
 } from './modules/cloudRelaySettings.js';
 import {
     setupCloudRelayJobsUI
@@ -848,6 +849,7 @@ function initApp() {
         onNCommanderLanguageChanged();
         document.title = `${t('app_name', 'GDrive Araçları')} v${APP_VERSION}`;
         refreshServiceToolbarBadge();
+        refreshCloudRelayBadgeTexts();
     });
 
     // Setup Wails backend push events

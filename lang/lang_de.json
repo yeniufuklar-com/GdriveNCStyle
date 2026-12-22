@@ -2098,7 +2098,7 @@
   "settings_cloudrelay_client_name": "Gerätename (Anzeigelabel)",
   "settings_cloudrelay_client_id": "Geräte-ID (Schreibgeschützt)",
   "settings_cloudrelay_sup_title": "🛡️ Supervisor-Zugriff",
-  "settings_cloudrelay_sup_desc": "Vom Relay-Server verifiziert, um Aufträge aller Geräte anzuzeigen, abzubrechen, zu löschen und das Supervisor-Passwort zu ändern.",
+  "settings_cloudrelay_sup_desc": "Vom Relay-Server verifiziert, um Aufträge aller Geräte anzuzeigen, abzubrechen und zu löschen.",
   "settings_cloudrelay_sup_active": "Aktiv",
   "settings_cloudrelay_sup_inactive": "Inaktiv",
   "settings_cloudrelay_sup_pass_ph": "Supervisor-Passwort",
@@ -2162,5 +2162,12 @@
   "settings_cloudrelay_admin_confirm_admin": "Das Admin-Passwort wird geändert. Fortfahren?",
   "settings_cloudrelay_admin_ok_sup": "✅ Supervisor-Passwort geändert; Sitzungen anderer Geräte wurden beendet.",
   "settings_cloudrelay_admin_ok_revoke": "✅ Alle Supervisor-Sitzungen wurden beendet.",
-  "settings_cloudrelay_admin_ok_admin": "✅ Admin-Passwort geändert."
+  "settings_cloudrelay_admin_ok_admin": "✅ Admin-Passwort geändert.",
+  "settings_cloudrelay_sup_badge_relay_off": "Aktiv (Relay aus)",
+  "settings_cloudrelay_admin_btn_verify": "Prüfen",
+  "settings_cloudrelay_admin_verifying": "Wird geprüft...",
+  "settings_cloudrelay_admin_verify_required": "Bestätigen Sie zuerst das aktuelle Admin-Passwort, um die anderen Vorgänge zu nutzen.",
+  "settings_cloudrelay_admin_verify_ok": "✅ Admin-Passwort bestätigt.",
+  "settings_cloudrelay_admin_verify_bad": "❌ Admin-Passwort ist falsch.",
+  "settings_cloudrelay_admin_same_hint": "⚠️ Ihr Admin-Passwort ist identisch mit dem Supervisor-Passwort. Legen Sie aus Sicherheitsgründen ein separates Admin-Passwort fest."
 }

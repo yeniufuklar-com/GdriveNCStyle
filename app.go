@@ -36,7 +36,7 @@ import (
 //go:embed lang/*.json
 var langFS embed.FS
 
-const AppVersion = "3.11.15"
+const AppVersion = "3.11.16"
 
 func (a *App) GetAppVersion() string {
 	return AppVersion
@@ -139,6 +139,11 @@ type App struct {
 	directRelayMu     sync.Mutex
 	directRelayCancel context.CancelFunc
 	directRelayStatus shareservice.RelaySyncStatus
+
+	// relaySupSessionMu guards the in-memory (remember=false) supervisor session
+	// token. Temporary tokens are never written to config.json.
+	relaySupSessionMu    sync.Mutex
+	relaySessionSupToken string
 
 	// Package-internal seams (nil = production default) so tests never reach
 	// real OAuth, credentials, tokens or the user's config files.
@@ -1411,6 +1416,10 @@ func (a *App) GetConfig() (*config.AppConfig, error) {
 	}
 	if cfg != nil && cfg.CloudRelay != nil {
 		cfg.CloudRelay.SanitizeForUI()
+		if a.sessionSupervisorToken() != "" {
+			cfg.CloudRelay.SupervisorActive = true
+			cfg.CloudRelay.SupervisorRemember = false
+		}
 	}
 	return cfg, err
 }
@@ -1631,10 +1640,6 @@ func (a *App) EnsureAuthenticated() bool {
 	}
 	return true
 }
-
-
-
-
 
 // ScanDuplicateFolders returns a preview of duplicate folder groups without modifying any files
 func (a *App) ScanDuplicateFolders(driveFolderID string) (*gdrive.DedupResult, error) {
@@ -3100,8 +3105,6 @@ func (a *App) NCCalculateFileHash(sourceKind string, filePath string, hashType s
 	return a.ncManager.CalculateFileHash(a.opCtx(), sourceKind, filePath, hashType)
 }
 
-
-
 // NCTestRemoteConnection tests connectivity to remote FTP/SFTP/NCShare/GDriveLink source
 func (a *App) NCTestRemoteConnection(profile config.RemoteServerProfile) (bool, error) {
 	if a.ncManager == nil {
@@ -3806,6 +3809,7 @@ func (a *App) applyCloudRelayConfig(cfg *config.AppConfig) {
 		_ = config.SaveConfig(cfg)
 	}
 	relayCfg := cfg.CloudRelayConfigValue()
+	a.applySessionSupervisorToken(&relayCfg)
 	if !relayCfg.Enabled {
 		a.ncManager.SetCloudRelay(ncommander.NewNCommanderCloudRelayBridge(&relayCfg, nil, nil, a.defaultAccountID))
 		a.stopDirectRelaySyncLoop()
@@ -3917,4 +3921,3 @@ func (a *App) NCUninstallCloudflared() error {
 	a.LogToUI("INFO", i18n.T("log_app_126", "NCShare: cloudflared başarıyla kaldırıldı"))
 	return nil
 }
-

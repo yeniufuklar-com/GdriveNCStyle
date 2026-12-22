@@ -34,7 +34,7 @@
       and look for "Refused to ..." console messages; relax only this tag.
     -->
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; media-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"/>
-    <title>GDrive Araçları v3.11.15</title>
+    <title>GDrive Araçları v3.11.16</title>
     <link rel="stylesheet" href="./src/style.css">
     <link rel="stylesheet" href="./src/search.css">
 </head>
@@ -43,7 +43,7 @@
         <!-- Top Header -->
         <header class="app-header">
             <div class="header-title">
-                <h1 data-i18n="app_title">GDrive Araçları v3.11.15</h1>
+                <h1 data-i18n="app_title">GDrive Araçları v3.11.16</h1>
                 <div class="header-right-tools">
                     <button id="btn-open-setup-guide" type="button" class="btn btn-sm btn-outline" style="font-size: 12px; padding: 4px 9px; display: flex; align-items: center; gap: 4px; border-color: rgba(255,255,255,0.35); color: #fff; background: rgba(255,255,255,0.1);" data-i18n="btn_setup_guide" title="İlk Kurulum & Başlangıç Rehberi" data-i18n-title="btn_setup_guide_title">❓ Kurulum Rehberi</button>
                     <select id="lang-selector" class="lang-selector">
@@ -1487,27 +1487,36 @@
                             <summary style="cursor: pointer; font-size: 12.5px; font-weight: 600;" data-i18n="settings_cloudrelay_admin_title">👑 Ana Yönetici (Admin) İşlemleri</summary>
                             <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 8px;">
                                 <div style="font-size: 11px; color: var(--text-muted);" data-i18n="settings_cloudrelay_admin_desc">Admin parolası hiçbir yerde saklanmaz; her işlemde sunucuda doğrulanır.</div>
-                                <input type="password" id="cloudrelay-admin-password" class="form-control svc-input" autocomplete="off" data-i18n-placeholder="settings_cloudrelay_admin_pass_ph" placeholder="Mevcut Admin parolası" />
-                                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
-                                    <input type="password" id="cloudrelay-admin-new-sup" class="form-control svc-input" autocomplete="new-password" data-i18n-placeholder="settings_cloudrelay_admin_new_sup_ph" placeholder="Yeni Supervisor parolası (en az 8 karakter)" />
-                                    <input type="password" id="cloudrelay-admin-new-sup2" class="form-control svc-input" autocomplete="new-password" data-i18n-placeholder="settings_cloudrelay_admin_confirm_ph" placeholder="Yeni parolayı tekrar girin" />
+                                <div id="cloudrelay-admin-same-hint" style="display: none; font-size: 11px; color: #b45309; font-weight: 600;" data-i18n="settings_cloudrelay_admin_same_hint">⚠️ Admin parolanız Supervisor parolanızla aynı. Güvenlik için ayrı bir Admin parolası belirleyin.</div>
+                                <div style="display: flex; gap: 8px; align-items: center;">
+                                    <input type="password" id="cloudrelay-admin-password" class="form-control svc-input" autocomplete="off" data-i18n-placeholder="settings_cloudrelay_admin_pass_ph" placeholder="Mevcut Admin parolası" style="flex: 1;" />
+                                    <button type="button" id="btn-cloudrelay-admin-verify" class="btn btn-primary btn-sm" style="white-space: nowrap;" data-i18n="settings_cloudrelay_admin_btn_verify">Doğrula</button>
                                 </div>
-                                <label class="checkbox-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; font-size: 12px;">
-                                    <input type="checkbox" id="cloudrelay-admin-keep-session" checked style="width: 15px; height: 15px; cursor: pointer; accent-color: #2563eb;" />
-                                    <span data-i18n="settings_cloudrelay_admin_keep_session">Bu cihazda yeni parolayla Supervisor oturumu açık kalsın</span>
-                                </label>
-                                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                                    <button type="button" id="btn-cloudrelay-admin-change-sup" class="btn btn-outline btn-sm" data-i18n="settings_cloudrelay_admin_btn_change_sup">🔑 Supervisor Parolasını Değiştir</button>
-                                    <button type="button" id="btn-cloudrelay-admin-revoke" class="btn btn-outline btn-sm" style="color: #dc2626;" data-i18n="settings_cloudrelay_admin_btn_revoke">⛔ Tüm Supervisor Oturumlarını Sonlandır</button>
-                                </div>
-                                <div style="font-size: 12px; font-weight: 600; margin-top: 4px;" data-i18n="settings_cloudrelay_admin_section_admin">Admin parolasını değiştir</div>
-                                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
-                                    <input type="password" id="cloudrelay-admin-new-admin" class="form-control svc-input" autocomplete="new-password" data-i18n-placeholder="settings_cloudrelay_admin_new_admin_ph" placeholder="Yeni Admin parolası (en az 8 karakter)" />
-                                    <input type="password" id="cloudrelay-admin-new-admin2" class="form-control svc-input" autocomplete="new-password" data-i18n-placeholder="settings_cloudrelay_admin_confirm_ph" placeholder="Yeni parolayı tekrar girin" />
-                                </div>
-                                <div>
-                                    <button type="button" id="btn-cloudrelay-admin-change-admin" class="btn btn-outline btn-sm" data-i18n="settings_cloudrelay_admin_btn_change_admin">👑 Admin Parolasını Değiştir</button>
-                                </div>
+                                <div id="cloudrelay-admin-gate-hint" style="font-size: 11px; color: var(--text-muted);" data-i18n="settings_cloudrelay_admin_verify_required">Diğer işlemler için önce mevcut Admin parolasını doğrulayın.</div>
+                                <fieldset id="cloudrelay-admin-protected" disabled style="border: 0; padding: 0; margin: 0; min-width: 0;">
+                                    <div style="display: flex; flex-direction: column; gap: 8px;">
+                                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+                                        <input type="password" id="cloudrelay-admin-new-sup" class="form-control svc-input" autocomplete="new-password" data-i18n-placeholder="settings_cloudrelay_admin_new_sup_ph" placeholder="Yeni Supervisor parolası (en az 8 karakter)" />
+                                        <input type="password" id="cloudrelay-admin-new-sup2" class="form-control svc-input" autocomplete="new-password" data-i18n-placeholder="settings_cloudrelay_admin_confirm_ph" placeholder="Yeni parolayı tekrar girin" />
+                                    </div>
+                                    <label class="checkbox-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; font-size: 12px;">
+                                        <input type="checkbox" id="cloudrelay-admin-keep-session" checked style="width: 15px; height: 15px; cursor: pointer; accent-color: #2563eb;" />
+                                        <span data-i18n="settings_cloudrelay_admin_keep_session">Bu cihazda yeni parolayla Supervisor oturumu açık kalsın</span>
+                                    </label>
+                                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                                        <button type="button" id="btn-cloudrelay-admin-change-sup" class="btn btn-outline btn-sm" data-i18n="settings_cloudrelay_admin_btn_change_sup">🔑 Supervisor Parolasını Değiştir</button>
+                                        <button type="button" id="btn-cloudrelay-admin-revoke" class="btn btn-outline btn-sm" style="color: #dc2626;" data-i18n="settings_cloudrelay_admin_btn_revoke">⛔ Tüm Supervisor Oturumlarını Sonlandır</button>
+                                    </div>
+                                    <div style="font-size: 12px; font-weight: 600; margin-top: 4px;" data-i18n="settings_cloudrelay_admin_section_admin">Admin parolasını değiştir</div>
+                                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+                                        <input type="password" id="cloudrelay-admin-new-admin" class="form-control svc-input" autocomplete="new-password" data-i18n-placeholder="settings_cloudrelay_admin_new_admin_ph" placeholder="Yeni Admin parolası (en az 8 karakter)" />
+                                        <input type="password" id="cloudrelay-admin-new-admin2" class="form-control svc-input" autocomplete="new-password" data-i18n-placeholder="settings_cloudrelay_admin_confirm_ph" placeholder="Yeni parolayı tekrar girin" />
+                                    </div>
+                                    <div>
+                                        <button type="button" id="btn-cloudrelay-admin-change-admin" class="btn btn-outline btn-sm" data-i18n="settings_cloudrelay_admin_btn_change_admin">👑 Admin Parolasını Değiştir</button>
+                                    </div>
+                                    </div>
+                                </fieldset>
                                 <div id="cloudrelay-admin-result" style="font-size: 11.5px; color: var(--text-muted); overflow-wrap: anywhere;"></div>
                             </div>
                         </details>

@@ -23,6 +23,11 @@ set -euo pipefail
 #   as this script (it is loaded automatically and ignored by git), or pass --env-file.
 #   Precedence: CLI flags > env file > built-in defaults.
 #
+# Note:
+#   --supervisor-pass and --admin-pass seed the first-install passwords only. Once a
+#   password hash exists, use the installed binary's reset-*-password subcommands with
+#   --data-dir /var/lib/gdrivetools-relay (or the RELAY_DATA_DIR from relay.env).
+#
 # Options:
 #   --env-file PATH        Path to a KEY=VALUE env file (default: ./relay_install.local.env)
 #   --binary PATH          Compiled gdrivetools-relay binary (default: ./gdrivetools-relay)
@@ -122,7 +127,7 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         -h|--help)
-            sed -n '4,40p' "$0"
+            sed -n '4,45p' "$0"
             exit 0
             ;;
         --binary|--public-host|--port|--rclone-port|--max-concurrent|--max-per-host|--api-user|--api-pass|--supervisor-pass|--admin-pass)
@@ -363,6 +368,8 @@ if [[ -n "$CA_BASE64" ]]; then
 fi
 echo ""
 echo "Status check    : systemctl status gdrivetools-rclone gdrivetools-relay"
-echo "Reset password  : sudo -u ${SERVICE_USER} /usr/local/bin/gdrivetools-relay reset-supervisor-password --data-dir ${DATA_DIR}"
+echo "Reset supervisor: sudo -u ${SERVICE_USER} /usr/local/bin/gdrivetools-relay reset-supervisor-password --data-dir ${DATA_DIR}"
+echo "Reset admin     : sudo -u ${SERVICE_USER} /usr/local/bin/gdrivetools-relay reset-admin-password --data-dir ${DATA_DIR}"
+echo "Password note   : --supervisor-pass/--admin-pass are initial-only; use the reset commands for existing installs."
 echo "Firewall note   : open only ${PORT}/tcp (NEVER expose loopback port ${RCLONE_PORT}/tcp publicly)"
 echo "====================================================================="

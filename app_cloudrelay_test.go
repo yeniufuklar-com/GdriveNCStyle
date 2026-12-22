@@ -7,13 +7,191 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"gdrive_mirror_wails/pkg/appdir"
 	"gdrive_mirror_wails/pkg/cloudrelay"
+	"gdrive_mirror_wails/pkg/config"
 	"gdrive_mirror_wails/pkg/ncommander"
 )
+
+func isolateCloudRelayConfig(t *testing.T, endpoint string) {
+	t.Helper()
+	restore := appdir.Override(t.TempDir())
+	t.Cleanup(restore)
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.CloudRelay == nil {
+		cfg.CloudRelay = config.DefaultCloudRelayConfig()
+	}
+	cfg.CloudRelay.Enabled = true
+	cfg.CloudRelay.Provider = config.CloudRelayProviderRelayServer
+	cfg.CloudRelay.EndpointURL = endpoint
+	cfg.CloudRelay.ClientID = "pc-test"
+	cfg.CloudRelay.ClientName = "Test PC"
+	if err := config.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSupervisorTemporarySessionStaysOutOfConfig(t *testing.T) {
+	isolateCloudRelayConfig(t, "https://relay.example.invalid:8443")
+	app := &App{}
+
+	if err := app.storeSupervisorToken("temporary-token", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.sessionSupervisorToken(); got != "temporary-token" {
+		t.Fatalf("temporary token must live in memory, got %q", got)
+	}
+	onDisk, err := config.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if onDisk.CloudRelay.SupervisorToken != "" || onDisk.CloudRelay.SupervisorRemember {
+		t.Fatalf("temporary token must not be persisted: token=%q remember=%v",
+			onDisk.CloudRelay.SupervisorToken, onDisk.CloudRelay.SupervisorRemember)
+	}
+	uiCfg, err := app.GetConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !uiCfg.CloudRelay.SupervisorActive || uiCfg.CloudRelay.SupervisorRemember {
+		t.Fatalf("UI must see an active temporary session: active=%v remember=%v",
+			uiCfg.CloudRelay.SupervisorActive, uiCfg.CloudRelay.SupervisorRemember)
+	}
+	cli, err := app.activeRelayServerClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cli.HasSupervisorToken() {
+		t.Fatal("in-memory supervisor token must be injected into relay clients")
+	}
+
+	if err := app.RelaySupervisorLogout(); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.sessionSupervisorToken(); got != "" {
+		t.Fatalf("logout must clear the memory token, got %q", got)
+	}
+	afterLogout, err := config.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterLogout.CloudRelay.SupervisorToken != "" || afterLogout.CloudRelay.SupervisorRemember {
+		t.Fatal("logout must leave no persisted supervisor token")
+	}
+}
+
+func TestSupervisorRememberedSessionPersistsEncrypted(t *testing.T) {
+	isolateCloudRelayConfig(t, "https://relay.example.invalid:8443")
+	app := &App{}
+
+	if err := app.storeSupervisorToken("remembered-token", true); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.sessionSupervisorToken(); got != "" {
+		t.Fatalf("remembered sessions must come from config, memory token=%q", got)
+	}
+	onDisk, err := config.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := onDisk.CloudRelay.SupervisorToken
+	if raw == "" || !strings.HasPrefix(raw, config.EncryptedPrefix) {
+		t.Fatalf("remembered token must be stored encrypted, got %q", raw)
+	}
+	if raw == "remembered-token" {
+		t.Fatal("remembered token must not be stored in plaintext")
+	}
+	plain, err := onDisk.CloudRelay.DecryptSupervisorToken()
+	if err != nil || plain != "remembered-token" {
+		t.Fatalf("remembered token must decrypt back: plain=%q err=%v", plain, err)
+	}
+	if !onDisk.CloudRelay.SupervisorRemember {
+		t.Fatal("remember flag must be stored")
+	}
+	uiCfg, err := app.GetConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !uiCfg.CloudRelay.SupervisorActive || !uiCfg.CloudRelay.SupervisorRemember {
+		t.Fatalf("UI must see a remembered session: active=%v remember=%v",
+			uiCfg.CloudRelay.SupervisorActive, uiCfg.CloudRelay.SupervisorRemember)
+	}
+}
+
+func TestRelaySupervisorStatusQueriesServerWithoutToken(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/supervisor/status" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"active":                   false,
+			"password_version":         7,
+			"admin_same_as_supervisor": true,
+		})
+	}))
+	defer srv.Close()
+	isolateCloudRelayConfig(t, srv.URL)
+
+	status, err := (&App{}).RelaySupervisorStatus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status == nil || status.Active {
+		t.Fatalf("expected inactive live status, got %+v", status)
+	}
+	if !status.AdminSameAsSupervisor || status.PasswordVersion != 7 {
+		t.Fatalf("live status must include admin_same/version: %+v", status)
+	}
+}
+
+func TestRelayVerifyAdminPasswordWorksWithRelayCheckboxOff(t *testing.T) {
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/admin/verify" {
+			http.NotFound(w, r)
+			return
+		}
+		requests++
+		var in map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if in["admin_password"] != "AdminPass!1" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "invalid_admin_password", "msg": "bad"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "admin_same_as_supervisor": false})
+	}))
+	defer srv.Close()
+	isolateCloudRelayConfig(t, srv.URL)
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.CloudRelay.Enabled = false
+	if err := config.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	app := &App{}
+	if err := app.RelayVerifyAdminPassword("AdminPass!1"); err != nil {
+		t.Fatalf("verify must work while the relay checkbox is off: %v", err)
+	}
+	if err := app.RelayVerifyAdminPassword("wrong-admin"); err == nil {
+		t.Fatal("wrong admin password must be rejected")
+	}
+	if requests != 2 {
+		t.Fatalf("expected two live verify requests, got %d", requests)
+	}
+}
 
 func TestDirectRelaySyncLoop_MirrorsJobsAndStopsCleanly(t *testing.T) {
 	now := time.Now().UTC()
