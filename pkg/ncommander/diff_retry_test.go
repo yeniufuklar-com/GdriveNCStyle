@@ -2,12 +2,16 @@ package ncommander
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"gdrive_mirror_wails/test/simulation"
 )
 
 // A job-wide retry of a diff job retries only its FAILED items: a SKIPPED
@@ -181,4 +185,192 @@ func TestDiffItemDuplicateNameSkipped(t *testing.T) {
 	}
 	assertSkipped(t, itemsByPath(t, f.Manager, jobID), "/F/dup.txt", VerifyReasonChanged)
 	assertMissing(t, filepath.Join(f.Tgt, "dup.txt"))
+}
+
+// ---------------------------------------------------------------------------
+// Retry into the original folders
+// ---------------------------------------------------------------------------
+
+type retryFixture struct {
+	qdb            *QueueDB
+	root, src, dst string
+}
+
+func newRetryFixture(t *testing.T) retryFixture {
+	t.Helper()
+	root := t.TempDir()
+	qdb, err := NewQueueDB(filepath.Join(root, "queue.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = qdb.Close() })
+	f := retryFixture{qdb: qdb, root: root, src: filepath.Join(root, "src"), dst: filepath.Join(root, "target")}
+	if err := os.MkdirAll(f.dst, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func (f retryFixture) job(t *testing.T, id string, op OperationType, dst, policy string, items ...string) {
+	t.Helper()
+	b, _ := json.Marshal(items)
+	if err := f.qdb.EnqueueJob(TransferJobRecord{ID: id, OpType: string(op), SrcKind: "local", TgtKind: "local",
+		ItemsJSON: string(b), TargetDir: dst, ConflictPolicy: policy, Status: "FAILED"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f retryFixture) failed(t *testing.T, id, src, tgtDir string) {
+	t.Helper()
+	if err := f.qdb.RecordItem(id, src, tgtDir, 1, "FAILED", "net"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRetryPutsFolderChildrenBackInTheirFolders(t *testing.T) {
+	for _, policy := range []string{"overwrite", "smart_skip"} {
+		t.Run(policy, func(t *testing.T) {
+			f := newRetryFixture(t)
+			dir := filepath.Join(f.src, "F")
+			a, b := filepath.Join(dir, "a", "i.html"), filepath.Join(dir, "b", "deep", "i.html")
+			writeTestFile(t, a, "content A")
+			writeTestFile(t, b, "content B, longer")
+			empty := filepath.Join(dir, "a", "empty")
+			if err := os.MkdirAll(empty, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			f.job(t, "job_1", OpMove, f.dst, policy, dir)
+			f.failed(t, "job_1", a, filepath.Join(f.dst, "F", "a"))
+			f.failed(t, "job_1", b, filepath.Join(f.dst, "F", "b", "deep"))
+			f.failed(t, "job_1", empty, filepath.Join(f.dst, "F", "a", "empty")) // a folder task
+			fe := runEngine(t, f.qdb, func(e *TransferEngine) {
+				if err := e.RetryFailedItems("job_1"); err != nil {
+					t.Fatal(err)
+				}
+			})
+			assertFile(t, filepath.Join(f.dst, "F", "a", "i.html"), "content A")
+			assertFile(t, filepath.Join(f.dst, "F", "b", "deep", "i.html"), "content B, longer")
+			if st, err := os.Stat(filepath.Join(f.dst, "F", "a", "empty")); err != nil || !st.IsDir() {
+				t.Fatalf("empty folder: %v (errors %v)", err, fe.Errors)
+			}
+			assertMissing(t, filepath.Join(f.dst, "i.html"))
+			assertMissing(t, filepath.Join(f.dst, "empty"))
+		})
+	}
+}
+
+// A Windows target sanitises folder names; the retry uses the folder of the
+// first attempt.
+func TestRetryKeepsSanitisedWindowsFolderNames(t *testing.T) {
+	old := targetNameOS
+	targetNameOS = "windows"
+	defer func() { targetNameOS = old }()
+	f := newRetryFixture(t)
+	dir := filepath.Join(f.src, "F:1")
+	a := filepath.Join(dir, "sub?", "i.txt")
+	writeTestFile(t, a, "content A")
+	f.job(t, "job_1", OpCopy, f.dst, "overwrite", dir)
+	f.failed(t, "job_1", a, filepath.Join(f.dst, "F_1", "sub_"))
+	runEngine(t, f.qdb, func(e *TransferEngine) {
+		if err := e.RetryFailedItems("job_1"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	assertFile(t, filepath.Join(f.dst, "F_1", "sub_", "i.txt"), "content A")
+}
+
+func TestRetryRefusesWhenTheFolderCannotBeRebuilt(t *testing.T) {
+	f := newRetryFixture(t)
+	a := filepath.Join(f.src, "F", "a.txt")
+	writeTestFile(t, a, "content A")
+	f.job(t, "job_1", OpMove, f.dst, "overwrite", filepath.Join(f.src, "F"))
+	f.failed(t, "job_1", a, filepath.Join(f.root, "elsewhere"))
+	e := NewTransferEngine(func(string, string) {}, nil)
+	e.SetQueueDB(f.qdb)
+	e.SourceResolver = func(string) (FileSource, error) { return NewLocalFileSource(), nil }
+	if err := e.RetryFailedItems("job_1"); err == nil {
+		t.Fatal("a recorded folder outside the job's target must be refused")
+	}
+	// No job row: the rows are removed with it, or nothing is known about
+	// the job; either way nothing may be copied anywhere.
+	if _, err := f.qdb.db.Exec(`PRAGMA foreign_keys = OFF`); err != nil {
+		t.Fatal(err)
+	}
+	f.failed(t, "job_gone", a, filepath.Join(f.dst, "F"))
+	err := e.RetryFailedItems("job_gone")
+	if err == nil || e.IsRunning() {
+		t.Fatalf("retry without a job record: err=%v running=%v", err, e.IsRunning())
+	}
+	assertFile(t, a, "content A")
+	if got := contents(t, f.dst); len(got) != 0 {
+		t.Fatalf("target = %q", got)
+	}
+}
+
+func TestRetryAllKeepsJobsApart(t *testing.T) {
+	f := newRetryFixture(t)
+	a, b := filepath.Join(f.src, "a", "i.html"), filepath.Join(f.src, "b", "i.html")
+	writeTestFile(t, a, "content A")
+	writeTestFile(t, b, "content B, longer")
+	dstA, dstB := filepath.Join(f.dst, "A"), filepath.Join(f.dst, "B")
+	f.job(t, "job_a", OpMove, dstA, "overwrite", a)
+	f.job(t, "job_b", OpCopy, dstB, "overwrite", b)
+	f.failed(t, "job_a", a, dstA)
+	f.failed(t, "job_b", b, dstB)
+	finished := make(chan struct{}, 8)
+	e := NewTransferEngine(func(string, string) {}, func(_ string, d interface{}) {
+		if _, ok := d.(TransferFinishEvent); ok {
+			finished <- struct{}{}
+		}
+	})
+	e.SetQueueDB(f.qdb)
+	e.SourceResolver = func(string) (FileSource, error) { return NewLocalFileSource(), nil }
+	if err := e.RetryFailedItems(""); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-finished:
+	case <-time.After(20 * time.Second):
+		t.Fatal("timeout")
+	}
+	for deadline := time.Now().Add(10 * time.Second); e.IsRunning() && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	assertFile(t, filepath.Join(dstA, "i.html"), "content A")
+	assertFile(t, filepath.Join(dstB, "i.html"), "content B, longer")
+	assertMissing(t, a)                   // job_a moves
+	assertFile(t, b, "content B, longer") // job_b copies
+}
+
+// A Drive folder name with a slash becomes two folders at a local target; the
+// retry uses the folders of the first attempt.
+func TestRetryKeepsDriveFolderNamesWithSlash(t *testing.T) {
+	src, m := newMockDriveSource(t, false)
+	sub := m.AddFolder(m.AddFolder("root", "F"), "a/b")
+	m.AddFile(&simulation.MockFile{ID: "one", Name: "i.txt", Parents: []string{sub}, Content: []byte("content")})
+	f := newRetryFixture(t)
+	refuse := func(TransferTask) error { return errors.New("first attempt fails") }
+	testHookBeforeTask.Store(&refuse)
+	defer testHookBeforeTask.Store(nil)
+	runEngine(t, f.qdb, func(e *TransferEngine) {
+		e.StartTransfer(context.Background(), OpCopy, src, []string{"/F"}, NewLocalFileSource(), f.dst, ConflictOverwrite, 1, 0)
+	})
+	testHookBeforeTask.Store(nil)
+	var jobID string
+	if err := f.qdb.db.QueryRow(`SELECT job_id FROM queue_items WHERE status = 'FAILED'`).Scan(&jobID); err != nil {
+		t.Fatal(err)
+	}
+	runEngine(t, f.qdb, func(e *TransferEngine) {
+		e.SourceResolver = func(kind string) (FileSource, error) {
+			if kind == string(SourceLocal) {
+				return NewLocalFileSource(), nil
+			}
+			return src, nil
+		}
+		if err := e.RetryFailedItems(jobID); err != nil {
+			t.Fatal(err)
+		}
+	})
+	assertFile(t, filepath.Join(f.dst, "F", "a", "b", "i.txt"), "content")
+	assertMissing(t, filepath.Join(f.dst, "i.txt"))
 }

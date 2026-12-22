@@ -1692,6 +1692,8 @@
   "log_operations_066": "NCommander : %s terminé ; %d élément(s) ignoré(s). (%d opérations, %s)",
   "log_operations_071": "NCommander : '%s' se trouve déjà dans le dossier cible (la source et la cible sont le même fichier) ; déplacement ignoré, le fichier n'a pas été modifié.",
   "log_operations_072": "NCommander : la cible de '%s' a été écrite depuis une autre source par cette tâche ; elle n'est pas écrasée, transfert sous un nouveau nom -> '%s'",
+  "log_operations_073": "NCommander : l'enregistrement de la tâche '%s' est introuvable ; le dossier cible de ses fichiers est inconnu, rien n'a été relancé.",
+  "log_operations_074": "NCommander : le dossier cible enregistré de '%s' ('%s') est hors de la cible de la tâche ; rien n'a été relancé.",
   "log_operations_067": "NCommander : '%s' existe à la cible, content_hash Dropbox vérifié, transfert ignoré.",
   "log_operations_068": "NCommander : '%s' existe à la cible mais le content_hash Dropbox diffère ! Numérotation par sécurité -> '%s'",
   "log_operations_069": "NCommander : '%s' existe à la cible avec la même taille et la même date, mais le content_hash Dropbox diffère ! Déplacement ignoré, source non supprimée.",

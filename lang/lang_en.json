@@ -1692,6 +1692,8 @@
   "log_operations_066": "NCommander: %s finished; %d item(s) were skipped. (%d operations, %s)",
   "log_operations_071": "NCommander: '%s' is already in the target folder (source and target are the same file); move skipped, the file was not touched.",
   "log_operations_072": "NCommander: the target of '%s' was written from another source by this job; it is not overwritten, transferring under a new name -> '%s'",
+  "log_operations_073": "NCommander: the record of job '%s' was not found; its files' target folder is unknown, so nothing was retried.",
+  "log_operations_074": "NCommander: the recorded target folder of '%s' ('%s') is outside the job's target; nothing was retried.",
   "log_operations_067": "NCommander: '%s' exists at the target, Dropbox content_hash verified, transfer skipped.",
   "log_operations_068": "NCommander: '%s' exists at the target but the Dropbox content_hash differs! Numbering for safety -> '%s'",
   "log_operations_069": "NCommander: '%s' exists at the target with the same size and date but the Dropbox content_hash differs! Move skipped, source not deleted.",

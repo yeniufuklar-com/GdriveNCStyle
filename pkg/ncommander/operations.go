@@ -856,10 +856,7 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 		return fmt.Errorf("hatalı aktarım kayıtları sorgulanamadı: %w", err)
 	}
 	if jobID == "" {
-		// Items of delete jobs and of diff list jobs are retried per job
-		// only: never folded into an unverified copy of all failed items.
-		// SKIPPED rows are never retried (see below).
-		failedItems = e.withoutDeleteJobItems(onlyFailedRows(failedItems))
+		return e.retryAllJobs(e.withoutDeleteJobItems(onlyFailedRows(failedItems)))
 	}
 	nothingToRetry := fmt.Errorf("bu işlem için (%s) yeniden denenecek hatalı dosya bulunamadı", jobID)
 	if len(failedItems) == 0 {
@@ -878,40 +875,36 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 	// job keeps the source tree structure and so must its retry.
 	var origDetails []QueueItemDetail
 
-	if jobID != "" {
-		origJob, err := e.queueDB.GetJob(jobID)
-		if err == nil && origJob != nil {
-			origDetails, _ = ParseQueueItemsJSON(origJob.ItemsJSON)
-			if len(failedItems) == 0 && isDiffJobDetails(origDetails) {
-				return fmt.Errorf("bu işte (%s) yeniden denenecek hatalı öğe yok; atlanan öğeler için yeniden karşılaştırın (F9)", jobID)
-			}
-			parsed, perr := parseJobOp(origJob.OpType)
-			if perr != nil {
-				return perr
-			}
-			op = parsed
-			srcKind = origJob.SrcKind
-			tgtKind = origJob.TgtKind
-			targetDir = origJob.TargetDir
-			conflictPolicy = origJob.ConflictPolicy
-			if conflictPolicy != "" {
-				conflict = ConflictAction(conflictPolicy)
-			}
-			if origJob.WorkerCount > 0 { // WP4: original settings when known
-				workers = origJob.WorkerCount
-			}
-			if origJob.MaxSpeedMBps > 0 {
-				maxSpeed = origJob.MaxSpeedMBps
-			}
-		}
+	origJob, err := e.queueDB.GetJob(jobID)
+	if err != nil || origJob == nil {
+		// Operation, sources and target folder are unknown: nothing is copied.
+		return errors.New(i18n.Tf("log_operations_073", "NCommander: '%s' işinin kaydı bulunamadı; dosyaların hedef klasörü bilinmediği için yeniden deneme yapılmadı.", jobID))
+	}
+	origDetails, _ = ParseQueueItemsJSON(origJob.ItemsJSON)
+	if len(failedItems) == 0 && isDiffJobDetails(origDetails) {
+		return fmt.Errorf("bu işte (%s) yeniden denenecek hatalı öğe yok; atlanan öğeler için yeniden karşılaştırın (F9)", jobID)
+	}
+	parsed, perr := parseJobOp(origJob.OpType)
+	if perr != nil {
+		return perr
+	}
+	op = parsed
+	srcKind = origJob.SrcKind
+	tgtKind = origJob.TgtKind
+	targetDir = origJob.TargetDir
+	conflictPolicy = origJob.ConflictPolicy
+	if conflictPolicy != "" {
+		conflict = ConflictAction(conflictPolicy)
+	}
+	if origJob.WorkerCount > 0 { // WP4: original settings when known
+		workers = origJob.WorkerCount
+	}
+	if origJob.MaxSpeedMBps > 0 {
+		maxSpeed = origJob.MaxSpeedMBps
 	}
 
 	if len(failedItems) == 0 {
 		return nothingToRetry
-	}
-
-	if targetDir == "" {
-		targetDir = failedItems[0].TgtDir
 	}
 
 	// Collect unique failed file paths
@@ -958,7 +951,20 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 	}
 	ctx := context.WithValue(context.Background(), priorClaimsKey{}, prior)
 
-	if hasRelTarget(origDetails) || isDiffJobDetails(origDetails) {
+	// An item found inside a folder item goes back to the folder it had, so
+	// that folder must be inside the job's target.
+	inFolder := false
+	for _, it := range failedItems {
+		if isJobItem(srcFs.Kind(), origDetails, it.SrcPath) {
+			continue
+		}
+		inFolder = true
+		if rel, ok := relUnder(tgtFs.Kind(), targetDir, it.TgtDir); !ok || !validRelTarget(rel) {
+			return errors.New(i18n.Tf("log_operations_074", "NCommander: '%s' için kayıtlı hedef klasör ('%s') işin hedefinin dışında; yeniden deneme yapılmadı.", it.SrcPath, it.TgtDir))
+		}
+	}
+
+	if inFolder || hasRelTarget(origDetails) || isDiffJobDetails(origDetails) {
 		// A retried diff item keeps its stored snapshots (Snapshot,
 		// TargetSnapshot): it is re-verified like the first attempt, so an
 		// item changed since the compare (or by the failed attempt) is
@@ -972,6 +978,37 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 
 	e.StartTransfer(ctx, op, srcFs, items, tgtFs, targetDir, conflict, workers, maxSpeed)
 	return nil
+}
+
+// retryAllJobs retries the failed items job by job: each job has its own
+// operation, sources, target and policy.
+func (e *TransferEngine) retryAllJobs(failed []QueueItemRecord) error {
+	var errs []error
+	seen := map[string]bool{}
+	for _, it := range failed {
+		if it.JobID == "" || seen[it.JobID] {
+			continue
+		}
+		seen[it.JobID] = true
+		if err := e.RetryFailedItems(it.JobID); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(seen) == 0 {
+		return fmt.Errorf("yeniden denenecek hatalı dosya bulunamadı")
+	}
+	return errors.Join(errs...)
+}
+
+// isJobItem reports whether p is one of the job's own items (not something
+// found inside a folder item).
+func isJobItem(kind FileSourceKind, items []QueueItemDetail, p string) bool {
+	for _, d := range items {
+		if rel, ok := relUnder(kind, d.Path, p); ok && rel == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // hasRelTarget reports whether any item keeps a relative target folder.
@@ -989,9 +1026,11 @@ func hasRelTarget(details []QueueItemDetail) bool {
 // source path, in failed order):
 //   - an item of the original job (same source path): its detail as stored
 //     (RelTarget, Snapshot, TargetSnapshot);
-//   - a file or folder found inside a folder item: the nearest such item's
-//     target folder + the folder item's name + the sub folders in between
-//     (no snapshot: the stored one describes the whole folder);
+//   - a file or folder found inside a folder item: the recorded target folder
+//     (queue_items.tgt_dir), which for a folder is the folder itself; when
+//     that is unusable, the nearest item's target folder + its name + the sub
+//     folders in between (no snapshot: the stored one describes the whole
+//     folder);
 //   - otherwise the recorded target folder (queue_items.tgt_dir) relative
 //     to the job's target folder, or the target folder itself.
 func retryItemDetails(srcKind, tgtKind FileSourceKind, targetDir string, orig []QueueItemDetail, failed []QueueItemRecord) []QueueItemDetail {
@@ -1036,6 +1075,7 @@ func retryItemDetail(srcKind, tgtKind FileSourceKind, targetDir string, orig []Q
 			parent, parentRel = o, rel
 		}
 	}
+	derived := ""
 	if parent != nil {
 		segs := []string{}
 		if parent.RelTarget != "" {
@@ -1046,13 +1086,25 @@ func retryItemDetail(srcKind, tgtKind FileSourceKind, targetDir string, orig []Q
 			segs = append(segs, parentRel[:i])
 		}
 		if rel := strings.Join(segs, "/"); validRelTarget(rel) {
-			d.RelTarget = rel
-			return d
+			derived = rel
 		}
 	}
-	if rel, ok := relUnder(tgtKind, targetDir, it.TgtDir); ok && validRelTarget(rel) {
-		d.RelTarget = rel
+	rel, ok := relUnder(tgtKind, targetDir, it.TgtDir)
+	if !ok || !validRelTarget(rel) {
+		d.RelTarget = derived
+		return d
 	}
+	if derived != "" {
+		// A folder's own record names the folder itself: its parent is meant.
+		own := itemTargetDir(tgtKind, targetDir, derived+"/"+d.Name)
+		if same, under := relUnder(tgtKind, own, it.TgtDir); under && same == "" {
+			rel = path.Dir(rel)
+			if rel == "." {
+				rel = ""
+			}
+		}
+	}
+	d.RelTarget = rel
 	return d
 }
 
