@@ -1389,14 +1389,24 @@ func (m *TunnelManager) SetPreserveOnClose(preserve bool) {
 
 // PriorityFallbackProvider attempts a preferred primary provider first, and only launches fallback
 // providers (in parallel) if the primary provider is unavailable or returns an error.
+// The first fallback that yields an address wins; the others are cancelled and stopped.
 type PriorityFallbackProvider struct {
 	mu        sync.Mutex
 	primary   TunnelProvider
 	fallbacks []TunnelProvider
 	active    TunnelProvider
-	childMgr  *TunnelManager
 	scheme    string
+	runs      map[*priorityRun]struct{} // Start calls in progress
+	attempts  map[int]chan struct{}     // latest attempt per provider; closed once it has settled
 }
+
+// priorityRun is one Start call. stopped is guarded by PriorityFallbackProvider.mu.
+type priorityRun struct {
+	cancel  context.CancelFunc
+	stopped bool
+}
+
+var errTunnelStartStopped = errors.New("tünel başlatma durduruldu")
 
 // NewPriorityFallbackProvider constructs a prioritized fallback tunnel wrapper.
 func NewPriorityFallbackProvider(scheme string, primary TunnelProvider, fallbacks ...TunnelProvider) *PriorityFallbackProvider {
@@ -1441,65 +1451,182 @@ func (p *PriorityFallbackProvider) SetPreserveOnClose(preserve bool) {
 	}
 }
 
+// providerList returns the primary (index 0) followed by the fallbacks. Entries may be nil.
+func (p *PriorityFallbackProvider) providerList() []TunnelProvider {
+	return append([]TunnelProvider{p.primary}, p.fallbacks...)
+}
+
 func (p *PriorityFallbackProvider) Start(ctx context.Context, localPort int) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
+	// No provider ties its running tunnel to the Start context, so cancelling runCtx
+	// on return ends the losing attempts without touching the winner.
+	runCtx, cancel := context.WithCancel(ctx)
+	run := &priorityRun{cancel: cancel}
+	p.mu.Lock()
+	if p.runs == nil {
+		p.runs = make(map[*priorityRun]struct{})
+		p.attempts = make(map[int]chan struct{})
+	}
+	p.runs[run] = struct{}{}
+	p.mu.Unlock()
+	defer func() {
+		cancel()
+		p.mu.Lock()
+		delete(p.runs, run)
+		p.mu.Unlock()
+	}()
+
 	if p.primary != nil && p.primary.IsAvailable() {
-		u, err := p.primary.Start(ctx, localPort)
-		if err == nil && strings.TrimSpace(u) != "" {
-			p.mu.Lock()
-			p.active = p.primary
-			p.mu.Unlock()
-			return u, nil
+		u, err := p.race(runCtx, run, localPort, []int{0})
+		if err == nil || errors.Is(err, errTunnelStartStopped) {
+			return u, err
 		}
-		_ = p.primary.Stop()
 	}
 
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
 
-	child := NewTunnelManager(localPort, p.scheme)
-	for _, fb := range p.fallbacks {
-		if fb != nil {
-			child.AddProvider(fb)
+	var available []int
+	for i, fb := range p.fallbacks {
+		if fb != nil && fb.IsAvailable() {
+			available = append(available, i+1)
 		}
 	}
 	p.mu.Lock()
-	p.childMgr = child
+	p.active = nil
 	p.mu.Unlock()
 
-	_, err := child.Start(ctx)
-	if err != nil {
-		return "", err
+	u, err := p.race(runCtx, run, localPort, available)
+	if err != nil && !errors.Is(err, errTunnelStartStopped) {
+		return "", fmt.Errorf("yedek tünel sağlayıcılarından adres alınamadı: %w", err)
 	}
-	urls := child.GetTunnelURLs()
-	if len(urls) == 0 {
-		return "", errors.New("yedek tünel sağlayıcılarından adres alınamadı")
-	}
-	return urls[0], nil
+	return u, err
 }
 
+// race starts the given providers in parallel and returns the first non-blank address.
+// Every other attempt is stopped in the background, after its Start call has returned,
+// so a late success does not leave a tunnel behind.
+func (p *PriorityFallbackProvider) race(ctx context.Context, run *priorityRun, localPort int, indexes []int) (string, error) {
+	type result struct {
+		index int
+		url   string
+		err   error
+	}
+	providers := p.providerList()
+	results := make(chan result, len(indexes))
+	decided := make(chan struct{})
+	winner := -1 // written only before decided is closed
+
+	p.mu.Lock()
+	if run.stopped {
+		p.mu.Unlock()
+		return "", errTunnelStartStopped
+	}
+	for _, i := range indexes {
+		previous := p.attempts[i]
+		settled := make(chan struct{})
+		p.attempts[i] = settled
+		go func(i int, prov TunnelProvider) {
+			defer close(settled)
+			// A late Stop from an earlier attempt must not hit this one.
+			if previous != nil {
+				<-previous
+			}
+			r := result{index: i, err: ctx.Err()}
+			if r.err == nil {
+				r.url, r.err = prov.Start(ctx, localPort)
+			}
+			results <- r
+			<-decided
+			if winner != i {
+				_ = prov.Stop()
+			}
+		}(i, providers[i])
+	}
+	p.mu.Unlock()
+
+	var url string
+	var failures []error
+	accept := func(r result) {
+		if r.err == nil && strings.TrimSpace(r.url) == "" {
+			r.err = errors.New("boş adres döndü")
+		}
+		if r.err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", providers[r.index].Name(), r.err))
+			return
+		}
+		winner, url = r.index, r.url
+	}
+
+	for pending := len(indexes); pending > 0 && winner < 0; pending-- {
+		select {
+		case r := <-results:
+			accept(r)
+			continue
+		case <-ctx.Done():
+		}
+		// An address that is already waiting wins over the deadline.
+		select {
+		case r := <-results:
+			accept(r)
+			continue
+		default:
+		}
+		failures = append(failures, ctx.Err())
+		break
+	}
+
+	p.mu.Lock()
+	stopped := run.stopped
+	if stopped {
+		winner = -1
+	} else if winner >= 0 {
+		p.active = providers[winner]
+	}
+	p.mu.Unlock()
+	close(decided)
+
+	switch {
+	case stopped:
+		return "", errTunnelStartStopped
+	case winner >= 0:
+		return url, nil
+	case len(failures) == 0:
+		return "", errors.New("kullanılabilir tünel sağlayıcısı yok")
+	}
+	return "", errors.Join(failures...)
+}
+
+// Stop cancels any Start in progress, stops every provider and waits for the
+// outstanding attempts to finish.
 func (p *PriorityFallbackProvider) Stop() error {
 	p.mu.Lock()
-	active := p.active
-	child := p.childMgr
 	p.active = nil
-	p.childMgr = nil
+	for run := range p.runs {
+		run.stopped = true
+		run.cancel()
+	}
+	attempts := make([]chan struct{}, 0, len(p.attempts))
+	for _, settled := range p.attempts {
+		attempts = append(attempts, settled)
+	}
 	p.mu.Unlock()
 
 	var firstErr error
-	if active != nil {
-		if err := active.Stop(); err != nil {
+	for _, prov := range p.providerList() {
+		if prov == nil {
+			continue
+		}
+		if err := prov.Stop(); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
-	if child != nil {
-		if err := child.Stop(); err != nil && firstErr == nil {
-			firstErr = err
-		}
+	for _, settled := range attempts {
+		<-settled
 	}
 	return firstErr
 }
@@ -1507,19 +1634,15 @@ func (p *PriorityFallbackProvider) Stop() error {
 func (p *PriorityFallbackProvider) IsRunning() bool {
 	p.mu.Lock()
 	active := p.active
-	child := p.childMgr
 	p.mu.Unlock()
 
-	if active != nil {
-		if hr, ok := active.(interface{ IsRunning() bool }); ok {
-			return hr.IsRunning()
-		}
-		return true
+	if active == nil {
+		return false
 	}
-	if child != nil {
-		return child.IsAnyProviderRunning()
+	if hr, ok := active.(interface{ IsRunning() bool }); ok {
+		return hr.IsRunning()
 	}
-	return false
+	return true
 }
 
 // Stop shuts down all active tunnel providers outside m.mu and waits for abandoned Start goroutines.

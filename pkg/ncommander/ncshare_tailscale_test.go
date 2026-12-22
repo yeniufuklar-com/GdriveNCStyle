@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"io"
 	"math/big"
 	"net"
 	"net/netip"
@@ -916,5 +917,246 @@ func TestTailscaleFunnelProvider_RequirePublicRejectsPrivateIPFallback(t *testin
 	}
 	if strings.Contains(u, "100.101.102.104") {
 		t.Fatalf("requirePublic=true must never return private Tailnet IP, got %q", u)
+	}
+}
+
+type hangProv struct{ *MockTunnelProvider }
+
+func (h hangProv) Start(ctx context.Context, _ int) (string, error) {
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+func TestAuditTunnelLost(t *testing.T) {
+	lost := 0
+	for i := 0; i < 20; i++ {
+		fail := NewMockTunnelProvider("ts", "")
+		fail.startErr = io.EOF
+		m := NewTunnelManager(4000, "https")
+		m.AddProvider(NewPriorityFallbackProvider("https", fail, NewMockTunnelProvider("cf", "https://ok.example"), hangProv{NewMockTunnelProvider("ssh", "")}))
+		ctx, c := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		_, _ = m.Start(ctx)
+		if len(m.GetTunnelURLs()) == 0 {
+			lost++
+		}
+		c()
+		m.Stop()
+	}
+	if lost > 0 {
+		t.Fatalf("working fallback URL lost in %d/20 runs because another fallback hung", lost)
+	}
+}
+
+// scriptedTunnelProvider is a mock whose Start behaviour is supplied by the test.
+type scriptedTunnelProvider struct {
+	name    string
+	start   func(ctx context.Context) (string, error)
+	running atomic.Bool
+	entered chan struct{} // receives once per Start call
+	exited  chan struct{} // receives once per Start return
+}
+
+func newScriptedTunnelProvider(name string, start func(ctx context.Context) (string, error)) *scriptedTunnelProvider {
+	return &scriptedTunnelProvider{name: name, start: start, entered: make(chan struct{}, 8), exited: make(chan struct{}, 8)}
+}
+
+func (s *scriptedTunnelProvider) Name() string      { return s.name }
+func (s *scriptedTunnelProvider) IsAvailable() bool { return true }
+func (s *scriptedTunnelProvider) IsRunning() bool   { return s.running.Load() }
+func (s *scriptedTunnelProvider) Stop() error       { s.running.Store(false); return nil }
+func (s *scriptedTunnelProvider) Start(ctx context.Context, _ int) (string, error) {
+	s.entered <- struct{}{}
+	defer func() { s.exited <- struct{}{} }()
+	u, err := s.start(ctx)
+	if err == nil {
+		s.running.Store(true)
+	}
+	return u, err
+}
+
+func hangUntilCancelled(ctx context.Context) (string, error) {
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+func awaitSignal(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+func failingPrimary() *scriptedTunnelProvider {
+	return newScriptedTunnelProvider("ts", func(context.Context) (string, error) {
+		return "", errors.New("funnel disabled")
+	})
+}
+
+// answerAfter returns a winner that replies only once loser is inside its Start.
+func answerAfter(loser *scriptedTunnelProvider) *scriptedTunnelProvider {
+	return newScriptedTunnelProvider("cf", func(context.Context) (string, error) {
+		<-loser.entered
+		return "https://ok.example", nil
+	})
+}
+
+func TestTunnelFallbackReturnsFirstURLWhileOtherHangs(t *testing.T) {
+	ssh := newScriptedTunnelProvider("ssh", hangUntilCancelled)
+	cf := answerAfter(ssh)
+	p := NewPriorityFallbackProvider("https", failingPrimary(), cf, ssh)
+	defer p.Stop()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	started := time.Now()
+	u, err := p.Start(ctx, 4000)
+	if err != nil || u != "https://ok.example" {
+		t.Fatalf("Start = %q, %v", u, err)
+	}
+	if d := time.Since(started); d > time.Second {
+		t.Fatalf("ready URL returned after %v", d)
+	}
+	awaitSignal(t, ssh.exited, "hung loser to be cancelled")
+	if !cf.IsRunning() || !p.IsRunning() {
+		t.Fatalf("winner must keep running: cf=%v p=%v", cf.IsRunning(), p.IsRunning())
+	}
+}
+
+func TestTunnelFallbackStopsLateSuccessfulLoser(t *testing.T) {
+	release := make(chan struct{})
+	late := newScriptedTunnelProvider("late", func(context.Context) (string, error) {
+		<-release // ignores ctx
+		return "https://late.example", nil
+	})
+	cf := answerAfter(late)
+	p := NewPriorityFallbackProvider("https", failingPrimary(), cf, late)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if u, err := p.Start(ctx, 4000); err != nil || u != "https://ok.example" {
+		t.Fatalf("Start = %q, %v", u, err)
+	}
+	close(release)
+	awaitSignal(t, late.exited, "late loser to return")
+	deadline := time.Now().Add(2 * time.Second)
+	for late.IsRunning() {
+		if time.Now().After(deadline) {
+			t.Fatal("late successful loser was not stopped")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !cf.IsRunning() {
+		t.Fatal("winner was stopped")
+	}
+	_ = p.Stop()
+	if cf.IsRunning() {
+		t.Fatal("Stop left the winner running")
+	}
+}
+
+func TestTunnelFallbackDeadlineWhenNobodyAnswers(t *testing.T) {
+	p := NewPriorityFallbackProvider("https", failingPrimary(),
+		newScriptedTunnelProvider("cf", hangUntilCancelled),
+		newScriptedTunnelProvider("ssh", hangUntilCancelled))
+	defer p.Stop()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	u, err := p.Start(ctx, 4000)
+	if u != "" || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Start = %q, %v; want deadline error", u, err)
+	}
+}
+
+func TestTunnelFallbackAllFailNamesCauses(t *testing.T) {
+	cfErr, sshErr := errors.New("cf boom"), errors.New("ssh boom")
+	p := NewPriorityFallbackProvider("https", failingPrimary(),
+		newScriptedTunnelProvider("cf", func(context.Context) (string, error) { return "", cfErr }),
+		newScriptedTunnelProvider("ssh", func(context.Context) (string, error) { return "", sshErr }),
+		newScriptedTunnelProvider("blank", func(context.Context) (string, error) { return "  ", nil }))
+	defer p.Stop()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	started := time.Now()
+	u, err := p.Start(ctx, 4000)
+	if u != "" || !errors.Is(err, cfErr) || !errors.Is(err, sshErr) || !strings.Contains(err.Error(), "blank") {
+		t.Fatalf("Start = %q, %v; want all causes", u, err)
+	}
+	if d := time.Since(started); d > time.Second {
+		t.Fatalf("all-failed returned after %v", d)
+	}
+}
+
+func TestTunnelFallbackStopDuringStart(t *testing.T) {
+	for _, phase := range []string{"primary", "fallback"} {
+		t.Run(phase, func(t *testing.T) {
+			release := make(chan struct{})
+			// stuck ignores ctx and succeeds after Stop has been requested.
+			stuck := newScriptedTunnelProvider("stuck", func(context.Context) (string, error) {
+				<-release
+				return "https://late.example", nil
+			})
+			hang := newScriptedTunnelProvider("ssh", hangUntilCancelled)
+			var p *PriorityFallbackProvider
+			if phase == "primary" {
+				p = NewPriorityFallbackProvider("https", stuck, hang)
+			} else {
+				p = NewPriorityFallbackProvider("https", failingPrimary(), stuck, hang)
+			}
+
+			type result struct {
+				u   string
+				err error
+			}
+			res := make(chan result, 1)
+			go func() {
+				u, err := p.Start(context.Background(), 4000)
+				res <- result{u, err}
+			}()
+			awaitSignal(t, stuck.entered, "stuck Start")
+
+			stopped := make(chan struct{})
+			go func() {
+				_ = p.Stop()
+				close(stopped)
+			}()
+			select {
+			case r := <-res:
+				if r.u != "" || r.err == nil {
+					t.Fatalf("Start = %q, %v; want no URL", r.u, r.err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("Start did not return after Stop")
+			}
+			close(release)
+			awaitSignal(t, stopped, "Stop")
+			if len(stuck.exited) != 1 {
+				t.Fatal("Stop returned before the stuck provider's Start did")
+			}
+			if stuck.IsRunning() || hang.IsRunning() || p.IsRunning() {
+				t.Fatalf("still running: stuck=%v hang=%v p=%v", stuck.IsRunning(), hang.IsRunning(), p.IsRunning())
+			}
+		})
+	}
+}
+
+func TestTunnelFallbackStartAgainAfterStop(t *testing.T) {
+	cf := newScriptedTunnelProvider("cf", func(context.Context) (string, error) { return "https://ok.example", nil })
+	p := NewPriorityFallbackProvider("https", failingPrimary(), cf, newScriptedTunnelProvider("ssh", hangUntilCancelled))
+	defer p.Stop()
+
+	for i := 0; i < 2; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		u, err := p.Start(ctx, 4000)
+		cancel()
+		if err != nil || u != "https://ok.example" || !p.IsRunning() {
+			t.Fatalf("round %d: Start = %q, %v, running=%v", i, u, err, p.IsRunning())
+		}
+		if err := p.Stop(); err != nil || cf.IsRunning() || p.IsRunning() {
+			t.Fatalf("round %d: Stop err=%v cf=%v p=%v", i, err, cf.IsRunning(), p.IsRunning())
+		}
 	}
 }
