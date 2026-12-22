@@ -1479,15 +1479,23 @@ func (p *PriorityFallbackProvider) Start(ctx context.Context, localPort int) (st
 		p.mu.Unlock()
 	}()
 
+	var primaryErr error
 	if p.primary != nil && p.primary.IsAvailable() {
 		u, err := p.race(runCtx, run, localPort, []int{0})
 		if err == nil || errors.Is(err, errTunnelStartStopped) {
 			return u, err
 		}
+		primaryErr = err
 	}
 
-	if ctx.Err() != nil {
-		return "", ctx.Err()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		switch {
+		case primaryErr == nil:
+			return "", ctxErr
+		case errors.Is(primaryErr, ctxErr):
+			return "", primaryErr
+		}
+		return "", errors.Join(primaryErr, ctxErr)
 	}
 
 	var available []int
@@ -1502,22 +1510,59 @@ func (p *PriorityFallbackProvider) Start(ctx context.Context, localPort int) (st
 
 	u, err := p.race(runCtx, run, localPort, available)
 	if err != nil && !errors.Is(err, errTunnelStartStopped) {
-		return "", fmt.Errorf("yedek tünel sağlayıcılarından adres alınamadı: %w", err)
+		return "", fmt.Errorf("tünel sağlayıcılarından adres alınamadı: %w", errors.Join(primaryErr, err))
 	}
 	return u, err
+}
+
+// tunnelResult is the outcome of one provider's Start call.
+type tunnelResult struct {
+	index int
+	url   string
+	err   error
+}
+
+// awaitTunnelURL reads up to pending results and stops at the first non-blank address,
+// preferring one that is already queued over the end of ctx. winner is -1 if there is none.
+func awaitTunnelURL(ctx context.Context, results <-chan tunnelResult, pending int, providers []TunnelProvider) (winner int, url string, failures []error) {
+	winner = -1
+	accept := func(r tunnelResult) {
+		if r.err == nil && strings.TrimSpace(r.url) == "" {
+			r.err = errors.New("tünel başlatıldı ancak genel adres yapılandırılmamış veya döndürülmedi")
+		}
+		if r.err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", providers[r.index].Name(), r.err))
+			return
+		}
+		winner, url = r.index, r.url
+	}
+
+	for ; pending > 0 && winner < 0; pending-- {
+		select {
+		case r := <-results:
+			accept(r)
+			continue
+		case <-ctx.Done():
+		}
+		// An address that is already waiting wins over the deadline.
+		select {
+		case r := <-results:
+			accept(r)
+			continue
+		default:
+		}
+		failures = append(failures, ctx.Err())
+		break
+	}
+	return winner, url, failures
 }
 
 // race starts the given providers in parallel and returns the first non-blank address.
 // Every other attempt is stopped in the background, after its Start call has returned,
 // so a late success does not leave a tunnel behind.
 func (p *PriorityFallbackProvider) race(ctx context.Context, run *priorityRun, localPort int, indexes []int) (string, error) {
-	type result struct {
-		index int
-		url   string
-		err   error
-	}
 	providers := p.providerList()
-	results := make(chan result, len(indexes))
+	results := make(chan tunnelResult, len(indexes))
 	decided := make(chan struct{})
 	winner := -1 // written only before decided is closed
 
@@ -1536,7 +1581,7 @@ func (p *PriorityFallbackProvider) race(ctx context.Context, run *priorityRun, l
 			if previous != nil {
 				<-previous
 			}
-			r := result{index: i, err: ctx.Err()}
+			r := tunnelResult{index: i, err: ctx.Err()}
 			if r.err == nil {
 				r.url, r.err = prov.Start(ctx, localPort)
 			}
@@ -1549,42 +1594,14 @@ func (p *PriorityFallbackProvider) race(ctx context.Context, run *priorityRun, l
 	}
 	p.mu.Unlock()
 
-	var url string
-	var failures []error
-	accept := func(r result) {
-		if r.err == nil && strings.TrimSpace(r.url) == "" {
-			r.err = errors.New("boş adres döndü")
-		}
-		if r.err != nil {
-			failures = append(failures, fmt.Errorf("%s: %w", providers[r.index].Name(), r.err))
-			return
-		}
-		winner, url = r.index, r.url
-	}
-
-	for pending := len(indexes); pending > 0 && winner < 0; pending-- {
-		select {
-		case r := <-results:
-			accept(r)
-			continue
-		case <-ctx.Done():
-		}
-		// An address that is already waiting wins over the deadline.
-		select {
-		case r := <-results:
-			accept(r)
-			continue
-		default:
-		}
-		failures = append(failures, ctx.Err())
-		break
-	}
+	found, url, failures := awaitTunnelURL(ctx, results, len(indexes), providers)
 
 	p.mu.Lock()
 	stopped := run.stopped
-	if stopped {
-		winner = -1
-	} else if winner >= 0 {
+	if !stopped {
+		winner = found
+	}
+	if winner >= 0 {
 		p.active = providers[winner]
 	}
 	p.mu.Unlock()

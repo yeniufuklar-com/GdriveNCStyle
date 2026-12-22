@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1072,7 +1073,9 @@ func TestTunnelFallbackDeadlineWhenNobodyAnswers(t *testing.T) {
 
 func TestTunnelFallbackAllFailNamesCauses(t *testing.T) {
 	cfErr, sshErr := errors.New("cf boom"), errors.New("ssh boom")
-	p := NewPriorityFallbackProvider("https", failingPrimary(),
+	tsErr := errors.New("ts boom")
+	p := NewPriorityFallbackProvider("https",
+		newScriptedTunnelProvider("primary-ts", func(context.Context) (string, error) { return "", tsErr }),
 		newScriptedTunnelProvider("cf", func(context.Context) (string, error) { return "", cfErr }),
 		newScriptedTunnelProvider("ssh", func(context.Context) (string, error) { return "", sshErr }),
 		newScriptedTunnelProvider("blank", func(context.Context) (string, error) { return "  ", nil }))
@@ -1085,8 +1088,103 @@ func TestTunnelFallbackAllFailNamesCauses(t *testing.T) {
 	if u != "" || !errors.Is(err, cfErr) || !errors.Is(err, sshErr) || !strings.Contains(err.Error(), "blank") {
 		t.Fatalf("Start = %q, %v; want all causes", u, err)
 	}
+	if !errors.Is(err, tsErr) || !strings.Contains(err.Error(), "primary-ts") {
+		t.Fatalf("error %v does not name the primary and its cause", err)
+	}
 	if d := time.Since(started); d > time.Second {
 		t.Fatalf("all-failed returned after %v", d)
+	}
+}
+
+func TestTunnelFallbackPrimaryCauseWithoutFallback(t *testing.T) {
+	tsErr := errors.New("ts boom")
+	p := NewPriorityFallbackProvider("https",
+		newScriptedTunnelProvider("primary-ts", func(context.Context) (string, error) { return "", tsErr }))
+	defer p.Stop()
+
+	u, err := p.Start(context.Background(), 4000)
+	if u != "" || !errors.Is(err, tsErr) || !strings.Contains(err.Error(), "primary-ts") {
+		t.Fatalf("Start = %q, %v; want the primary's name and cause", u, err)
+	}
+}
+
+// hookError runs hook when its text is first read, which Start does after receiving
+// the failure and before it looks at the context again.
+type hookError struct {
+	once sync.Once
+	hook func()
+}
+
+func (e *hookError) Error() string {
+	e.once.Do(e.hook)
+	return "ts boom"
+}
+
+func TestTunnelFallbackPrimaryCauseKeptWhenContextEnds(t *testing.T) {
+	for _, want := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(want.Error(), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			if want == context.DeadlineExceeded {
+				ctx, cancel = context.WithTimeout(context.Background(), 200*time.Millisecond)
+			}
+			defer cancel()
+			tsErr := &hookError{hook: func() {
+				if want == context.Canceled {
+					cancel()
+				}
+				<-ctx.Done()
+			}}
+			p := NewPriorityFallbackProvider("https",
+				newScriptedTunnelProvider("primary-ts", func(context.Context) (string, error) { return "", tsErr }),
+				newScriptedTunnelProvider("cf", hangUntilCancelled))
+			defer p.Stop()
+
+			u, err := p.Start(ctx, 4000)
+			if u != "" || !errors.Is(err, want) || !errors.Is(err, tsErr) || !strings.Contains(err.Error(), "primary-ts") {
+				t.Fatalf("Start = %q, %v; want %v and the primary's cause", u, err, want)
+			}
+		})
+	}
+}
+
+func TestTunnelFallbackBlankAddressIsExplained(t *testing.T) {
+	blank := newScriptedTunnelProvider("named", func(context.Context) (string, error) { return "", nil })
+	p := NewPriorityFallbackProvider("https", failingPrimary(), blank)
+	defer p.Stop()
+
+	u, err := p.Start(context.Background(), 4000)
+	want := "named: tünel başlatıldı ancak genel adres yapılandırılmamış veya döndürülmedi"
+	if u != "" || err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("Start = %q, %v; want %q", u, err, want)
+	}
+	_ = p.Stop() // waits for the attempt, including its background Stop
+	if blank.IsRunning() {
+		t.Fatal("provider with a blank address was left running")
+	}
+}
+
+func TestTunnelFallbackQueuedURLWinsOverEndedContext(t *testing.T) {
+	providers := []TunnelProvider{NewMockTunnelProvider("cf", ""), NewMockTunnelProvider("ssh", "")}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	ready := tunnelResult{index: 0, url: "https://ok.example"}
+	for name, queued := range map[string][]tunnelResult{
+		"url_only":            {ready},
+		"failure_ahead_of_it": {{index: 1, err: errors.New("ssh boom")}, ready},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// select picks at random between ready cases, hence the repetition.
+			for i := 0; i < 200; i++ {
+				results := make(chan tunnelResult, len(queued))
+				for _, r := range queued {
+					results <- r
+				}
+				winner, u, _ := awaitTunnelURL(ctx, results, 2, providers)
+				if winner != 0 || u != "https://ok.example" {
+					t.Fatalf("iteration %d: winner=%d url=%q", i, winner, u)
+				}
+			}
+		})
 	}
 }
 
