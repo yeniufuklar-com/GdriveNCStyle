@@ -177,7 +177,10 @@ function renderDrawerContentHTML(summary) {
         it => {
             const p = it.src_rel_path || it.name || '';
             const badge = it.status === 'SKIPPED' ? '⏭ ' : '✓ ';
-            return `<div title="${escapeHtml(p)}" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${badge}${escapeHtml(p)}</div>`;
+            const note = it.status === 'SKIPPED' && it.error ? it.error : '';
+            const title = note ? `${p} — ${note}` : p;
+            const noteLine = note ? `<div style="font-size:10px;color:var(--text-muted);white-space:normal;overflow-wrap:anywhere;">${escapeHtml(note)}</div>` : '';
+            return `<div title="${escapeHtml(title)}" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${badge}${escapeHtml(p)}${noteLine}</div>`;
         }
     );
     const upcomingSec = renderSummaryGroup(

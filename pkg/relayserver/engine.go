@@ -666,7 +666,11 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 				e.maybeFinalizeJob(job, &env)
 				return
 			case smartSkipKeepSource:
-				_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusSkipped, 0, "içerik eşitliği doğrulanamadı; kaynak silinmedi")
+				note := "içerik eşitliği doğrulanamadı; aktarım atlandı"
+				if job.OpType == OpTypeMove {
+					note = "içerik eşitliği doğrulanamadı; kaynak silinmedi"
+				}
+				_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusSkipped, 0, note)
 				e.maybeFinalizeJob(job, &env)
 				return
 			case smartSkipRename:

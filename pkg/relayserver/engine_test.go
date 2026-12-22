@@ -567,12 +567,31 @@ func TestEngine_SmartSkipNeverOverwritesDifferentTarget(t *testing.T) {
 				t.Fatal(err)
 			}
 			eng.Wake()
-			waitForJobStatus(t, st, j.ID, JobStatusCompleted)
+			done := waitForJobStatus(t, st, j.ID, JobStatusCompleted)
 			mb.mu.Lock()
 			got := mb.remotes["dst"]["a.rar"].entry.MD5
 			mb.mu.Unlock()
 			if got != "ORIGINAL" {
 				t.Fatal("target overwritten under smart_skip")
+			}
+			if sz != 500 {
+				if !mb.hasFile("dst", "a (1).rar") {
+					t.Fatal("expected different-size source to be copied as a (1).rar")
+				}
+				return
+			}
+			if done.SkippedItems != 1 || mb.hasFile("dst", "a (1).rar") {
+				t.Fatalf("expected unverified same-size file to be skipped, got %+v", done)
+			}
+			if done.LastError != "" {
+				t.Fatalf("skip note leaked into job last_error: %q", done.LastError)
+			}
+			items, err := st.ListJobItems(j.ID, 0, 10)
+			if err != nil || len(items) != 1 {
+				t.Fatalf("list items: %v %+v", err, items)
+			}
+			if items[0].Error != "içerik eşitliği doğrulanamadı; aktarım atlandı" {
+				t.Fatalf("unexpected copy skip message: %q", items[0].Error)
 			}
 		})
 	}
@@ -605,4 +624,84 @@ func TestDecideSmartSkip(t *testing.T) {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
 	}
+}
+
+// runSmartSkipJob runs a smart_skip manifest job over src/dst and waits for wantStatus.
+func runSmartSkipJob(t *testing.T, mb *mockBackend, op, wantStatus string, paths ...string) (*RelayJob, []RelayItem) {
+	t.Helper()
+	st := openTestStore(t)
+	cipher, _ := NewEnvelopeCipher(testMasterKey(t))
+	cfg := DefaultConfig()
+	cfg.GlobalMaxConcurrent = 1
+	eng := NewEngine(st, cipher, mb, cfg)
+	if err := eng.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(eng.Stop)
+	env := CredentialEnvelope{Src: cloudrelay.RemoteSpec{Type: "sftp", Label: "src"}, Dst: cloudrelay.RemoteSpec{Type: "drive", Label: "dst"}}
+	blob, _ := cipher.Encrypt(env)
+	var items []SubmitRootItem
+	for _, p := range paths {
+		items = append(items, SubmitRootItem{Path: p, Name: p, Size: 500})
+	}
+	j, _, err := st.CreateJob("pc", "PC", CreateJobRequest{OpType: op, ConflictPolicy: ConflictSmartSkip, ScanMode: ScanModeManifest, ManifestComplete: true, ManifestItems: items, Credentials: env}, blob, time.Now().UTC().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.Wake()
+	done := waitForJobStatus(t, st, j.ID, wantStatus)
+	got, err := st.ListJobItems(j.ID, 0, 10)
+	if err != nil || len(got) != len(paths) {
+		t.Fatalf("list items: %v %+v", err, got)
+	}
+	return done, got
+}
+
+func TestEngine_SmartSkipNoteDoesNotReplaceJobError(t *testing.T) {
+	mb := newMockBackend()
+	now := time.Now()
+	mb.putFile("src", "bad.bin", 500, "", now)
+	mb.putFile("src", "a.rar", 500, "", now)
+	mb.putFile("dst", "a.rar", 500, "", now)
+	mb.copyErrHook = func(_, _ string) error { return errors.New("disk exploded") }
+
+	done, _ := runSmartSkipJob(t, mb, OpTypeMove, JobStatusFailed, "bad.bin", "a.rar")
+	if done.SkippedItems != 1 || done.LastError != "disk exploded" {
+		t.Fatalf("expected real failure in last_error, got %q (%+v)", done.LastError, done)
+	}
+
+	only, items := runSmartSkipJob(t, mb, OpTypeMove, JobStatusCompleted, "a.rar")
+	if only.LastError != "" {
+		t.Fatalf("skip note leaked into job last_error: %q", only.LastError)
+	}
+	if items[0].Error != "içerik eşitliği doğrulanamadı; kaynak silinmedi" {
+		t.Fatalf("unexpected move skip message: %q", items[0].Error)
+	}
+}
+
+func TestEngine_SmartSkipVerifiedMoveDeletesSource(t *testing.T) {
+	setup := func() *mockBackend {
+		mb := newMockBackend()
+		now := time.Now()
+		mb.putFile("src", "a.rar", 500, "md5-A", now)
+		mb.putFile("dst", "a.rar", 500, "md5-A", now.Add(-time.Hour))
+		return mb
+	}
+
+	t.Run("deleted", func(t *testing.T) {
+		mb := setup()
+		_, items := runSmartSkipJob(t, mb, OpTypeMove, JobStatusCompleted, "a.rar")
+		if mb.hasFile("src", "a.rar") || items[0].Status != ItemStatusSkipped {
+			t.Fatalf("expected source removed and item SKIPPED, got %+v", items[0])
+		}
+	})
+
+	t.Run("delete_fails", func(t *testing.T) {
+		mb := setup()
+		mb.deleteErrHook = func(_, _ string) error { return errors.New("permission denied") }
+		_, items := runSmartSkipJob(t, mb, OpTypeMove, JobStatusFailed, "a.rar")
+		if !mb.hasFile("src", "a.rar") || items[0].Status != ItemStatusFailed {
+			t.Fatalf("expected source kept and item FAILED, got %+v", items[0])
+		}
+	})
 }

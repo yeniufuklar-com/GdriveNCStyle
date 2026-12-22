@@ -1498,6 +1498,12 @@ func (s *Store) FinishItem(jobID, clientID string, itemID int64, status string, 
 		return err
 	}
 
+	// Only a failure may become the job's last_error; skip notes stay on the item.
+	jobErr := ""
+	if status == ItemStatusFailed {
+		jobErr = itemErr
+	}
+
 	if _, err := tx.Exec(`
 		UPDATE relay_jobs
 		SET completed_items = ?, skipped_items = ?, failed_items = ?,
@@ -1505,7 +1511,7 @@ func (s *Store) FinishItem(jobID, clientID string, itemID int64, status string, 
 		    last_error = CASE WHEN ? <> '' THEN ? ELSE last_error END,
 		    updated_at = ?
 		WHERE id = ?
-	`, completed, skipped, failed, sumTransferred, itemErr, itemErr, nowStr, jobID); err != nil {
+	`, completed, skipped, failed, sumTransferred, jobErr, jobErr, nowStr, jobID); err != nil {
 		return err
 	}
 
