@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 )
 
 const (
@@ -201,8 +202,32 @@ func (c *Client) doJSON(ctx context.Context, endpoint string, arg any, out any) 
 	return fmt.Errorf("Dropbox isteği başarısız (%s)", endpoint)
 }
 
+// headerSafeJSON encodes v for the Dropbox-API-Arg header, where Dropbox
+// requires 0x7F and all non-ASCII characters as \uXXXX escapes (UTF-16
+// surrogate pairs above the BMP). Such characters only occur inside JSON
+// strings, so escaping the encoded document keeps its meaning.
+func headerSafeJSON(v any) (string, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	for _, r := range string(raw) {
+		switch {
+		case r < 0x7f:
+			b.WriteRune(r)
+		case r <= 0xffff:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			hi, lo := utf16.EncodeRune(r)
+			fmt.Fprintf(&b, `\u%04x\u%04x`, hi, lo)
+		}
+	}
+	return b.String(), nil
+}
+
 func (c *Client) doContent(ctx context.Context, endpoint string, arg any, body []byte, out any) error {
-	argJSON, err := json.Marshal(arg)
+	argJSON, err := headerSafeJSON(arg)
 	if err != nil {
 		return err
 	}
@@ -212,7 +237,7 @@ func (c *Client) doContent(ctx context.Context, endpoint string, arg any, body [
 			return reqErr
 		}
 		req.Header.Set("Content-Type", "application/octet-stream")
-		req.Header.Set("Dropbox-API-Arg", string(argJSON))
+		req.Header.Set("Dropbox-API-Arg", argJSON)
 		req.Header.Set("User-Agent", "GDriveTools")
 		req.ContentLength = int64(len(body))
 		resp, doErr := c.httpClient.Do(req)
@@ -261,7 +286,7 @@ func (c *Client) doContent(ctx context.Context, endpoint string, arg any, body [
 }
 
 func (c *Client) doDownload(ctx context.Context, endpoint string, arg any) (io.ReadCloser, int64, error) {
-	argJSON, err := json.Marshal(arg)
+	argJSON, err := headerSafeJSON(arg)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -270,7 +295,7 @@ func (c *Client) doDownload(ctx context.Context, endpoint string, arg any) (io.R
 		if reqErr != nil {
 			return nil, 0, reqErr
 		}
-		req.Header.Set("Dropbox-API-Arg", string(argJSON))
+		req.Header.Set("Dropbox-API-Arg", argJSON)
 		req.Header.Set("User-Agent", "GDriveTools")
 		resp, doErr := c.httpClient.Do(req)
 		if doErr != nil {

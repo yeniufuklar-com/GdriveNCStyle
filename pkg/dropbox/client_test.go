@@ -327,3 +327,64 @@ func TestClientRetriesServerError(t *testing.T) {
 		t.Fatalf("attempts=%d account=%+v", attempts.Load(), acc)
 	}
 }
+
+func assertASCIIHeader(t *testing.T, h string) {
+	t.Helper()
+	if h == "" {
+		t.Fatal("Dropbox-API-Arg header is missing")
+	}
+	for i := 0; i < len(h); i++ {
+		if h[i] >= 0x7f {
+			t.Fatalf("NON-ASCII header sent: %q", h)
+		}
+	}
+}
+
+func TestAuditHeaderASCII(t *testing.T) {
+	var h string
+	c := testDropboxClient(t, func(w http.ResponseWriter, r *http.Request) {
+		h = r.Header.Get("Dropbox-API-Arg")
+		io.WriteString(w, `{}`)
+	})
+	p := "/Yeni Klasör/Şirket ğüı.txt"
+	if err := c.Upload(context.Background(), p, bytes.NewReader([]byte("x")), 1, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	assertASCIIHeader(t, h)
+}
+
+func TestDownloadHeaderASCII(t *testing.T) {
+	var h string
+	c := testDropboxClient(t, func(w http.ResponseWriter, r *http.Request) {
+		h = r.Header.Get("Dropbox-API-Arg")
+	})
+	body, _, err := c.Download(context.Background(), "/Yeni Klasör/Şirket ğüı.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer body.Close()
+	assertASCIIHeader(t, h)
+}
+
+func TestHeaderSafeJSON(t *testing.T) {
+	p := "/Klasör/😀 a\x7fb.txt"
+	got, err := headerSafeJSON(map[string]any{"path": p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertASCIIHeader(t, got)
+	for _, want := range []string{`\u00f6`, `\ud83d\ude00`, `\u007f`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("headerSafeJSON = %s, missing %s", got, want)
+		}
+	}
+	var back struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal([]byte(got), &back); err != nil {
+		t.Fatalf("decode: %v (%s)", err, got)
+	}
+	if back.Path != p {
+		t.Fatalf("round trip = %q, want %q", back.Path, p)
+	}
+}
