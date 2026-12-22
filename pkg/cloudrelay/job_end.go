@@ -81,17 +81,20 @@ func pause(ctx context.Context) error {
 	}
 }
 
-// StopJob stops a job and waits until it has ended.
-func StopJob(ctx context.Context, post RCPost, jobID int64) error {
+// StopJob stops the job of one copy and waits until it has ended. A restarted
+// rcd reuses job IDs, so a job under another group means ours is gone.
+func StopJob(ctx context.Context, post RCPost, jobID int64, group string) error {
 	for {
-		_ = rcCall(ctx, post, "job/stop", map[string]any{"jobid": jobID}, nil) // job/status decides
 		var st struct {
-			Finished bool `json:"finished"`
+			Finished bool   `json:"finished"`
+			Group    string `json:"group"`
 		}
 		err := rcCall(ctx, post, "job/status", map[string]any{"jobid": jobID}, &st)
-		if IsJobNotFound(err) || (err == nil && st.Finished) {
+		if IsJobNotFound(err) || (err == nil && (st.Finished || (st.Group != "" && st.Group != group))) {
 			return nil
 		}
+		// Stop even when the status is unreadable.
+		_ = rcCall(ctx, post, "job/stop", map[string]any{"jobid": jobID}, nil)
 		if pErr := pause(ctx); pErr != nil {
 			return pErr
 		}
@@ -151,8 +154,8 @@ func endJob(cause error, stop func(context.Context) error) error {
 
 // AbandonJob is every exit from watching a job that is not known to have
 // finished: it returns cause once the job has ended, else an UnconfirmedJobError.
-func AbandonJob(post RCPost, jobID int64, cause error) error {
-	return endJob(cause, func(ctx context.Context) error { return StopJob(ctx, post, jobID) })
+func AbandonJob(post RCPost, jobID int64, group string, cause error) error {
+	return endJob(cause, func(ctx context.Context) error { return StopJob(ctx, post, jobID, group) })
 }
 
 // AbandonStart handles a start request without a usable reply: the job may be

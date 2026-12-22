@@ -288,7 +288,7 @@ func (p *RcloneDaemonProvider) CopyFile(ctx context.Context, req CopyFileRequest
 	for {
 		select {
 		case <-ctx.Done():
-			return nil, AbandonJob(p.postRC, jobID, ctx.Err())
+			return nil, AbandonJob(p.postRC, jobID, group, ctx.Err())
 		case <-ticker.C:
 			// 1. Live stats (best-effort; stats group may appear slightly after job start)
 			if onProgress != nil {
@@ -329,7 +329,7 @@ func (p *RcloneDaemonProvider) CopyFile(ctx context.Context, req CopyFileRequest
 			}
 			if stErr := p.postRC(ctx, "job/status", map[string]any{"jobid": jobID}, &statusResp); stErr != nil {
 				if ctx.Err() != nil {
-					return nil, AbandonJob(p.postRC, jobID, ctx.Err())
+					return nil, AbandonJob(p.postRC, jobID, group, ctx.Err())
 				}
 				if IsJobNotFound(stErr) {
 					return nil, fmt.Errorf("%w: %v", ErrTransferNotProven, stErr)
@@ -337,7 +337,7 @@ func (p *RcloneDaemonProvider) CopyFile(ctx context.Context, req CopyFileRequest
 				if statusErrors++; statusErrors < StatusErrorLimit {
 					continue
 				}
-				return nil, AbandonJob(p.postRC, jobID, stErr)
+				return nil, AbandonJob(p.postRC, jobID, group, stErr)
 			}
 			statusErrors = 0
 

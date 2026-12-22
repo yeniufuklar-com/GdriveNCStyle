@@ -369,7 +369,7 @@ func (r *RcloneBackend) CopyFile(
 	for {
 		select {
 		case <-ctx.Done():
-			return remoteJobID, cloudrelay.AbandonJob(r.postRC, remoteJobID, ctx.Err())
+			return remoteJobID, cloudrelay.AbandonJob(r.postRC, remoteJobID, group, ctx.Err())
 		case <-ticker.C:
 			if onProgress != nil {
 				var statsResp struct {
@@ -408,7 +408,7 @@ func (r *RcloneBackend) CopyFile(
 			}
 			if stErr := r.postRC(ctx, "job/status", map[string]any{"jobid": remoteJobID}, &statusResp); stErr != nil {
 				if ctx.Err() != nil {
-					return remoteJobID, cloudrelay.AbandonJob(r.postRC, remoteJobID, ctx.Err())
+					return remoteJobID, cloudrelay.AbandonJob(r.postRC, remoteJobID, group, ctx.Err())
 				}
 				if cloudrelay.IsJobNotFound(stErr) {
 					return remoteJobID, fmt.Errorf("%w: %v", cloudrelay.ErrTransferNotProven, stErr)
@@ -416,7 +416,7 @@ func (r *RcloneBackend) CopyFile(
 				if statusErrors++; statusErrors < cloudrelay.StatusErrorLimit {
 					continue
 				}
-				return remoteJobID, cloudrelay.AbandonJob(r.postRC, remoteJobID, stErr)
+				return remoteJobID, cloudrelay.AbandonJob(r.postRC, remoteJobID, group, stErr)
 			}
 			statusErrors = 0
 			if statusResp.Finished {

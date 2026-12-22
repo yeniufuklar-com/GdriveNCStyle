@@ -185,3 +185,20 @@ func TestJobEnd_ControlCallsShareOneGroup(t *testing.T) {
 		}
 	}
 }
+
+// A restarted rcd numbers its jobs from 1 again.
+func TestJobEnd_NeverStopsAnotherCopysJob(t *testing.T) {
+	f := &endRC{group: "rs_other_1", running: true}
+	ts := httptest.NewServer(f)
+	defer ts.Close()
+	p, err := NewRcloneDaemonProvider(RcloneDaemonOptions{EndpointURL: ts.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := StopJob(context.Background(), p.postRC, 7, "rs_mine_1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, stops := f.state(); stops != 0 {
+		t.Fatal("stopped a foreign job")
+	}
+}
