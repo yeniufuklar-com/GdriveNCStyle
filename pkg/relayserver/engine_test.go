@@ -31,6 +31,7 @@ type mockBackend struct {
 	deleteErrHook func(srcLabel, relPath string) error
 	onCopyStart   func(jobID string, srcRel string)
 	afterCopy     func(srcRel, dstRel string) // runs after the target object was written
+	afterCopyErr  func() error                // the written copy is reported as failed
 	writing       map[string]int              // target key -> copies in flight
 	duplicates    []string                    // Drive-like: concurrent creations of one name
 	overlaps      []string                    // two copies writing one target at once
@@ -171,6 +172,11 @@ func (m *mockBackend) CopyFile(ctx context.Context, jobID string, _ int64, src, 
 	m.mu.Unlock()
 	if m.afterCopy != nil {
 		m.afterCopy(srcRel, dstRel)
+	}
+	if m.afterCopyErr != nil {
+		if err := m.afterCopyErr(); err != nil {
+			return 0, err
+		}
 	}
 
 	if onProgress != nil {

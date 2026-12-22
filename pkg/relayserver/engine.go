@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -102,14 +103,15 @@ type Engine struct {
 	wakeCh chan struct{}
 	locks  *pathLocks
 
-	schedMu       sync.Mutex
-	lastClientID  string
-	activePerHost map[string]int
-	activeCount   int
-	activeItems   map[int64]activeItemHandle
-	handleSeq     uint64 // guarded by schedMu
-	endRetry      time.Duration
-	activeScans   map[string]context.CancelFunc
+	schedMu        sync.Mutex
+	lastClientID   string
+	activePerHost  map[string]int
+	activeCount    int
+	activeItems    map[int64]activeItemHandle
+	handleSeq      uint64 // guarded by schedMu
+	endRetry       time.Duration
+	afterPathsRead func() // test hook
+	activeScans    map[string]context.CancelFunc
 }
 
 // NewEngine creates an Engine wired to store, cipher, and backend.
@@ -560,7 +562,11 @@ func (e *Engine) findUniqueDstPath(ctx context.Context, ls *lease, jobID string,
 	for i := 1; i <= maxRenameAttempts; i++ {
 		candidate := buildRenamedPath(dstRel, i)
 		key := targetKey(dstSpec, candidate)
-		if e.locks.writtenByOther(jobID, key, itemID) || !ls.try(key) {
+		taken, err := e.writtenByOther(jobID, dstSpec, key, itemID)
+		if err != nil {
+			return "", err
+		}
+		if taken || !ls.try(key) {
 			continue
 		}
 		_, exists, err := e.backend.Stat(ctx, dstSpec, candidate)
@@ -573,6 +579,34 @@ func (e *Engine) findUniqueDstPath(ctx context.Context, ls *lease, jobID string,
 		ls.drop()
 	}
 	return "", fmt.Errorf("çakışmayan dosya adı bulunamadı: %s", dstRel)
+}
+
+// verifiedCopy returns the path of an earlier proven copy of src by this item
+// that still has its size and MD5, leaving it reserved in ls; else "". A record
+// of a copy that was only started never counts, and neither does anything that
+// cannot be checked now: the caller then copies as usual.
+func (e *Engine) verifiedCopy(ctx context.Context, job *RelayJob, item *RelayItem, env *CredentialEnvelope, ls *lease, src *RemoteEntry, records []writeRecord) string {
+	for _, rec := range records {
+		if !rec.verified || src.Size < 0 || src.MD5 == "" || !sameSource(&rec.source, src) {
+			continue
+		}
+		key := targetKey(env.Dst, rec.rel)
+		if taken, err := e.writtenByOther(job.ID, env.Dst, key, item.ID); err != nil || taken {
+			continue
+		}
+		// The natural target is already held; a numbered one is taken now.
+		tried := !slices.Contains(ls.keys, key)
+		if tried && !ls.try(key) {
+			continue
+		}
+		if e.sameByHash(ctx, env.Dst, rec.rel, src) {
+			return rec.rel
+		}
+		if tried {
+			ls.drop()
+		}
+	}
+	return ""
 }
 
 // sameByHash reports whether the target has the source's size and MD5.
@@ -757,11 +791,6 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 	if current.Status == JobStatusCancelled {
 		return
 	}
-	if err := e.loadWritten(job.ID, env.Dst); err != nil {
-		e.finish(job, item.ID, ItemStatusFailed, 0, "yazılan hedefler okunamadı: "+err.Error())
-		e.maybeFinalizeJob(job, &env)
-		return
-	}
 
 	srcEntry, srcExists, err := e.backend.Stat(ctx, env.Src, item.SrcRelPath)
 	if err != nil {
@@ -788,6 +817,18 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 		return
 	}
 
+	// A retried rename move whose copy is already proven only has its source
+	// left to delete; copying again would add another numbered file each time.
+	if job.OpType == OpTypeMove && job.ConflictPolicy == ConflictRename {
+		if rel := e.verifiedCopy(ctx, job, item, &env, ls, srcEntry, records); rel != "" {
+			if e.removeSource(ctx, job, item, &env, srcEntry, rel, rel, "F6 kaynak silinemedi: ") {
+				e.finishWritten(job, item.ID, ItemStatusCompleted, srcEntry.Size, "", rel)
+				e.maybeFinalizeJob(job, &env)
+			}
+			return
+		}
+	}
+
 	expectedSize := srcEntry.Size // negative: unknown (e.g. Google Docs)
 	unknownSize := expectedSize < 0
 	knownSize := max(expectedSize, 0)
@@ -810,7 +851,12 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 	// A path another item of this job wrote is never written again. Nor is a
 	// path holding this item's verified copy of a source that has since changed:
 	// it may be the only copy of the old content.
-	rename := e.locks.writtenByOther(job.ID, dstKey, item.ID)
+	rename, err := e.writtenByOther(job.ID, env.Dst, dstKey, item.ID)
+	if err != nil {
+		e.finish(job, item.ID, ItemStatusFailed, 0, "yazılan hedefler okunamadı: "+err.Error())
+		e.maybeFinalizeJob(job, &env)
+		return
+	}
 	for _, rec := range records {
 		if rec.verified && targetKey(env.Dst, rec.rel) == dstKey && !sameSource(&rec.source, srcEntry) {
 			rename = true

@@ -51,7 +51,8 @@ type pathLocks struct {
 	held    map[string]bool
 	blocked map[int64][]string          // item ID -> keys it could not get
 	written map[string]map[string]int64 // job ID -> target key -> item ID
-	loaded  map[string]bool             // jobs whose persisted paths were read
+	loaded  map[string]bool             // jobs whose persisted paths are all in written
+	forgets uint64                      // raised by forgetJob; outdates a running load
 }
 
 func newPathLocks() *pathLocks {
@@ -162,38 +163,65 @@ func (l *pathLocks) markWritten(jobID, key string, itemID int64) {
 	l.written[jobID][key] = itemID
 }
 
-// writtenByOther reports whether another item of the job wrote key.
-func (l *pathLocks) writtenByOther(jobID, key string, itemID int64) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	owner, ok := l.written[jobID][key]
-	return ok && owner != itemID
-}
-
 func (l *pathLocks) forgetJob(jobID string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.forgets++
 	delete(l.written, jobID)
 	delete(l.loaded, jobID)
 }
 
-// loadWritten reads, once per job, the persisted target paths.
+// loadWritten reads, once per job, the persisted target paths. They are merged
+// and the job marked loaded in one step; a read overtaken by forgetJob is
+// thrown away and repeated.
 func (e *Engine) loadWritten(jobID string, dst cloudrelay.RemoteSpec) error {
-	e.locks.mu.Lock()
-	loaded := e.locks.loaded[jobID]
-	e.locks.mu.Unlock()
-	if loaded {
+	l := e.locks
+	for {
+		l.mu.Lock()
+		loaded, forgets := l.loaded[jobID], l.forgets
+		l.mu.Unlock()
+		if loaded {
+			return nil
+		}
+		records, err := e.store.ListWrittenDstPaths(jobID)
+		if err != nil {
+			return err
+		}
+		if e.afterPathsRead != nil {
+			e.afterPathsRead()
+		}
+		l.mu.Lock()
+		if l.forgets != forgets {
+			l.mu.Unlock()
+			continue
+		}
+		if l.written[jobID] == nil {
+			l.written[jobID] = make(map[string]int64)
+		}
+		for _, rec := range records {
+			l.written[jobID][targetKey(dst, rec.rel)] = rec.itemID
+		}
+		l.loaded[jobID] = true
+		l.mu.Unlock()
 		return nil
 	}
-	records, err := e.store.ListWrittenDstPaths(jobID)
-	if err != nil {
-		return err
+}
+
+// writtenByOther reports whether another item of the job wrote key. It answers
+// only from a loaded map, so a forgetJob at any earlier moment costs a reload.
+func (e *Engine) writtenByOther(jobID string, dst cloudrelay.RemoteSpec, key string, itemID int64) (bool, error) {
+	l := e.locks
+	for {
+		if err := e.loadWritten(jobID, dst); err != nil {
+			return false, err
+		}
+		l.mu.Lock()
+		if !l.loaded[jobID] {
+			l.mu.Unlock()
+			continue
+		}
+		owner, ok := l.written[jobID][key]
+		l.mu.Unlock()
+		return ok && owner != itemID, nil
 	}
-	for _, rec := range records {
-		e.locks.markWritten(jobID, targetKey(dst, rec.rel), rec.itemID)
-	}
-	e.locks.mu.Lock()
-	e.locks.loaded[jobID] = true
-	e.locks.mu.Unlock()
-	return nil
 }

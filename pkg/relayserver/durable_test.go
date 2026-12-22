@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"gdrive_mirror_wails/pkg/cloudrelay"
 )
 
 // twoIntoOne is a move of two different files into one target name.
@@ -137,10 +139,10 @@ func restart(t *testing.T, img killImage, jobID string, master *safetyRig) (*moc
 }
 
 func TestEngine_KillAtEveryStep(t *testing.T) {
-	var copying, written, deleted killImage
+	var copying, copied, written, deleted killImage
 	mb := twoIntoOne()
 	var r *safetyRig
-	var onceCopy, onceWritten, onceDelete sync.Once
+	var onceCopy, onceCopied, onceWritten, onceDelete sync.Once
 	ready := make(chan struct{})
 	mb.copyErrHook = func(srcRel, dstRel string) error {
 		<-ready
@@ -149,6 +151,9 @@ func TestEngine_KillAtEveryStep(t *testing.T) {
 			copying.mb.putFile("dst", dstRel, 3, "", time.Now().UTC()) // half written
 		})
 		return nil
+	}
+	mb.afterCopy = func(string, string) {
+		onceCopied.Do(func() { r.snapshot(&copied) })
 	}
 	mb.deleteErrHook = func(label, rel string) error {
 		onceWritten.Do(func() { r.snapshot(&written) })
@@ -179,7 +184,7 @@ func TestEngine_KillAtEveryStep(t *testing.T) {
 	t.Cleanup(func() { _ = pristineDB.Close() })
 	afterDelete := deleted.mb.cloneFiles()
 
-	for name, img := range map[string]killImage{"copying": copying, "written": written, "source deleted": {db: deleted.db, mb: deleted.mb.cloneFiles()}} {
+	for name, img := range map[string]killImage{"copying": copying, "copied, not verified": copied, "written": written, "source deleted": {db: deleted.db, mb: deleted.mb.cloneFiles()}} {
 		t.Run(name, func(t *testing.T) {
 			got, items := restart(t, img, j.ID, r)
 			requireKept(t, got, "dst", []string{"src"}, 10, 20)
@@ -345,4 +350,124 @@ func TestEngine_WaitingItemHoldsNoSlot(t *testing.T) {
 	r.done(third.ID) // runs although the second item is still waiting
 	release()
 	r.done(second.ID)
+}
+
+// renameMoveWithFailedDelete moves a.txt onto a taken name and lets the source
+// delete fail once, then retries.
+func renameMoveWithFailedDelete(t *testing.T, md5 string, between func(*mockBackend), setup func(*mockBackend)) (*mockBackend, []RelayItem, int) {
+	t.Helper()
+	mb := newMockBackend()
+	now := time.Now().UTC()
+	mb.putFile("src", "a.txt", 10, md5, now)
+	mb.putFile("dst", "a.txt", 99, "other", now)
+	var mu sync.Mutex
+	copies, fail := 0, true
+	mb.onCopyStart = func(string, string) {
+		mu.Lock()
+		copies++
+		mu.Unlock()
+	}
+	mb.deleteErrHook = func(string, string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if fail {
+			fail = false
+			return errors.New("permission denied")
+		}
+		return nil
+	}
+	if setup != nil {
+		setup(mb)
+	}
+	r := newSafetyRig(t, mb, 1)
+	j := r.submit(OpTypeMove, ConflictRename, "src", "dst", item("a.txt", ""))
+	r.done(j.ID)
+	if between != nil {
+		between(mb)
+	}
+	if _, err := r.eng.RetryFailedItems(j.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, items := r.done(j.ID)
+	if items[0].Status != ItemStatusCompleted || mb.hasFile("src", "a.txt") {
+		t.Fatalf("retry did not finish the move: %+v", items[0])
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	return mb, items, copies
+}
+
+func TestEngine_RetryReusesVerifiedCopy(t *testing.T) {
+	mb, items, copies := renameMoveWithFailedDelete(t, "abc", nil, nil)
+	if copies != 1 || len(mb.sizes("dst")) != 2 || items[0].DstRelPath != "a (1).txt" {
+		t.Fatalf("copies=%d dst=%v item=%+v", copies, mb.sizes("dst"), items[0])
+	}
+}
+
+func TestEngine_RetryCopiesAgainWithoutProof(t *testing.T) {
+	now := time.Now().UTC()
+	for name, c := range map[string]struct {
+		md5     string
+		between func(*mockBackend)
+		setup   func(*mockBackend)
+	}{
+		"no hash":        {md5: ""},
+		"source changed": {md5: "abc", between: func(m *mockBackend) { m.putFile("src", "a.txt", 10, "new", now) }},
+		"target changed": {md5: "abc", between: func(m *mockBackend) { m.putFile("dst", "a (1).txt", 10, "zzz", now) }},
+		"only started": {md5: "abc", setup: func(m *mockBackend) {
+			// The first copy lands on the target but is reported as failed,
+			// so the source delete is never reached.
+			var once sync.Once
+			m.deleteErrHook = nil
+			m.afterCopyErr = func() (err error) {
+				once.Do(func() { err = errors.New("connection reset") })
+				return err
+			}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mb, items, copies := renameMoveWithFailedDelete(t, c.md5, c.between, c.setup)
+			if copies != 2 || len(mb.sizes("dst")) != 3 || items[0].DstRelPath != "a (2).txt" {
+				t.Fatalf("copies=%d dst=%v item=%+v", copies, mb.sizes("dst"), items[0])
+			}
+		})
+	}
+}
+
+// A load that a forgetJob overtook must not leave the job marked as loaded.
+func TestEngine_StaleLoadIsRepeated(t *testing.T) {
+	st := openTestStore(t)
+	cipher, _ := NewEnvelopeCipher(testMasterKey(t))
+	eng := NewEngine(st, cipher, newMockBackend(), DefaultConfig())
+	j, _, err := st.CreateJob("pc", "PC", CreateJobRequest{OpType: OpTypeMove, ConflictPolicy: ConflictOverwrite, ScanMode: ScanModeManifest, ManifestComplete: true, ManifestItems: []SubmitRootItem{item("a", "")}}, []byte("x"), time.Now().UTC().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := func(id int64, rel string) {
+		if err := st.RecordWrite(j.ID, id, rel, &RemoteEntry{Size: 1}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(1, "x")
+	dst := cloudrelay.RemoteSpec{Type: "drive"}
+	var once sync.Once
+	eng.afterPathsRead = func() {
+		once.Do(func() {
+			record(2, "y")
+			eng.locks.forgetJob(j.ID)
+		})
+	}
+	for _, rel := range []string{"x", "y"} {
+		if got, err := eng.writtenByOther(j.ID, dst, targetKey(dst, rel), 3); err != nil || !got {
+			t.Errorf("%s not protected: %v %v", rel, got, err)
+		}
+	}
+	// Forgotten after the load, before the question.
+	if err := eng.loadWritten(j.ID, dst); err != nil {
+		t.Fatal(err)
+	}
+	eng.locks.forgetJob(j.ID)
+	if got, _ := eng.writtenByOther(j.ID, dst, targetKey(dst, "x"), 3); !got {
+		t.Error("x not protected after forgetJob")
+	}
 }
