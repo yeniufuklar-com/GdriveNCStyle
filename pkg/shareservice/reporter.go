@@ -364,16 +364,27 @@ func (d *AlertDispatcher) UpdateConfig(cfg config.ShareServiceConfig) {
 
 // Notify sends an immediate alert email if enabled for category and outside the cooldown window.
 func (d *AlertDispatcher) Notify(category, dedupKey, subject, detail string) {
+	d.NotifyContext(context.Background(), category, dedupKey, subject, detail)
+}
+
+// NotifyContext is Notify with a send that is abandoned when ctx is cancelled.
+func (d *AlertDispatcher) NotifyContext(ctx context.Context, category, dedupKey, subject, detail string) {
+	d.notify(ctx, category, dedupKey, subject, detail, true)
+}
+
+// notifySummary sends an already-coalesced mail, which the cooldown must not swallow.
+func (d *AlertDispatcher) notifySummary(ctx context.Context, category, subject, detail string) {
+	d.notify(ctx, category, "summary", subject, detail, false)
+}
+
+func (d *AlertDispatcher) notify(ctx context.Context, category, dedupKey, subject, detail string, useCooldown bool) {
 	if d == nil {
 		return
 	}
 	d.mu.Lock()
 	cfg := d.cfg
-	if !cfg.MailEnabled || strings.TrimSpace(cfg.SMTPHost) == "" || strings.TrimSpace(cfg.MailRecipients) == "" {
-		d.mu.Unlock()
-		return
-	}
-	allowed := false
+	logger := d.logger
+	var allowed bool
 	switch category {
 	case "security":
 		allowed = cfg.AlertOnSecurity
@@ -383,8 +394,14 @@ func (d *AlertDispatcher) Notify(category, dedupKey, subject, detail string) {
 		allowed = cfg.AlertOnTunnelDrop
 	case "share":
 		allowed = cfg.AlertOnShareExhausted
+	default:
+		d.mu.Unlock()
+		if logger != nil {
+			logger.Log("WARNING", "mail", fmt.Sprintf("Bilinmeyen uyarı kategorisi %q, e-posta gönderilmedi: %s", category, subject))
+		}
+		return
 	}
-	if !allowed {
+	if !allowed || !cfg.MailEnabled || strings.TrimSpace(cfg.SMTPHost) == "" || strings.TrimSpace(cfg.MailRecipients) == "" {
 		d.mu.Unlock()
 		return
 	}
@@ -395,7 +412,7 @@ func (d *AlertDispatcher) Notify(category, dedupKey, subject, detail string) {
 	if cooldown <= 0 {
 		cooldown = 15 * time.Minute
 	}
-	if last, ok := d.lastSent[key]; ok && now.Sub(last) < cooldown {
+	if last, ok := d.lastSent[key]; useCooldown && ok && now.Sub(last) < cooldown {
 		d.suppressed[key]++
 		d.mu.Unlock()
 		return
@@ -404,7 +421,6 @@ func (d *AlertDispatcher) Notify(category, dedupKey, subject, detail string) {
 	d.lastSent[key] = now
 	d.suppressed[key] = 0
 	mailer := d.mailer
-	logger := d.logger
 	statePath := d.statePath
 	d.mu.Unlock()
 
@@ -428,7 +444,7 @@ func (d *AlertDispatcher) Notify(category, dedupKey, subject, detail string) {
 	htmlBody := fmt.Sprintf(`<div style="font-family:Segoe UI,Roboto,Arial,sans-serif;padding:16px;background:#fff;border:1px solid #fecaca;border-radius:8px;"><h3 style="margin:0 0 8px 0;color:#b91c1c;">%s</h3><p style="font-size:13px;color:#334155;white-space:pre-line;">%s</p><p style="font-size:11px;color:#94a3b8;margin-top:12px;">Sunucu: %s • %s</p></div>`,
 		html.EscapeString(subject), html.EscapeString(body), html.EscapeString(hostname), now.Local().Format("2006-01-02 15:04:05"))
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	err = mailer.Send(ctx, SMTPConfig{
 		Host:     cfg.SMTPHost,

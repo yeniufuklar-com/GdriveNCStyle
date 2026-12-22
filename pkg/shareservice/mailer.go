@@ -187,11 +187,15 @@ func (m *SMTPMailer) Send(ctx context.Context, cfg SMTPConfig, msg MailMessage) 
 	}
 
 	var conn net.Conn
+	// Cancelling ctx must also end a stalled SMTP conversation, not only the dial.
+	stopWatch := func() bool { return false }
+	defer func() { stopWatch() }()
 	if sec == "tls" {
 		rawConn, derr := dial(dialCtx, "tcp", addr)
 		if derr != nil {
 			return fmt.Errorf("SMTP TLS bağlantısı başarısız (%s): %w", addr, derr)
 		}
+		stopWatch = context.AfterFunc(ctx, func() { _ = rawConn.Close() })
 		tConn := tls.Client(rawConn, tlsCfg)
 		if herr := tConn.HandshakeContext(dialCtx); herr != nil {
 			_ = rawConn.Close()
@@ -203,6 +207,7 @@ func (m *SMTPMailer) Send(ctx context.Context, cfg SMTPConfig, msg MailMessage) 
 		if derr != nil {
 			return fmt.Errorf("SMTP bağlantısı başarısız (%s): %w", addr, derr)
 		}
+		stopWatch = context.AfterFunc(ctx, func() { _ = rawConn.Close() })
 		conn = rawConn
 	}
 

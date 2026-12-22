@@ -480,3 +480,13 @@ func TestBrandHeadersRespectLineLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestUnknownAlertCategoryIsLogged(t *testing.T) {
+	logger := NewServiceLogger(t.TempDir(), "info", 30, 10)
+	d := NewAlertDispatcher(*config.DefaultShareServiceConfig(), nil, logger, t.TempDir()+"/s.json")
+	d.Notify("cloudrely", "k", "s", "d")
+	log := readServiceLog(t, logger.Dir())
+	if !strings.Contains(log, "[WARN]") || !strings.Contains(log, "cloudrely") {
+		t.Fatalf("unknown category not logged: %q", log)
+	}
+}

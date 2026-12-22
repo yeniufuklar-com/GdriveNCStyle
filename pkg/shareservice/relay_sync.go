@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -13,6 +14,22 @@ import (
 	"gdrive_mirror_wails/pkg/config"
 	"gdrive_mirror_wails/pkg/ncommander"
 )
+
+const (
+	relayMailWindow   = 5 * time.Second
+	relayMailMaxAge   = 24 * time.Hour
+	relayMailMaxLines = 20
+)
+
+// relayOutcomes is the pending mail batch. It keeps counts, the first job lines
+// and the first event only, so its size does not grow with the number of events.
+type relayOutcomes struct {
+	completed, failed, quota int
+	lines                    []string
+	first                    cloudrelay.RelayEventInfo
+}
+
+func (b *relayOutcomes) total() int { return b.completed + b.failed + b.quota }
 
 // RelaySyncStatus reports the health and progress of the daemon's background cloud-relay sync worker.
 type RelaySyncStatus struct {
@@ -41,6 +58,11 @@ type RelaySyncWorker struct {
 	status  RelaySyncStatus
 	cancel  context.CancelFunc
 	wg      sync.WaitGroup
+
+	mailWindow time.Duration // how long outcomes are collected into one mail
+	mailSignal chan struct{} // wakes mailLoop; buffered
+	mailMu     sync.Mutex    // guards pending
+	pending    relayOutcomes
 }
 
 // NewRelaySyncWorker creates a RelaySyncWorker backed by dataDir/queue.db (or an injected QueueDB in tests).
@@ -60,6 +82,9 @@ func NewRelaySyncWorker(
 		logger:  logger,
 		alerts:  alerts,
 		ipc:     ipc,
+
+		mailWindow: relayMailWindow,
+		mailSignal: make(chan struct{}, 1),
 		status: RelaySyncStatus{
 			Enabled:  cfg.Enabled && cfg.Provider == config.CloudRelayProviderRelayServer,
 			Provider: cfg.Provider,
@@ -128,10 +153,14 @@ func (w *RelaySyncWorker) Start(parent context.Context) {
 	w.cancel = cancel
 	w.mu.Unlock()
 
-	w.wg.Add(1)
+	w.wg.Add(2)
 	go func() {
 		defer w.wg.Done()
 		w.runLoop(ctx, cli)
+	}()
+	go func() {
+		defer w.wg.Done()
+		w.mailLoop(ctx)
 	}()
 }
 
@@ -154,6 +183,9 @@ func (w *RelaySyncWorker) Stop() {
 		cancel()
 	}
 	w.wg.Wait()
+	if batch := w.takeOutcomes(); batch.total() > 0 && w.logger != nil {
+		w.logger.Log("WARNING", "cloudrelay", fmt.Sprintf("Servis durdurulduğu için %d aktarım sonucu e-postayla bildirilmedi.", batch.total()))
+	}
 }
 
 // Close stops the worker and releases an owned QueueDB handle.
@@ -241,17 +273,24 @@ func (w *RelaySyncWorker) handleSupervisorInvalidated(cli *cloudrelay.RelayServe
 	})
 }
 
-func (w *RelaySyncWorker) applyEvent(ctx context.Context, cli *cloudrelay.RelayServerClient, db *ncommander.QueueDB, ev cloudrelay.RelayEventInfo) {
+// applyEvent mirrors one event into queue.db. It returns false, leaving the
+// cursor untouched, when ctx was cancelled before the event could be applied.
+func (w *RelaySyncWorker) applyEvent(ctx context.Context, cli *cloudrelay.RelayServerClient, db *ncommander.QueueDB, ev cloudrelay.RelayEventInfo) bool {
+	if ctx.Err() != nil {
+		return false
+	}
 	if ev.EventType == "job.deleted" && ev.JobID != "" {
 		_ = db.DeleteByRemoteJobID(ev.JobID)
 		_ = db.SetRelayCursor(ev.Seq)
 		w.broadcast("cloudrelay:jobs-changed", map[string]any{"action": "deleted", "remote_job_id": ev.JobID, "seq": ev.Seq})
-		return
+		return true
 	}
 
 	if ev.JobID != "" {
 		if detail, err := cli.GetJob(ctx, ev.JobID, 0, 1); err == nil && detail != nil {
 			_ = db.UpsertRemoteRelayJob(detail.Job, ev.Seq)
+		} else if ctx.Err() != nil {
+			return false
 		} else if ev.EventType == "job.created" {
 			var info cloudrelay.RelayJobInfo
 			if json.Unmarshal([]byte(ev.PayloadJSON), &info) == nil && info.ID != "" {
@@ -274,29 +313,112 @@ func (w *RelaySyncWorker) applyEvent(ctx context.Context, cli *cloudrelay.RelayS
 		w.broadcast("cloudrelay:jobs-changed", map[string]any{"action": ev.EventType, "remote_job_id": ev.JobID, "seq": ev.Seq})
 		w.notifyOutcome(ev)
 	}
+	return true
 }
 
+// notifyOutcome queues a job outcome for mailLoop; it never waits for mail.
+// Outcomes older than relayMailMaxAge are history (e.g. a first sync) and are
+// not mailed.
 func (w *RelaySyncWorker) notifyOutcome(ev cloudrelay.RelayEventInfo) {
 	if w.alerts == nil {
 		return
 	}
+	if !ev.CreatedAt.IsZero() && time.Since(ev.CreatedAt) > relayMailMaxAge {
+		return
+	}
+
+	w.mailMu.Lock()
+	defer w.mailMu.Unlock()
+	var label string
 	switch ev.EventType {
 	case "job.completed":
-		w.alerts.Notify(
+		w.pending.completed++
+		label = "tamamlandı"
+	case "job.failed":
+		w.pending.failed++
+		label = "hatalı"
+	case "job.paused_quota":
+		w.pending.quota++
+		label = "kota nedeniyle duraklatıldı"
+	default:
+		return
+	}
+	if w.pending.total() == 1 {
+		w.pending.first = ev
+	}
+	if len(w.pending.lines) < relayMailMaxLines {
+		w.pending.lines = append(w.pending.lines, fmt.Sprintf("- %s: %s", ev.JobID, label))
+	}
+	select {
+	case w.mailSignal <- struct{}{}:
+	default:
+	}
+}
+
+func (w *RelaySyncWorker) takeOutcomes() relayOutcomes {
+	w.mailMu.Lock()
+	defer w.mailMu.Unlock()
+	batch := w.pending
+	w.pending = relayOutcomes{}
+	select {
+	case <-w.mailSignal:
+	default:
+	}
+	return batch
+}
+
+// mailLoop collects outcomes for mailWindow after the first one, then sends them
+// as one mail. Outcomes arriving during a send form the next batch.
+func (w *RelaySyncWorker) mailLoop(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-w.mailSignal:
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(w.mailWindow):
+		}
+		w.sendOutcomes(ctx, w.takeOutcomes())
+	}
+}
+
+func (w *RelaySyncWorker) sendOutcomes(ctx context.Context, batch relayOutcomes) {
+	total := batch.total()
+	if total == 0 {
+		return
+	}
+	if total > 1 {
+		var body strings.Builder
+		fmt.Fprintf(&body, "%d bulut aktarım sonucu:\nTamamlanan: %d\nHatalı: %d\nKota nedeniyle duraklatılan: %d\n\n%s",
+			total, batch.completed, batch.failed, batch.quota, strings.Join(batch.lines, "\n"))
+		if rest := total - len(batch.lines); rest > 0 {
+			fmt.Fprintf(&body, "\n… ve %d iş daha", rest)
+		}
+		w.alerts.notifySummary(ctx, "cloudrelay", brandedMailSubject("Bulut Aktarım Özeti", ""), body.String())
+		return
+	}
+
+	ev := batch.first
+	switch ev.EventType {
+	case "job.completed":
+		w.alerts.NotifyContext(ctx,
 			"cloudrelay",
 			"completed:"+ev.JobID,
 			brandedMailSubject("Bulut Aktarım Tamamlandı", ""),
 			fmt.Sprintf("Bulut aktarım işi (%s) başarıyla tamamlandı.", ev.JobID),
 		)
 	case "job.failed":
-		w.alerts.Notify(
+		w.alerts.NotifyContext(ctx,
 			"cloudrelay",
 			"failed:"+ev.JobID,
 			brandedMailSubject("Bulut Aktarım Hatası", ""),
 			fmt.Sprintf("Bulut aktarım işi (%s) hatayla sonlandı.\nDetay: %s", ev.JobID, ev.PayloadJSON),
 		)
 	case "job.paused_quota":
-		w.alerts.Notify(
+		w.alerts.NotifyContext(ctx,
 			"cloudrelay",
 			"quota:"+ev.JobID,
 			brandedMailSubject("Bulut Aktarımı Google Drive Kotası Doldu", ""),
@@ -328,7 +450,9 @@ func (w *RelaySyncWorker) syncDelta(ctx context.Context, cli *cloudrelay.RelaySe
 			return err
 		}
 		for _, ev := range resp.Events {
-			w.applyEvent(ctx, cli, db, ev)
+			if !w.applyEvent(ctx, cli, db, ev) {
+				return ctx.Err()
+			}
 		}
 		if len(resp.Events) == 0 || resp.NextSeq <= sinceSeq {
 			break
