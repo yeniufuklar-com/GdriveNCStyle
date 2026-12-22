@@ -1,7 +1,6 @@
 package relayserver
 
 import (
-	"context"
 	"fmt"
 	"path"
 	"strings"
@@ -41,26 +40,26 @@ func targetKey(spec cloudrelay.RemoteSpec, rel string) string {
 }
 
 // pathLocks holds the engine-wide in-flight reservations of remote files and,
-// per job, which target paths that job has already written.
+// per job, which target paths that job has written or started to write. The
+// latter mirrors relay_writes, which is stored first.
 //
-// Lock order: mu is a leaf; nothing is called while holding it. A goroutine
-// only ever waits for reservations while it holds none, so there is no
-// deadlock: acquire takes all its keys at once, and a lease that already holds
-// keys can only try further ones.
+// Lock order: mu is a leaf; nothing is called while holding it. Nobody waits
+// for a reservation: an item that cannot get its files goes back to the queue
+// and is passed over until they are free.
 type pathLocks struct {
-	mu       sync.Mutex
-	held     map[string]bool
-	released chan struct{}               // closed and replaced whenever a key is freed
-	written  map[string]map[string]int64 // job ID -> target key -> item ID
-	loaded   map[string]bool             // jobs whose persisted paths were read
+	mu      sync.Mutex
+	held    map[string]bool
+	blocked map[int64][]string          // item ID -> keys it could not get
+	written map[string]map[string]int64 // job ID -> target key -> item ID
+	loaded  map[string]bool             // jobs whose persisted paths were read
 }
 
 func newPathLocks() *pathLocks {
 	return &pathLocks{
-		held:     make(map[string]bool),
-		released: make(chan struct{}),
-		written:  make(map[string]map[string]int64),
-		loaded:   make(map[string]bool),
+		held:    make(map[string]bool),
+		blocked: make(map[int64][]string),
+		written: make(map[string]map[string]int64),
+		loaded:  make(map[string]bool),
 	}
 }
 
@@ -70,35 +69,45 @@ type lease struct {
 	keys []string
 }
 
-// acquire reserves all keys together, waiting until every one of them is free.
-func (l *pathLocks) acquire(ctx context.Context, keys ...string) (*lease, error) {
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+// acquire reserves all keys together. When one is taken it reserves nothing and
+// remembers what the item is waiting for.
+func (l *pathLocks) acquire(itemID int64, keys ...string) (*lease, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, k := range keys {
+		if l.held[k] {
+			l.blocked[itemID] = keys
+			return nil, false
 		}
-		l.mu.Lock()
+	}
+	delete(l.blocked, itemID)
+	ls := &lease{l: l}
+	for _, k := range keys {
+		if !l.held[k] { // keys may repeat
+			l.held[k] = true
+			ls.keys = append(ls.keys, k)
+		}
+	}
+	return ls, true
+}
+
+// blockedItems returns the items that still cannot get their files.
+func (l *pathLocks) blockedItems() []int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []int64
+	for id, keys := range l.blocked {
 		busy := false
 		for _, k := range keys {
 			busy = busy || l.held[k]
 		}
-		if !busy {
-			ls := &lease{l: l}
-			for _, k := range keys {
-				if !l.held[k] { // keys may repeat
-					l.held[k] = true
-					ls.keys = append(ls.keys, k)
-				}
-			}
-			l.mu.Unlock()
-			return ls, nil
-		}
-		released := l.released
-		l.mu.Unlock()
-		select {
-		case <-ctx.Done():
-		case <-released:
+		if busy {
+			out = append(out, id)
+		} else {
+			delete(l.blocked, id)
 		}
 	}
+	return out
 }
 
 func (l *pathLocks) free(keys ...string) {
@@ -107,8 +116,6 @@ func (l *pathLocks) free(keys ...string) {
 	for _, k := range keys {
 		delete(l.held, k)
 	}
-	close(l.released)
-	l.released = make(chan struct{})
 }
 
 // try reserves one more key without ever waiting.
@@ -121,6 +128,17 @@ func (ls *lease) try(key string) bool {
 	ls.l.held[key] = true
 	ls.keys = append(ls.keys, key)
 	return true
+}
+
+// detach keeps key reserved beyond this lease; the caller frees it later.
+func (ls *lease) detach(key string) bool {
+	for i, k := range ls.keys {
+		if k == key {
+			ls.keys = append(ls.keys[:i], ls.keys[i+1:]...)
+			return true
+		}
+	}
+	return false
 }
 
 // drop gives back the key taken by the last successful try.
@@ -159,8 +177,7 @@ func (l *pathLocks) forgetJob(jobID string) {
 	delete(l.loaded, jobID)
 }
 
-// loadWritten reads, once per job, the target paths persisted by items that
-// already wrote their copy (the source of truth after a restart).
+// loadWritten reads, once per job, the persisted target paths.
 func (e *Engine) loadWritten(jobID string, dst cloudrelay.RemoteSpec) error {
 	e.locks.mu.Lock()
 	loaded := e.locks.loaded[jobID]
@@ -168,12 +185,12 @@ func (e *Engine) loadWritten(jobID string, dst cloudrelay.RemoteSpec) error {
 	if loaded {
 		return nil
 	}
-	paths, err := e.store.ListWrittenDstPaths(jobID)
+	records, err := e.store.ListWrittenDstPaths(jobID)
 	if err != nil {
 		return err
 	}
-	for itemID, rel := range paths {
-		e.locks.markWritten(jobID, targetKey(dst, rel), itemID)
+	for _, rec := range records {
+		e.locks.markWritten(jobID, targetKey(dst, rec.rel), rec.itemID)
 	}
 	e.locks.mu.Lock()
 	e.locks.loaded[jobID] = true

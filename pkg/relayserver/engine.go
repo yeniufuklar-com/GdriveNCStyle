@@ -24,10 +24,11 @@ const (
 
 // Item notes. ListWrittenDstPaths matches the first two, so keep them stable.
 const (
-	noteSourceChanged      = "kaynak aktarım sırasında değişti; kaynak silinmedi"
-	noteUnknownSizeKept    = "kaynak boyutu bilinmiyor; kaynak silinmedi"
-	noteUnknownSizeSkipped = "kaynak boyutu bilinmiyor; aktarım atlandı"
-	noteTransferUnproven   = "aktarım kanıtlanamadı: rclone dosyayı yazdığını bildirmedi (atlanmış olabilir); kaynak silinmedi"
+	noteSourceChanged        = "kaynak aktarım sırasında değişti; kaynak silinmedi"
+	noteUnknownSizeKept      = "kaynak boyutu bilinmiyor; kaynak silinmedi"
+	noteUnknownSizeSkipped   = "kaynak boyutu bilinmiyor; aktarım atlandı"
+	noteSourceGoneUnverified = "kaynak artık yok ve kayıtlı hedef doğrulanamadı; hedefi elle kontrol edin"
+	noteTransferUnproven     = "aktarım kanıtlanamadı: rclone dosyayı yazdığını bildirmedi (atlanmış olabilir); kaynak silinmedi"
 )
 
 // EventBroker fans out persisted RelayEvents to live SSE subscribers.
@@ -79,6 +80,7 @@ func (b *EventBroker) Publish(ev RelayEvent) {
 }
 
 type activeItemHandle struct {
+	seq    uint64
 	jobID  string
 	itemID int64
 	cancel context.CancelFunc
@@ -105,6 +107,7 @@ type Engine struct {
 	activePerHost map[string]int
 	activeCount   int
 	activeItems   map[int64]activeItemHandle
+	handleSeq     uint64 // guarded by schedMu
 	activeScans   map[string]context.CancelFunc
 }
 
@@ -237,6 +240,7 @@ func (e *Engine) RetryFailedItems(jobID string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	e.locks.forgetJob(jobID)
 	e.Wake()
 	return n, nil
 }
@@ -456,7 +460,7 @@ func (e *Engine) scheduleLoop() {
 			continue
 		}
 
-		job, item, err := e.store.PickNextRunnableItem(hostSnapshot, e.cfg.MaxPerHost, lastCID)
+		job, item, err := e.store.PickNextRunnableItem(hostSnapshot, e.cfg.MaxPerHost, lastCID, e.locks.blockedItems()...)
 		if err != nil {
 			log.Printf("[relay-engine] zamanlayıcı hatası: %v", err)
 			if !e.sleepOrWake(100 * time.Millisecond) {
@@ -482,7 +486,10 @@ func (e *Engine) scheduleLoop() {
 		if job.HostKey != "" {
 			e.activePerHost[job.HostKey]++
 		}
+		e.handleSeq++
+		seq := e.handleSeq
 		e.activeItems[item.ID] = activeItemHandle{
+			seq:    seq,
 			jobID:  job.ID,
 			itemID: item.ID,
 			cancel: itemCancel,
@@ -502,7 +509,10 @@ func (e *Engine) scheduleLoop() {
 						delete(e.activePerHost, j.HostKey)
 					}
 				}
-				delete(e.activeItems, it.ID)
+				// A requeued item may already have a newer worker.
+				if e.activeItems[it.ID].seq == seq {
+					delete(e.activeItems, it.ID)
+				}
 				e.schedMu.Unlock()
 				e.Wake()
 			}()
@@ -582,15 +592,16 @@ func sameSource(base, cur *RemoteEntry) bool {
 // source is read again right before the delete; a changed one is kept. A source
 // that is already gone counts as removed. When it returns false the item has
 // been finished (or requeued) and the caller only returns. writtenRel is the
-// path this item wrote, "" when it wrote nothing.
-func (e *Engine) removeSource(ctx context.Context, job *RelayJob, item *RelayItem, env *CredentialEnvelope, base *RemoteEntry, writtenRel, errPrefix string) bool {
+// path this item wrote, "" when it wrote nothing. targetRel is the proven
+// target; it is recorded before the delete.
+func (e *Engine) removeSource(ctx context.Context, job *RelayJob, item *RelayItem, env *CredentialEnvelope, base *RemoteEntry, targetRel, writtenRel, errPrefix string) bool {
 	size := max(base.Size, 0)
 	if writtenRel == "" {
 		size = 0
 	}
 	cur, exists, err := e.backend.Stat(ctx, env.Src, item.SrcRelPath)
 	if ctx.Err() != nil {
-		e.handleItemCancellation(job.ID, item.ID)
+		e.requeue(item.ID)
 		return false
 	}
 	if err == nil {
@@ -598,14 +609,24 @@ func (e *Engine) removeSource(ctx context.Context, job *RelayJob, item *RelayIte
 			return true
 		}
 		if !sameSource(base, cur) {
-			_ = e.store.FinishWrittenItem(job.ID, job.ClientID, item.ID, ItemStatusSkipped, size, noteSourceChanged, writtenRel)
+			e.finishWritten(job, item.ID, ItemStatusSkipped, size, noteSourceChanged, writtenRel)
 			e.maybeFinalizeJob(job, env)
 			return false
 		}
+		if rErr := e.store.RecordWrite(job.ID, item.ID, targetRel, base, true); rErr != nil {
+			e.finish(job, item.ID, ItemStatusFailed, size, "hedef kaydı yazılamadı; kaynak silinmedi: "+rErr.Error())
+			e.maybeFinalizeJob(job, env)
+			return false
+		}
+		e.locks.markWritten(job.ID, targetKey(env.Dst, targetRel), item.ID)
 		err = e.backend.DeleteFile(ctx, env.Src, item.SrcRelPath)
 	}
+	if err != nil && ctx.Err() != nil {
+		e.requeue(item.ID) // interrupted, not failed: the delete is retried
+		return false
+	}
 	if err != nil {
-		_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, size, errPrefix+err.Error())
+		e.finish(job, item.ID, ItemStatusFailed, size, errPrefix+err.Error())
 		e.maybeFinalizeJob(job, env)
 		return false
 	}
@@ -643,14 +664,53 @@ func decideSmartSkip(src, dst *RemoteEntry, expectedSize int64, op string) smart
 	return smartSkipRename
 }
 
-func (e *Engine) handleItemCancellation(jobID string, itemID int64) {
-	j, err := e.store.GetJob(jobID)
-	if err != nil {
-		return
+func (e *Engine) finish(job *RelayJob, itemID int64, status string, bytes int64, note string) {
+	e.finishWritten(job, itemID, status, bytes, note, "")
+}
+
+// finishWritten records an item outcome. An item whose outcome cannot be stored
+// stays RUNNING and is run again after a restart; what it wrote is already in
+// relay_writes.
+func (e *Engine) finishWritten(job *RelayJob, itemID int64, status string, bytes int64, note, dstRel string) {
+	if err := e.store.FinishWrittenItem(job.ID, job.ClientID, itemID, status, bytes, note, dstRel); err != nil {
+		log.Printf("[relay-engine] öğe sonucu kaydedilemedi (öğe %d, %s): %v", itemID, status, err)
 	}
-	if j.Status == JobStatusPaused || j.Status == JobStatusPausedQuota || e.ctx.Err() != nil {
-		_ = e.store.RequeueItem(itemID)
+}
+
+// requeue puts an interrupted item back. It only touches a RUNNING item, so a
+// cancelled one stays cancelled.
+func (e *Engine) requeue(itemID int64) {
+	if err := e.store.RequeueItem(itemID); err != nil {
+		log.Printf("[relay-engine] öğe kuyruğa geri alınamadı (öğe %d): %v", itemID, err)
 	}
+}
+
+// finishMovedEarlier ends a retried item whose source is gone. It completed only
+// if this item was about to delete that source and its recorded target still
+// matches it.
+func (e *Engine) finishMovedEarlier(ctx context.Context, job *RelayJob, item *RelayItem, env *CredentialEnvelope, records []writeRecord) {
+	for _, rec := range records {
+		if !rec.verified || rec.source.Size < 0 {
+			continue
+		}
+		cur, exists, err := e.backend.Stat(ctx, env.Dst, rec.rel)
+		if ctx.Err() != nil {
+			e.requeue(item.ID)
+			return
+		}
+		if err == nil && exists && cur != nil && cur.Size == rec.source.Size &&
+			(rec.source.MD5 == "" || cur.MD5 == "" || strings.EqualFold(rec.source.MD5, cur.MD5)) {
+			e.finishWritten(job, item.ID, ItemStatusCompleted, rec.source.Size, "", rec.rel)
+			e.maybeFinalizeJob(job, env)
+			return
+		}
+	}
+	note := "kaynak dosya bulunamadı: " + item.SrcRelPath
+	if len(records) > 0 {
+		note = noteSourceGoneUnverified
+	}
+	e.finish(job, item.ID, ItemStatusFailed, 0, note)
+	e.maybeFinalizeJob(job, env)
 }
 
 func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem) {
@@ -660,14 +720,14 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 		if expired {
 			msg = "kimlik bilgilerinin süresi doldu"
 		}
-		_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, msg)
+		e.finish(job, item.ID, ItemStatusFailed, 0, msg)
 		e.maybeFinalizeJob(job, nil)
 		return
 	}
 
 	env, err := e.cipher.Decrypt(blob)
 	if err != nil {
-		_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, "kimlik zarfı çözülemedi")
+		e.finish(job, item.ID, ItemStatusFailed, 0, "kimlik zarfı çözülemedi")
 		e.maybeFinalizeJob(job, nil)
 		return
 	}
@@ -676,9 +736,9 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 	// keep them until this item is finished.
 	dstRel := item.DstRelPath
 	dstKey := targetKey(env.Dst, dstRel)
-	ls, err := e.locks.acquire(ctx, targetKey(env.Src, item.SrcRelPath), dstKey)
-	if err != nil {
-		e.handleItemCancellation(job.ID, item.ID)
+	ls, ok := e.locks.acquire(item.ID, targetKey(env.Src, item.SrcRelPath), dstKey)
+	if !ok {
+		e.requeue(item.ID) // passed over until the files are free
 		return
 	}
 	defer ls.release()
@@ -686,14 +746,14 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 	// The job may have been paused or cancelled while this item waited.
 	current, err := e.store.GetJob(job.ID)
 	if err != nil || current.Status == JobStatusPaused || current.Status == JobStatusPausedQuota {
-		_ = e.store.RequeueItem(item.ID) // no-op when the job is gone
+		e.requeue(item.ID) // no-op when the job is gone
 		return
 	}
 	if current.Status == JobStatusCancelled {
 		return
 	}
 	if err := e.loadWritten(job.ID, env.Dst); err != nil {
-		_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, "yazılan hedefler okunamadı: "+err.Error())
+		e.finish(job, item.ID, ItemStatusFailed, 0, "yazılan hedefler okunamadı: "+err.Error())
 		e.maybeFinalizeJob(job, &env)
 		return
 	}
@@ -701,20 +761,25 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 	srcEntry, srcExists, err := e.backend.Stat(ctx, env.Src, item.SrcRelPath)
 	if err != nil {
 		if ctx.Err() != nil {
-			e.handleItemCancellation(job.ID, item.ID)
+			e.requeue(item.ID)
 			return
 		}
 		if ok, reason := isDriveQuotaError(err); ok {
 			e.pauseForQuota(job, item, reason, err.Error())
 			return
 		}
-		_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, err.Error())
+		e.finish(job, item.ID, ItemStatusFailed, 0, err.Error())
+		e.maybeFinalizeJob(job, &env)
+		return
+	}
+	records, err := e.store.ItemWrites(item.ID)
+	if err != nil {
+		e.finish(job, item.ID, ItemStatusFailed, 0, "yazılan hedefler okunamadı: "+err.Error())
 		e.maybeFinalizeJob(job, &env)
 		return
 	}
 	if !srcExists || srcEntry == nil {
-		_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, "kaynak dosya bulunamadı: "+item.SrcRelPath)
-		e.maybeFinalizeJob(job, &env)
+		e.finishMovedEarlier(ctx, job, item, &env, records)
 		return
 	}
 
@@ -725,25 +790,32 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 	dstEntry, dstExists, err := e.backend.Stat(ctx, env.Dst, dstRel)
 	if err != nil {
 		if ctx.Err() != nil {
-			e.handleItemCancellation(job.ID, item.ID)
+			e.requeue(item.ID)
 			return
 		}
 		if ok, reason := isDriveQuotaError(err); ok {
 			e.pauseForQuota(job, item, reason, err.Error())
 			return
 		}
-		_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, err.Error())
+		e.finish(job, item.ID, ItemStatusFailed, 0, err.Error())
 		e.maybeFinalizeJob(job, &env)
 		return
 	}
 
-	// A path another item of this job wrote is never written again.
+	// A path another item of this job wrote is never written again. Nor is a
+	// path holding this item's verified copy of a source that has since changed:
+	// it may be the only copy of the old content.
 	rename := e.locks.writtenByOther(job.ID, dstKey, item.ID)
+	for _, rec := range records {
+		if rec.verified && targetKey(env.Dst, rec.rel) == dstKey && !sameSource(&rec.source, srcEntry) {
+			rename = true
+		}
+	}
 
 	if dstExists && dstEntry != nil {
 		switch job.ConflictPolicy {
 		case ConflictSkip:
-			_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusSkipped, 0, "")
+			e.finish(job, item.ID, ItemStatusSkipped, 0, "")
 			e.maybeFinalizeJob(job, &env)
 			return
 		case ConflictRename:
@@ -754,17 +826,17 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 				if job.OpType == OpTypeMove {
 					note = noteUnknownSizeKept
 				}
-				_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusSkipped, 0, note)
+				e.finish(job, item.ID, ItemStatusSkipped, 0, note)
 				e.maybeFinalizeJob(job, &env)
 				return
 			}
 			switch decideSmartSkip(srcEntry, dstEntry, expectedSize, job.OpType) {
 			case smartSkipVerified:
 				// Content proven identical; for F6 move it is safe to remove the source.
-				if job.OpType == OpTypeMove && !e.removeSource(ctx, job, item, &env, srcEntry, "", "kaynak silinemedi: ") {
+				if job.OpType == OpTypeMove && !e.removeSource(ctx, job, item, &env, srcEntry, dstRel, "", "kaynak silinemedi: ") {
 					return
 				}
-				_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusSkipped, 0, "")
+				e.finish(job, item.ID, ItemStatusSkipped, 0, "")
 				e.maybeFinalizeJob(job, &env)
 				return
 			case smartSkipKeepSource:
@@ -772,7 +844,7 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 				if job.OpType == OpTypeMove {
 					note = "içerik eşitliği doğrulanamadı; kaynak silinmedi"
 				}
-				_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusSkipped, 0, note)
+				e.finish(job, item.ID, ItemStatusSkipped, 0, note)
 				e.maybeFinalizeJob(job, &env)
 				return
 			case smartSkipRename:
@@ -781,7 +853,7 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 		case ConflictOverwrite:
 			// Overwrite, unless this job wrote the path itself (see rename above).
 		default:
-			_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, "bilinmeyen çakışma kuralı: "+job.ConflictPolicy)
+			e.finish(job, item.ID, ItemStatusFailed, 0, "bilinmeyen çakışma kuralı: "+job.ConflictPolicy)
 			e.maybeFinalizeJob(job, &env)
 			return
 		}
@@ -791,16 +863,25 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 		uniquePath, uErr := e.findUniqueDstPath(ctx, ls, job.ID, item.ID, env.Dst, dstRel)
 		if uErr != nil {
 			if ctx.Err() != nil {
-				e.handleItemCancellation(job.ID, item.ID)
+				e.requeue(item.ID)
 				return
 			}
-			_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, uErr.Error())
+			e.finish(job, item.ID, ItemStatusFailed, 0, uErr.Error())
 			e.maybeFinalizeJob(job, &env)
 			return
 		}
 		dstRel = uniquePath
 		dstKey = targetKey(env.Dst, dstRel)
 	}
+
+	// Record the target before writing it, so that a half-written or finished
+	// copy is known whatever happens next.
+	if err := e.store.RecordWrite(job.ID, item.ID, dstRel, srcEntry, false); err != nil {
+		e.finish(job, item.ID, ItemStatusFailed, 0, "hedef kaydı yazılamadı; aktarım başlatılmadı: "+err.Error())
+		e.maybeFinalizeJob(job, &env)
+		return
+	}
+	e.locks.markWritten(job.ID, dstKey, item.ID)
 
 	var progMu sync.Mutex
 	var lastEmit time.Time
@@ -818,13 +899,13 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 			_ = e.store.UpdateItemProgress(job.ID, job.ClientID, item.ID, rid, pr.Bytes)
 		}
 	})
-	// A plain copy deletes nothing: a target proven equal by hash is done.
-	if errors.Is(err, cloudrelay.ErrTransferNotProven) && job.OpType == OpTypeCopy && e.sameByHash(ctx, env.Dst, dstRel, srcEntry) {
+	// Without rclone's own proof, a target of equal size and MD5 is proof enough.
+	if errors.Is(err, cloudrelay.ErrTransferNotProven) && e.sameByHash(ctx, env.Dst, dstRel, srcEntry) {
 		err = nil
 	}
 	if err != nil {
 		if ctx.Err() != nil {
-			e.handleItemCancellation(job.ID, item.ID)
+			e.requeue(item.ID)
 			return
 		}
 		if ok, reason := isDriveQuotaError(err); ok {
@@ -835,61 +916,59 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 		if errors.Is(err, cloudrelay.ErrTransferNotProven) {
 			msg = noteTransferUnproven
 		}
-		_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, msg)
+		e.finish(job, item.ID, ItemStatusFailed, 0, msg)
 		e.maybeFinalizeJob(job, &env)
 		return
 	}
-
-	e.locks.markWritten(job.ID, dstKey, item.ID)
 
 	// F6 Move: verify destination existence, size, and MD5 (when both sides report MD5)
 	// before deleting the source file. Never delete source on verification mismatch.
 	if job.OpType == OpTypeMove {
 		verifiedDst, exists, vErr := e.backend.Stat(ctx, env.Dst, dstRel)
 		if ctx.Err() != nil {
-			e.handleItemCancellation(job.ID, item.ID)
+			e.requeue(item.ID)
 			return
 		}
 		if vErr != nil {
-			_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, knownSize, "F6 hedef doğrulama hatası: "+vErr.Error())
+			e.finish(job, item.ID, ItemStatusFailed, knownSize, "F6 hedef doğrulama hatası: "+vErr.Error())
 			e.maybeFinalizeJob(job, &env)
 			return
 		}
 		if !exists || verifiedDst == nil {
-			_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, knownSize, "F6 doğrulama başarısız: hedef dosya bulunamadı")
+			e.finish(job, item.ID, ItemStatusFailed, knownSize, "F6 doğrulama başarısız: hedef dosya bulunamadı")
 			e.maybeFinalizeJob(job, &env)
 			return
 		}
 		if unknownSize {
 			// Nothing to verify the copy against: keep both.
-			_ = e.store.FinishWrittenItem(job.ID, job.ClientID, item.ID, ItemStatusSkipped, 0, noteUnknownSizeKept, dstRel)
+			e.finishWritten(job, item.ID, ItemStatusSkipped, 0, noteUnknownSizeKept, dstRel)
 			e.maybeFinalizeJob(job, &env)
 			return
 		}
 		if verifiedDst.Size != expectedSize {
-			_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, verifiedDst.Size,
+			e.finish(job, item.ID, ItemStatusFailed, verifiedDst.Size,
 				fmt.Sprintf("F6 doğrulama başarısız: boyut uyuşmuyor (kaynak=%d, hedef=%d)", expectedSize, verifiedDst.Size))
 			e.maybeFinalizeJob(job, &env)
 			return
 		}
 		if srcEntry.MD5 != "" && verifiedDst.MD5 != "" && !strings.EqualFold(srcEntry.MD5, verifiedDst.MD5) {
-			_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, verifiedDst.Size,
+			e.finish(job, item.ID, ItemStatusFailed, verifiedDst.Size,
 				"F6 doğrulama başarısız: MD5 uyuşmuyor")
 			e.maybeFinalizeJob(job, &env)
 			return
 		}
-		if !e.removeSource(ctx, job, item, &env, srcEntry, dstRel, "F6 kaynak silinemedi: ") {
+		if !e.removeSource(ctx, job, item, &env, srcEntry, dstRel, dstRel, "F6 kaynak silinemedi: ") {
 			return
 		}
 	}
 
 	_ = e.store.UpdateItemProgress(job.ID, job.ClientID, item.ID, remoteJobID, knownSize)
-	_ = e.store.FinishWrittenItem(job.ID, job.ClientID, item.ID, ItemStatusCompleted, knownSize, "", dstRel)
+	e.finishWritten(job, item.ID, ItemStatusCompleted, knownSize, "", dstRel)
 	e.maybeFinalizeJob(job, &env)
 }
 
 func (e *Engine) pauseForQuota(job *RelayJob, item *RelayItem, reason, errMsg string) {
-	_ = e.store.RequeueItem(item.ID)
+	e.requeue(item.ID)
 	var resumeAfter *time.Time
 	if reason == PauseReasonDailyLimit {
 		t := time.Now().UTC().Add(quotaDailyResumeOffset)
@@ -968,7 +1047,8 @@ func (e *Engine) maybeFinalizeJob(job *RelayJob, env *CredentialEnvelope) {
 			}
 		}
 	}
-	if done, status, err := e.store.FinalizeJobIfDone(job.ID); err == nil && done && status == JobStatusCompleted {
+	// A retried job reloads its paths from the database.
+	if done, _, err := e.store.FinalizeJobIfDone(job.ID); err == nil && done {
 		e.locks.forgetJob(job.ID)
 	}
 }

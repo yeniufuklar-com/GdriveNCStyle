@@ -55,7 +55,7 @@ func OpenStore(dbPath string) (*Store, error) {
 		"PRAGMA journal_mode=WAL;",
 		"PRAGMA busy_timeout=5000;",
 		"PRAGMA foreign_keys=ON;",
-		"PRAGMA synchronous=NORMAL;",
+		"PRAGMA synchronous=FULL;", // a write record must be durable before a source delete
 	}
 	for _, p := range pragmas {
 		if _, err := db.Exec(p); err != nil {
@@ -164,6 +164,20 @@ func (s *Store) migrate() error {
 			ON relay_items(job_id, status, id);`,
 		`CREATE INDEX IF NOT EXISTS idx_items_job_status_updated
 			ON relay_items(job_id, status, updated_at DESC, id DESC);`,
+		// Every target path an item started to write, recorded before the copy.
+		// verified is set right before the source delete. Additive: an older
+		// binary ignores the table and its job delete still cascades.
+		`CREATE TABLE IF NOT EXISTS relay_writes (
+			job_id       TEXT NOT NULL REFERENCES relay_jobs(id) ON DELETE CASCADE,
+			item_id      INTEGER NOT NULL,
+			dst_rel_path TEXT NOT NULL,
+			size         INTEGER NOT NULL,
+			md5          TEXT NOT NULL DEFAULT '',
+			mod_time     TEXT NOT NULL DEFAULT '',
+			verified     INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (item_id, dst_rel_path)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_writes_job ON relay_writes(job_id);`,
 		`CREATE TABLE IF NOT EXISTS relay_events (
 			seq          INTEGER PRIMARY KEY AUTOINCREMENT,
 			job_id       TEXT NOT NULL DEFAULT '',
@@ -1280,7 +1294,7 @@ func (s *Store) RecoverAfterRestart() error {
 // PickNextRunnableItem implements multi-client round-robin scheduling while respecting
 // per-host concurrency limits. Atomically transitions the picked item to RUNNING and
 // ensures its job is marked RUNNING.
-func (s *Store) PickNextRunnableItem(activePerHost map[string]int, maxPerHost int, lastClientID string) (*RelayJob, *RelayItem, error) {
+func (s *Store) PickNextRunnableItem(activePerHost map[string]int, maxPerHost int, lastClientID string, skip ...int64) (*RelayJob, *RelayItem, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, nil, err
@@ -1334,6 +1348,12 @@ func (s *Store) PickNextRunnableItem(activePerHost map[string]int, maxPerHost in
 		ordered = append(ordered, clients[(startIdx+i)%len(clients)])
 	}
 
+	// Items whose files are reserved are passed over, so they hold no slot.
+	skipped := ""
+	for _, id := range skip {
+		skipped += "," + strconv.FormatInt(id, 10)
+	}
+
 	nowStr := formatTime(time.Now().UTC())
 	for _, cid := range ordered {
 		jRows, err := tx.Query(`
@@ -1367,7 +1387,7 @@ func (s *Store) PickNextRunnableItem(activePerHost map[string]int, maxPerHost in
 				SELECT id, job_id, src_rel_path, dst_rel_path, name, is_dir, size,
 				       status, bytes_transferred, remote_job_id, error, attempts, updated_at
 				FROM relay_items
-				WHERE job_id = ? AND status = ? AND is_dir = 0
+				WHERE job_id = ? AND status = ? AND is_dir = 0 AND id NOT IN (0`+skipped+`)
 				ORDER BY id ASC
 				LIMIT 1
 			`, j.ID, ItemStatusPending).Scan(
@@ -1536,25 +1556,75 @@ func (s *Store) FinishWrittenItem(jobID, clientID string, itemID int64, status s
 	return nil
 }
 
-// ListWrittenDstPaths returns the target paths (by item ID) of a job's finished
-// items whose copy is on the target.
-func (s *Store) ListWrittenDstPaths(jobID string) (map[int64]string, error) {
-	rows, err := s.db.Query(`
-		SELECT id, dst_rel_path FROM relay_items
-		WHERE job_id = ? AND is_dir = 0 AND (status = ? OR (status = ? AND error IN (?, ?)))
-	`, jobID, ItemStatusCompleted, ItemStatusSkipped, noteSourceChanged, noteUnknownSizeKept)
+// writeRecord is one target path an item started to write and the source file
+// it was writing there.
+type writeRecord struct {
+	itemID   int64
+	rel      string
+	source   RemoteEntry
+	verified bool
+}
+
+// RecordWrite durably records that an item writes src to dstRel. It must
+// succeed before the copy starts, and again with verified set before the
+// source is deleted.
+func (s *Store) RecordWrite(jobID string, itemID int64, dstRel string, src *RemoteEntry, verified bool) error {
+	modTime := ""
+	if !src.ModTime.IsZero() {
+		modTime = formatTime(src.ModTime)
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO relay_writes (job_id, item_id, dst_rel_path, size, md5, mod_time, verified)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (item_id, dst_rel_path) DO UPDATE
+		SET size = excluded.size, md5 = excluded.md5, mod_time = excluded.mod_time, verified = excluded.verified
+	`, jobID, itemID, dstRel, src.Size, src.MD5, modTime, verified)
+	return err
+}
+
+// ItemWrites returns the recorded target paths of one item.
+func (s *Store) ItemWrites(itemID int64) ([]writeRecord, error) {
+	rows, err := s.db.Query(`SELECT dst_rel_path, size, md5, mod_time, verified FROM relay_writes WHERE item_id = ?`, itemID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := make(map[int64]string)
+	var out []writeRecord
 	for rows.Next() {
-		var id int64
-		var rel string
-		if err := rows.Scan(&id, &rel); err != nil {
+		rec := writeRecord{itemID: itemID}
+		var modTime string
+		if err := rows.Scan(&rec.rel, &rec.source.Size, &rec.source.MD5, &modTime, &rec.verified); err != nil {
 			return nil, err
 		}
-		out[id] = rel
+		if modTime != "" {
+			rec.source.ModTime = parseTime(modTime)
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// ListWrittenDstPaths returns every target path of a job that an item wrote or
+// started to write, whatever the item's status. Items finished by a relay
+// without relay_writes are found by their status.
+func (s *Store) ListWrittenDstPaths(jobID string) ([]writeRecord, error) {
+	rows, err := s.db.Query(`
+		SELECT item_id, dst_rel_path FROM relay_writes WHERE job_id = ?
+		UNION ALL
+		SELECT id, dst_rel_path FROM relay_items
+		WHERE job_id = ? AND is_dir = 0 AND (status = ? OR (status = ? AND error IN (?, ?)))
+	`, jobID, jobID, ItemStatusCompleted, ItemStatusSkipped, noteSourceChanged, noteUnknownSizeKept)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []writeRecord
+	for rows.Next() {
+		var rec writeRecord
+		if err := rows.Scan(&rec.itemID, &rec.rel); err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
 	}
 	return out, rows.Err()
 }

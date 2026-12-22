@@ -268,7 +268,11 @@ func blockedPair(t *testing.T, workers int) (r *safetyRig, first, second *RelayJ
 	first = r.submit(OpTypeMove, ConflictRename, "src1", "dst", item("x.txt", ""))
 	<-started
 	second = r.submit(OpTypeMove, ConflictRename, "src2", "dst", item("x.txt", ""))
-	waitUntil(t, "second item picked", func() bool { return r.eng.ActiveTransfers() == 2 })
+	// The waiting item is back in the queue and holds no worker slot.
+	waitUntil(t, "second item set aside", func() bool {
+		return len(r.eng.locks.blockedItems()) == 1 && r.eng.ActiveTransfers() == 1 &&
+			r.items(second.ID)[0].Status == ItemStatusPending
+	})
 	time.Sleep(100 * time.Millisecond)
 	if len(started) != 0 {
 		t.Fatal("second item copies while its target is being written")
