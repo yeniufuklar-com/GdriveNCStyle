@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strconv"
@@ -19,6 +20,7 @@ const (
 	minSupervisorPassLen  = 8
 	ssePingInterval       = 15 * time.Second
 	maxRequestBodyBytes   = 8 * 1024 * 1024
+	bodyReadTimeout       = 30 * time.Second
 )
 
 type authFailureState struct {
@@ -91,6 +93,9 @@ type reqIdentity struct {
 	clientID     string
 	clientName   string
 	isSupervisor bool
+	// supervisorToken is the token isSupervisor was granted for, so that
+	// long-lived streams can re-check it. Never log it.
+	supervisorToken string
 }
 
 // Server exposes the HTTP/TLS REST + SSE API for gdrivetools-relay.
@@ -103,6 +108,9 @@ type Server struct {
 	guard     *authGuard
 	mux       *http.ServeMux
 	nowFunc   func() time.Time
+
+	pingInterval    time.Duration
+	bodyReadTimeout time.Duration
 }
 
 // NewServer builds an HTTP handler wiring authentication, supervisor controls,
@@ -118,6 +126,9 @@ func NewServer(cfg Config, store *Store, cipher *EnvelopeCipher, engine *Engine,
 		guard:     newAuthGuard(),
 		mux:       http.NewServeMux(),
 		nowFunc:   func() time.Time { return time.Now().UTC() },
+
+		pingInterval:    ssePingInterval,
+		bodyReadTimeout: bodyReadTimeout,
 	}
 	s.registerRoutes()
 	return s
@@ -185,9 +196,20 @@ func secureEqual(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
+// apiAuthModes reports which API credentials are configured.
+func (c Config) apiAuthModes() (bearer, basic bool) {
+	return strings.TrimSpace(c.APIToken) != "",
+		strings.TrimSpace(c.APIUsername) != "" || c.APIPassword != ""
+}
+
+// HasAPICredential reports whether the API rejects anonymous requests.
+func (c Config) HasAPICredential() bool {
+	bearer, basic := c.apiAuthModes()
+	return bearer || basic
+}
+
 func (s *Server) checkAPIAuth(r *http.Request) bool {
-	hasBearer := strings.TrimSpace(s.cfg.APIToken) != ""
-	hasBasic := strings.TrimSpace(s.cfg.APIUsername) != "" || s.cfg.APIPassword != ""
+	hasBearer, hasBasic := s.cfg.apiAuthModes()
 	if !hasBearer && !hasBasic {
 		return true
 	}
@@ -234,23 +256,52 @@ func (s *Server) withAPIAuth(next func(http.ResponseWriter, *http.Request, reqId
 		// (plus login/status) must keep working even when the client still carries an
 		// old Supervisor token after a password reset or rotation.
 		if supToken := strings.TrimSpace(r.Header.Get("X-Supervisor-Token")); supToken != "" {
-			_, ver, err := s.store.GetSupervisorAuthState()
+			valid, err := s.supervisorTokenValid(supToken)
 			if err != nil {
 				writeError(w, http.StatusInternalServerError, "internal_error", "supervisor durumu okunamadı")
 				return
 			}
-			if _, vErr := VerifySupervisorToken(s.masterKey, supToken, ver, s.nowFunc()); vErr != nil {
+			if !valid {
 				if !supervisorTokenOptionalPath(r.URL.Path) {
 					writeError(w, http.StatusUnauthorized, "supervisor_token_invalid", "supervisor oturumu geçersiz veya parola değiştirildi")
 					return
 				}
 			} else {
 				id.isSupervisor = true
+				id.supervisorToken = supToken
 			}
 		}
 
 		next(w, r, id)
 	}
+}
+
+// supervisorTokenValid checks a token against the current password version and
+// its expiry. The error is set only when the version cannot be read.
+func (s *Server) supervisorTokenValid(token string) (bool, error) {
+	_, ver, err := s.store.GetSupervisorAuthState()
+	if err != nil {
+		return false, err
+	}
+	_, vErr := VerifySupervisorToken(s.masterKey, token, ver, s.nowFunc())
+	return vErr == nil, nil
+}
+
+// decodeJSONBody decodes a JSON request body of at most limit bytes that must
+// arrive within bodyReadTimeout. A server-wide ReadTimeout is not usable because
+// it would also cut SSE streams.
+func (s *Server) decodeJSONBody(w http.ResponseWriter, r *http.Request, limit int64, dst any) error {
+	rc := http.NewResponseController(w)
+	// Writers without deadline support (httptest recorders) return an error.
+	_ = rc.SetReadDeadline(time.Now().Add(s.bodyReadTimeout))
+	body := http.MaxBytesReader(w, r.Body, limit)
+	err := json.NewDecoder(body).Decode(dst)
+	// Clear the deadline only once the whole body has arrived. Otherwise it stays
+	// armed, so that net/http cannot block while discarding the rest.
+	if _, drainErr := io.Copy(io.Discard, body); drainErr == nil {
+		_ = rc.SetReadDeadline(time.Time{})
+	}
+	return err
 }
 
 // supervisorTokenOptionalPath lists endpoints that authenticate their own
@@ -300,7 +351,7 @@ func (s *Server) handleSupervisorAuth(w http.ResponseWriter, r *http.Request, id
 	var req struct {
 		Password string `json:"password"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
+	if err := s.decodeJSONBody(w, r, 64*1024, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", "geçersiz JSON gövdesi")
 		return
 	}
@@ -366,7 +417,7 @@ func (s *Server) handleSupervisorPassword(w http.ResponseWriter, r *http.Request
 		NewPassword   string `json:"new_password"`
 		KeepSession   bool   `json:"keep_session"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
+	if err := s.decodeJSONBody(w, r, 64*1024, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", "geçersiz JSON gövdesi")
 		return
 	}
@@ -448,7 +499,7 @@ func (s *Server) handleSupervisorRevokeAll(w http.ResponseWriter, r *http.Reques
 	var req struct {
 		AdminPassword string `json:"admin_password"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
+	if err := s.decodeJSONBody(w, r, 64*1024, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", "geçersiz JSON gövdesi")
 		return
 	}
@@ -469,7 +520,7 @@ func (s *Server) handleAdminPassword(w http.ResponseWriter, r *http.Request, _ r
 		CurrentAdminPassword string `json:"current_admin_password"`
 		NewAdminPassword     string `json:"new_admin_password"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
+	if err := s.decodeJSONBody(w, r, 64*1024, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", "geçersiz JSON gövdesi")
 		return
 	}
@@ -498,7 +549,7 @@ func (s *Server) handleAdminVerify(w http.ResponseWriter, r *http.Request, _ req
 	var req struct {
 		AdminPassword string `json:"admin_password"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
+	if err := s.decodeJSONBody(w, r, 64*1024, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", "geçersiz JSON gövdesi")
 		return
 	}
@@ -551,7 +602,7 @@ func (s *Server) authorizeJob(w http.ResponseWriter, jobID string, id reqIdentit
 
 func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request, id reqIdentity) {
 	var req CreateJobRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)).Decode(&req); err != nil {
+	if err := s.decodeJSONBody(w, r, maxRequestBodyBytes, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", "geçersiz JSON gövdesi")
 		return
 	}
@@ -654,7 +705,7 @@ func (s *Server) handleAppendItems(w http.ResponseWriter, r *http.Request, id re
 		return
 	}
 	var req AppendItemsRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)).Decode(&req); err != nil {
+	if err := s.decodeJSONBody(w, r, maxRequestBodyBytes, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", "geçersiz JSON gövdesi")
 		return
 	}
@@ -757,7 +808,7 @@ func (s *Server) handleUpdatePriority(w http.ResponseWriter, r *http.Request, id
 	var req struct {
 		Priority int `json:"priority"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req); err != nil {
+	if err := s.decodeJSONBody(w, r, 16*1024, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", "geçersiz JSON gövdesi")
 		return
 	}
@@ -851,7 +902,7 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request, id r
 		}
 	}
 
-	ping := time.NewTicker(ssePingInterval)
+	ping := time.NewTicker(s.pingInterval)
 	defer ping.Stop()
 
 	for {
@@ -859,6 +910,13 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request, id r
 		case <-r.Context().Done():
 			return
 		case <-ping.C:
+			// An all=1 stream lasts only as long as the supervisor authorisation it
+			// was opened with. The client reconnects and gets the usual 401.
+			if includeAll {
+				if valid, err := s.supervisorTokenValid(id.supervisorToken); err != nil || !valid {
+					return
+				}
+			}
 			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
 				return
 			}

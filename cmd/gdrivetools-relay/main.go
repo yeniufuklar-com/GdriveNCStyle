@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -163,6 +164,56 @@ func resetAdminPasswordInStore(store *relayserver.Store, raw string) (string, er
 	return generated, nil
 }
 
+// isLoopbackListen reports whether addr accepts connections from this machine
+// only. An empty host listens on every interface.
+func isLoopbackListen(addr string) (bool, error) {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false, err
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true, nil
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback(), nil
+}
+
+// validateExposure refuses a listener that others can reach while the API
+// accepts anonymous requests.
+func validateExposure(cfg relayserver.Config) error {
+	loopback, err := isLoopbackListen(cfg.ListenAddr)
+	if err != nil {
+		return fmt.Errorf("dinleme adresi çözümlenemedi (RELAY_LISTEN): %w", err)
+	}
+	if loopback || cfg.HasAPICredential() {
+		return nil
+	}
+	return fmt.Errorf("%q adresi dışarıya açık ama API kimlik bilgisi yok: RELAY_API_USER/RELAY_API_PASS veya RELAY_API_TOKEN tanımlayın ya da RELAY_LISTEN için loopback bir adres (örn. 127.0.0.1:8443) kullanın", cfg.ListenAddr)
+}
+
+func tlsEnabled(cfg relayserver.Config) bool {
+	return cfg.TLSCertFile != "" && cfg.TLSKeyFile != ""
+}
+
+// exposureWarning returns the log line for a public listener without TLS, or "".
+func exposureWarning(cfg relayserver.Config) string {
+	if loopback, err := isLoopbackListen(cfg.ListenAddr); err != nil || loopback || tlsEnabled(cfg) {
+		return ""
+	}
+	return fmt.Sprintf("UYARI: %s adresinde TLS olmadan dinleniyor; önünde TLS sonlandıran bir ters vekil yoksa parolalar ağda açık gider (RELAY_TLS_CERT/RELAY_TLS_KEY).", cfg.ListenAddr)
+}
+
+// newHTTPServer has no ReadTimeout or WriteTimeout on purpose: they would cut
+// SSE streams. JSON bodies get their own read deadline in relayserver.
+func newHTTPServer(cfg relayserver.Config, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              cfg.ListenAddr,
+		Handler:           handler,
+		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+}
+
 func main() {
 	sub := "run"
 	args := os.Args[1:]
@@ -277,6 +328,13 @@ func runServer(args []string) int {
 		cfg.DataDir = abs
 	}
 	cfg.Normalize()
+	if err := validateExposure(cfg); err != nil {
+		log.Printf("[gdrivetools-relay] başlatılmadı: %v", err)
+		return 1
+	}
+	if warning := exposureWarning(cfg); warning != "" {
+		log.Printf("[gdrivetools-relay] %s", warning)
+	}
 
 	masterKey, err := relayserver.LoadOrGenerateMasterKey(cfg.DataDir, cfg.MasterKeyHex)
 	if err != nil {
@@ -322,17 +380,13 @@ func runServer(args []string) int {
 	defer engine.Stop()
 
 	srv := relayserver.NewServer(cfg, store, cipher, engine, masterKey)
-	httpSrv := &http.Server{
-		Addr:              cfg.ListenAddr,
-		Handler:           srv.Handler(),
-		ReadHeaderTimeout: 15 * time.Second,
-	}
+	httpSrv := newHTTPServer(cfg, srv.Handler())
 
 	errCh := make(chan error, 1)
 	go func() {
 		log.Printf("[gdrivetools-relay] v%s dinliyor: %s (max_concurrent=%d, max_per_host=%d)",
 			cfg.Version, cfg.ListenAddr, cfg.GlobalMaxConcurrent, cfg.MaxPerHost)
-		if cfg.TLSCertFile != "" && cfg.TLSKeyFile != "" {
+		if tlsEnabled(cfg) {
 			httpSrv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 			errCh <- httpSrv.ListenAndServeTLS(cfg.TLSCertFile, cfg.TLSKeyFile)
 		} else {
