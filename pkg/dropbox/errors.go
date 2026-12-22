@@ -24,7 +24,10 @@ type APIError struct {
 	Tag        string
 	Summary    string
 	RetryAfter time.Duration
-	Err        error
+	// CorrectOffset is the upload session offset Dropbox expects, set on
+	// incorrect_offset errors only.
+	CorrectOffset *int64
+	Err           error
 }
 
 func (e *APIError) Error() string {
@@ -60,8 +63,8 @@ func (e *APIError) retryable() bool {
 
 func classifyAPIError(status int, raw []byte, retryAfter time.Duration) *APIError {
 	var body struct {
-		ErrorSummary string `json:"error_summary"`
-		Error        any    `json:"error"`
+		ErrorSummary string          `json:"error_summary"`
+		Error        json.RawMessage `json:"error"`
 	}
 	_ = json.Unmarshal(raw, &body)
 	summary := strings.TrimSpace(body.ErrorSummary)
@@ -73,6 +76,20 @@ func classifyAPIError(status int, raw []byte, retryAfter time.Duration) *APIErro
 		StatusCode: status,
 		Summary:    summary,
 		RetryAfter: retryAfter,
+	}
+	// append_v2 reports correct_offset at the top level, finish nests it
+	// under lookup_failed.
+	var offsets struct {
+		CorrectOffset *int64 `json:"correct_offset"`
+		LookupFailed  struct {
+			CorrectOffset *int64 `json:"correct_offset"`
+		} `json:"lookup_failed"`
+	}
+	if json.Unmarshal(body.Error, &offsets) == nil {
+		err.CorrectOffset = offsets.CorrectOffset
+		if err.CorrectOffset == nil {
+			err.CorrectOffset = offsets.LookupFailed.CorrectOffset
+		}
 	}
 	switch {
 	case status == 401 || status == 403:

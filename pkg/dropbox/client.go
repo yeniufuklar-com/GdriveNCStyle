@@ -3,9 +3,11 @@ package dropbox
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net/http"
 	"strconv"
@@ -102,15 +104,17 @@ type listFolderResponse struct {
 	HasMore bool       `json:"has_more"`
 }
 
+// retryDelay returns how long to wait before the retry following attempt
+// (0-based). A server-supplied Retry-After is honored in full.
+func retryDelay(attempt int, retryAfter time.Duration) time.Duration {
+	if retryAfter > 0 {
+		return retryAfter
+	}
+	return time.Duration(500*(1<<attempt)) * time.Millisecond
+}
+
 func (c *Client) waitRetry(ctx context.Context, attempt int, retryAfter time.Duration) bool {
-	delay := retryAfter
-	if delay <= 0 {
-		delay = time.Duration(500*(1<<attempt)) * time.Millisecond
-	}
-	if delay > 30*time.Second {
-		delay = 30 * time.Second
-	}
-	timer := time.NewTimer(delay)
+	timer := time.NewTimer(retryDelay(attempt, retryAfter))
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
@@ -227,14 +231,22 @@ func headerSafeJSON(v any) (string, error) {
 }
 
 func (c *Client) doContent(ctx context.Context, endpoint string, arg any, body []byte, out any) error {
+	_, err := c.doContentTracked(ctx, endpoint, arg, body, out)
+	return err
+}
+
+// doContentTracked is doContent that also reports whether an earlier, retried
+// attempt had an ambiguous outcome (transport error or 5xx): the server may
+// have processed that attempt although its response never arrived.
+func (c *Client) doContentTracked(ctx context.Context, endpoint string, arg any, body []byte, out any) (ambiguous bool, err error) {
 	argJSON, err := headerSafeJSON(arg)
 	if err != nil {
-		return err
+		return false, err
 	}
 	for attempt := 0; attempt < maxDropboxAttempts; attempt++ {
 		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, c.contentBaseURL+endpoint, bytes.NewReader(body))
 		if reqErr != nil {
-			return reqErr
+			return ambiguous, reqErr
 		}
 		req.Header.Set("Content-Type", "application/octet-stream")
 		req.Header.Set("Dropbox-API-Arg", argJSON)
@@ -243,46 +255,49 @@ func (c *Client) doContent(ctx context.Context, endpoint string, arg any, body [
 		resp, doErr := c.httpClient.Do(req)
 		if doErr != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return ambiguous, ctx.Err()
 			}
 			mapped := mapTokenError(doErr)
 			if errors.Is(mapped, ErrAuth) {
-				return mapped
+				return ambiguous, mapped
 			}
 			if attempt < maxDropboxAttempts-1 && c.waitRetry(ctx, attempt, 0) {
+				ambiguous = true
 				continue
 			}
-			return fmt.Errorf("Dropbox içerik isteği başarısız (%s): %w", endpoint, mapped)
+			return ambiguous, fmt.Errorf("Dropbox içerik isteği başarısız (%s): %w", endpoint, mapped)
 		}
 		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponseBytes))
 		_ = resp.Body.Close()
 		if readErr != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return ambiguous, ctx.Err()
 			}
 			if attempt < maxDropboxAttempts-1 && c.waitRetry(ctx, attempt, 0) {
+				ambiguous = true
 				continue
 			}
-			return readErr
+			return ambiguous, readErr
 		}
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			if out != nil && len(bytes.TrimSpace(raw)) > 0 {
 				if err := json.Unmarshal(raw, out); err != nil {
-					return fmt.Errorf("Dropbox yanıtı çözümlenemedi (%s): %w", endpoint, err)
+					return ambiguous, fmt.Errorf("Dropbox yanıtı çözümlenemedi (%s): %w", endpoint, err)
 				}
 			}
-			return nil
+			return ambiguous, nil
 		}
 		apiErr := classifyAPIError(resp.StatusCode, raw, parseRetryAfter(resp))
 		if apiErr.retryable() && attempt < maxDropboxAttempts-1 {
 			if c.waitRetry(ctx, attempt, apiErr.RetryAfter) {
+				ambiguous = ambiguous || apiErr.StatusCode >= 500
 				continue
 			}
-			return ctx.Err()
+			return ambiguous, ctx.Err()
 		}
-		return apiErr
+		return ambiguous, apiErr
 	}
-	return fmt.Errorf("Dropbox içerik isteği başarısız (%s)", endpoint)
+	return ambiguous, fmt.Errorf("Dropbox içerik isteği başarısız (%s)", endpoint)
 }
 
 func (c *Client) doDownload(ctx context.Context, endpoint string, arg any) (io.ReadCloser, int64, error) {
@@ -360,9 +375,13 @@ func (c *Client) ListFolder(ctx context.Context, path string) ([]Metadata, error
 	}
 	entries := append([]Metadata(nil), page.Entries...)
 	for page.HasMore {
-		if err := c.doJSON(ctx, "/2/files/list_folder/continue", map[string]any{"cursor": page.Cursor}, &page); err != nil {
+		// Decode into a fresh struct: omitted JSON fields must not keep the
+		// previous page's values.
+		var next listFolderResponse
+		if err := c.doJSON(ctx, "/2/files/list_folder/continue", map[string]any{"cursor": page.Cursor}, &next); err != nil {
 			return nil, err
 		}
+		page = next
 		entries = append(entries, page.Entries...)
 	}
 	return entries, nil
@@ -421,7 +440,28 @@ func dropboxCommit(path string, modTime *time.Time) map[string]any {
 
 func (c *Client) uploadSingle(ctx context.Context, path string, data []byte, modTime *time.Time) error {
 	var meta Metadata
-	return c.doContent(ctx, "/2/files/upload", dropboxCommit(path, modTime), data, &meta)
+	if err := c.doContent(ctx, "/2/files/upload", dropboxCommit(path, modTime), data, &meta); err != nil {
+		return err
+	}
+	hasher := NewContentHasher()
+	hasher.Write(data)
+	return verifyContentHash(path, hasher, meta.ContentHash)
+}
+
+// verifyContentHash compares the hash of the sent bytes with the one Dropbox
+// reported. A response without content_hash cannot be checked and passes.
+func verifyContentHash(path string, sent hash.Hash, remote string) error {
+	if remote == "" || strings.EqualFold(remote, hex.EncodeToString(sent.Sum(nil))) {
+		return nil
+	}
+	return fmt.Errorf("Dropbox yükleme doğrulaması başarısız: %s dosyasının içeriği gönderilen veriyle uyuşmuyor (content_hash)", path)
+}
+
+// committed reports whether path provably holds the size bytes hashed by sent.
+func (c *Client) committed(ctx context.Context, path string, size int64, sent hash.Hash) bool {
+	meta, err := c.GetMetadata(ctx, path)
+	return err == nil && meta.Tag == "file" && meta.Size == size &&
+		strings.EqualFold(meta.ContentHash, hex.EncodeToString(sent.Sum(nil)))
 }
 
 // Upload writes reader to path, using an upload session for larger files.
@@ -454,6 +494,9 @@ func (c *Client) Upload(ctx context.Context, path string, reader io.Reader, size
 }
 
 func (c *Client) uploadSession(ctx context.Context, path string, reader io.Reader, total int64, modTime *time.Time, progress func(int64, int64)) error {
+	// Hash while streaming; the source is read only once.
+	hasher := NewContentHasher()
+	reader = io.TeeReader(reader, hasher)
 	buf := make([]byte, uploadChunkBytes)
 	readChunk := func() ([]byte, error) {
 		if err := ctx.Err(); err != nil {
@@ -513,30 +556,76 @@ func (c *Client) uploadSession(ctx context.Context, path string, reader io.Reade
 		progress(offset, total)
 	}
 
-	appendChunk := func(data []byte) error {
-		if err := c.doContent(ctx, "/2/files/upload_session/append_v2", map[string]any{
-			"cursor": map[string]any{"session_id": startOut.SessionID, "offset": offset},
-		}, data, nil); err != nil {
-			return err
+	// resume handles an incorrect_offset error for the chunk data sent at
+	// offset: it drops the bytes Dropbox already holds. It reports false when
+	// the expected offset is not inside (offset, offset+len(data)].
+	resume := func(err error, data []byte) ([]byte, bool) {
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.CorrectOffset == nil {
+			return data, false
 		}
-		offset += int64(len(data))
+		received := *apiErr.CorrectOffset - offset
+		if received <= 0 || received > int64(len(data)) {
+			return data, false
+		}
+		offset += received
+		return data[received:], true
+	}
+	report := func() {
 		if progress != nil {
 			progress(offset, total)
+		}
+	}
+	appendChunk := func(data []byte) error {
+		for len(data) > 0 {
+			err := c.doContent(ctx, "/2/files/upload_session/append_v2", map[string]any{
+				"cursor": map[string]any{"session_id": startOut.SessionID, "offset": offset},
+			}, data, nil)
+			if err == nil {
+				offset += int64(len(data))
+				data = nil
+			} else if rest, ok := resume(err, data); ok {
+				data = rest
+			} else {
+				return err
+			}
+			report()
 		}
 		return nil
 	}
 	finish := func(data []byte) error {
-		var out Metadata
-		if err := c.doContent(ctx, "/2/files/upload_session/finish", map[string]any{
-			"cursor": map[string]any{"session_id": startOut.SessionID, "offset": offset},
-			"commit": dropboxCommit(path, modTime),
-		}, data, &out); err != nil {
+		ambiguous := false
+		for {
+			var out Metadata
+			retried, err := c.doContentTracked(ctx, "/2/files/upload_session/finish", map[string]any{
+				"cursor": map[string]any{"session_id": startOut.SessionID, "offset": offset},
+				"commit": dropboxCommit(path, modTime),
+			}, data, &out)
+			ambiguous = ambiguous || retried
+			if err == nil {
+				if err := verifyContentHash(path, hasher, out.ContentHash); err != nil {
+					return err
+				}
+				offset += int64(len(data))
+				report()
+				return nil
+			}
+			if rest, ok := resume(err, data); ok {
+				data = rest
+				report()
+				continue
+			}
+			// A finish whose response was lost has closed the session, so the
+			// retry fails. Succeed only if the file is provably in place.
+			var apiErr *APIError
+			size := offset + int64(len(data))
+			if ambiguous && errors.As(err, &apiErr) && c.committed(ctx, path, size, hasher) {
+				offset = size
+				report()
+				return nil
+			}
 			return err
 		}
-		if progress != nil {
-			progress(offset+int64(len(data)), total)
-		}
-		return nil
 	}
 
 	var pending []byte
