@@ -10,7 +10,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, '..');
 
-const read = (p) => fs.readFileSync(path.join(rootDir, p), 'utf8');
+// CRLF is normalized: Windows checkouts convert line endings.
+const read = (p) => fs.readFileSync(path.join(rootDir, p), 'utf8').replace(/\r\n/g, '\n');
 
 const appJs = read('frontend/wailsjs/go/main/App.js');
 const appDts = read('frontend/wailsjs/go/main/App.d.ts');

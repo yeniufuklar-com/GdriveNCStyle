@@ -16,16 +16,16 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Setup Go 1.22
+      - name: Setup Go (version from go.mod)
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
           cache: 'npm'
           cache-dependency-path: 'frontend/package-lock.json'
 
@@ -47,8 +47,33 @@ jobs:
       - name: Install Wails CLI
         run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.14.0
 
+      # Dropbox App Keys are public client identifiers kept in repository
+      # variables; without them the release cannot add Dropbox accounts.
       - name: Build Production Binary
-        run: wails build
+        shell: bash
+        env:
+          DROPBOX_FULL_APP_KEY: ${{ vars.DROPBOX_FULL_APP_KEY }}
+          DROPBOX_APP_FOLDER_APP_KEY: ${{ vars.DROPBOX_APP_FOLDER_APP_KEY }}
+        run: |
+          set -euo pipefail
+          ldflags=""
+          add_key() { # $1 = variable name, $2 = Go symbol in pkg/dropbox
+            local value="${!1:-}"
+            value="${value//[[:space:]]/}"
+            if [ -z "$value" ]; then
+              echo "::warning::Repository variable $1 is not set; building without that Dropbox App Key."
+              return 0
+            fi
+            echo "::add-mask::$value" # wails build prints its ldflags
+            ldflags="$ldflags -X gdrive_mirror_wails/pkg/dropbox.$2=$value"
+          }
+          add_key DROPBOX_FULL_APP_KEY FullDropboxAppKey
+          add_key DROPBOX_APP_FOLDER_APP_KEY AppFolderDropboxAppKey
+          if [ -n "$ldflags" ]; then
+            wails build -ldflags "$ldflags"
+          else
+            wails build
+          fi
 
       - name: Package Release ZIP
         shell: pwsh
