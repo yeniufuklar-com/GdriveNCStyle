@@ -14,6 +14,7 @@ import (
 	"net/smtp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // SMTPConfig holds resolved SMTP connection settings (with decrypted password).
@@ -280,7 +281,7 @@ func buildMIMEMessage(from *mail.Address, to []string, msg MailMessage) ([]byte,
 	textBody := strings.TrimRight(msg.TextBody, "\r\n") + "\n\n" + mailFooterPlain(from.Address)
 	htmlBody := ""
 	if strings.TrimSpace(msg.HTMLBody) != "" {
-		htmlBody = strings.TrimRight(msg.HTMLBody, "\r\n") + mailFooterHTML(from.Address)
+		htmlBody = appendHTMLFooter(strings.TrimRight(msg.HTMLBody, "\r\n"), mailFooterHTML(from.Address))
 	}
 	var buf bytes.Buffer
 
@@ -290,15 +291,20 @@ func buildMIMEMessage(from *mail.Address, to []string, msg MailMessage) ([]byte,
 		buf.WriteString(sanitizeHeaderValue(v))
 		buf.WriteString("\r\n")
 	}
+	// writeTextHeader writes free text; encodeHeaderText sanitizes it and its
+	// folding CRLFs must survive.
+	writeTextHeader := func(k, v string) {
+		buf.WriteString(k + ": " + encodeHeaderText(k, v) + "\r\n")
+	}
 
 	writeHeader("From", from.String())
 	writeHeader("To", strings.Join(to, ", "))
 	writeHeader("Reply-To", from.Address)
-	writeHeader("Subject", encodeRFC2047IfNeeded(subject))
+	writeTextHeader("Subject", subject)
 	writeHeader("Date", time.Now().Format(time.RFC1123Z))
 	writeHeader("Message-ID", newMessageID(from.Address))
-	writeHeader("Organization", encodeRFC2047IfNeeded(mailBrandName))
-	writeHeader("X-Mailer", encodeRFC2047IfNeeded(mailXMailer))
+	writeTextHeader("Organization", mailBrandName)
+	writeTextHeader("X-Mailer", mailXMailer)
 	writeHeader("Auto-Submitted", "auto-generated")
 	writeHeader("MIME-Version", "1.0")
 
@@ -348,13 +354,91 @@ func buildMIMEMessage(from *mail.Address, to []string, msg MailMessage) ([]byte,
 	return buf.Bytes(), nil
 }
 
-func encodeRFC2047IfNeeded(s string) string {
-	for i := 0; i < len(s); i++ {
-		if s[i] > 127 {
-			return "=?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte(s)) + "?="
+const (
+	maxHeaderLine  = 76
+	maxEncodedWord = 75
+)
+
+// encodeSubject returns the Subject value ready to follow "Subject: ".
+func encodeSubject(s string) string {
+	return encodeHeaderText("Subject", s)
+}
+
+// encodeHeaderText makes free text safe for the named header: CR/LF are
+// neutralised, printable ASCII stays readable (folded at spaces), and anything
+// else becomes folded RFC 2047 encoded words.
+func encodeHeaderText(name, value string) string {
+	value = sanitizeHeaderValue(value)
+	firstRoom := maxHeaderLine - len(name) - len(": ")
+	if folded, ok := foldPlainHeader(value, firstRoom); ok {
+		return folded
+	}
+	return encodeWords(value, firstRoom)
+}
+
+// foldPlainHeader reports false when value cannot be sent unencoded without
+// changing it or exceeding the line limit.
+func foldPlainHeader(value string, firstRoom int) (string, bool) {
+	for i := 0; i < len(value); i++ {
+		if value[i] < ' ' || value[i] > '~' {
+			return "", false
 		}
 	}
-	return s
+	if strings.Contains(value, "=?") {
+		return "", false
+	}
+	if len(value) <= firstRoom {
+		return value, true
+	}
+	var out strings.Builder
+	room := firstRoom
+	for i, word := range strings.Split(value, " ") {
+		// Unfolding collapses runs of spaces, so an empty word cannot be folded.
+		if word == "" {
+			return "", false
+		}
+		switch {
+		case i == 0:
+		case len(word)+1 <= room:
+			out.WriteByte(' ')
+			room--
+		default:
+			out.WriteString("\r\n ")
+			room = maxHeaderLine - 1
+		}
+		if len(word) > room {
+			return "", false
+		}
+		out.WriteString(word)
+		room -= len(word)
+	}
+	return out.String(), true
+}
+
+// encodeWords splits value into UTF-8 "B" encoded words on rune boundaries.
+func encodeWords(value string, firstRoom int) string {
+	const prefix, suffix = "=?UTF-8?B?", "?="
+	var out strings.Builder
+	room := firstRoom
+	for value != "" {
+		// Base64 emits 4 characters for every 3 input bytes.
+		maxBytes := (min(room, maxEncodedWord) - len(prefix) - len(suffix)) / 4 * 3
+		n := 0
+		for n < len(value) {
+			_, size := utf8.DecodeRuneInString(value[n:])
+			if n+size > maxBytes {
+				break
+			}
+			n += size
+		}
+		out.WriteString(prefix + base64.StdEncoding.EncodeToString([]byte(value[:n])) + suffix)
+		value = value[n:]
+		if value != "" {
+			out.WriteString("\r\n ")
+			room = maxHeaderLine - 1
+		}
+	}
+	return out.String()
 }
 
 func writeBase64Wrapped(buf *bytes.Buffer, data []byte) {

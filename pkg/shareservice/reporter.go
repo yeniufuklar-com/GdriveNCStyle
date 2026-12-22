@@ -377,7 +377,7 @@ func (d *AlertDispatcher) Notify(category, dedupKey, subject, detail string) {
 	switch category {
 	case "security":
 		allowed = cfg.AlertOnSecurity
-	case "service":
+	case "service", "cloudrelay":
 		allowed = cfg.AlertOnServiceLifecycle
 	case "tunnel":
 		allowed = cfg.AlertOnTunnelDrop

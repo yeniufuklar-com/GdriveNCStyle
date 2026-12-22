@@ -55,3 +55,16 @@ func mailFooterHTML(supportAddress string) string {
 		`<div style="font-family:Segoe UI,Roboto,Arial,sans-serif;margin-top:18px;padding-top:12px;border-top:1px solid #cbd5e1;font-size:11px;line-height:1.6;color:#64748b;"><strong>%s</strong><br>7-24 Paylaşım Servisi<br>Bu e-posta, paylaşım servisi bildirim/raporlama ayarları nedeniyle otomatik olarak gönderilmiştir.<br>Destek: <a href="mailto:%s" style="color:#2563eb;text-decoration:none;">%s</a></div>`,
 		html.EscapeString(mailBrandName), support, support)
 }
+
+// appendHTMLFooter inserts footer before the last </body> tag (any letter
+// case), or at the end when the body has none.
+func appendHTMLFooter(body, footer string) string {
+	const tag = "</body>"
+	// Compare in place: strings.ToLower can change byte offsets.
+	for i := len(body) - len(tag); i >= 0; i-- {
+		if strings.EqualFold(body[i:i+len(tag)], tag) {
+			return body[:i] + footer + body[i:]
+		}
+	}
+	return body + footer
+}
