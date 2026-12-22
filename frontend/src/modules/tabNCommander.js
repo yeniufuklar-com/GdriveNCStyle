@@ -3592,6 +3592,16 @@ export async function performCopy() {
     }
 }
 
+// Both panels show the same folder of the same source: a move there would be a
+// move of every file onto itself. The "Shared with me" list is virtual (its
+// items live elsewhere), so the engine decides there per item.
+export function isSamePanelFolder(srcPanel, tgtPanel) {
+    const clean = (p) => String(p || '').replace(/(?!^)[\\/]+$/, '');
+    const dir = clean(srcPanel.currentPath);
+    return !isSharedWithMeVirtualPath(dir) && dir === clean(tgtPanel.currentPath)
+        && diffKindEquals(srcPanel.source, tgtPanel.source);
+}
+
 export async function performMove() {
     // Inside a ready DiffSet root: act on the diff list (target = the
     // DiffSet's opposite root); {legacy:true} falls through to today's flow.
@@ -3603,6 +3613,10 @@ export async function performMove() {
     const selectedEntries = getEffectiveSelectedEntries(ncState.activePanelId);
     if (selectedEntries.length === 0) {
         showAppAlert(t('msg_select_at_least_one_folder', 'Seçim yapılmadı.'), t('dialog_title_info', 'Bilgi'), { type: 'info' });
+        return;
+    }
+    if (isSamePanelFolder(srcPanel, tgtPanel)) {
+        showAppAlert(t('nc_move_same_folder', 'Dosyalar zaten bu klasörde; taşınacak bir şey yok.'), t('dialog_title_info', 'Bilgi'), { type: 'info' });
         return;
     }
     const items = selectedEntries.map(e => JSON.stringify(e));
@@ -5541,7 +5555,7 @@ export function describeTransferFinish(finishData) {
     const percent = (stopped || halted) ? Math.round((processed / (total || 1)) * 100) : 100;
     let label;
     let fileText;
-    // Items skipped by a diff-list job: a warning the card must keep showing.
+    // Skipped items (diff list, moves onto themselves): a warning the card must keep showing.
     let warning = false;
     if (halted) {
         // WP4: a paused job (daily limit / Drive full) is resumable: "İş
@@ -5566,7 +5580,7 @@ export function describeTransferFinish(finishData) {
         // untouched (SKIPPED); they are listed under "Hatalı Aktarımlar".
         warning = true;
         label = '100%';
-        fileText = `⚠️ ${t('nc_op_completed_skipped', 'İşlem tamamlandı; karşılaştırmadan sonra değişen {n} öğe atlandı (Kuyruk → Hatalı Aktarımlar).')
+        fileText = `⚠️ ${t('nc_op_completed_skipped', 'İşlem tamamlandı; {n} öğe atlandı (Kuyruk → Hatalı Aktarımlar).')
             .split('{n}').join(String(Number(d.skipped)))}`;
     } else {
         label = '100%';
@@ -6355,7 +6369,7 @@ export async function refreshFailedItems(activeJobId) {
         const card = document.createElement('div');
         card.className = 'nc-queue-failed-card';
         const itemJobId = item.job_id || targetJobId;
-        // Diff list jobs: items left untouched by the re-verification are
+        // Items left untouched (diff re-verification, move onto itself) are
         // SKIPPED with a reason code in error_msg (not an error).
         const isSkipped = String(item.status || '').toUpperCase() === 'SKIPPED';
         if (isSkipped) card.classList.add('nc-queue-skipped-card');
@@ -6363,9 +6377,9 @@ export async function refreshFailedItems(activeJobId) {
             ? tf('diff_skipped_item', 'atlandı ({reason})', { reason: skipReasonText(item.error_msg, t) })
             : (item.error_msg || 'Bilinmeyen hata');
         const badgeText = isSkipped ? t('diff_skipped_badge', 'ATLANDI') : 'HATA';
-        // A SKIPPED item is never retried (it changed since the compare):
-        // no retry button, a hint to compare again instead.
-        const skippedHint = isSkipped
+        // A SKIPPED item is never retried: no retry button, and for a diff
+        // item a hint to compare again.
+        const skippedHint = isSkipped && item.error_msg !== 'same_file'
             ? `<span class="nc-failed-hint" style="font-size: 0.7rem; opacity: 0.8;">${escapeHtml(t('diff_skipped_hint', 'Yeniden karşılaştırın (F9)'))}</span>`
             : '';
         const retryBtn = isSkipped
@@ -6402,7 +6416,7 @@ export async function retryFailedItems(jobId) {
         const st = failedListRetryState(rows);
         if (st.skipped > 0) {
             const ok = await showAppConfirm(
-                tf('diff_retry_failed_only_confirm', 'Yalnızca başarısız {failed} öğe yeniden denenecek. Atlanan {skipped} öğe yeniden denenmez: karşılaştırmadan sonra değiştiler; onlar için yeniden karşılaştırın (F9).', { failed: st.failed, skipped: st.skipped }),
+                tf('diff_retry_failed_only_confirm', 'Yalnızca başarısız {failed} öğe yeniden denenecek. Atlanan {skipped} öğe yeniden denenmez; karşılaştırmadan sonra değişenler için yeniden karşılaştırın (F9).', { failed: st.failed, skipped: st.skipped }),
                 t('nc_queue_retry_failed', '⚠️ Sadece Başarısız Olanları Tekrar Sıraya Al')
             );
             if (!ok) return;

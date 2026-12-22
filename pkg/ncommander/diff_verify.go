@@ -22,6 +22,8 @@ const (
 	VerifyReasonChanged  = "changed_since_compare"
 	VerifyReasonNotFound = "not_found"
 	VerifyReasonTooLarge = "too_large_to_verify"
+	// VerifyReasonSameFile: a move whose target is the source file itself.
+	VerifyReasonSameFile = "same_file"
 )
 
 // QueueItemStatusSkipped: fark listesi işinde yeniden doğrulamadan geçemeyen
@@ -321,9 +323,12 @@ func (e *TransferEngine) recordDiffSkip(jobID string, task TransferTask, reason,
 		}
 	}
 	e.skippedCount.Add(1)
-	if targetPath != "" {
+	switch {
+	case reason == VerifyReasonSameFile:
+		// Logged where it was detected (skipSelfMove).
+	case targetPath != "":
 		e.log("WARNING", i18n.Tf("log_diff_027", "NCommander: Hedefteki '%s' karşılaştırmadan sonra değişmiş ya da silinmiş (%s); atlandı: üzerine yazılmadı, kaynak '%s' olduğu gibi duruyor.", targetPath, reason, task.SourcePath))
-	} else {
+	default:
 		e.log("WARNING", i18n.Tf("log_diff_001", "NCommander: '%s' karşılaştırmadan sonra değişmiş ya da bulunamadı (%s); atlandı: kaynak silinmedi, hedefin üzerine yazılmadı.", task.SourcePath, reason))
 	}
 	if e.queueDB != nil && jobID != "" {

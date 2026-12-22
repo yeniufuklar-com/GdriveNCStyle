@@ -1010,6 +1010,31 @@ for (const lang of supportedLangs) {
     assert.ok(String(dict.nc_op_completed_skipped || '').includes('{n}'), `lang_${lang}.json nc_op_completed_skipped must carry {n}`);
 }
 assert.equal(skipView.showErrorsAlert, false, 'skipped items are not errors');
+
+// F6 with both panels in one folder starts nothing.
+const sameFn = tabNCommanderJs.match(/export function isSamePanelFolder\(([^)]*)\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(sameFn, 'isSamePanelFolder must be exported from tabNCommander.js');
+const isSameFolder = new Function('isSharedWithMeVirtualPath', 'diffKindEquals', `return (${sameFn[1]}) => {${sameFn[2]}};`)(
+    (p) => p === '/__shared_with_me__', (a, b) => a === b);
+const panel = (source, currentPath) => ({ source, currentPath });
+assert.equal(isSameFolder(panel('local', '/a/b'), panel('local', '/a/b/')), true);
+assert.equal(isSameFolder(panel('local', 'C:\\x\\'), panel('local', 'C:\\x')), true);
+assert.equal(isSameFolder(panel('dropbox', '/'), panel('dropbox', '/')), true);
+assert.equal(isSameFolder(panel('local', '/a/b'), panel('local', '/a/c')), false);
+assert.equal(isSameFolder(panel('ftp:1', '/a'), panel('ftp:2', '/a')), false);
+assert.equal(isSameFolder(panel('gdrive', '/__shared_with_me__'), panel('gdrive', '/__shared_with_me__')), false);
+{
+    const body = tabNCommanderJs.match(/export async function performMove\(\)\s*\{([\s\S]*?)\n\}/)[1];
+    const at = body.indexOf('isSamePanelFolder(');
+    assert.ok(at > body.indexOf('tryDiffOperation(') && at < body.indexOf("callApp('NC"),
+        'performMove must stop before starting anything, after the diff list path');
+}
+for (const lang of supportedLangs) {
+    const dict = JSON.parse(fs.readFileSync(path.join(rootDir, 'lang', `lang_${lang}.json`), 'utf8'));
+    for (const key of ['nc_move_same_folder', 'diff_skip_same_file']) {
+        assert.ok(String(dict[key] || '').trim().length > 0, `lang_${lang}.json must define ${key}`);
+    }
+}
 assert.equal(skipView.warning, true, 'skipped items are a warning: the card must not auto-hide');
 assert.equal(okView.warning, false, 'a clean finish is no warning');
 const errView = describeTransferFinish(fakeT, hm, { stopped: false, processed: 10, total: 10, errors: ['x'] });

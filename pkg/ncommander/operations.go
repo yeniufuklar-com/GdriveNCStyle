@@ -2426,9 +2426,10 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 		errorsMu.Unlock()
 		e.log("WARNING", i18n.Tf("log_operations_026", "NCommander: %s işlemi %d hata ile tamamlandı. (%d işlem, %s)", opTitle, errCount, finalProcessed, FormatSizeDisplay(finalBytes, false)))
 	} else if skipped := e.skippedCount.Load(); skipped > 0 {
-		// Diff-list items that changed since the compare were left alone:
-		// the job ran to the end, but not everything listed was done.
-		e.log("WARNING", i18n.Tf("log_operations_066", "NCommander: %s işlemi tamamlandı; karşılaştırmadan sonra değişen %d öğe atlandı. (%d işlem, %s)", opTitle, skipped, finalProcessed, FormatSizeDisplay(finalBytes, false)))
+		// Items left alone (diff list items changed since the compare, moves
+		// onto themselves): the job ran to the end, but not everything listed
+		// was done.
+		e.log("WARNING", i18n.Tf("log_operations_066", "NCommander: %s işlemi tamamlandı; %d öğe atlandı. (%d işlem, %s)", opTitle, skipped, finalProcessed, FormatSizeDisplay(finalBytes, false)))
 	} else {
 		e.log("INFO", i18n.Tf("log_operations_027", "NCommander: %s işlemi başarıyla tamamlandı! (%d işlem, %s)", opTitle, finalProcessed, FormatSizeDisplay(finalBytes, false)))
 	}
@@ -2705,7 +2706,7 @@ func (e *TransferEngine) streamScanAndEnqueueOpts(
 
 		if matched.IsDir {
 			targetPath := joinPath(tgtFs.Kind(), itemTgtDir, targetChildName(tgtFs.Kind(), matched.Name))
-			if isSameFileSystem(srcFs, tgtFs) && isSubPath(srcFs.Kind(), matched.FullPath, targetPath) {
+			if isSameFileSystem(srcFs, tgtFs) && isSameOrInside(srcFs.Kind(), matched.FullPath, targetPath) {
 				return fmt.Errorf("kaynak ve hedef klasör aynı ya da iç içe olamaz: %s -> %s", matched.FullPath, targetPath)
 			}
 
@@ -3073,7 +3074,7 @@ func (e *TransferEngine) scanAndPrepareTasksDetailed(
 
 		if matched.IsDir {
 			targetPath := joinPath(tgtFs.Kind(), itemTgtDir, targetChildName(tgtFs.Kind(), matched.Name))
-			if isSameFileSystem(srcFs, tgtFs) && isSubPath(srcFs.Kind(), matched.FullPath, targetPath) {
+			if isSameFileSystem(srcFs, tgtFs) && isSameOrInside(srcFs.Kind(), matched.FullPath, targetPath) {
 				return nil, nil, 0, fmt.Errorf("kaynak ve hedef klasör aynı ya da iç içe olamaz: %s -> %s", matched.FullPath, targetPath)
 			}
 
@@ -3283,6 +3284,49 @@ func (e *TransferEngine) deleteSourceIfMove(ctx context.Context, task TransferTa
 	return nil
 }
 
+// sameFileTarget reports whether tgtPath names the very file at srcPath: the
+// same file system and equal paths (Dropbox paths ignore letter case), or on
+// Local the same inode (symlinked folders, bind mounts, hard links). A Stat
+// error proves nothing by inode; the path comparison still applies.
+func sameFileTarget(srcFs FileSource, srcPath string, tgtFs FileSource, tgtPath string) bool {
+	if !isSameFileSystem(srcFs, tgtFs) {
+		return false
+	}
+	switch kind := srcFs.Kind(); kind {
+	case SourceDropbox:
+		return strings.EqualFold(normalizeVirtualPath(srcPath), normalizeVirtualPath(tgtPath))
+	case SourceLocal:
+		if samePath(kind, srcPath, tgtPath) {
+			return true
+		}
+		src, srcErr := os.Stat(srcPath)
+		tgt, tgtErr := os.Stat(tgtPath)
+		return srcErr == nil && tgtErr == nil && os.SameFile(src, tgt)
+	default:
+		return samePath(kind, srcPath, tgtPath)
+	}
+}
+
+// sameDriveFile reports whether the existing target entry is the source file
+// itself: Drive IDs are global, so this also holds across accounts and for
+// different paths ("id:" sources, shared folders).
+func sameDriveFile(ctx context.Context, srcFs FileSource, srcPath string, tgtFs FileSource, tgt *FileEntry) bool {
+	if srcFs.Kind() != SourceGDrive || tgtFs.Kind() != SourceGDrive || tgt == nil || tgt.DriveID == "" {
+		return false
+	}
+	src, err := srcFs.Stat(ctx, srcPath)
+	return err == nil && src != nil && src.DriveID == tgt.DriveID
+}
+
+// skipSelfMove leaves a file that would be moved onto itself alone: nothing
+// is written or deleted, its folders are kept and it is reported as skipped.
+func (e *TransferEngine) skipSelfMove(task TransferTask) error {
+	e.processedBytes.Add(task.Size)
+	e.taintPath(task.SourceFs.Kind(), task.SourcePath)
+	e.log("WARNING", i18n.Tf("log_operations_071", "NCommander: '%s' zaten hedef klasörde (kaynak ve hedef aynı dosya); taşıma atlandı, dosyaya dokunulmadı.", task.SourcePath))
+	return &diffSkipError{reason: VerifyReasonSameFile, targetHolds: true}
+}
+
 // executeTask handles single file transfer, conflict resolution, progress piping, and move deletion
 func (e *TransferEngine) executeTask(ctx context.Context, workerID int, task TransferTask, conflict ConflictAction) error {
 	return e.executeTaskWithDirs(ctx, workerID, task, conflict, nil)
@@ -3333,6 +3377,12 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 	}
 
 	// 2. File task (!task.IsDir):
+	// A move onto itself would end with the only copy deleted (or renamed):
+	// checked before anything is read, created or resolved as a conflict.
+	if task.Op == OpMove && sameFileTarget(task.SourceFs, task.SourcePath, task.TargetFs, joinPath(task.TargetFs.Kind(), finalTargetDir, finalTargetName)) {
+		return e.skipSelfMove(task)
+	}
+
 	// §12.3: a diff list move or copy verifies its source before anything
 	// is copied (a source changed since the compare — even emptied by
 	// mistake — never replaces the other side; a same-account Drive move
@@ -3366,6 +3416,9 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 			return fmt.Errorf("hedef durum kontrolü başarısız (%s): %w", targetPath, statErr)
 		}
 		targetEntry = nil
+	}
+	if task.Op == OpMove && sameDriveFile(ctx, task.SourceFs, task.SourcePath, task.TargetFs, targetEntry) {
+		return e.skipSelfMove(task)
 	}
 
 	// §12.3: the diff list saw a file at the target. It must still be the
@@ -4314,6 +4367,15 @@ func jobItemDetails(job TransferJob) []QueueItemDetail {
 		return job.ItemsDetail
 	}
 	return detailsForPaths(job.Items)
+}
+
+// isSameOrInside is isSubPath with Dropbox's case-insensitive paths, for the
+// "folder into itself" check.
+func isSameOrInside(kind FileSourceKind, parent, sub string) bool {
+	if kind == SourceDropbox {
+		parent, sub = strings.ToLower(parent), strings.ToLower(sub)
+	}
+	return isSubPath(kind, parent, sub)
 }
 
 func isSubPath(kind FileSourceKind, parent, sub string) bool {

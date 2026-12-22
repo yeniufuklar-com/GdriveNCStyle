@@ -148,7 +148,13 @@ func (e *TransferEngine) MergeDuplicateFolders(
 				}
 
 				for _, task := range tasks {
-					if err := e.executeTask(ctx, 1, task, ConflictSmartSkip); err != nil {
+					err := e.executeTask(ctx, 1, task, ConflictSmartSkip)
+					// Folders with one name can share one path (Drive): their
+					// files are already there, logged and left alone.
+					if s := asDiffSkip(err); s != nil && s.reason == VerifyReasonSameFile {
+						continue
+					}
+					if err != nil {
 						if task.IsDir {
 							e.taintDirAndAncestors(task.SourceFs.Kind(), task.SourcePath)
 						} else {
