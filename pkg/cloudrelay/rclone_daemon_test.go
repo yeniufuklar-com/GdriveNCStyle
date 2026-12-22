@@ -160,6 +160,7 @@ func TestRcloneDaemonProvider_CopyFileProgressAndObscureCache(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"bytes":      bytes,
+				"transfers":  1,
 				"totalBytes": 1000,
 				"speed":      512.0,
 			})

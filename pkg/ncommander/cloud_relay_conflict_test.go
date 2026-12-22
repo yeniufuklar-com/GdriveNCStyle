@@ -2,6 +2,7 @@ package ncommander
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"gdrive_mirror_wails/pkg/cloudrelay"
 	"gdrive_mirror_wails/pkg/config"
+	"gdrive_mirror_wails/pkg/i18n"
 )
 
 func TestRelayConflictString_EveryAction(t *testing.T) {
@@ -62,5 +64,26 @@ func TestRelayRefusedPolicySubmitsNothing(t *testing.T) {
 	}
 	if n := requests.Load(); n != 0 {
 		t.Fatalf("refused jobs reached the server %d times", n)
+	}
+}
+
+type unprovenProvider struct{ cloudrelay.Provider }
+
+func (unprovenProvider) CopyFile(context.Context, cloudrelay.CopyFileRequest, func(cloudrelay.TransferProgress)) (*cloudrelay.TransferResult, error) {
+	return nil, cloudrelay.ErrTransferNotProven
+}
+
+// The engine keeps the source on any CopyFile error; the bridge must pass the
+// unproven transfer on, worded for the UI language.
+func TestBridgeCopyFileReportsUnprovenTransfer(t *testing.T) {
+	bridge := NewNCommanderCloudRelayBridge(&config.CloudRelayConfig{Enabled: true}, unprovenProvider{}, nil, nil)
+	fs := &FTPFileSource{profile: config.RemoteServerProfile{Protocol: "ftp", Host: "h.example.invalid", Port: 21, Username: "anonymous"}}
+	if err := i18n.Load("en", `{"log_relay_transfer_unproven":"not proven"}`); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = i18n.Load("tr", "") }()
+	err := bridge.CopyFile(context.Background(), "j", TransferTask{Op: OpMove, SourceFs: fs, TargetFs: fs, SourcePath: "/a", SourceName: "a"}, "/d", "a", nil)
+	if !errors.Is(err, cloudrelay.ErrTransferNotProven) || err.Error() != "not proven" {
+		t.Fatalf("got %v", err)
 	}
 }

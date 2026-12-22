@@ -267,7 +267,7 @@ func (p *RcloneDaemonProvider) CopyFile(ctx context.Context, req CopyFileRequest
 		return nil, err
 	}
 
-	group := fmt.Sprintf("nc_%s_%s", sanitizeGroup(req.JobID), sanitizeGroup(req.TaskID))
+	group := UniqueStatsGroup(fmt.Sprintf("nc_%s_%s", sanitizeGroup(req.JobID), sanitizeGroup(req.TaskID)))
 
 	payload := map[string]any{
 		"srcFs":     srcMap,
@@ -276,6 +276,7 @@ func (p *RcloneDaemonProvider) CopyFile(ctx context.Context, req CopyFileRequest
 		"dstRemote": req.Dst.RemotePath,
 		"_async":    true,
 		"_group":    group,
+		"_config":   CopyFileConfig(),
 	}
 
 	var startResp struct {
@@ -352,6 +353,9 @@ func (p *RcloneDaemonProvider) CopyFile(ctx context.Context, req CopyFileRequest
 						errMsg = "bilinmeyen aktarım hatası"
 					}
 					return nil, fmt.Errorf("rclone aktarım hatası (job %d): %s", jobID, errMsg)
+				}
+				if pErr := ConfirmTransfer(ctx, group, p.postRC); pErr != nil {
+					return nil, pErr
 				}
 				transferred := lastBytes
 				if req.ExpectedSize > transferred {

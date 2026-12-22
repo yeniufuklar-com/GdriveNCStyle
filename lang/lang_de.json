@@ -2102,6 +2102,7 @@
   "log_operations_relay_md5_mismatch": "[Rclone Cloud-Relay] ❌ '%s' MD5-Abweichung (Quelle %s, Ziel %s). Quelle wurde behalten.",
   "log_relay_policy_unsupported": "Der Cloud-Relay-Server kann die Konfliktregel '%s' nicht anwenden; der Auftrag wurde nicht übermittelt. Aktivieren Sie im Bestätigungsfenster 'Für diesen Auftrag lokale Übertragung statt Rclone verwenden' oder wählen Sie eine andere Konfliktregel.",
   "log_relay_policy_unknown": "Unbekannte Konfliktregel '%s'; der Cloud-Auftrag wurde nicht übermittelt.",
+  "log_relay_transfer_unproven": "Übertragung nicht nachgewiesen: rclone hat das Schreiben der Datei nicht gemeldet (möglicherweise übersprungen); die Quelle wurde nicht gelöscht",
   "settings_cloudrelay_provider_relay_server": "GDriveTools Cloud-Relay-Server (24/7-Warteschlange + Supervisor)",
   "settings_cloudrelay_device_title": "💻 Geräteidentität (Multi-PC)",
   "settings_cloudrelay_client_name": "Gerätename (Anzeigelabel)",

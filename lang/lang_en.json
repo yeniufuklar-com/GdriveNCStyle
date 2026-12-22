@@ -2102,6 +2102,7 @@
   "log_operations_relay_md5_mismatch": "[Rclone Cloud Relay] ❌ '%s' MD5 mismatch (source %s, target %s). Source was kept.",
   "log_relay_policy_unsupported": "The Cloud Relay Server cannot apply the conflict rule '%s'; the job was not submitted. Tick 'Use local computer transfer instead of Rclone for this job' in the confirmation window or choose another conflict rule.",
   "log_relay_policy_unknown": "Unknown conflict rule '%s'; the cloud job was not submitted.",
+  "log_relay_transfer_unproven": "transfer not proven: rclone did not report writing the file (it may have been skipped); the source was not deleted",
   "settings_cloudrelay_provider_relay_server": "GDriveTools Cloud Relay Server (24/7 Queue + Supervisor)",
   "settings_cloudrelay_device_title": "💻 Device Identity (Multi-PC)",
   "settings_cloudrelay_client_name": "Device Name (Display Label)",

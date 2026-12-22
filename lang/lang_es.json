@@ -2102,6 +2102,7 @@
   "log_operations_relay_md5_mismatch": "[Relé Cloud Rclone] ❌ MD5 distinto en '%s' (origen %s, destino %s). Se conservó el origen.",
   "log_relay_policy_unsupported": "El servidor de retransmisión en la nube no puede aplicar la regla de conflicto '%s'; la tarea no se envió. Marque 'Usar transferencia local en lugar de Rclone para esta tarea' en la ventana de confirmación o elija otra regla de conflicto.",
   "log_relay_policy_unknown": "Regla de conflicto desconocida '%s'; la tarea en la nube no se envió.",
+  "log_relay_transfer_unproven": "transferencia no comprobada: rclone no informó de haber escrito el archivo (puede que se haya omitido); el origen no se eliminó",
   "settings_cloudrelay_provider_relay_server": "Servidor de retransmisión Cloud GDriveTools (Cola 24/7 + Supervisor)",
   "settings_cloudrelay_device_title": "💻 Identidad del dispositivo (Multi-PC)",
   "settings_cloudrelay_client_name": "Nombre del dispositivo (Etiqueta visible)",

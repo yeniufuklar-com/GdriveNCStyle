@@ -27,6 +27,7 @@ const (
 	noteSourceChanged      = "kaynak aktarım sırasında değişti; kaynak silinmedi"
 	noteUnknownSizeKept    = "kaynak boyutu bilinmiyor; kaynak silinmedi"
 	noteUnknownSizeSkipped = "kaynak boyutu bilinmiyor; aktarım atlandı"
+	noteTransferUnproven   = "aktarım kanıtlanamadı: rclone dosyayı yazdığını bildirmedi (atlanmış olabilir); kaynak silinmedi"
 )
 
 // EventBroker fans out persisted RelayEvents to live SSE subscribers.
@@ -559,6 +560,13 @@ func (e *Engine) findUniqueDstPath(ctx context.Context, ls *lease, jobID string,
 	return "", fmt.Errorf("çakışmayan dosya adı bulunamadı: %s", dstRel)
 }
 
+// sameByHash reports whether the target has the source's size and MD5.
+func (e *Engine) sameByHash(ctx context.Context, dst cloudrelay.RemoteSpec, rel string, src *RemoteEntry) bool {
+	cur, exists, err := e.backend.Stat(ctx, dst, rel)
+	return err == nil && exists && cur != nil && src.MD5 != "" &&
+		cur.Size == src.Size && strings.EqualFold(cur.MD5, src.MD5)
+}
+
 // sameSource reports whether cur is still the file the copy was based on.
 func sameSource(base, cur *RemoteEntry) bool {
 	if base.Size != cur.Size || !strings.EqualFold(base.MD5, cur.MD5) {
@@ -810,6 +818,10 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 			_ = e.store.UpdateItemProgress(job.ID, job.ClientID, item.ID, rid, pr.Bytes)
 		}
 	})
+	// A plain copy deletes nothing: a target proven equal by hash is done.
+	if errors.Is(err, cloudrelay.ErrTransferNotProven) && job.OpType == OpTypeCopy && e.sameByHash(ctx, env.Dst, dstRel, srcEntry) {
+		err = nil
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			e.handleItemCancellation(job.ID, item.ID)
@@ -819,7 +831,11 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 			e.pauseForQuota(job, item, reason, err.Error())
 			return
 		}
-		_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, err.Error())
+		msg := err.Error()
+		if errors.Is(err, cloudrelay.ErrTransferNotProven) {
+			msg = noteTransferUnproven
+		}
+		_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, msg)
 		e.maybeFinalizeJob(job, &env)
 		return
 	}

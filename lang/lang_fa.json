@@ -2102,6 +2102,7 @@
   "log_operations_relay_md5_mismatch": "[رله ابری Rclone] ❌ عدم تطابق MD5 برای '%s' (مبدأ %s، مقصد %s). مبدأ نگه داشته شد.",
   "log_relay_policy_unsupported": "سرور رله ابری نمی‌تواند قاعده تداخل '%s' را اعمال کند؛ کار ارسال نشد. در پنجره تأیید گزینه «استفاده از انتقال محلی به‌جای Rclone برای این کار» را فعال کنید یا قاعده تداخل دیگری انتخاب کنید.",
   "log_relay_policy_unknown": "قاعده تداخل ناشناخته '%s'؛ کار ابری ارسال نشد.",
+  "log_relay_transfer_unproven": "انتقال تأیید نشد: rclone نوشتن فایل را گزارش نکرد (شاید رد شده باشد)؛ منبع حذف نشد",
   "settings_cloudrelay_provider_relay_server": "سرور رله ابری GDriveTools (صف ۲۴/۷ + سرپرست)",
   "settings_cloudrelay_device_title": "💻 هویت دستگاه (چند رایانه‌ای)",
   "settings_cloudrelay_client_name": "نام دستگاه (برچسب نمایش)",

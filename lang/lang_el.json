@@ -2102,6 +2102,7 @@
   "log_operations_relay_md5_mismatch": "[Αναμεταδότης Cloud Rclone] ❌ Ασυμφωνία MD5 για '%s' (πηγή %s, προορισμός %s). Η πηγή διατηρήθηκε.",
   "log_relay_policy_unsupported": "Ο διακομιστής αναμετάδοσης cloud δεν μπορεί να εφαρμόσει τον κανόνα διένεξης '%s'· η εργασία δεν υποβλήθηκε. Επιλέξτε «Χρήση τοπικής μεταφοράς αντί του Rclone για αυτή την εργασία» στο παράθυρο επιβεβαίωσης ή διαλέξτε άλλον κανόνα διένεξης.",
   "log_relay_policy_unknown": "Άγνωστος κανόνας διένεξης '%s'· η εργασία cloud δεν υποβλήθηκε.",
+  "log_relay_transfer_unproven": "η μεταφορά δεν αποδείχθηκε: το rclone δεν ανέφερε εγγραφή του αρχείου (ίσως παραλείφθηκε)· η πηγή δεν διαγράφηκε",
   "settings_cloudrelay_provider_relay_server": "Διακομιστής Αναμεταδότη Cloud GDriveTools (Ουρά 24/7 + Επόπτης)",
   "settings_cloudrelay_device_title": "💻 Ταυτότητα συσκευής (Multi-PC)",
   "settings_cloudrelay_client_name": "Όνομα συσκευής (Ετικέτα εμφάνισης)",

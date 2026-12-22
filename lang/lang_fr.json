@@ -2102,6 +2102,7 @@
   "log_operations_relay_md5_mismatch": "[Relais Cloud Rclone] ❌ MD5 différent pour '%s' (source %s, cible %s). Source conservée.",
   "log_relay_policy_unsupported": "Le serveur relais cloud ne peut pas appliquer la règle de conflit '%s' ; la tâche n'a pas été envoyée. Cochez 'Utiliser le transfert local au lieu de Rclone pour cette tâche' dans la fenêtre de confirmation ou choisissez une autre règle de conflit.",
   "log_relay_policy_unknown": "Règle de conflit inconnue '%s' ; la tâche cloud n'a pas été envoyée.",
+  "log_relay_transfer_unproven": "transfert non prouvé : rclone n'a pas signalé l'écriture du fichier (il a peut-être été ignoré) ; la source n'a pas été supprimée",
   "settings_cloudrelay_provider_relay_server": "Serveur Relais Cloud GDriveTools (File 24/7 + Superviseur)",
   "settings_cloudrelay_device_title": "💻 Identité de l'appareil (Multi-PC)",
   "settings_cloudrelay_client_name": "Nom de l'appareil (Libellé)",

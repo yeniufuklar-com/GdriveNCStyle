@@ -292,8 +292,20 @@ func (b *NCommanderCloudRelayBridge) CopyFile(
 			onProgress(pr.Bytes, pr.Size)
 		}
 	})
+	if errors.Is(err, cloudrelay.ErrTransferNotProven) {
+		return relayUnprovenError{cause: err}
+	}
 	return err
 }
+
+// relayUnprovenError words cloudrelay.ErrTransferNotProven in the UI language.
+type relayUnprovenError struct{ cause error }
+
+func (e relayUnprovenError) Error() string {
+	return i18n.T("log_relay_transfer_unproven", "aktarım kanıtlanamadı: rclone dosyayı yazdığını bildirmedi (atlanmış olabilir); kaynak silinmedi")
+}
+
+func (e relayUnprovenError) Unwrap() error { return e.cause }
 
 func relayHostKeyForSource(fs FileSource) string {
 	switch s := fs.(type) {

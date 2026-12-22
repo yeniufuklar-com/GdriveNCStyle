@@ -347,7 +347,7 @@ func (r *RcloneBackend) CopyFile(
 		return 0, err
 	}
 
-	group := fmt.Sprintf("rs_%s_%d", sanitizeRCGroup(jobID), itemID)
+	group := cloudrelay.UniqueStatsGroup(fmt.Sprintf("rs_%s_%d", sanitizeRCGroup(jobID), itemID))
 	payload := map[string]any{
 		"srcFs":     srcMap,
 		"srcRemote": strings.Trim(strings.ReplaceAll(srcRel, "\\", "/"), "/"),
@@ -355,6 +355,7 @@ func (r *RcloneBackend) CopyFile(
 		"dstRemote": strings.Trim(strings.ReplaceAll(dstRel, "\\", "/"), "/"),
 		"_async":    true,
 		"_group":    group,
+		"_config":   cloudrelay.CopyFileConfig(),
 	}
 
 	var startResp struct {
@@ -429,7 +430,7 @@ func (r *RcloneBackend) CopyFile(
 					}
 					return remoteJobID, fmt.Errorf("rclone aktarım hatası (job %d): %s", remoteJobID, msg)
 				}
-				return remoteJobID, nil
+				return remoteJobID, cloudrelay.ConfirmTransfer(ctx, group, r.postRC)
 			}
 		}
 	}
