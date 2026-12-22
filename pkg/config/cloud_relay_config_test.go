@@ -15,7 +15,7 @@ func TestCloudRelayConfigRoundTripAndEncryption(t *testing.T) {
 		CloudRelay: &CloudRelayConfig{
 			Enabled:                true,
 			Provider:               "RCLONE_DAEMON",
-			EndpointURL:            "  https://35.196.74.16:5572/  ",
+			EndpointURL:            "  https://203.0.113.10:5572/  ",
 			Username:               "  rcadmin  ",
 			Password:               "super-secret-pass",
 			CACertPEM:              "  LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0t  ",
@@ -42,7 +42,7 @@ func TestCloudRelayConfigRoundTripAndEncryption(t *testing.T) {
 	if r.Provider != CloudRelayProviderRcloneDaemon {
 		t.Errorf("Provider = %q, want %q", r.Provider, CloudRelayProviderRcloneDaemon)
 	}
-	if r.EndpointURL != "https://35.196.74.16:5572" {
+	if r.EndpointURL != "https://203.0.113.10:5572" {
 		t.Errorf("EndpointURL = %q, want trailing slash trimmed", r.EndpointURL)
 	}
 	if r.Username != "rcadmin" {
