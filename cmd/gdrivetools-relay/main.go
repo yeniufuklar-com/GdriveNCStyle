@@ -4,12 +4,15 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -21,7 +24,7 @@ import (
 	"gdrive_mirror_wails/pkg/relayserver"
 )
 
-const RelayServerVersion = "3.11.17"
+const RelayServerVersion = "3.11.21"
 
 const installedRelayEnvFile = "/etc/gdrivetools-relay/relay.env"
 
@@ -199,6 +202,139 @@ func validateExposure(cfg relayserver.Config) error {
 	return fmt.Errorf("%q adresi dışarıya açık ama API kimlik bilgisi yok: RELAY_API_USER/RELAY_API_PASS veya RELAY_API_TOKEN tanımlayın ya da RELAY_LISTEN için loopback bir adres (örn. 127.0.0.1:8443) kullanın", cfg.ListenAddr)
 }
 
+// Exit codes of the preflight subcommand; scripts/relay_vps.sh depends on them.
+const (
+	preflightOK      = 0
+	preflightError   = 1
+	preflightExposed = 3
+	preflightBusy    = 4
+)
+
+// readServiceEnv reads relay.env the way systemd's EnvironmentFile= does for the
+// lines the installer writes: a later line wins and a name that is not a plain
+// variable name (such as "export X") is ignored.
+func readServiceEnv(path string) (map[string]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	values := map[string]string{}
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		k = strings.TrimSpace(k)
+		if !ok || strings.ContainsAny(k, " \t") {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') && v[len(v)-1] == v[0] {
+			v = v[1 : len(v)-1]
+		}
+		values[k] = v
+	}
+	return values, scanner.Err()
+}
+
+// countActiveJobs counts the jobs a restart would interrupt: scanning, running,
+// or queued with the credentials it needs to run. It only reads: it neither
+// creates nor migrates anything. A missing database means no jobs.
+func countActiveJobs(dbPath string) (int, error) {
+	if _, err := os.Stat(dbPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	query := url.Values{"mode": {"ro"}, "_pragma": {"busy_timeout(5000)"}}
+	wal, err := os.Stat(dbPath + "-wal")
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		// Everything is in the main file. immutable keeps SQLite from creating
+		// the -wal and -shm files a WAL database would otherwise need.
+		query.Set("immutable", "1")
+	case err != nil:
+		return 0, err
+	default:
+		if _, err := os.Stat(dbPath + "-shm"); err != nil {
+			if !errors.Is(err, os.ErrNotExist) || wal.Size() > 0 {
+				return 0, fmt.Errorf("-wal dosyası -shm olmadan okunamıyor (servisi bir kez başlatıp durdurun): %w", err)
+			}
+			query.Set("immutable", "1")
+		}
+	}
+	dsn := url.URL{Scheme: "file", Path: dbPath, RawQuery: query.Encode()}
+	db, err := sql.Open("sqlite", dsn.String())
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+
+	var n int
+	err = db.QueryRow(`SELECT COUNT(*) FROM relay_jobs
+		WHERE status IN (?, ?) OR (status = ? AND cred_envelope_enc IS NOT NULL)`,
+		relayserver.JobStatusScanning, relayserver.JobStatusRunning, relayserver.JobStatusPending).Scan(&n)
+	return n, err
+}
+
+// runPreflight reports, without starting or changing anything, whether this
+// binary could replace the installed service now.
+func runPreflight(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("preflight", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	envFile := fs.String("env-file", installedRelayEnvFile, "Servisin ortam dosyası")
+	if err := fs.Parse(args); err != nil {
+		return preflightError
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "Hata: beklenmeyen argüman: %s\n", fs.Arg(0))
+		return preflightError
+	}
+	env, err := readServiceEnv(*envFile)
+	if err != nil {
+		fmt.Fprintf(stderr, "Hata: ortam dosyası okunamadı: %v\n", err)
+		return preflightError
+	}
+	// The same values and fallbacks runServer takes from its environment.
+	value := func(key string) string { return strings.TrimSpace(env[key]) }
+	cfg := relayserver.DefaultConfig()
+	if v := value("RELAY_LISTEN"); v != "" {
+		cfg.ListenAddr = v
+	}
+	cfg.APIUsername = value("RELAY_API_USER")
+	cfg.APIPassword = value("RELAY_API_PASS")
+	cfg.APIToken = value("RELAY_API_TOKEN")
+	cfg.DataDir = resolveRelayDataDir("", env["RELAY_DATA_DIR"], *envFile)
+	if !filepath.IsAbs(cfg.DataDir) {
+		// systemd starts the service in "/".
+		cfg.DataDir = filepath.Join("/", cfg.DataDir)
+	}
+	cfg.Normalize()
+
+	fmt.Fprintf(stdout, "version=%s\n", RelayServerVersion)
+	code, exposure := preflightOK, "ok"
+	if err := validateExposure(cfg); err != nil {
+		code, exposure = preflightExposed, strings.Join(strings.Fields(err.Error()), " ")
+	}
+	fmt.Fprintf(stdout, "exposure=%s\n", exposure)
+
+	active, err := countActiveJobs(filepath.Join(cfg.DataDir, relayserver.DatabaseFileName))
+	if err != nil {
+		fmt.Fprintf(stderr, "Hata: veritabanı okunamadı: %v\n", err)
+		return preflightError
+	}
+	fmt.Fprintf(stdout, "active_jobs=%d\n", active)
+	if code == preflightOK && active > 0 {
+		return preflightBusy
+	}
+	return code
+}
+
 func tlsEnabled(cfg relayserver.Config) bool {
 	return cfg.TLSCertFile != "" && cfg.TLSKeyFile != ""
 }
@@ -233,6 +369,8 @@ func main() {
 	switch sub {
 	case "version":
 		fmt.Println(RelayServerVersion)
+	case "preflight":
+		os.Exit(runPreflight(args, os.Stdout, os.Stderr))
 	case "reset-supervisor-password":
 		os.Exit(runResetSupervisorPassword(args))
 	case "reset-admin-password":
@@ -240,7 +378,7 @@ func main() {
 	case "run":
 		os.Exit(runServer(args))
 	default:
-		fmt.Fprintf(os.Stderr, "Bilinmeyen alt komut: %s (kullanım: run | version | reset-supervisor-password | reset-admin-password)\n", sub)
+		fmt.Fprintf(os.Stderr, "Bilinmeyen alt komut: %s (kullanım: run | version | preflight | reset-supervisor-password | reset-admin-password)\n", sub)
 		os.Exit(2)
 	}
 }
