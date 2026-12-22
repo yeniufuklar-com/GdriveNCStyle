@@ -18,18 +18,22 @@ type mockFile struct {
 }
 
 type mockBackend struct {
-	mu             sync.Mutex
-	remotes        map[string]map[string]mockFile // remote label -> relPath -> mockFile
-	createdDirs    []string
-	removedDirs    []string
-	mkdirErrHook   func(dstLabel, relPath string) error
-	active         atomic.Int32
-	maxActive      atomic.Int32
-	copyDelay      time.Duration
-	copyErrHook    func(srcRel, dstRel string) error
-	statDstHook    func(dstLabel, relPath string) (*RemoteEntry, bool, bool, error) // override if handled=true
-	deleteErrHook  func(srcLabel, relPath string) error
-	onCopyStart    func(jobID string, srcRel string)
+	mu            sync.Mutex
+	remotes       map[string]map[string]mockFile // remote label -> relPath -> mockFile
+	createdDirs   []string
+	removedDirs   []string
+	mkdirErrHook  func(dstLabel, relPath string) error
+	active        atomic.Int32
+	maxActive     atomic.Int32
+	copyDelay     time.Duration
+	copyErrHook   func(srcRel, dstRel string) error
+	statDstHook   func(dstLabel, relPath string) (*RemoteEntry, bool, bool, error) // override if handled=true
+	deleteErrHook func(srcLabel, relPath string) error
+	onCopyStart   func(jobID string, srcRel string)
+	afterCopy     func(srcRel, dstRel string) // runs after the target object was written
+	writing       map[string]int              // target key -> copies in flight
+	duplicates    []string                    // Drive-like: concurrent creations of one name
+	overlaps      []string                    // two copies writing one target at once
 }
 
 func newMockBackend() *mockBackend {
@@ -113,6 +117,25 @@ func (m *mockBackend) CopyFile(ctx context.Context, jobID string, _ int64, src, 
 	}
 	defer m.active.Add(-1)
 
+	// A Drive target looks the name up when the copy starts: two copies that
+	// both find nothing create two objects, two that write one name race.
+	wkey := dst.Label + "/" + strings.ToLower(dstRel)
+	m.mu.Lock()
+	if m.writing == nil {
+		m.writing = make(map[string]int)
+	}
+	_, existedAtStart := m.remotes[dst.Label][dstRel]
+	if m.writing[wkey] > 0 {
+		m.overlaps = append(m.overlaps, dstRel)
+	}
+	m.writing[wkey]++
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.writing[wkey]--
+		m.mu.Unlock()
+	}()
+
 	if m.onCopyStart != nil {
 		m.onCopyStart(jobID, srcRel)
 	}
@@ -141,8 +164,14 @@ func (m *mockBackend) CopyFile(ctx context.Context, jobID string, _ int64, src, 
 	dstEntry := sf.entry
 	dstEntry.Path = dstRel
 	dstEntry.Name = baseNameFromRel(dstRel)
+	if _, now := m.remotes[dst.Label][dstRel]; now && !existedAtStart {
+		m.duplicates = append(m.duplicates, dstRel)
+	}
 	m.remotes[dst.Label][dstRel] = mockFile{entry: dstEntry}
 	m.mu.Unlock()
+	if m.afterCopy != nil {
+		m.afterCopy(srcRel, dstRel)
+	}
 
 	if onProgress != nil {
 		onProgress(cloudrelay.TransferProgress{Bytes: dstEntry.Size, Size: dstEntry.Size, Percentage: 100})

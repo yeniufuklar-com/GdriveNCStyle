@@ -1461,6 +1461,12 @@ func (s *Store) UpdateItemProgress(jobID, clientID string, itemID int64, remoteJ
 
 // FinishItem records an item outcome (COMPLETED, SKIPPED, FAILED, CANCELLED) and updates job counters.
 func (s *Store) FinishItem(jobID, clientID string, itemID int64, status string, bytesTransferred int64, itemErr string) error {
+	return s.FinishWrittenItem(jobID, clientID, itemID, status, bytesTransferred, itemErr, "")
+}
+
+// FinishWrittenItem is FinishItem for an item that wrote its copy: a non-empty
+// dstRel is stored as the item's final target path in the same transaction.
+func (s *Store) FinishWrittenItem(jobID, clientID string, itemID int64, status string, bytesTransferred int64, itemErr, dstRel string) error {
 	nowStr := formatTime(time.Now().UTC())
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -1480,9 +1486,9 @@ func (s *Store) FinishItem(jobID, clientID string, itemID int64, status string, 
 	if _, err := tx.Exec(`
 		UPDATE relay_items
 		SET status = ?, bytes_transferred = CASE WHEN ? > bytes_transferred THEN ? ELSE bytes_transferred END,
-		    error = ?, updated_at = ?
+		    error = ?, updated_at = ?, dst_rel_path = CASE WHEN ? <> '' THEN ? ELSE dst_rel_path END
 		WHERE id = ?
-	`, status, bytesTransferred, bytesTransferred, itemErr, nowStr, itemID); err != nil {
+	`, status, bytesTransferred, bytesTransferred, itemErr, nowStr, dstRel, dstRel, itemID); err != nil {
 		return err
 	}
 
@@ -1528,6 +1534,29 @@ func (s *Store) FinishItem(jobID, clientID string, itemID int64, status string, 
 	}
 	s.emitEvent(ev)
 	return nil
+}
+
+// ListWrittenDstPaths returns the target paths (by item ID) of a job's finished
+// items whose copy is on the target.
+func (s *Store) ListWrittenDstPaths(jobID string) (map[int64]string, error) {
+	rows, err := s.db.Query(`
+		SELECT id, dst_rel_path FROM relay_items
+		WHERE job_id = ? AND is_dir = 0 AND (status = ? OR (status = ? AND error IN (?, ?)))
+	`, jobID, ItemStatusCompleted, ItemStatusSkipped, noteSourceChanged, noteUnknownSizeKept)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[int64]string)
+	for rows.Next() {
+		var id int64
+		var rel string
+		if err := rows.Scan(&id, &rel); err != nil {
+			return nil, err
+		}
+		out[id] = rel
+	}
+	return out, rows.Err()
 }
 
 // RequeueItem resets a single item back to PENDING (e.g., on quota pause or pause signal).

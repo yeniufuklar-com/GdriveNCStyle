@@ -19,6 +19,14 @@ const (
 	schedulerIdleSleep     = 50 * time.Millisecond
 	maxRenameAttempts      = 1000
 	quotaDailyResumeOffset = 24 * time.Hour
+	sourceModTolerance     = 2 * time.Second
+)
+
+// Item notes. ListWrittenDstPaths matches the first two, so keep them stable.
+const (
+	noteSourceChanged      = "kaynak aktarım sırasında değişti; kaynak silinmedi"
+	noteUnknownSizeKept    = "kaynak boyutu bilinmiyor; kaynak silinmedi"
+	noteUnknownSizeSkipped = "kaynak boyutu bilinmiyor; aktarım atlandı"
 )
 
 // EventBroker fans out persisted RelayEvents to live SSE subscribers.
@@ -89,6 +97,7 @@ type Engine struct {
 	wg     sync.WaitGroup
 
 	wakeCh chan struct{}
+	locks  *pathLocks
 
 	schedMu       sync.Mutex
 	lastClientID  string
@@ -110,6 +119,7 @@ func NewEngine(store *Store, cipher *EnvelopeCipher, backend TransferBackend, cf
 		cfg:           cfg,
 		events:        broker,
 		wakeCh:        make(chan struct{}, 1),
+		locks:         newPathLocks(),
 		activePerHost: make(map[string]int),
 		activeItems:   make(map[int64]activeItemHandle),
 		activeScans:   make(map[string]context.CancelFunc),
@@ -197,6 +207,7 @@ func (e *Engine) CancelJob(jobID string) error {
 		return err
 	}
 	e.cancelActiveForJob(jobID)
+	e.locks.forgetJob(jobID)
 	e.Wake()
 	return nil
 }
@@ -232,6 +243,7 @@ func (e *Engine) RetryFailedItems(jobID string) (int64, error) {
 // DeleteJob cancels active work, shreds credentials, and removes the job.
 func (e *Engine) DeleteJob(jobID string) error {
 	e.cancelActiveForJob(jobID)
+	e.locks.forgetJob(jobID)
 	return e.store.DeleteJob(jobID)
 }
 
@@ -525,9 +537,16 @@ func buildRenamedPath(dstRel string, n int) string {
 	return fmt.Sprintf("%s%s (%d)%s", dir, base, n, ext)
 }
 
-func (e *Engine) findUniqueDstPath(ctx context.Context, dstSpec cloudrelay.RemoteSpec, dstRel string) (string, error) {
+// findUniqueDstPath returns a free numbered name and leaves it reserved in ls.
+// Names reserved by running items or written by other items of the job are
+// passed over, not waited for.
+func (e *Engine) findUniqueDstPath(ctx context.Context, ls *lease, jobID string, itemID int64, dstSpec cloudrelay.RemoteSpec, dstRel string) (string, error) {
 	for i := 1; i <= maxRenameAttempts; i++ {
 		candidate := buildRenamedPath(dstRel, i)
+		key := targetKey(dstSpec, candidate)
+		if e.locks.writtenByOther(jobID, key, itemID) || !ls.try(key) {
+			continue
+		}
 		_, exists, err := e.backend.Stat(ctx, dstSpec, candidate)
 		if err != nil {
 			return "", err
@@ -535,8 +554,54 @@ func (e *Engine) findUniqueDstPath(ctx context.Context, dstSpec cloudrelay.Remot
 		if !exists {
 			return candidate, nil
 		}
+		ls.drop()
 	}
 	return "", fmt.Errorf("çakışmayan dosya adı bulunamadı: %s", dstRel)
+}
+
+// sameSource reports whether cur is still the file the copy was based on.
+func sameSource(base, cur *RemoteEntry) bool {
+	if base.Size != cur.Size || !strings.EqualFold(base.MD5, cur.MD5) {
+		return false
+	}
+	if base.ModTime.IsZero() || cur.ModTime.IsZero() {
+		return base.ModTime.IsZero() && cur.ModTime.IsZero()
+	}
+	return absDuration(base.ModTime.Sub(cur.ModTime)) <= sourceModTolerance
+}
+
+// removeSource deletes a moved file's source after its target was proven. The
+// source is read again right before the delete; a changed one is kept. A source
+// that is already gone counts as removed. When it returns false the item has
+// been finished (or requeued) and the caller only returns. writtenRel is the
+// path this item wrote, "" when it wrote nothing.
+func (e *Engine) removeSource(ctx context.Context, job *RelayJob, item *RelayItem, env *CredentialEnvelope, base *RemoteEntry, writtenRel, errPrefix string) bool {
+	size := max(base.Size, 0)
+	if writtenRel == "" {
+		size = 0
+	}
+	cur, exists, err := e.backend.Stat(ctx, env.Src, item.SrcRelPath)
+	if ctx.Err() != nil {
+		e.handleItemCancellation(job.ID, item.ID)
+		return false
+	}
+	if err == nil {
+		if !exists || cur == nil {
+			return true
+		}
+		if !sameSource(base, cur) {
+			_ = e.store.FinishWrittenItem(job.ID, job.ClientID, item.ID, ItemStatusSkipped, size, noteSourceChanged, writtenRel)
+			e.maybeFinalizeJob(job, env)
+			return false
+		}
+		err = e.backend.DeleteFile(ctx, env.Src, item.SrcRelPath)
+	}
+	if err != nil {
+		_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, size, errPrefix+err.Error())
+		e.maybeFinalizeJob(job, env)
+		return false
+	}
+	return true
 }
 
 type smartSkipDecision int
@@ -550,6 +615,9 @@ const (
 // decideSmartSkip resolves a smart_skip conflict. Equality is proven only by
 // matching size and MD5; size and modification time alone are never enough.
 func decideSmartSkip(src, dst *RemoteEntry, expectedSize int64, op string) smartSkipDecision {
+	if expectedSize < 0 {
+		return smartSkipKeepSource
+	}
 	if dst.Size != expectedSize {
 		return smartSkipRename
 	}
@@ -596,6 +664,32 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 		return
 	}
 
+	// Reserve the source and the natural target before looking at either, and
+	// keep them until this item is finished.
+	dstRel := item.DstRelPath
+	dstKey := targetKey(env.Dst, dstRel)
+	ls, err := e.locks.acquire(ctx, targetKey(env.Src, item.SrcRelPath), dstKey)
+	if err != nil {
+		e.handleItemCancellation(job.ID, item.ID)
+		return
+	}
+	defer ls.release()
+
+	// The job may have been paused or cancelled while this item waited.
+	current, err := e.store.GetJob(job.ID)
+	if err != nil || current.Status == JobStatusPaused || current.Status == JobStatusPausedQuota {
+		_ = e.store.RequeueItem(item.ID) // no-op when the job is gone
+		return
+	}
+	if current.Status == JobStatusCancelled {
+		return
+	}
+	if err := e.loadWritten(job.ID, env.Dst); err != nil {
+		_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, "yazılan hedefler okunamadı: "+err.Error())
+		e.maybeFinalizeJob(job, &env)
+		return
+	}
+
 	srcEntry, srcExists, err := e.backend.Stat(ctx, env.Src, item.SrcRelPath)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -616,12 +710,10 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 		return
 	}
 
-	expectedSize := srcEntry.Size
-	if expectedSize <= 0 && item.Size > 0 {
-		expectedSize = item.Size
-	}
+	expectedSize := srcEntry.Size // negative: unknown (e.g. Google Docs)
+	unknownSize := expectedSize < 0
+	knownSize := max(expectedSize, 0)
 
-	dstRel := item.DstRelPath
 	dstEntry, dstExists, err := e.backend.Stat(ctx, env.Dst, dstRel)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -637,6 +729,9 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 		return
 	}
 
+	// A path another item of this job wrote is never written again.
+	rename := e.locks.writtenByOther(job.ID, dstKey, item.ID)
+
 	if dstExists && dstEntry != nil {
 		switch job.ConflictPolicy {
 		case ConflictSkip:
@@ -644,23 +739,22 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 			e.maybeFinalizeJob(job, &env)
 			return
 		case ConflictRename:
-			uniquePath, uErr := e.findUniqueDstPath(ctx, env.Dst, dstRel)
-			if uErr != nil {
-				_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, uErr.Error())
+			rename = true
+		case ConflictSmartSkip:
+			if unknownSize {
+				note := noteUnknownSizeSkipped
+				if job.OpType == OpTypeMove {
+					note = noteUnknownSizeKept
+				}
+				_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusSkipped, 0, note)
 				e.maybeFinalizeJob(job, &env)
 				return
 			}
-			dstRel = uniquePath
-		case ConflictSmartSkip:
 			switch decideSmartSkip(srcEntry, dstEntry, expectedSize, job.OpType) {
 			case smartSkipVerified:
 				// Content proven identical; for F6 move it is safe to remove the source.
-				if job.OpType == OpTypeMove {
-					if dErr := e.backend.DeleteFile(ctx, env.Src, item.SrcRelPath); dErr != nil {
-						_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, "kaynak silinemedi: "+dErr.Error())
-						e.maybeFinalizeJob(job, &env)
-						return
-					}
+				if job.OpType == OpTypeMove && !e.removeSource(ctx, job, item, &env, srcEntry, "", "kaynak silinemedi: ") {
+					return
 				}
 				_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusSkipped, 0, "")
 				e.maybeFinalizeJob(job, &env)
@@ -674,24 +768,37 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 				e.maybeFinalizeJob(job, &env)
 				return
 			case smartSkipRename:
-				uniquePath, uErr := e.findUniqueDstPath(ctx, env.Dst, dstRel)
-				if uErr != nil {
-					_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, uErr.Error())
-					e.maybeFinalizeJob(job, &env)
-					return
-				}
-				dstRel = uniquePath
+				rename = true
 			}
 		case ConflictOverwrite:
-			// Proceed directly to overwrite destination.
+			// Overwrite, unless this job wrote the path itself (see rename above).
+		default:
+			_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, "bilinmeyen çakışma kuralı: "+job.ConflictPolicy)
+			e.maybeFinalizeJob(job, &env)
+			return
 		}
+	}
+
+	if rename {
+		uniquePath, uErr := e.findUniqueDstPath(ctx, ls, job.ID, item.ID, env.Dst, dstRel)
+		if uErr != nil {
+			if ctx.Err() != nil {
+				e.handleItemCancellation(job.ID, item.ID)
+				return
+			}
+			_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, uErr.Error())
+			e.maybeFinalizeJob(job, &env)
+			return
+		}
+		dstRel = uniquePath
+		dstKey = targetKey(env.Dst, dstRel)
 	}
 
 	var progMu sync.Mutex
 	var lastEmit time.Time
 	var lastRemoteID int64
 
-	remoteJobID, err := e.backend.CopyFile(ctx, job.ID, item.ID, env.Src, env.Dst, item.SrcRelPath, dstRel, expectedSize, func(pr cloudrelay.TransferProgress) {
+	remoteJobID, err := e.backend.CopyFile(ctx, job.ID, item.ID, env.Src, env.Dst, item.SrcRelPath, dstRel, knownSize, func(pr cloudrelay.TransferProgress) {
 		progMu.Lock()
 		shouldEmit := time.Since(lastEmit) >= progressEmitInterval
 		if shouldEmit {
@@ -717,21 +824,33 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 		return
 	}
 
+	e.locks.markWritten(job.ID, dstKey, item.ID)
+
 	// F6 Move: verify destination existence, size, and MD5 (when both sides report MD5)
 	// before deleting the source file. Never delete source on verification mismatch.
 	if job.OpType == OpTypeMove {
 		verifiedDst, exists, vErr := e.backend.Stat(ctx, env.Dst, dstRel)
+		if ctx.Err() != nil {
+			e.handleItemCancellation(job.ID, item.ID)
+			return
+		}
 		if vErr != nil {
-			_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, expectedSize, "F6 hedef doğrulama hatası: "+vErr.Error())
+			_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, knownSize, "F6 hedef doğrulama hatası: "+vErr.Error())
 			e.maybeFinalizeJob(job, &env)
 			return
 		}
 		if !exists || verifiedDst == nil {
-			_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, expectedSize, "F6 doğrulama başarısız: hedef dosya bulunamadı")
+			_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, knownSize, "F6 doğrulama başarısız: hedef dosya bulunamadı")
 			e.maybeFinalizeJob(job, &env)
 			return
 		}
-		if expectedSize > 0 && verifiedDst.Size != expectedSize {
+		if unknownSize {
+			// Nothing to verify the copy against: keep both.
+			_ = e.store.FinishWrittenItem(job.ID, job.ClientID, item.ID, ItemStatusSkipped, 0, noteUnknownSizeKept, dstRel)
+			e.maybeFinalizeJob(job, &env)
+			return
+		}
+		if verifiedDst.Size != expectedSize {
 			_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, verifiedDst.Size,
 				fmt.Sprintf("F6 doğrulama başarısız: boyut uyuşmuyor (kaynak=%d, hedef=%d)", expectedSize, verifiedDst.Size))
 			e.maybeFinalizeJob(job, &env)
@@ -743,15 +862,13 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 			e.maybeFinalizeJob(job, &env)
 			return
 		}
-		if dErr := e.backend.DeleteFile(ctx, env.Src, item.SrcRelPath); dErr != nil {
-			_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, expectedSize, "F6 kaynak silinemedi: "+dErr.Error())
-			e.maybeFinalizeJob(job, &env)
+		if !e.removeSource(ctx, job, item, &env, srcEntry, dstRel, "F6 kaynak silinemedi: ") {
 			return
 		}
 	}
 
-	_ = e.store.UpdateItemProgress(job.ID, job.ClientID, item.ID, remoteJobID, expectedSize)
-	_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusCompleted, expectedSize, "")
+	_ = e.store.UpdateItemProgress(job.ID, job.ClientID, item.ID, remoteJobID, knownSize)
+	_ = e.store.FinishWrittenItem(job.ID, job.ClientID, item.ID, ItemStatusCompleted, knownSize, "", dstRel)
 	e.maybeFinalizeJob(job, &env)
 }
 
@@ -835,7 +952,9 @@ func (e *Engine) maybeFinalizeJob(job *RelayJob, env *CredentialEnvelope) {
 			}
 		}
 	}
-	_, _, _ = e.store.FinalizeJobIfDone(job.ID)
+	if done, status, err := e.store.FinalizeJobIfDone(job.ID); err == nil && done && status == JobStatusCompleted {
+		e.locks.forgetJob(job.ID)
+	}
 }
 
 func absDuration(d time.Duration) time.Duration {
