@@ -484,7 +484,14 @@ func (q *QueueDB) EnqueueJob(job TransferJobRecord) error {
 	if q.db == nil {
 		return nil
 	}
+	return insertJob(q.db, job)
+}
 
+type sqlExecer interface {
+	Exec(query string, args ...interface{}) (sql.Result, error)
+}
+
+func insertJob(db sqlExecer, job TransferJobRecord) error {
 	if job.Status == "" {
 		job.Status = JobStatusPending
 	}
@@ -499,7 +506,7 @@ func (q *QueueDB) EnqueueJob(job TransferJobRecord) error {
 		worker_count, max_speed_mbps, pause_reason, resume_after)
 	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 	`
-	_, err := q.db.Exec(query,
+	_, err := db.Exec(query,
 		job.ID,
 		job.OpType,
 		job.SrcKind,
@@ -698,8 +705,9 @@ func (q *QueueDB) DeleteJob(jobID string) error {
 	return err
 }
 
-// ClearAllJobs clears all jobs and items from the database
-func (q *QueueDB) ClearAllJobs() error {
+// ClearAllJobs clears all jobs and items, except the jobs in keep (running or
+// queued ones), jobs being resumed and their lineages.
+func (q *QueueDB) ClearAllJobs(keep ...string) error {
 	if q == nil {
 		return nil
 	}
@@ -709,12 +717,90 @@ func (q *QueueDB) ClearAllJobs() error {
 	if q.db == nil {
 		return nil
 	}
+	return q.clearExceptLocked(keep)
+}
 
-	if _, err := q.db.Exec(`DELETE FROM queue_items;`); err != nil {
+// clearExceptLocked deletes every job except those in keep, the RESUMING ones
+// and all members of their lineages: a living job must not lose the files its
+// lineage wrote. Unfinished jobs kept only for that are CANCELLED.
+func (q *QueueDB) clearExceptLocked(keep []string) error {
+	tx, err := q.db.Begin()
+	if err != nil {
 		return err
 	}
-	_, err := q.db.Exec(`DELETE FROM queue_jobs;`)
-	return err
+	defer func() { _ = tx.Rollback() }()
+
+	ids := func(query string, args ...interface{}) ([]string, error) {
+		rows, err := tx.Query(query, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return nil, err
+			}
+			out = append(out, id)
+		}
+		return out, rows.Err()
+	}
+	resuming, err := ids(`SELECT id FROM queue_jobs WHERE status = 'RESUMING';`)
+	if err != nil {
+		return err
+	}
+	living := map[string]bool{}
+	for _, id := range append(resuming, keep...) {
+		living[id] = true
+	}
+	kept := map[string]bool{}
+	for id := range living {
+		root, err := lineageRootOf(tx, id)
+		if err != nil {
+			return err
+		}
+		members, err := ids(`SELECT job_id FROM queue_items WHERE status = 'LINEAGE' AND error_msg = ?;`, root)
+		if err != nil {
+			return err
+		}
+		for _, m := range append(members, root, id) {
+			kept[m] = true
+		}
+	}
+
+	var where string
+	args := []interface{}{}
+	for id := range kept {
+		args = append(args, id)
+	}
+	if len(args) > 0 {
+		where = ` NOT IN (` + strings.TrimSuffix(strings.Repeat("?,", len(args)), ",") + `)`
+	}
+	if where == "" {
+		if _, err := tx.Exec(`DELETE FROM queue_items;`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM queue_jobs;`); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	if _, err := tx.Exec(`DELETE FROM queue_items WHERE job_id`+where+`;`, args...); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM queue_jobs WHERE id`+where+`;`, args...); err != nil {
+		return err
+	}
+	for id := range kept {
+		if living[id] {
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE queue_jobs SET status = 'CANCELLED' WHERE id = ? AND status IN ('PENDING', 'RUNNING', 'PAUSED_QUOTA');`, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // RecordItem logs an individual file transfer item and its status/error
@@ -800,24 +886,102 @@ func (q *QueueDB) GetFailedItems(jobID string) ([]QueueItemRecord, error) {
 	return items, rows.Err()
 }
 
-// getClaimAndCompletedItems returns the rows of jobID that name a file the job
-// wrote: CLAIMED (error_msg = file name in tgt_dir) and COMPLETED.
-func (q *QueueDB) getClaimAndCompletedItems(jobID string) ([]QueueItemRecord, error) {
+// Claims are shared by a job lineage: a job, its retries and the resumed
+// records that replace them. Every member but an original job carries one
+// LINEAGE row whose error_msg is the root job ID (only an identifier: that job
+// record may be gone).
+const (
+	// queueItemStatusClaimed marks a row recording that the job is about to
+	// write (or keeps as its copy) a file: tgt_dir + error_msg (encodeClaim)
+	// for src_path. It is stored before anything can delete the source. An
+	// empty src_path: a remote job may still be writing that file.
+	queueItemStatusClaimed = "CLAIMED"
+	queueItemStatusLineage = "LINEAGE"
+)
+
+var errQueueClosed = errors.New("kuyruk veritabanı kapalı")
+
+// insertClaim records a claim; unlike RecordItem a closed database is an error.
+func (q *QueueDB) insertClaim(jobID, srcPath, tgtDir string, size int64, value string) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.db == nil {
-		return nil, nil
+		return errQueueClosed
 	}
-	rows, err := q.db.Query(`SELECT src_path, tgt_dir, size, status, COALESCE(error_msg, '') FROM queue_items
-		WHERE job_id = ? AND status IN ('CLAIMED', 'COMPLETED') ORDER BY id ASC;`, jobID)
+	_, err := q.db.Exec(`INSERT INTO queue_items (job_id, src_path, tgt_dir, size, status, error_msg) VALUES (?, ?, ?, ?, ?, ?);`,
+		jobID, srcPath, tgtDir, size, queueItemStatusClaimed, value)
+	return err
+}
+
+// EnqueueLineageJob records a job and its place in the lineage of root in one
+// transaction.
+func (q *QueueDB) EnqueueLineageJob(job TransferJobRecord, root string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.db == nil {
+		return errQueueClosed
+	}
+	tx, err := q.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := insertJob(tx, job); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO queue_items (job_id, src_path, tgt_dir, size, status, error_msg) VALUES (?, '', '', 0, ?, ?);`,
+		job.ID, queueItemStatusLineage, root); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+type sqlQueryer interface {
+	QueryRow(query string, args ...interface{}) *sql.Row
+}
+
+func lineageRootOf(db sqlQueryer, jobID string) (string, error) {
+	var root string
+	err := db.QueryRow(`SELECT error_msg FROM queue_items WHERE job_id = ? AND status = 'LINEAGE' LIMIT 1;`, jobID).Scan(&root)
+	if errors.Is(err, sql.ErrNoRows) {
+		return jobID, nil
+	}
+	return root, err
+}
+
+func (q *QueueDB) lineageRoot(jobID string) (string, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.db == nil {
+		return "", errQueueClosed
+	}
+	return lineageRootOf(q.db, jobID)
+}
+
+// lineageItems returns the CLAIMED, COMPLETED and FAILED rows of every job in
+// jobID's lineage.
+func (q *QueueDB) lineageItems(jobID string) ([]QueueItemRecord, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.db == nil {
+		return nil, errQueueClosed
+	}
+	root, err := lineageRootOf(q.db, jobID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.db.Query(`SELECT job_id, src_path, tgt_dir, size, status, COALESCE(error_msg, '') FROM queue_items
+		WHERE status IN ('CLAIMED', 'COMPLETED', 'FAILED')
+		AND (job_id = ? OR job_id IN (SELECT job_id FROM queue_items WHERE status = 'LINEAGE' AND error_msg = ?))
+		ORDER BY id ASC;`, root, root)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []QueueItemRecord
 	for rows.Next() {
-		it := QueueItemRecord{JobID: jobID}
-		if err := rows.Scan(&it.SrcPath, &it.TgtDir, &it.Size, &it.Status, &it.ErrorMsg); err != nil {
+		var it QueueItemRecord
+		if err := rows.Scan(&it.JobID, &it.SrcPath, &it.TgtDir, &it.Size, &it.Status, &it.ErrorMsg); err != nil {
 			return nil, err
 		}
 		out = append(out, it)
@@ -922,7 +1086,7 @@ func (q *QueueDB) ReleaseResumeClaim(jobID string) error {
 }
 
 // ReplaceJobForResume inserts rec (the resumed job) and, in the same
-// transaction, moves the COMPLETED and CLAIMED items of oldID to it and deletes oldID
+// transaction, moves the COMPLETED, CLAIMED and LINEAGE items of oldID to it and deletes oldID
 // with its other items. The completed set is therefore never lost: not when
 // the new job pauses again before reaching those files, not on a crash.
 func (q *QueueDB) ReplaceJobForResume(oldID string, rec TransferJobRecord) error {
@@ -942,6 +1106,11 @@ func (q *QueueDB) ReplaceJobForResume(oldID string, rec TransferJobRecord) error
 	if err != nil {
 		return err
 	}
+	root, err := lineageRootOf(tx, oldID)
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
 	stmts := []struct {
 		q    string
 		args []interface{}
@@ -950,7 +1119,9 @@ func (q *QueueDB) ReplaceJobForResume(oldID string, rec TransferJobRecord) error
 			worker_count, max_speed_mbps, pause_reason, resume_after) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', NULL);`,
 			[]interface{}{rec.ID, rec.OpType, rec.SrcKind, rec.TgtKind, rec.ItemsJSON, rec.TargetDir, rec.ConflictPolicy, rec.Status,
 				nowStr, nowStr, rec.Priority, rec.WorkerCount, rec.MaxSpeedMBps}},
-		{`UPDATE queue_items SET job_id = ? WHERE job_id = ? AND status IN ('COMPLETED', 'CLAIMED');`, []interface{}{rec.ID, oldID}},
+		{`UPDATE queue_items SET job_id = ? WHERE job_id = ? AND status IN ('COMPLETED', 'CLAIMED', 'LINEAGE');`, []interface{}{rec.ID, oldID}},
+		{`INSERT INTO queue_items (job_id, src_path, tgt_dir, size, status, error_msg) SELECT ?, '', '', 0, 'LINEAGE', ?
+			WHERE NOT EXISTS (SELECT 1 FROM queue_items WHERE job_id = ? AND status = 'LINEAGE');`, []interface{}{rec.ID, root, rec.ID}},
 		{`DELETE FROM queue_items WHERE job_id = ?;`, []interface{}{oldID}},
 		{`DELETE FROM queue_jobs WHERE id = ?;`, []interface{}{oldID}},
 	}
@@ -963,11 +1134,10 @@ func (q *QueueDB) ReplaceJobForResume(oldID string, rec TransferJobRecord) error
 	return tx.Commit()
 }
 
-// ClearJobsExceptScheduled deletes every job (and its items) except the
-// PAUSED_QUOTA jobs whose resume time is still in the future: clearing the
-// recovered jobs at startup must not drop a pause the user has not been
-// asked about yet.
-func (q *QueueDB) ClearJobsExceptScheduled(now time.Time) error {
+// ClearJobsExceptScheduled is ClearAllJobs that also keeps the PAUSED_QUOTA
+// jobs whose resume time is still in the future: clearing the recovered jobs
+// at startup must not drop a pause the user has not been asked about yet.
+func (q *QueueDB) ClearJobsExceptScheduled(now time.Time, keep ...string) error {
 	if q == nil {
 		return nil
 	}
@@ -980,41 +1150,12 @@ func (q *QueueDB) ClearJobsExceptScheduled(now time.Time) error {
 	if err != nil {
 		return err
 	}
-	keep := []string{}
 	for _, j := range jobs {
 		if j.IsScheduledPause(now) {
 			keep = append(keep, j.ID)
 		}
 	}
-	tx, err := q.db.Begin()
-	if err != nil {
-		return err
-	}
-	if len(keep) == 0 {
-		if _, err := tx.Exec(`DELETE FROM queue_items;`); err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		if _, err := tx.Exec(`DELETE FROM queue_jobs;`); err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		return tx.Commit()
-	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(keep)), ",")
-	args := make([]interface{}, len(keep))
-	for i, id := range keep {
-		args[i] = id
-	}
-	if _, err := tx.Exec(`DELETE FROM queue_items WHERE job_id NOT IN (`+placeholders+`);`, args...); err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM queue_jobs WHERE id NOT IN (`+placeholders+`);`, args...); err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	return tx.Commit()
+	return q.clearExceptLocked(keep)
 }
 
 // AddUploadUsage adds bytes to the daily upload counter bucket of account

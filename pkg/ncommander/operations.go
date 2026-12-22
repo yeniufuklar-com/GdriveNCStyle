@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"gdrive_mirror_wails/pkg/cloudrelay"
 	"gdrive_mirror_wails/pkg/dropbox"
 	"gdrive_mirror_wails/pkg/gdrive"
 	"gdrive_mirror_wails/pkg/i18n"
@@ -76,10 +77,10 @@ type TransferJob struct {
 	ForceLocalTransfer bool
 }
 
-// TransferEngine manages multi-worker concurrent file transfers between any FileSource backends (Local, GDrive, FTP, SFTP)
-// priorClaimsKey carries the written files of a retried job into the new one.
-type priorClaimsKey struct{}
+// lineageKey carries the lineage root of a retried job into the new record.
+type lineageKey struct{}
 
+// TransferEngine manages multi-worker concurrent file transfers between any FileSource backends (Local, GDrive, FTP, SFTP)
 type TransferEngine struct {
 	mu            sync.Mutex
 	isRunning     atomic.Bool
@@ -118,6 +119,8 @@ type TransferEngine struct {
 
 	taskQueueSize int // queue capacity for taskChan (default: 131072)
 
+	// startingJobs: jobs being recorded, not yet active or queued (by mu).
+	startingJobs map[string]bool
 	// locks: files reserved by running tasks (see target_reservation.go).
 	locks targetRegistry
 	// badTargetNames: invalid stored TargetNames already logged (once each).
@@ -397,6 +400,24 @@ func (e *TransferEngine) CancelAllJobs() {
 			cb.Reset()
 		}
 	}
+}
+
+// clearKeepingLiveJobs runs clear with the jobs this session runs, queues or
+// is starting; none of them can appear or vanish while it runs.
+func (e *TransferEngine) clearKeepingLiveJobs(clear func(live []string) error) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var live []string
+	if e.activeJobID != "" {
+		live = append(live, e.activeJobID)
+	}
+	for _, j := range e.jobQueue {
+		live = append(live, j.ID)
+	}
+	for id := range e.startingJobs {
+		live = append(live, id)
+	}
+	return clear(live)
 }
 
 // CancelQueueJob cancels a specific job by ID, whether it is currently running or waiting in the queue
@@ -847,6 +868,11 @@ func (e *TransferEngine) ResumeCircuitBreaker() {
 // RetryFailedItems retrieves all failed items for jobID (or all failed items if jobID is empty)
 // and enqueues them as a new TransferJob with status PENDING.
 func (e *TransferEngine) RetryFailedItems(jobID string) error {
+	return e.retryJob(jobID, nil)
+}
+
+// retryJob is RetryFailedItems without the source paths in taken.
+func (e *TransferEngine) retryJob(jobID string, taken map[string]bool) error {
 	if e.queueDB == nil {
 		return fmt.Errorf("kuyruk veritabanı başlatılmamış")
 	}
@@ -865,6 +891,17 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 	// A SKIPPED item was left alone on purpose (diff item changed since the
 	// compare, move onto itself): retrying it could move it somewhere else.
 	failedItems = onlyFailedRows(failedItems)
+	if len(taken) > 0 {
+		var rest []QueueItemRecord
+		for _, it := range failedItems {
+			if !taken[it.SrcPath] {
+				rest = append(rest, it)
+			}
+		}
+		if failedItems = rest; len(rest) == 0 {
+			return nil
+		}
+	}
 
 	// Determine operation details from the original job if available
 	var op OperationType = OpCopy
@@ -945,11 +982,33 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 
 	e.log("INFO", i18n.Tf("log_operations_009", "NCommander: %d adet başarısız dosya yeniden kuyruğa ekleniyor (Orijinal İş: %s)...", len(items), jobID))
 
-	prior, _, err := e.claimRows(jobID, tgtFs.Kind())
+	root, err := e.queueDB.lineageRoot(jobID)
 	if err != nil {
 		return fmt.Errorf("aktarım kayıtları sorgulanamadı: %w", err)
 	}
-	ctx := context.WithValue(context.Background(), priorClaimsKey{}, prior)
+	ctx := context.WithValue(context.Background(), lineageKey{}, root)
+
+	// An empty folder of a remote target means its root.
+	if tgtFs.Kind() != SourceLocal {
+		if targetDir == "" {
+			targetDir = "/"
+		}
+		for i := range failedItems {
+			if failedItems[i].TgtDir == "" {
+				failedItems[i].TgtDir = "/"
+			}
+		}
+	}
+
+	// Drive allows two files of one path; the record cannot tell them apart.
+	if srcFs.Kind() == SourceGDrive {
+		count := map[string]int{}
+		for _, it := range failedItems {
+			if count[it.SrcPath]++; count[it.SrcPath] == 2 {
+				e.log("WARNING", i18n.Tf("log_operations_081", "NCommander: '%s' yolunda birden fazla başarısız Drive dosyası var; yalnızca biri yeniden deneniyor, kalanları kaynakta kontrol edin.", it.SrcPath))
+			}
+		}
+	}
 
 	// An item found inside a folder item goes back to the folder it had, so
 	// that folder must be inside the job's target.
@@ -976,26 +1035,46 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 		return err
 	}
 
-	e.StartTransfer(ctx, op, srcFs, items, tgtFs, targetDir, conflict, workers, maxSpeed)
-	return nil
+	return e.startTransfer(ctx, op, srcFs, items, tgtFs, targetDir, conflict, workers, maxSpeed, nil, "")
 }
 
 // retryAllJobs retries the failed items job by job: each job has its own
-// operation, sources, target and policy.
+// operation, sources, target and policy. A file that failed in several jobs of
+// one lineage is queued once, by the newest.
 func (e *TransferEngine) retryAllJobs(failed []QueueItemRecord) error {
-	var errs []error
-	seen := map[string]bool{}
-	for _, it := range failed {
-		if it.JobID == "" || seen[it.JobID] {
+	var jobs []string
+	paths := map[string][]string{}
+	for i := len(failed) - 1; i >= 0; i-- {
+		it := failed[i]
+		if it.JobID == "" {
 			continue
 		}
-		seen[it.JobID] = true
-		if err := e.RetryFailedItems(it.JobID); err != nil {
-			errs = append(errs, err)
+		if paths[it.JobID] == nil {
+			jobs = append(jobs, it.JobID)
 		}
+		paths[it.JobID] = append(paths[it.JobID], it.SrcPath)
 	}
-	if len(seen) == 0 {
+	if len(jobs) == 0 {
 		return fmt.Errorf("yeniden denenecek hatalı dosya bulunamadı")
+	}
+	var errs []error
+	taken := map[string]map[string]bool{} // lineage root -> source paths
+	for _, id := range jobs {
+		root, err := e.queueDB.lineageRoot(id)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if taken[root] == nil {
+			taken[root] = map[string]bool{}
+		}
+		if err := e.retryJob(id, taken[root]); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, p := range paths[id] {
+			taken[root][p] = true
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -1626,6 +1705,18 @@ func (e *TransferEngine) startTransferDetailsWithOptions(
 		MaxSpeedMBps: maxSpeedMBps,
 	}
 
+	e.mu.Lock()
+	if e.startingJobs == nil {
+		e.startingJobs = map[string]bool{}
+	}
+	e.startingJobs[jobID] = true
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		delete(e.startingJobs, jobID)
+		e.mu.Unlock()
+	}()
+
 	carried := false
 	if e.queueDB != nil {
 		if replacesJobID != "" {
@@ -1634,13 +1725,17 @@ func (e *TransferEngine) startTransferDetailsWithOptions(
 			}
 			carried = true
 		} else {
-			_ = e.queueDB.EnqueueJob(rec)
-		}
-		// A retry starts with the files its original job wrote.
-		prior, _ := ctx.Value(priorClaimsKey{}).([]QueueItemRecord)
-		for _, it := range prior {
-			if err := e.queueDB.RecordItem(jobID, it.SrcPath, it.TgtDir, it.Size, queueItemStatusClaimed, it.ErrorMsg); err != nil {
-				return "", fmt.Errorf("yeniden deneme kaydı yazılamadı (İş ID: %s): %w", jobID, err)
+			var err error
+			if root, ok := ctx.Value(lineageKey{}).(string); ok {
+				err = e.queueDB.EnqueueLineageJob(rec, root)
+			} else {
+				err = e.queueDB.EnqueueJob(rec)
+			}
+			if err != nil {
+				// An unrecorded job could not protect the files it writes.
+				msg := i18n.Tf("log_operations_076", "NCommander: İş kaydı yazılamadı, işlem başlatılmadı: %v", err)
+				e.log("ERROR", msg)
+				return "", errors.New(msg)
 			}
 		}
 	}
@@ -2002,7 +2097,7 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 	claims, err := e.loadJobClaims(job.ID, tgtFs)
 	if err != nil {
 		// Without the list of written files nothing may be overwritten.
-		msg := i18n.Tf("log_operations_014", "NCommander tarama hatası: %v", err)
+		msg := i18n.Tf("log_operations_077", "NCommander: İşin daha önce yazdığı dosyaların kaydı okunamadı, işlem çalıştırılmadı: %v", err)
 		e.log("ERROR", msg)
 		return false, []string{msg}, nil
 	}
@@ -2162,10 +2257,19 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 					return
 				}
 
-				if _, done := job.AlreadyCompleted[task.SourcePath]; done {
+				_, done := job.AlreadyCompleted[task.SourcePath]
+				earlier := !done && claims.completedElsewhere(task.SourcePath)
+				if earlier {
+					// Retry pressed again, or queued twice: not transferred again.
+					e.log("INFO", i18n.Tf("log_operations_080", "NCommander: '%s' bu işin başka bir denemesinde daha önce tamamlandı; yeniden aktarılmadı.", task.SourceName))
+					if task.Op == OpMove {
+						e.taintPath(task.SourceFs.Kind(), task.SourcePath)
+					}
+				}
+				if done || earlier {
 					// Resumed job: transferred by the earlier (halted) run.
 					targetDirs.markFilled(task.TargetDir) // WP7: holds that file
-					if e.queueDB != nil && job.ID != "" && !job.CompletedCarried {
+					if e.queueDB != nil && job.ID != "" && (earlier || !job.CompletedCarried) {
 						_ = e.queueDB.RecordItem(job.ID, task.SourcePath, task.TargetDir, task.Size, "COMPLETED", "")
 					}
 					e.processedBytes.Add(task.Size)
@@ -3500,6 +3604,10 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 	}
 	defer releaseTargets()
 	claims := claimsFrom(ctx)
+	srcID := ""
+	if claims != nil {
+		srcID = sourceFileID(ctx, task)
+	}
 
 	// §12.3: a diff list move or copy verifies its source before anything
 	// is copied (a source changed since the compare — even emptied by
@@ -3568,18 +3676,32 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 		if task.Op != OpMove {
 			return nil
 		}
-		if err := e.claimTarget(claims, task, finalTargetDir, finalTargetName); err != nil {
+		if err := e.claimTarget(claims, task, finalTargetDir, finalTargetName, srcID); err != nil {
 			e.taintPath(task.SourceFs.Kind(), task.SourcePath)
 			return err
 		}
-		claims.add(task.TargetFs, finalTargetDir, finalTargetName, task.SourcePath, false)
+		claims.add(task.TargetFs, finalTargetDir, finalTargetName, writtenClaim{src: task.SourcePath, srcID: srcID})
 		return nil
+	}
+
+	// A target an earlier remote job may still be writing is left to it,
+	// whatever the policy and whether or not the file is there yet.
+	if !(conflict == ConflictSkip && targetEntry != nil) && claims.unsettled(task.TargetFs, finalTargetDir, naturalName) {
+		uniqueName, rel := e.generateUniqueName(ctx, task.TargetFs, finalTargetDir, targetChildName(task.TargetFs.Kind(), task.SourceName))
+		if rel != nil {
+			defer rel()
+		}
+		finalTargetName = uniqueName
+		targetPath = joinPath(task.TargetFs.Kind(), finalTargetDir, finalTargetName)
+		ctx = WithReservedTarget(ctx, task.TargetFs.Kind(), targetPath)
+		e.log("WARNING", i18n.Tf("log_operations_078", "NCommander: '%s' için hedefe önceki bir rclone işi hâlâ yazıyor olabilir; yeni adla aktarılıyor -> '%s'", task.SourceName, finalTargetName))
+		targetEntry = nil
 	}
 
 	// A file this job wrote from another source is never overwritten, whatever
 	// the policy: identical content is skipped, anything else gets a new name.
 	if targetEntry != nil && conflict != ConflictSkip && conflict != ConflictKeepBoth && conflict != ConflictRename &&
-		claims.writtenByOther(task, naturalKey, targetPath) {
+		claims.writtenByOther(task, naturalKey, targetPath, srcID) {
 		if e.provenIdentical(ctx, task, targetPath, targetEntry) {
 			e.log("INFO", i18n.Tf("log_operations_049", "NCommander: '%s' hedefte doğrulandı (MD5 hash eşleşti), aktarım atlandı.", task.SourceName))
 			e.processedBytes.Add(task.Size)
@@ -3821,10 +3943,10 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 
 	// Claimed before anything is written, so a crash keeps the claim too. A
 	// write that then fails only makes a later source take a new name.
-	if err := e.claimTarget(claims, task, finalTargetDir, finalTargetName); err != nil {
+	if err := e.claimTarget(claims, task, finalTargetDir, finalTargetName, srcID); err != nil {
 		return err
 	}
-	claims.add(task.TargetFs, finalTargetDir, finalTargetName, task.SourcePath, false)
+	claims.add(task.TargetFs, finalTargetDir, finalTargetName, writtenClaim{src: task.SourcePath, srcID: srcID})
 
 	// ⚡ HIGH PERFORMANCE: Google Drive ➔ Google Drive Server-Side Cloud Acceleration (0 KB Internet Usage)
 	if !isOverwrite && task.SourceFs.Kind() == SourceGDrive && task.TargetFs.Kind() == SourceGDrive {
@@ -3935,6 +4057,18 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 			relayErr := relay.CopyFile(ctx, jobID, task, finalTargetDir, finalTargetName, relayProgress)
 			if errors.Is(relayErr, errRelayUnsupportedNativeDoc) {
 				// Google Docs/Sheets/Slides require local export; fall through to standard path.
+			} else if errors.Is(relayErr, cloudrelay.ErrJobMayBeRunning) {
+				// Nothing else may use this target, not even this source
+				// again; no local fallback and the source stays.
+				claims.add(task.TargetFs, finalTargetDir, finalTargetName, writtenClaim{})
+				unsettled := task
+				unsettled.SourcePath = ""
+				if err := e.claimTarget(claims, unsettled, finalTargetDir, finalTargetName, ""); err != nil {
+					e.log("ERROR", err.Error())
+				}
+				msg := i18n.Tf("log_relay_job_unconfirmed", "NCommander: '%s': rclone işinin bittiği doğrulanamadı; hedefe hâlâ yazıyor olabilir. Kaynak silinmedi ve yerel aktarıma geçilmedi.", task.SourceName)
+				e.log("ERROR", msg)
+				return localizedError{msg: msg, cause: relayErr}
 			} else if relayErr != nil {
 				if (ctx != nil && ctx.Err() != nil) || e.stopRequested.Load() {
 					e.log("WARNING", fmt.Sprintf("[Worker #%d] 🛑 %s durduruldu: '%s'", workerID, opLabel, task.SourceName))
@@ -4247,6 +4381,11 @@ func (e *TransferEngine) generateUniqueName(ctx context.Context, targetFs FileSo
 		}
 		candidate := fmt.Sprintf("%s (%d)%s", nameOnly, counter, ext)
 		candPath := joinPath(targetFs.Kind(), targetDir, candidate)
+
+		if counter <= 9999 && claimsFrom(ctx).unsettled(targetFs, targetDir, candidate) {
+			counter++
+			continue
+		}
 
 		reserved, release := e.reserveCandidate(targetFs, targetDir, candidate)
 

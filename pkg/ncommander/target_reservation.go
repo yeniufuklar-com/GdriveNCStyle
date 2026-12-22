@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 
+	"gdrive_mirror_wails/pkg/i18n"
 	"golang.org/x/text/cases"
 )
 
@@ -135,6 +136,11 @@ func reservationKey(identity string, kind FileSourceKind, dir, name string) stri
 	if kind == SourceLocal {
 		dir = resolveLocalDir(dir)
 	}
+	return foldedKey(identity, kind, dir, name)
+}
+
+// foldedKey is reservationKey for an already resolved folder.
+func foldedKey(identity string, kind FileSourceKind, dir, name string) string {
 	return identity + "\x00" + cases.Fold().String(normName(joinPath(kind, dir, name)))
 }
 
@@ -151,23 +157,51 @@ func sourceKey(fs FileSource, p string) string {
 }
 
 // ---------------------------------------------------------------------------
-// Files written by the job
+// Files written by the job's lineage (see queue_db.go)
 // ---------------------------------------------------------------------------
 
-// queueItemStatusClaimed marks a queue_items row recording that the job is
-// about to write (or keeps as its copy) tgt_dir + error_msg (the file name)
-// for src_path. It is stored before anything can delete the source.
-const queueItemStatusClaimed = "CLAIMED"
-
 type writtenClaim struct {
+	// src is the source path; "" : a remote job may still be writing path.
 	src, path string
-	prior     bool // from an earlier run, or from the job being retried
+	srcID     string // Drive file ID of the source, when known
+	prior     bool   // read from the database when the job started
 }
 
-// jobClaims are the files of one job. A nil *jobClaims records nothing.
+// claimSep separates the file name from the source file ID in a stored claim;
+// no file name contains it.
+const claimSep = "\x1f"
+
+func encodeClaim(name, srcID string) string {
+	if srcID == "" {
+		return name
+	}
+	return name + claimSep + srcID
+}
+
+func decodeClaim(value string) (name, srcID string) {
+	name, srcID, _ = strings.Cut(value, claimSep)
+	return name, srcID
+}
+
+// sourceFileID identifies a Drive source file: two files may share one path.
+func sourceFileID(ctx context.Context, task TransferTask) string {
+	if task.SourceFs.Kind() != SourceGDrive {
+		return ""
+	}
+	entry, err := task.SourceFs.Stat(ctx, task.SourcePath)
+	if err != nil || entry == nil {
+		return ""
+	}
+	return entry.DriveID
+}
+
+// jobClaims are the files of one job's lineage. A nil *jobClaims records
+// nothing.
 type jobClaims struct {
-	jobID     string
-	completed map[string]struct{} // sources recorded COMPLETED before this run
+	jobID string
+	// completed: sources some job of the lineage recorded COMPLETED before
+	// this run; elsewhere: those another job completed without failing them.
+	completed, elsewhere map[string]bool
 
 	mu    sync.Mutex
 	files map[string][]writtenClaim // target key -> claims
@@ -180,86 +214,125 @@ func claimsFrom(ctx context.Context) *jobClaims {
 	return c
 }
 
-func (c *jobClaims) add(tgtFs FileSource, dir, name, src string, prior bool) {
+func (c *jobClaims) add(tgtFs FileSource, dir, name string, w writtenClaim) {
 	if c == nil {
 		return
 	}
-	key := targetKey(tgtFs, dir, name)
+	w.path = joinPath(tgtFs.Kind(), dir, name)
+	c.put(targetKey(tgtFs, dir, name), w)
+}
+
+func (c *jobClaims) put(key string, w writtenClaim) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.files[key] = append(c.files[key], writtenClaim{src: src, path: joinPath(tgtFs.Kind(), dir, name), prior: prior})
+	c.files[key] = append(c.files[key], w)
 }
 
-// claimRows returns the files a stored job wrote: its CLAIMED rows and, for
-// completed items without one (jobs of older versions), the natural name in
-// the recorded folder. completed holds the COMPLETED source paths.
-func (e *TransferEngine) claimRows(jobID string, tgtKind FileSourceKind) (rows []QueueItemRecord, completed map[string]struct{}, err error) {
-	all, err := e.queueDB.getClaimAndCompletedItems(jobID)
-	if err != nil {
-		return nil, nil, err
-	}
-	claimed := map[string]bool{}
-	completed = map[string]struct{}{}
-	for _, it := range all {
-		if it.Status == queueItemStatusClaimed {
-			claimed[it.SrcPath] = true
-			rows = append(rows, it)
-		}
-	}
-	for _, it := range all {
-		if it.Status != queueItemStatusClaimed {
-			completed[it.SrcPath] = struct{}{}
-			if !claimed[it.SrcPath] {
-				it.ErrorMsg = targetChildName(tgtKind, extractBaseName(it.SrcPath))
-				rows = append(rows, it)
-			}
-		}
-	}
-	return rows, completed, nil
+func (c *jobClaims) at(key string) []writtenClaim {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]writtenClaim(nil), c.files[key]...)
 }
 
+// unsettled reports whether a remote job may still be writing dir/name.
+func (c *jobClaims) unsettled(tgtFs FileSource, dir, name string) bool {
+	if c == nil {
+		return false
+	}
+	for _, w := range c.at(targetKey(tgtFs, dir, name)) {
+		if w.src == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *jobClaims) completedElsewhere(src string) bool {
+	return c != nil && c.elsewhere[src]
+}
+
+// loadJobClaims reads what the job's lineage wrote and completed. COMPLETED
+// items without a claim (jobs of older versions) count under their natural
+// name in the recorded folder.
 func (e *TransferEngine) loadJobClaims(jobID string, tgtFs FileSource) (*jobClaims, error) {
-	c := &jobClaims{jobID: jobID, files: map[string][]writtenClaim{}}
+	c := &jobClaims{jobID: jobID, completed: map[string]bool{}, elsewhere: map[string]bool{}, files: map[string][]writtenClaim{}}
 	if e.queueDB == nil || jobID == "" {
 		return c, nil
 	}
-	rows, completed, err := e.claimRows(jobID, tgtFs.Kind())
+	rows, err := e.queueDB.lineageItems(jobID)
 	if err != nil {
 		return nil, err
 	}
-	c.completed = completed
+	type jobSource struct{ job, src string }
+	claimed, failed := map[jobSource]bool{}, map[jobSource]bool{}
 	for _, it := range rows {
-		c.add(tgtFs, it.TgtDir, it.ErrorMsg, it.SrcPath, true)
+		switch it.Status {
+		case queueItemStatusClaimed:
+			claimed[jobSource{it.JobID, it.SrcPath}] = true
+		case "FAILED":
+			failed[jobSource{it.JobID, it.SrcPath}] = true
+		}
+	}
+	identity, kind := fsIdentity(tgtFs), tgtFs.Kind()
+	resolved := map[string]string{} // local folders, resolved once each
+	add := func(dir, name string, w writtenClaim) {
+		real := dir
+		if kind == SourceLocal {
+			var ok bool
+			if real, ok = resolved[dir]; !ok {
+				real = resolveLocalDir(dir)
+				resolved[dir] = real
+			}
+		}
+		w.path, w.prior = joinPath(kind, dir, name), true
+		c.put(foldedKey(identity, kind, real, name), w)
+	}
+	for _, it := range rows {
+		switch it.Status {
+		case queueItemStatusClaimed:
+			name, id := decodeClaim(it.ErrorMsg)
+			add(it.TgtDir, name, writtenClaim{src: it.SrcPath, srcID: id})
+		case "COMPLETED":
+			c.completed[it.SrcPath] = true
+			key := jobSource{it.JobID, it.SrcPath}
+			if it.JobID != jobID && !failed[key] {
+				c.elsewhere[it.SrcPath] = true
+			}
+			if !claimed[key] {
+				add(it.TgtDir, targetChildName(kind, extractBaseName(it.SrcPath)), writtenClaim{src: it.SrcPath})
+			}
+		}
 	}
 	return c, nil
 }
 
 // claimTarget persists that the job is about to write, or to rely on,
 // dir/name as the copy of task's source.
-func (e *TransferEngine) claimTarget(c *jobClaims, task TransferTask, dir, name string) error {
+func (e *TransferEngine) claimTarget(c *jobClaims, task TransferTask, dir, name, srcID string) error {
 	if c == nil || c.jobID == "" || e.queueDB == nil {
 		return nil
 	}
-	if err := e.queueDB.RecordItem(c.jobID, task.SourcePath, dir, task.Size, queueItemStatusClaimed, name); err != nil {
-		return fmt.Errorf("hedef dosya kaydı yazılamadı (%s): %w", joinPath(task.TargetFs.Kind(), dir, name), err)
+	if err := e.queueDB.insertClaim(c.jobID, task.SourcePath, dir, task.Size, encodeClaim(name, srcID)); err != nil {
+		return errors.New(i18n.Tf("log_operations_075", "NCommander: '%s' için hedef kaydı yazılamadı, dosya aktarılmadı: %v", joinPath(task.TargetFs.Kind(), dir, name), err))
 	}
 	return nil
 }
 
 // writtenByOther reports whether the file found at targetPath (key: its
-// reservation key) is one the job wrote from another source. A source that
-// did not complete in an earlier run may replace its own earlier attempt
-// (never on Drive, where two files may share one source path).
-func (c *jobClaims) writtenByOther(task TransferTask, key, targetPath string) bool {
+// reservation key) is one the lineage wrote from another source. A source may
+// replace its own earlier attempt: a Drive file is recognised by its ID, any
+// other source by its path, unless it completed.
+func (c *jobClaims) writtenByOther(task TransferTask, key, targetPath, srcID string) bool {
 	if c == nil {
 		return false
 	}
-	c.mu.Lock()
-	claims := append([]writtenClaim(nil), c.files[key]...)
-	c.mu.Unlock()
-	for _, w := range claims {
-		if w.prior && w.src == task.SourcePath && task.SourceFs.Kind() != SourceGDrive {
-			if _, done := c.completed[w.src]; !done {
+	for _, w := range c.at(key) {
+		if w.prior && w.src != "" {
+			if task.SourceFs.Kind() == SourceGDrive {
+				if w.srcID != "" && w.srcID == srcID {
+					continue
+				}
+			} else if w.src == task.SourcePath && !c.completed[w.src] {
 				continue
 			}
 		}
@@ -275,6 +348,15 @@ func (c *jobClaims) writtenByOther(task TransferTask, key, targetPath string) bo
 	}
 	return false
 }
+
+// localizedError words a cause in the UI language.
+type localizedError struct {
+	msg   string
+	cause error
+}
+
+func (e localizedError) Error() string { return e.msg }
+func (e localizedError) Unwrap() error { return e.cause }
 
 // provenIdentical reports whether the target's content is proven equal to the
 // source's.

@@ -1001,7 +1001,9 @@ func (m *Manager) ClearUnfinishedJobs() error {
 	if qdb == nil {
 		return nil
 	}
-	err := qdb.ClearJobsExceptScheduled(m.clock())
+	err := m.transferEngine.clearKeepingLiveJobs(func(live []string) error {
+		return qdb.ClearJobsExceptScheduled(m.clock(), live...)
+	})
 	// Cleared jobs never finish: release the diff list locks they held.
 	m.diffQueueCleared()
 	return err
