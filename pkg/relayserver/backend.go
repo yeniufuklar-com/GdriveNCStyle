@@ -69,10 +69,7 @@ type rcErrResp struct {
 }
 
 func (r *RcloneBackend) postRC(ctx context.Context, rcPath string, payload any, out any) error {
-	if payload == nil {
-		payload = map[string]any{}
-	}
-	bodyBytes, err := json.Marshal(payload)
+	bodyBytes, err := json.Marshal(cloudrelay.WithControlGroup(payload))
 	if err != nil {
 		return fmt.Errorf("RC isteği serileştirilemedi (%s): %w", rcPath, err)
 	}
@@ -297,15 +294,6 @@ func (r *RcloneBackend) Stat(ctx context.Context, spec cloudrelay.RemoteSpec, re
 	return &entry, true, nil
 }
 
-func (r *RcloneBackend) stopRemoteJob(jobID int64) {
-	if jobID <= 0 {
-		return
-	}
-	stopCtx, cancel := context.WithTimeout(context.Background(), rcloneStopJobTimeout)
-	defer cancel()
-	_ = r.postRC(stopCtx, "job/stop", map[string]any{"jobid": jobID}, nil)
-}
-
 func (r *RcloneBackend) deleteStatsGroup(group string) {
 	if group == "" {
 		return
@@ -327,6 +315,9 @@ func sanitizeRCGroup(s string) string {
 	return cleaned
 }
 
+// relayGroupPrefix marks the stats groups of this server's copies.
+const relayGroupPrefix = "rs_"
+
 // CopyFile executes an async operations/copyfile, polls live stats and status,
 // and stops the remote job via job/stop on context cancellation.
 func (r *RcloneBackend) CopyFile(
@@ -347,7 +338,7 @@ func (r *RcloneBackend) CopyFile(
 		return 0, err
 	}
 
-	group := cloudrelay.UniqueStatsGroup(fmt.Sprintf("rs_%s_%d", sanitizeRCGroup(jobID), itemID))
+	group := cloudrelay.UniqueStatsGroup(fmt.Sprintf(relayGroupPrefix+"%s_%d", sanitizeRCGroup(jobID), itemID))
 	payload := map[string]any{
 		"srcFs":     srcMap,
 		"srcRemote": strings.Trim(strings.ReplaceAll(srcRel, "\\", "/"), "/"),
@@ -362,10 +353,10 @@ func (r *RcloneBackend) CopyFile(
 		JobID int64 `json:"jobid"`
 	}
 	if err := r.postRC(ctx, "operations/copyfile", payload, &startResp); err != nil {
-		return 0, err
+		return 0, cloudrelay.AbandonStart(r.postRC, group, err)
 	}
 	if startResp.JobID <= 0 {
-		return 0, fmt.Errorf("rclone geçerli bir jobid döndürmedi")
+		return 0, cloudrelay.AbandonStart(r.postRC, group, fmt.Errorf("rclone geçerli bir jobid döndürmedi"))
 	}
 	remoteJobID := startResp.JobID
 	defer r.deleteStatsGroup(group)
@@ -374,11 +365,11 @@ func (r *RcloneBackend) CopyFile(
 	defer ticker.Stop()
 
 	var lastBytes int64
+	statusErrors := 0
 	for {
 		select {
 		case <-ctx.Done():
-			r.stopRemoteJob(remoteJobID)
-			return remoteJobID, ctx.Err()
+			return remoteJobID, cloudrelay.AbandonJob(r.postRC, remoteJobID, ctx.Err())
 		case <-ticker.C:
 			if onProgress != nil {
 				var statsResp struct {
@@ -417,11 +408,17 @@ func (r *RcloneBackend) CopyFile(
 			}
 			if stErr := r.postRC(ctx, "job/status", map[string]any{"jobid": remoteJobID}, &statusResp); stErr != nil {
 				if ctx.Err() != nil {
-					r.stopRemoteJob(remoteJobID)
-					return remoteJobID, ctx.Err()
+					return remoteJobID, cloudrelay.AbandonJob(r.postRC, remoteJobID, ctx.Err())
 				}
-				return remoteJobID, stErr
+				if cloudrelay.IsJobNotFound(stErr) {
+					return remoteJobID, fmt.Errorf("%w: %v", cloudrelay.ErrTransferNotProven, stErr)
+				}
+				if statusErrors++; statusErrors < cloudrelay.StatusErrorLimit {
+					continue
+				}
+				return remoteJobID, cloudrelay.AbandonJob(r.postRC, remoteJobID, stErr)
 			}
+			statusErrors = 0
 			if statusResp.Finished {
 				if !statusResp.Success || strings.TrimSpace(statusResp.Error) != "" {
 					msg := strings.TrimSpace(statusResp.Error)
@@ -434,6 +431,11 @@ func (r *RcloneBackend) CopyFile(
 			}
 		}
 	}
+}
+
+// StopOrphanJobs ends copies that an earlier run of the relay left in rclone.
+func (r *RcloneBackend) StopOrphanJobs(ctx context.Context) error {
+	return cloudrelay.StopGroupJobs(ctx, r.postRC, func(group string) bool { return strings.HasPrefix(group, relayGroupPrefix) })
 }
 
 // DeleteFile deletes a single file via operations/deletefile.

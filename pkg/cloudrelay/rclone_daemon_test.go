@@ -265,7 +265,7 @@ func TestRcloneDaemonProvider_CancelCallsJobStop(t *testing.T) {
 		case "/core/stats":
 			_ = json.NewEncoder(w).Encode(map[string]any{"bytes": 100, "totalBytes": 1000})
 		case "/job/status":
-			_ = json.NewEncoder(w).Encode(map[string]any{"finished": false})
+			_ = json.NewEncoder(w).Encode(map[string]any{"finished": stoppedJobID.Load() != 0})
 		case "/job/stop":
 			if id, ok := body["jobid"].(float64); ok {
 				stoppedJobID.Store(int64(id))

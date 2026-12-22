@@ -79,6 +79,8 @@ func (f *fakeRcd) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.transferCount++
 		}
 		out = map[string]any{"jobid": 9}
+	case "/job/list":
+		out = map[string]any{"runningIds": []int{}}
 	case "/job/status":
 		out = map[string]any{"finished": true, "success": true}
 	case "/core/stats":

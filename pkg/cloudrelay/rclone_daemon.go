@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -93,10 +94,7 @@ type rcErrorResponse struct {
 }
 
 func (p *RcloneDaemonProvider) postRC(ctx context.Context, rcPath string, payload any, out any) error {
-	if payload == nil {
-		payload = map[string]any{}
-	}
-	bodyBytes, err := json.Marshal(payload)
+	bodyBytes, err := json.Marshal(WithControlGroup(payload))
 	if err != nil {
 		return fmt.Errorf("RC isteği serileştirilemedi (%s): %w", rcPath, err)
 	}
@@ -232,15 +230,6 @@ func sanitizeGroup(s string) string {
 	return cleaned
 }
 
-func (p *RcloneDaemonProvider) stopRemoteJob(jobID int64) {
-	if jobID <= 0 {
-		return
-	}
-	stopCtx, cancel := context.WithTimeout(context.Background(), stopJobTimeout)
-	defer cancel()
-	_ = p.postRC(stopCtx, "job/stop", map[string]any{"jobid": jobID}, nil)
-}
-
 func (p *RcloneDaemonProvider) deleteStatsGroup(group string) {
 	if group == "" {
 		return
@@ -283,10 +272,10 @@ func (p *RcloneDaemonProvider) CopyFile(ctx context.Context, req CopyFileRequest
 		JobID int64 `json:"jobid"`
 	}
 	if err := p.postRC(ctx, "operations/copyfile", payload, &startResp); err != nil {
-		return nil, err
+		return nil, AbandonStart(p.postRC, group, err)
 	}
 	if startResp.JobID <= 0 {
-		return nil, fmt.Errorf("rclone geçerli bir jobid döndürmedi")
+		return nil, AbandonStart(p.postRC, group, fmt.Errorf("rclone geçerli bir jobid döndürmedi"))
 	}
 	jobID := startResp.JobID
 	defer p.deleteStatsGroup(group)
@@ -295,11 +284,11 @@ func (p *RcloneDaemonProvider) CopyFile(ctx context.Context, req CopyFileRequest
 	defer ticker.Stop()
 
 	var lastBytes int64
+	statusErrors := 0
 	for {
 		select {
 		case <-ctx.Done():
-			p.stopRemoteJob(jobID)
-			return nil, ctx.Err()
+			return nil, AbandonJob(p.postRC, jobID, ctx.Err())
 		case <-ticker.C:
 			// 1. Live stats (best-effort; stats group may appear slightly after job start)
 			if onProgress != nil {
@@ -340,11 +329,17 @@ func (p *RcloneDaemonProvider) CopyFile(ctx context.Context, req CopyFileRequest
 			}
 			if stErr := p.postRC(ctx, "job/status", map[string]any{"jobid": jobID}, &statusResp); stErr != nil {
 				if ctx.Err() != nil {
-					p.stopRemoteJob(jobID)
-					return nil, ctx.Err()
+					return nil, AbandonJob(p.postRC, jobID, ctx.Err())
 				}
-				return nil, stErr
+				if IsJobNotFound(stErr) {
+					return nil, fmt.Errorf("%w: %v", ErrTransferNotProven, stErr)
+				}
+				if statusErrors++; statusErrors < StatusErrorLimit {
+					continue
+				}
+				return nil, AbandonJob(p.postRC, jobID, stErr)
 			}
+			statusErrors = 0
 
 			if statusResp.Finished {
 				if !statusResp.Success || strings.TrimSpace(statusResp.Error) != "" {
@@ -354,7 +349,11 @@ func (p *RcloneDaemonProvider) CopyFile(ctx context.Context, req CopyFileRequest
 					}
 					return nil, fmt.Errorf("rclone aktarım hatası (job %d): %s", jobID, errMsg)
 				}
-				if pErr := ConfirmTransfer(ctx, group, p.postRC); pErr != nil {
+				pErr := ConfirmTransfer(ctx, group, p.postRC)
+				if errors.Is(pErr, ErrTransferNotProven) && TargetMatches(ctx, p.postRC, srcMap, req.Src.RemotePath, dstMap, req.Dst.RemotePath) {
+					pErr = nil
+				}
+				if pErr != nil {
 					return nil, pErr
 				}
 				transferred := lastBytes

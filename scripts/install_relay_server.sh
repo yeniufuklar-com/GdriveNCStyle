@@ -316,7 +316,7 @@ Wants=network-online.target
 Type=simple
 User=${SERVICE_USER}
 EnvironmentFile=${ENV_FILE}
-ExecStart=${RCLONE_BIN} rcd --rc-addr=127.0.0.1:${RCLONE_PORT} --rc-user=\${RELAY_RCLONE_USER} --rc-pass=\${RELAY_RCLONE_PASS} --rc-no-auth=false --rc-enable-metrics=false --config=/dev/null --use-mmap
+ExecStart=${RCLONE_BIN} rcd --rc-addr=127.0.0.1:${RCLONE_PORT} --rc-user=\${RELAY_RCLONE_USER} --rc-pass=\${RELAY_RCLONE_PASS} --rc-no-auth=false --rc-enable-metrics=false --config=/dev/null --use-mmap --max-stats-groups=100000
 Restart=always
 RestartSec=3
 NoNewPrivileges=true

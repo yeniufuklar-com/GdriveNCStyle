@@ -108,6 +108,7 @@ type Engine struct {
 	activeCount   int
 	activeItems   map[int64]activeItemHandle
 	handleSeq     uint64 // guarded by schedMu
+	endRetry      time.Duration
 	activeScans   map[string]context.CancelFunc
 }
 
@@ -125,6 +126,7 @@ func NewEngine(store *Store, cipher *EnvelopeCipher, backend TransferBackend, cf
 		wakeCh:        make(chan struct{}, 1),
 		locks:         newPathLocks(),
 		activePerHost: make(map[string]int),
+		endRetry:      2 * time.Second,
 		activeItems:   make(map[int64]activeItemHandle),
 		activeScans:   make(map[string]context.CancelFunc),
 	}
@@ -440,6 +442,9 @@ func (e *Engine) runScanJob(job *RelayJob) {
 }
 
 func (e *Engine) scheduleLoop() {
+	if !e.stopOrphans() {
+		return
+	}
 	for {
 		if e.ctx.Err() != nil {
 			return
@@ -899,6 +904,12 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 			_ = e.store.UpdateItemProgress(job.ID, job.ClientID, item.ID, rid, pr.Bytes)
 		}
 	})
+	// rclone may still be writing: nothing else may touch the target until it
+	// is seen to have stopped. The path is already recorded as this item's.
+	var unconfirmed *cloudrelay.UnconfirmedJobError
+	if errors.As(err, &unconfirmed) && ls.detach(dstKey) {
+		e.holdUntilEnded(dstKey, unconfirmed.Confirm)
+	}
 	// Without rclone's own proof, a target of equal size and MD5 is proof enough.
 	if errors.Is(err, cloudrelay.ErrTransferNotProven) && e.sameByHash(ctx, env.Dst, dstRel, srcEntry) {
 		err = nil
@@ -965,6 +976,52 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 	_ = e.store.UpdateItemProgress(job.ID, job.ClientID, item.ID, remoteJobID, knownSize)
 	e.finishWritten(job, item.ID, ItemStatusCompleted, knownSize, "", dstRel)
 	e.maybeFinalizeJob(job, &env)
+}
+
+// holdUntilEnded keeps key reserved until the job writing it is seen to end.
+// Call it from a worker, so that e.wg is still held.
+func (e *Engine) holdUntilEnded(key string, confirm func(context.Context) error) {
+	e.wg.Add(1)
+	go func() {
+		defer e.wg.Done()
+		for {
+			select {
+			case <-e.ctx.Done():
+				return
+			case <-time.After(e.endRetry):
+			}
+			ctx, cancel := context.WithTimeout(e.ctx, cloudrelay.JobEndTimeout)
+			err := confirm(ctx)
+			cancel()
+			if err == nil {
+				e.locks.free(key)
+				e.Wake()
+				return
+			}
+		}
+	}()
+}
+
+// stopOrphans ends the copies an earlier run left in rclone before anything is
+// scheduled: a killed relay does not stop them. It returns false on shutdown.
+func (e *Engine) stopOrphans() bool {
+	backend, ok := e.backend.(interface{ StopOrphanJobs(context.Context) error })
+	for logged := false; ok; {
+		ctx, cancel := context.WithTimeout(e.ctx, cloudrelay.JobEndTimeout)
+		err := backend.StopOrphanJobs(ctx)
+		cancel()
+		if err == nil {
+			break
+		}
+		if !logged {
+			logged = true
+			log.Printf("[relay-engine] rclone'da önceki çalışmadan kalan işler denetlenemedi; kuyruk bekliyor: %v", err)
+		}
+		if !e.sleepOrWake(e.endRetry) {
+			return false
+		}
+	}
+	return e.ctx.Err() == nil
 }
 
 func (e *Engine) pauseForQuota(job *RelayJob, item *RelayItem, reason, errMsg string) {
