@@ -2100,6 +2100,8 @@
   "log_operations_relay_verify_fail": "[Rclone Bulut Rölesi] ❌ '%s' hedef doğrulaması başarısız (%v). Kaynak silinmedi.",
   "log_operations_relay_size_mismatch": "[Rclone Bulut Rölesi] ❌ '%s' boyut uyuşmazlığı (beklenen %d, hedef %d). Kaynak silinmedi.",
   "log_operations_relay_md5_mismatch": "[Rclone Bulut Rölesi] ❌ '%s' MD5 uyuşmazlığı (kaynak %s, hedef %s). Kaynak silinmedi.",
+  "log_relay_policy_unsupported": "Bulut Röle Sunucusu '%s' çakışma kuralını uygulayamaz; iş gönderilmedi. Onay penceresinde 'Bu işlemde Rclone yerine yerel bilgisayar üzerinden aktar' seçeneğini işaretleyin veya başka bir çakışma kuralı seçin.",
+  "log_relay_policy_unknown": "Bilinmeyen çakışma kuralı '%s'; bulut işi gönderilmedi.",
   "settings_cloudrelay_provider_relay_server": "GDriveTools Bulut Röle Sunucusu (7/24 Kuyruk + Supervisor)",
   "settings_cloudrelay_device_title": "💻 Cihaz Kimliği (Çoklu Bilgisayar)",
   "settings_cloudrelay_client_name": "Cihaz Adı (Görünür Etiket)",

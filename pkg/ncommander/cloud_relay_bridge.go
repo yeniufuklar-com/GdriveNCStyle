@@ -2,6 +2,7 @@ package ncommander
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -9,6 +10,7 @@ import (
 	"gdrive_mirror_wails/pkg/cloudrelay"
 	"gdrive_mirror_wails/pkg/config"
 	"gdrive_mirror_wails/pkg/gdrive"
+	"gdrive_mirror_wails/pkg/i18n"
 	"github.com/google/uuid"
 )
 
@@ -318,16 +320,23 @@ func relayHostKeyForSource(fs FileSource) string {
 	}
 }
 
-func relayConflictString(conflict ConflictAction) string {
+// relayConflictString maps a conflict action to the relay server policy with the
+// meaning the desktop engine gives it. Actions the relay cannot honour, and
+// unknown ones, are errors: the job must not be submitted.
+func relayConflictString(conflict ConflictAction) (string, error) {
 	switch conflict {
-	case ConflictOverwrite:
-		return "overwrite"
-	case ConflictRename:
-		return "rename"
+	case ConflictSmartSkip, "":
+		return "smart_skip", nil
 	case ConflictSkip:
-		return "skip"
+		return "skip", nil
+	case ConflictOverwrite, ConflictAlwaysOverwrite:
+		return "overwrite", nil
+	case ConflictRename, ConflictKeepBoth:
+		return "rename", nil
+	case ConflictNewerOnly, ConflictMD5Verify:
+		return "", errors.New(i18n.Tf("log_relay_policy_unsupported", "Bulut Röle Sunucusu '%s' çakışma kuralını uygulayamaz; iş gönderilmedi. Onay penceresinde 'Bu işlemde Rclone yerine yerel bilgisayar üzerinden aktar' seçeneğini işaretleyin veya başka bir çakışma kuralı seçin.", string(conflict)))
 	default:
-		return "smart_skip"
+		return "", errors.New(i18n.Tf("log_relay_policy_unknown", "Bilinmeyen çakışma kuralı '%s'; bulut işi gönderilmedi.", string(conflict)))
 	}
 }
 
@@ -538,6 +547,10 @@ func (b *NCommanderCloudRelayBridge) SubmitServerJob(
 	targetDir string,
 	conflict ConflictAction,
 ) (*cloudrelay.RelayJobInfo, error) {
+	policy, err := relayConflictString(conflict)
+	if err != nil {
+		return nil, err
+	}
 	cli := b.RelayServerClient()
 	if cli == nil {
 		return nil, fmt.Errorf("Bulut Röle Sunucusu istemcisi hazır değil")
@@ -559,7 +572,7 @@ func (b *NCommanderCloudRelayBridge) SubmitServerJob(
 	req := cloudrelay.RelayCreateJobRequest{
 		IdempotencyKey: uuid.NewString(),
 		OpType:         relayOpString(op),
-		ConflictPolicy: relayConflictString(conflict),
+		ConflictPolicy: policy,
 		ScanMode:       "server_scan",
 		Roots:          roots,
 		TargetDir:      reqTargetDir,
@@ -586,6 +599,10 @@ func (b *NCommanderCloudRelayBridge) SubmitManifestJob(
 	targetDir string,
 	conflict ConflictAction,
 ) (*cloudrelay.RelayJobInfo, error) {
+	policy, err := relayConflictString(conflict)
+	if err != nil {
+		return nil, err
+	}
 	cli := b.RelayServerClient()
 	if cli == nil {
 		return nil, fmt.Errorf("Bulut Röle Sunucusu istemcisi hazır değil")
@@ -614,7 +631,7 @@ func (b *NCommanderCloudRelayBridge) SubmitManifestJob(
 	req := cloudrelay.RelayCreateJobRequest{
 		IdempotencyKey:   uuid.NewString(),
 		OpType:           relayOpString(op),
-		ConflictPolicy:   relayConflictString(conflict),
+		ConflictPolicy:   policy,
 		ScanMode:         "manifest",
 		ManifestItems:    manifestItems[:firstEnd],
 		ManifestComplete: complete,

@@ -2100,6 +2100,8 @@
   "log_operations_relay_verify_fail": "[مرحّل Rclone السحابي] ❌ فشل التحقق من الوجهة لـ '%s' (%v). تم الاحتفاظ بالمصدر.",
   "log_operations_relay_size_mismatch": "[مرحّل Rclone السحابي] ❌ عدم تطابق الحجم لـ '%s' (المتوقع %d، الوجهة %d). تم الاحتفاظ بالمصدر.",
   "log_operations_relay_md5_mismatch": "[مرحّل Rclone السحابي] ❌ عدم تطابق MD5 لـ '%s' (المصدر %s، الوجهة %s). تم الاحتفاظ بالمصدر.",
+  "log_relay_policy_unsupported": "لا يستطيع خادم الترحيل السحابي تطبيق قاعدة التعارض '%s'؛ لم يتم إرسال المهمة. فعّل خيار «استخدام النقل المحلي بدلاً من Rclone لهذه المهمة» في نافذة التأكيد أو اختر قاعدة تعارض أخرى.",
+  "log_relay_policy_unknown": "قاعدة تعارض غير معروفة '%s'؛ لم يتم إرسال المهمة السحابية.",
   "settings_cloudrelay_provider_relay_server": "خادم المرحّل السحابي GDriveTools (طابور 24/7 + المشرف)",
   "settings_cloudrelay_device_title": "💻 هوية الجهاز (أجهزة متعددة)",
   "settings_cloudrelay_client_name": "اسم الجهاز (تسمية العرض)",

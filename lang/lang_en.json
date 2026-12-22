@@ -2100,6 +2100,8 @@
   "log_operations_relay_verify_fail": "[Rclone Cloud Relay] ❌ '%s' target verification failed (%v). Source was kept.",
   "log_operations_relay_size_mismatch": "[Rclone Cloud Relay] ❌ '%s' size mismatch (expected %d, target %d). Source was kept.",
   "log_operations_relay_md5_mismatch": "[Rclone Cloud Relay] ❌ '%s' MD5 mismatch (source %s, target %s). Source was kept.",
+  "log_relay_policy_unsupported": "The Cloud Relay Server cannot apply the conflict rule '%s'; the job was not submitted. Tick 'Use local computer transfer instead of Rclone for this job' in the confirmation window or choose another conflict rule.",
+  "log_relay_policy_unknown": "Unknown conflict rule '%s'; the cloud job was not submitted.",
   "settings_cloudrelay_provider_relay_server": "GDriveTools Cloud Relay Server (24/7 Queue + Supervisor)",
   "settings_cloudrelay_device_title": "💻 Device Identity (Multi-PC)",
   "settings_cloudrelay_client_name": "Device Name (Display Label)",
