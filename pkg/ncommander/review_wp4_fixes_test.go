@@ -234,6 +234,9 @@ func TestReview1_ResumeThenCrash_CompletedSetPersisted(t *testing.T) {
 		t.Fatalf("old record must be gone once the set was carried: %+v", old)
 	}
 	once.Do(func() { close(block) })
+	// Let the queue drain (one finish event) before TempDir cleanup removes
+	// the target folders.
+	f.waitFinish(t)
 }
 
 // Review 2: the resume prompt and the drawer button at the same time.
