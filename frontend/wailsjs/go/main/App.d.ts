@@ -280,6 +280,8 @@ export function PauseUpload():Promise<void>;
 
 export function RefreshGDriveAccountQuota(arg1:string):Promise<gdrive.GDriveAccountProfile>;
 
+export function RelayAdminChangePassword(arg1:string,arg2:string):Promise<void>;
+
 export function RelayGetClients():Promise<Array<cloudrelay.RelayClientInfo>>;
 
 export function RelayGetJobSummary(arg1:string):Promise<cloudrelay.RelayJobSummaryResponse>;
@@ -290,11 +292,13 @@ export function RelayGetSyncStatus():Promise<shareservice.RelaySyncStatus>;
 
 export function RelayJobAction(arg1:string,arg2:string,arg3:number):Promise<void>;
 
-export function RelaySupervisorAuth(arg1:string):Promise<cloudrelay.RelaySupervisorStatusResponse>;
+export function RelaySupervisorAuth(arg1:string,arg2:boolean):Promise<cloudrelay.RelaySupervisorStatusResponse>;
 
-export function RelaySupervisorChangePassword(arg1:string,arg2:string):Promise<cloudrelay.RelaySupervisorStatusResponse>;
+export function RelaySupervisorChangePassword(arg1:string,arg2:string,arg3:boolean):Promise<cloudrelay.RelaySupervisorStatusResponse>;
 
 export function RelaySupervisorLogout():Promise<void>;
+
+export function RelaySupervisorRevokeAll(arg1:string):Promise<cloudrelay.RelaySupervisorStatusResponse>;
 
 export function RelaySupervisorStatus():Promise<cloudrelay.RelaySupervisorStatusResponse>;
 

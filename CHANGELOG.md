@@ -4,6 +4,17 @@ Bu projedeki tüm önemli değişiklikler bu dosyada belgelenecektir.
 Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve [SemVer](https://semver.org/lang/tr/) sürümleme modeline dayanır.
 
 ## [Unreleased]
+## [3.11.15] - 2026-12-22
+
+### Added
+- **2 seviyeli yetki modeli (Admin + çoklu Supervisor):** `gdrivetools-relay` artık ayrı Admin parolası tutar. Supervisor parolasını değiştirmek (`POST /api/v1/supervisor/password`), tüm Supervisor oturumlarını sonlandırmak (`POST /api/v1/supervisor/revoke-all`) ve Admin parolasını değiştirmek (`POST /api/v1/admin/password`) yalnızca Admin parolasıyla yapılabilir; Supervisor token'ı tek başına yetki vermez. Birden fazla PC aynı anda Supervisor olabilir. Mevcut kurulumlarda ilk Admin parolası mevcut Supervisor parolasıyla aynı başlar; `reset-admin-password` CLI, `RELAY_ADMIN_INIT_PASSWORD` ve kurulum betiğinde `--admin-pass` / `ADMIN_INIT_PASS` eklendi.
+- **"Bu cihazda hatırla (30 gün)" oturum seçeneği:** işaretsizse Supervisor oturumu uygulama açılış/kapanışında silinir.
+- **👑 Ana Yönetici (Admin) İşlemleri paneli:** Admin parolası saklanmaz, her işlemde istenir ve onay diyaloğu gösterilir (9 dil, 2164 anahtar).
+
+### Fixed
+- Ayarlar'da Supervisor rozeti aktifken yeşil renkte "Pasif" yazıyordu (statik `data-i18n` dil yenilemede metni eziyordu); rozet artık sunucudan canlı doğrulanan gerçek durumu gösterir ("Aktif (Kayıtlı)", "Aktif (Geçici)", "Pasif").
+- Parola kutusuna yazılan her değerin mevcut parola doğrulanmadan Supervisor parolasını değiştirmesi engellendi.
+- "Bulut Rölesini kullan" işareti kaldırılsa da Supervisor oturumu korunur ve durum doğru gösterilir.
 
 ## [3.11.14] - 2026-12-21
 

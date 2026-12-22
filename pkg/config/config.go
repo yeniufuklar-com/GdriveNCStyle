@@ -184,6 +184,9 @@ type CloudRelayConfig struct {
 	ClientName           string `json:"client_name,omitempty"`
 	SupervisorToken      string `json:"supervisor_token,omitempty"`
 	SupervisorActive     bool   `json:"supervisor_active,omitempty"`
+	// SupervisorRemember: true = token persists across restarts (30 days); false = session-only,
+	// cleared on app startup/shutdown.
+	SupervisorRemember   bool   `json:"supervisor_remember,omitempty"`
 	ClearSupervisorToken bool   `json:"clear_supervisor_token,omitempty"`
 	LastRelayEventSeq    int64  `json:"last_relay_event_seq,omitempty"`
 }
@@ -757,11 +760,13 @@ func KeepBackendOnlySettings(cfg *AppConfig, onDisk *AppConfig) {
 		if cfg.CloudRelay.ClearSupervisorToken {
 			cfg.CloudRelay.SupervisorToken = ""
 			cfg.CloudRelay.SupervisorActive = false
+			cfg.CloudRelay.SupervisorRemember = false
 			cfg.CloudRelay.ClearSupervisorToken = false
 		} else {
 			trimmedSup := strings.TrimSpace(cfg.CloudRelay.SupervisorToken)
 			if trimmedSup == "" && onDisk != nil && onDisk.CloudRelay != nil {
 				cfg.CloudRelay.SupervisorToken = onDisk.CloudRelay.SupervisorToken
+				cfg.CloudRelay.SupervisorRemember = onDisk.CloudRelay.SupervisorRemember
 			}
 		}
 		if strings.TrimSpace(cfg.CloudRelay.ClientID) == "" && onDisk != nil && onDisk.CloudRelay != nil {

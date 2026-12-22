@@ -19,7 +19,7 @@ import (
 	"gdrive_mirror_wails/pkg/relayserver"
 )
 
-const RelayServerVersion = "3.11.14"
+const RelayServerVersion = "3.11.15"
 
 func envOr(key, fallback string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
@@ -50,10 +50,12 @@ func main() {
 		fmt.Println(RelayServerVersion)
 	case "reset-supervisor-password":
 		os.Exit(runResetSupervisorPassword(args))
+	case "reset-admin-password":
+		os.Exit(runResetAdminPassword(args))
 	case "run":
 		os.Exit(runServer(args))
 	default:
-		fmt.Fprintf(os.Stderr, "Bilinmeyen alt komut: %s (kullanım: run | version | reset-supervisor-password)\n", sub)
+		fmt.Fprintf(os.Stderr, "Bilinmeyen alt komut: %s (kullanım: run | version | reset-supervisor-password | reset-admin-password)\n", sub)
 		os.Exit(2)
 	}
 }
@@ -104,6 +106,49 @@ func runResetSupervisorPassword(args []string) int {
 	return 0
 }
 
+func runResetAdminPassword(args []string) int {
+	fs := flag.NewFlagSet("reset-admin-password", flag.ContinueOnError)
+	dataDir := fs.String("data-dir", envOr("RELAY_DATA_DIR", relayserver.DefaultDataDir), "Röle veri dizini")
+	newPass := fs.String("password", "", "Yeni admin parolası (boşsa rastgele üretilir)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	store, err := relayserver.OpenStore(filepath.Join(*dataDir, relayserver.DatabaseFileName))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Veritabanı açılamadı: %v\n", err)
+		return 1
+	}
+	defer store.Close()
+
+	plain := strings.TrimSpace(*newPass)
+	if plain == "" {
+		g, gErr := relayserver.GenerateRandomPassword(20)
+		if gErr != nil {
+			fmt.Fprintf(os.Stderr, "Rastgele parola üretilemedi: %v\n", gErr)
+			return 1
+		}
+		plain = g
+	}
+	if len(plain) < 8 {
+		fmt.Fprintln(os.Stderr, "Hata: admin parolası en az 8 karakter olmalıdır.")
+		return 2
+	}
+	hash, err := relayserver.HashPassword(plain)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Parola hash'lenemedi: %v\n", err)
+		return 1
+	}
+	if err := store.UpdateAdminPassword(hash); err != nil {
+		fmt.Fprintf(os.Stderr, "Parola güncellenemedi: %v\n", err)
+		return 1
+	}
+	fmt.Println("Admin parolası sıfırlandı.")
+	if strings.TrimSpace(*newPass) == "" {
+		fmt.Printf("Yeni rastgele admin parolası: %s\n", plain)
+	}
+	return 0
+}
+
 func runServer(args []string) int {
 	cfg := relayserver.DefaultConfig()
 	cfg.Version = RelayServerVersion
@@ -121,6 +166,7 @@ func runServer(args []string) int {
 	fs.StringVar(&cfg.RclonePassword, "rclone-pass", envOr("RELAY_RCLONE_PASS", ""), "Loopback rclone parolası")
 	fs.StringVar(&cfg.MasterKeyHex, "master-key", envOr("RELAY_MASTER_KEY", ""), "32 byte hex master key")
 	fs.StringVar(&cfg.InitialSupervisorPassword, "supervisor-init-password", envOr("RELAY_SUPERVISOR_INIT_PASSWORD", ""), "İlk kurulum supervisor parolası")
+	fs.StringVar(&cfg.InitialAdminPassword, "admin-init-password", envOr("RELAY_ADMIN_INIT_PASSWORD", ""), "İlk kurulum admin parolası")
 	fs.IntVar(&cfg.GlobalMaxConcurrent, "max-concurrent", envIntOr("RELAY_MAX_CONCURRENT", cfg.GlobalMaxConcurrent), "Küresel maksimum eşzamanlı aktarım")
 	fs.IntVar(&cfg.MaxPerHost, "max-per-host", envIntOr("RELAY_MAX_PER_HOST", cfg.MaxPerHost), "Host başına maksimum eşzamanlı aktarım")
 	if err := fs.Parse(args); err != nil {
@@ -144,12 +190,23 @@ func runServer(args []string) int {
 	}
 	defer store.Close()
 
+	supExisted := store.HasSupervisorPassword()
 	generatedPass, err := store.EnsureSupervisorPassword(cfg.InitialSupervisorPassword)
 	if err != nil {
 		log.Fatalf("[gdrivetools-relay] supervisor parola kurulum hatası: %v", err)
 	}
 	if generatedPass != "" {
 		log.Printf("[gdrivetools-relay] İLK KURULUM SUPERVISOR PAROLASI: %s (lütfen hemen kaydedip değiştirin)", generatedPass)
+	}
+
+	generatedAdmin, err := store.EnsureAdminPassword(cfg.InitialAdminPassword, supExisted)
+	if err != nil {
+		log.Fatalf("[gdrivetools-relay] admin parola kurulum hatası: %v", err)
+	}
+	if generatedAdmin != "" {
+		log.Printf("[gdrivetools-relay] İLK KURULUM ADMIN PAROLASI: %s (lütfen hemen kaydedin)", generatedAdmin)
+	} else if supExisted && cfg.InitialAdminPassword == "" {
+		log.Printf("[gdrivetools-relay] Not: Admin parolası henüz ayrı belirlenmediyse mevcut Supervisor parolasıyla aynıdır; masaüstünden değiştirin.")
 	}
 
 	backend := relayserver.NewRcloneBackend(cfg.RcloneURL, cfg.RcloneUsername, cfg.RclonePassword, cfg.PollInterval)

@@ -288,6 +288,7 @@ export namespace cloudrelay {
 	export class RelaySupervisorStatusResponse {
 	    active: boolean;
 	    password_version: number;
+	    remember: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new RelaySupervisorStatusResponse(source);
@@ -297,6 +298,7 @@ export namespace cloudrelay {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.active = source["active"];
 	        this.password_version = source["password_version"];
+	        this.remember = source["remember"];
 	    }
 	}
 
@@ -319,6 +321,7 @@ export namespace config {
 	    client_name?: string;
 	    supervisor_token?: string;
 	    supervisor_active?: boolean;
+	    supervisor_remember?: boolean;
 	    clear_supervisor_token?: boolean;
 	    last_relay_event_seq?: number;
 	
@@ -342,6 +345,7 @@ export namespace config {
 	        this.client_name = source["client_name"];
 	        this.supervisor_token = source["supervisor_token"];
 	        this.supervisor_active = source["supervisor_active"];
+	        this.supervisor_remember = source["supervisor_remember"];
 	        this.clear_supervisor_token = source["clear_supervisor_token"];
 	        this.last_relay_event_seq = source["last_relay_event_seq"];
 	    }

@@ -21,6 +21,9 @@ func setupTestAPIServer(t *testing.T) (*Server, *httptest.Server, *Store, *mockB
 	if _, err := st.EnsureSupervisorPassword("InitSupPass!1"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := st.EnsureAdminPassword("AdminPass!1", false); err != nil {
+		t.Fatal(err)
+	}
 	key := testMasterKey(t)
 	cipher, _ := NewEnvelopeCipher(key)
 	mb := newMockBackend()
@@ -166,8 +169,8 @@ func TestHTTPAPI_ClientIsolationSupervisorAuthBanAndRotation(t *testing.T) {
 	}
 
 	// Supervisor 1 changes password -> gets fresh token, Supervisor 2's old token immediately gets 401 supervisor_token_invalid!
-	pwResp := doAPIRequest(t, http.MethodPost, ts2.URL+"/api/v1/supervisor/password", "pc-sup1", "Sup1", tok1, map[string]string{
-		"new_password": "NewSupPassword!2",
+	pwResp := doAPIRequest(t, http.MethodPost, ts2.URL+"/api/v1/supervisor/password", "pc-sup1", "Sup1", tok1, map[string]any{
+		"admin_password": "AdminPass!1", "new_password": "NewSupPassword!2", "keep_session": true,
 	})
 	var pwOut struct {
 		SupervisorToken string `json:"supervisor_token"`
@@ -259,5 +262,95 @@ func TestHTTPAPI_DeltaEventsAndSSE(t *testing.T) {
 	}
 	if !gotCreated || !gotLive {
 		t.Fatalf("expected both replayed and live SSE events, gotCreated=%v gotLive=%v", gotCreated, gotLive)
+	}
+}
+
+func TestHTTPAPI_AdminRBAC(t *testing.T) {
+	_, ts, _, _ := setupTestAPIServer(t)
+	auth := func(cid, pass string) (string, int) {
+		r := doAPIRequest(t, http.MethodPost, ts.URL+"/api/v1/supervisor/auth", cid, cid, "", map[string]string{"password": pass})
+		defer r.Body.Close()
+		var out struct {
+			SupervisorToken string `json:"supervisor_token"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&out)
+		return out.SupervisorToken, r.StatusCode
+	}
+	post := func(path, tok string, body any) int {
+		r := doAPIRequest(t, http.MethodPost, ts.URL+path, "pc-x", "X", tok, body)
+		_ = r.Body.Close()
+		return r.StatusCode
+	}
+
+	tok1, c1 := auth("pc-1", "InitSupPass!1")
+	tok2, c2 := auth("pc-2", "InitSupPass!1")
+	if c1 != 200 || c2 != 200 {
+		t.Fatalf("two concurrent supervisors must be allowed: %d %d", c1, c2)
+	}
+
+	// A supervisor token alone, or the supervisor password, must NOT rotate the supervisor password.
+	if c := post("/api/v1/supervisor/password", tok1, map[string]any{"new_password": "Hijack!12345"}); c != http.StatusUnauthorized {
+		t.Fatalf("supervisor token without admin password must be 401, got %d", c)
+	}
+	if c := post("/api/v1/supervisor/password", tok1, map[string]any{"admin_password": "InitSupPass!1", "new_password": "Hijack!12345"}); c != http.StatusUnauthorized {
+		t.Fatalf("supervisor password is not the admin password, got %d", c)
+	}
+	// Both sessions still valid.
+	if _, c := auth("pc-3", "InitSupPass!1"); c != 200 {
+		t.Fatalf("supervisor password must be unchanged, got %d", c)
+	}
+
+	// Revoke-all with admin password invalidates all tokens but keeps the password.
+	if c := post("/api/v1/supervisor/revoke-all", tok1, map[string]any{"admin_password": "AdminPass!1"}); c != http.StatusOK {
+		t.Fatalf("revoke-all expected 200, got %d", c)
+	}
+	for _, tok := range []string{tok1, tok2} {
+		r := doAPIRequest(t, http.MethodGet, ts.URL+"/api/v1/jobs?all=1", "pc-x", "X", tok, nil)
+		_ = r.Body.Close()
+		if r.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("revoked token must be 401, got %d", r.StatusCode)
+		}
+	}
+	if _, c := auth("pc-1", "InitSupPass!1"); c != 200 {
+		t.Fatalf("re-login with unchanged supervisor password must work, got %d", c)
+	}
+
+	// Admin rotates the supervisor password (no session kept), old password dies, new works.
+	if c := post("/api/v1/supervisor/password", "", map[string]any{"admin_password": "AdminPass!1", "new_password": "RotatedSup!99"}); c != http.StatusOK {
+		t.Fatalf("admin supervisor-password rotation expected 200, got %d", c)
+	}
+	if _, c := auth("pc-1", "InitSupPass!1"); c != http.StatusUnauthorized {
+		t.Fatalf("old supervisor password must fail, got %d", c)
+	}
+	if _, c := auth("pc-1", "RotatedSup!99"); c != 200 {
+		t.Fatalf("new supervisor password must work, got %d", c)
+	}
+
+	// Admin password rotation requires the current admin password.
+	if c := post("/api/v1/admin/password", "", map[string]any{"current_admin_password": "nope-nope", "new_admin_password": "AdminNew!4567"}); c != http.StatusUnauthorized {
+		t.Fatalf("wrong current admin password must be 401, got %d", c)
+	}
+	if c := post("/api/v1/admin/password", "", map[string]any{"current_admin_password": "AdminPass!1", "new_admin_password": "short"}); c != http.StatusBadRequest {
+		t.Fatalf("weak admin password must be 400, got %d", c)
+	}
+	if c := post("/api/v1/admin/password", "", map[string]any{"current_admin_password": "AdminPass!1", "new_admin_password": "AdminNew!4567"}); c != http.StatusOK {
+		t.Fatalf("admin password change expected 200, got %d", c)
+	}
+	if c := post("/api/v1/supervisor/revoke-all", "", map[string]any{"admin_password": "AdminPass!1"}); c != http.StatusUnauthorized {
+		t.Fatalf("old admin password must fail, got %d", c)
+	}
+}
+
+func TestStore_AdminPasswordMigrationSeedsFromSupervisor(t *testing.T) {
+	st := openTestStore(t)
+	if _, err := st.EnsureSupervisorPassword("LegacySup!123"); err != nil {
+		t.Fatal(err)
+	}
+	if gen, err := st.EnsureAdminPassword("", true); err != nil || gen != "" {
+		t.Fatalf("seed from supervisor must not generate: gen=%q err=%v", gen, err)
+	}
+	h, _ := st.GetAdminHash()
+	if ok, _ := VerifyPassword("LegacySup!123", h); !ok {
+		t.Fatal("admin password must initially equal legacy supervisor password")
 	}
 }

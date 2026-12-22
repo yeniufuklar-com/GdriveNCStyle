@@ -43,6 +43,7 @@ type Config struct {
 	RclonePassword            string
 	MasterKeyHex              string
 	InitialSupervisorPassword string
+	InitialAdminPassword      string
 	GlobalMaxConcurrent       int
 	MaxPerHost                int
 	CredentialTTL             time.Duration

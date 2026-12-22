@@ -17,7 +17,8 @@ import {
 } from './serviceSettings.js';
 import {
     setupCloudRelaySettingsUI,
-    collectCloudRelayConfigFromUI
+    collectCloudRelayConfigFromUI,
+    refreshCloudRelaySupervisorStatusUI
 } from './cloudRelaySettings.js';
 
 let autoSaveTimer = null;
@@ -362,6 +363,7 @@ export function setupSettingsUI(switchTabFn = null) {
             refreshNCShareTunnelCapabilities();
             refreshShareServiceStatusUI();
             refreshServiceLogsUI();
+            refreshCloudRelaySupervisorStatusUI();
         });
     }
     setupServiceSettingsUI(autoSaveConfig);

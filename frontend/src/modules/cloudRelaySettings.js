@@ -2,11 +2,12 @@
 // Cloud Transfer Relay (Rclone RC Daemon & 24/7 Relay Server + Supervisor) Settings UI
 
 import { t, tf } from './i18n.js';
-import { showAppAlert } from './dialogs.js';
+import { showAppAlert, showAppConfirm } from './dialogs.js';
 
 let relayPasswordWasSet = false;
 let relayPasswordClearRequested = false;
 let relaySupervisorActive = false;
+let relaySupervisorRemember = false;
 
 function clampNum(val, min, max, def) {
     const n = parseInt(val, 10);
@@ -30,27 +31,53 @@ function updateRelayProviderSections() {
     }
 }
 
-export function updateSupervisorUI(active, message = '', isError = false) {
+export function updateSupervisorUI(active, message = '', isError = false, remember = relaySupervisorRemember) {
     relaySupervisorActive = Boolean(active);
+    relaySupervisorRemember = Boolean(remember);
     const badge = document.getElementById('cloudrelay-supervisor-badge');
     const loginRow = document.getElementById('cloudrelay-sup-login-row');
     const activePanel = document.getElementById('cloudrelay-sup-active-panel');
+    const noteEl = document.getElementById('cloudrelay-sup-session-note');
     const resEl = document.getElementById('cloudrelay-sup-result');
 
     if (badge) {
+        // NOTE: no static data-i18n on this badge; text always reflects the real state.
         if (relaySupervisorActive) {
             badge.className = 'svc-badge svc-badge-running';
-            badge.textContent = `🛡️ ${t('settings_cloudrelay_sup_active', 'Aktif')}`;
+            badge.textContent = `🛡️ ${relaySupervisorRemember
+                ? t('settings_cloudrelay_sup_badge_remembered', 'Aktif (Kayıtlı)')
+                : t('settings_cloudrelay_sup_badge_temp', 'Aktif (Geçici)')}`;
         } else {
             badge.className = 'svc-badge svc-badge-uninstalled';
             badge.textContent = `⚪ ${t('settings_cloudrelay_sup_inactive', 'Pasif')}`;
         }
+    }
+    if (noteEl) {
+        noteEl.textContent = relaySupervisorRemember
+            ? t('settings_cloudrelay_sup_session_remembered_note', 'Kayıtlı oturum — 30 gün veya Çıkış / Admin iptali olana kadar geçerli.')
+            : t('settings_cloudrelay_sup_session_temp_note', 'Geçici oturum — uygulama kapanınca otomatik düşer.');
     }
     if (loginRow) loginRow.style.display = relaySupervisorActive ? 'none' : 'flex';
     if (activePanel) activePanel.style.display = relaySupervisorActive ? 'flex' : 'none';
     if (resEl && message !== '') {
         resEl.textContent = message;
         resEl.style.color = isError ? '#dc2626' : '#16a34a';
+    }
+}
+
+/** Re-checks the real session state on the server (works even while the relay checkbox is off). */
+export async function refreshCloudRelaySupervisorStatusUI() {
+    if (!window.go?.main?.App?.RelaySupervisorStatus) return;
+    try {
+        const st = await window.go.main.App.RelaySupervisorStatus();
+        updateSupervisorUI(Boolean(st?.active), '', false, Boolean(st?.remember));
+    } catch (err) {
+        // Server unreachable: keep the last known state, only surface the reason.
+        const resEl = document.getElementById('cloudrelay-sup-result');
+        if (resEl) {
+            resEl.textContent = `⚠️ ${err?.message || err}`;
+            resEl.style.color = '#d97706';
+        }
     }
 }
 
@@ -133,7 +160,7 @@ export function applyCloudRelayConfigToUI(cfg) {
     relayPasswordClearRequested = false;
     updateRelayPasswordHint();
     updateRelayProviderSections();
-    updateSupervisorUI(Boolean(r.supervisor_active), '');
+    updateSupervisorUI(Boolean(r.supervisor_active), '', false, Boolean(r.supervisor_remember));
     updateRelayStatusBadge(Boolean(r.enabled), null);
 }
 
@@ -270,57 +297,131 @@ export function setupCloudRelaySettingsUI(onAutoSave) {
         });
     }
 
-    // Supervisor controls
+    // Supervisor session controls (login / logout only)
     const supLoginBtn = document.getElementById('btn-cloudrelay-sup-login');
     const supPassInp = document.getElementById('cloudrelay-sup-password');
-    if (supLoginBtn) {
-        supLoginBtn.addEventListener('click', async () => {
-            const pw = supPassInp?.value || '';
-            if (!pw) return;
-            supLoginBtn.disabled = true;
-            try {
-                const res = await window.go.main.App.RelaySupervisorAuth(pw);
-                if (supPassInp) supPassInp.value = '';
-                updateSupervisorUI(Boolean(res?.active), t('settings_cloudrelay_sup_login_ok', '✅ Supervisor oturumu onaylandı.'), false);
-            } catch (err) {
-                updateSupervisorUI(false, `❌ ${err?.message || err}`, true);
-            } finally {
-                supLoginBtn.disabled = false;
-            }
-        });
-    }
-
-    const supChangeBtn = document.getElementById('btn-cloudrelay-sup-change-pass');
-    const supNewPassInp = document.getElementById('cloudrelay-sup-new-password');
-    if (supChangeBtn) {
-        supChangeBtn.addEventListener('click', async () => {
-            const newPw = supNewPassInp?.value || '';
-            if (newPw.length < 8) {
-                updateSupervisorUI(true, t('settings_cloudrelay_sup_weak_pass', '❌ Yeni parola en az 8 karakter olmalıdır.'), true);
-                return;
-            }
-            supChangeBtn.disabled = true;
-            try {
-                const res = await window.go.main.App.RelaySupervisorChangePassword('', newPw);
-                if (supNewPassInp) supNewPassInp.value = '';
-                updateSupervisorUI(Boolean(res?.active), t('settings_cloudrelay_sup_change_ok', '✅ Supervisor parolası değiştirildi; diğer cihazların oturumları düşürüldü.'), false);
-            } catch (err) {
-                updateSupervisorUI(relaySupervisorActive, `❌ ${err?.message || err}`, true);
-            } finally {
-                supChangeBtn.disabled = false;
-            }
-        });
-    }
+    const supRememberChk = document.getElementById('cloudrelay-sup-remember');
+    const doSupLogin = async () => {
+        const pw = supPassInp?.value || '';
+        if (!pw) return;
+        supLoginBtn.disabled = true;
+        try {
+            const res = await window.go.main.App.RelaySupervisorAuth(pw, Boolean(supRememberChk?.checked));
+            if (supPassInp) supPassInp.value = '';
+            updateSupervisorUI(Boolean(res?.active), t('settings_cloudrelay_sup_login_ok', '✅ Supervisor oturumu onaylandı.'), false, Boolean(res?.remember));
+        } catch (err) {
+            updateSupervisorUI(false, `❌ ${err?.message || err}`, true);
+        } finally {
+            supLoginBtn.disabled = false;
+        }
+    };
+    if (supLoginBtn) supLoginBtn.addEventListener('click', doSupLogin);
+    if (supPassInp) supPassInp.addEventListener('keydown', (e) => { if (e.key === 'Enter') doSupLogin(); });
 
     const supLogoutBtn = document.getElementById('btn-cloudrelay-sup-logout');
     if (supLogoutBtn) {
         supLogoutBtn.addEventListener('click', async () => {
             try {
                 await window.go.main.App.RelaySupervisorLogout();
-                updateSupervisorUI(false, t('settings_cloudrelay_sup_logout_ok', 'Supervisor oturumu kapatıldı.'), false);
+                updateSupervisorUI(false, t('settings_cloudrelay_sup_logout_ok', 'Supervisor oturumu kapatıldı.'), false, false);
             } catch (err) {
                 updateSupervisorUI(relaySupervisorActive, `❌ ${err?.message || err}`, true);
             }
+        });
+    }
+
+    // Admin operations: the Admin password is entered per action and never stored.
+    const adminPassInp = document.getElementById('cloudrelay-admin-password');
+    const adminResEl = document.getElementById('cloudrelay-admin-result');
+    const showAdminResult = (msg, isError) => {
+        if (!adminResEl) return;
+        adminResEl.textContent = msg;
+        adminResEl.style.color = isError ? '#dc2626' : '#16a34a';
+    };
+    const clearAdminFields = () => {
+        ['cloudrelay-admin-password', 'cloudrelay-admin-new-sup', 'cloudrelay-admin-new-sup2',
+            'cloudrelay-admin-new-admin', 'cloudrelay-admin-new-admin2'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.value = '';
+        });
+    };
+    const needAdminPass = () => {
+        const v = adminPassInp?.value || '';
+        if (!v) showAdminResult(t('settings_cloudrelay_admin_need_pass', '❌ Mevcut Admin parolasını girin.'), true);
+        return v;
+    };
+    const validateNewPair = (id1, id2) => {
+        const p1 = document.getElementById(id1)?.value || '';
+        const p2 = document.getElementById(id2)?.value || '';
+        if (p1.length < 8) {
+            showAdminResult(t('settings_cloudrelay_sup_weak_pass', '❌ Yeni parola en az 8 karakter olmalıdır.'), true);
+            return '';
+        }
+        if (p1 !== p2) {
+            showAdminResult(t('settings_cloudrelay_admin_mismatch', '❌ Yeni parolalar eşleşmiyor.'), true);
+            return '';
+        }
+        return p1;
+    };
+    const runAdminAction = async (btn, confirmKey, confirmFallback, fn) => {
+        const ok = await showAppConfirm(t(confirmKey, confirmFallback), t('settings_cloudrelay_admin_title', '👑 Ana Yönetici (Admin) İşlemleri'), { dangerous: true });
+        if (!ok) return;
+        btn.disabled = true;
+        try {
+            await fn();
+        } catch (err) {
+            showAdminResult(`❌ ${err?.message || err}`, true);
+        } finally {
+            btn.disabled = false;
+        }
+    };
+
+    const changeSupBtn = document.getElementById('btn-cloudrelay-admin-change-sup');
+    if (changeSupBtn) {
+        changeSupBtn.addEventListener('click', async () => {
+            const adminPw = needAdminPass();
+            if (!adminPw) return;
+            const newPw = validateNewPair('cloudrelay-admin-new-sup', 'cloudrelay-admin-new-sup2');
+            if (!newPw) return;
+            const keep = Boolean(document.getElementById('cloudrelay-admin-keep-session')?.checked);
+            await runAdminAction(changeSupBtn, 'settings_cloudrelay_admin_confirm_sup',
+                'Supervisor parolası değiştirilecek ve diğer tüm cihazların Supervisor oturumları sonlandırılacak. Devam edilsin mi?', async () => {
+                    const res = await window.go.main.App.RelaySupervisorChangePassword(adminPw, newPw, keep);
+                    clearAdminFields();
+                    updateSupervisorUI(Boolean(res?.active), '', false, Boolean(res?.remember));
+                    showAdminResult(t('settings_cloudrelay_admin_ok_sup', '✅ Supervisor parolası değiştirildi; diğer cihazların oturumları sonlandırıldı.'), false);
+                });
+        });
+    }
+
+    const revokeBtn = document.getElementById('btn-cloudrelay-admin-revoke');
+    if (revokeBtn) {
+        revokeBtn.addEventListener('click', async () => {
+            const adminPw = needAdminPass();
+            if (!adminPw) return;
+            await runAdminAction(revokeBtn, 'settings_cloudrelay_admin_confirm_revoke',
+                'Tüm cihazlardaki Supervisor oturumları (bu cihaz dahil) sonlandırılacak. Devam edilsin mi?', async () => {
+                    await window.go.main.App.RelaySupervisorRevokeAll(adminPw);
+                    clearAdminFields();
+                    updateSupervisorUI(false, '', false, false);
+                    showAdminResult(t('settings_cloudrelay_admin_ok_revoke', '✅ Tüm Supervisor oturumları sonlandırıldı.'), false);
+                });
+        });
+    }
+
+    const changeAdminBtn = document.getElementById('btn-cloudrelay-admin-change-admin');
+    if (changeAdminBtn) {
+        changeAdminBtn.addEventListener('click', async () => {
+            const adminPw = needAdminPass();
+            if (!adminPw) return;
+            const newPw = validateNewPair('cloudrelay-admin-new-admin', 'cloudrelay-admin-new-admin2');
+            if (!newPw) return;
+            await runAdminAction(changeAdminBtn, 'settings_cloudrelay_admin_confirm_admin',
+                'Admin parolası değiştirilecek. Devam edilsin mi?', async () => {
+                    await window.go.main.App.RelayAdminChangePassword(adminPw, newPw);
+                    clearAdminFields();
+                    showAdminResult(t('settings_cloudrelay_admin_ok_admin', '✅ Admin parolası değiştirildi.'), false);
+                });
         });
     }
 }

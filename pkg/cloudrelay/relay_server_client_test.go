@@ -109,7 +109,7 @@ func TestRelayServerClient_LifecycleSupervisorAndSSE(t *testing.T) {
 	}
 
 	// Rotate password -> old token rejected with ErrSupervisorTokenInvalid.
-	changed, err := cli.SupervisorChangePassword(context.Background(), "", "new-strong-pass")
+	changed, err := cli.SupervisorChangePassword(context.Background(), "admin-pass", "new-strong-pass", true)
 	if err != nil || changed.SupervisorToken != "tok-v2" {
 		t.Fatalf("SupervisorChangePassword failed: %+v err=%v", changed, err)
 	}

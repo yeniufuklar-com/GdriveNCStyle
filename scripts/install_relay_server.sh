@@ -34,6 +34,7 @@ set -euo pipefail
 #   --api-user USER        API username (default: relay)
 #   --api-pass STR         API password (auto-generated if empty)
 #   --supervisor-pass STR  Initial Supervisor password (auto-generated if empty)
+#   --admin-pass STR       Initial Admin password (auto-generated if empty)
 #   --no-tls               Disable TLS and bind to 127.0.0.1 only (behind Caddy/Nginx)
 #   -h, --help             Show this help message
 # ==============================================================================
@@ -50,6 +51,7 @@ MAX_PER_HOST="2"
 RELAY_API_USER="relay"
 RELAY_API_PASS=""
 SUPERVISOR_INIT_PASS=""
+ADMIN_INIT_PASS=""
 NO_TLS=0
 ENV_CONFIG_FILE=""
 ENV_CONFIG_EXPLICIT=0
@@ -95,6 +97,7 @@ load_env_file() {
             RELAY_API_USER) [[ -n "$val" ]] && RELAY_API_USER="$val" ;;
             RELAY_API_PASS) RELAY_API_PASS="$val" ;;
             SUPERVISOR_INIT_PASS) SUPERVISOR_INIT_PASS="$val" ;;
+            ADMIN_INIT_PASS) ADMIN_INIT_PASS="$val" ;;
             NO_TLS)
                 if [[ "$val" == "1" || "$val" == "true" || "$val" == "yes" ]]; then
                     NO_TLS=1
@@ -119,10 +122,10 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         -h|--help)
-            sed -n '4,39p' "$0"
+            sed -n '4,40p' "$0"
             exit 0
             ;;
-        --binary|--public-host|--port|--rclone-port|--max-concurrent|--max-per-host|--api-user|--api-pass|--supervisor-pass)
+        --binary|--public-host|--port|--rclone-port|--max-concurrent|--max-per-host|--api-user|--api-pass|--supervisor-pass|--admin-pass)
             shift 2
             ;;
         --no-tls)
@@ -155,6 +158,7 @@ while [[ $# -gt 0 ]]; do
         --api-user) RELAY_API_USER="$2"; shift 2 ;;
         --api-pass) RELAY_API_PASS="$2"; shift 2 ;;
         --supervisor-pass) SUPERVISOR_INIT_PASS="$2"; shift 2 ;;
+        --admin-pass) ADMIN_INIT_PASS="$2"; shift 2 ;;
         --no-tls) NO_TLS=1; shift ;;
         *)
             echo "Error: Unknown option: $1" >&2
@@ -227,6 +231,9 @@ else
     if [[ -z "$SUPERVISOR_INIT_PASS" ]]; then
         SUPERVISOR_INIT_PASS="$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-20)"
     fi
+    if [[ -z "$ADMIN_INIT_PASS" ]]; then
+        ADMIN_INIT_PASS="$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-20)"
+    fi
 fi
 
 LISTEN_ADDR="0.0.0.0:${PORT}"
@@ -284,6 +291,7 @@ RELAY_RCLONE_USER=${RELAY_RCLONE_USER}
 RELAY_RCLONE_PASS=${RELAY_RCLONE_PASS}
 RELAY_MASTER_KEY=${RELAY_MASTER_KEY}
 RELAY_SUPERVISOR_INIT_PASSWORD=${SUPERVISOR_INIT_PASS}
+RELAY_ADMIN_INIT_PASSWORD=${ADMIN_INIT_PASS}
 RELAY_MAX_CONCURRENT=${MAX_CONCURRENT}
 RELAY_MAX_PER_HOST=${MAX_PER_HOST}
 EOF
@@ -347,6 +355,7 @@ echo "  Endpoint URL        : ${ENDPOINT_URL}"
 echo "  Username            : ${RELAY_API_USER}"
 echo "  Password            : ${RELAY_API_PASS}"
 echo "  Supervisor Password : ${SUPERVISOR_INIT_PASS:-'(preserved from existing relay.env)'}"
+echo "  Admin Password      : ${ADMIN_INIT_PASS:-'(preserved / use: gdrivetools-relay reset-admin-password)'}"
 echo "  Max Concurrent      : ${MAX_CONCURRENT} (per host: ${MAX_PER_HOST})"
 if [[ -n "$CA_BASE64" ]]; then
     echo "  CA Certificate (Base64):"

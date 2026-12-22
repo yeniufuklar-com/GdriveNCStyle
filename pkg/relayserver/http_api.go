@@ -134,6 +134,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/supervisor/auth", s.withAPIAuth(s.handleSupervisorAuth))
 	s.mux.HandleFunc("GET /api/v1/supervisor/status", s.withAPIAuth(s.handleSupervisorStatus))
 	s.mux.HandleFunc("POST /api/v1/supervisor/password", s.withAPIAuth(s.handleSupervisorPassword))
+	s.mux.HandleFunc("POST /api/v1/supervisor/revoke-all", s.withAPIAuth(s.handleSupervisorRevokeAll))
+	s.mux.HandleFunc("POST /api/v1/admin/password", s.withAPIAuth(s.handleAdminPassword))
 
 	s.mux.HandleFunc("GET /api/v1/clients", s.withAPIAuth(s.handleListClients))
 
@@ -334,48 +336,19 @@ func (s *Server) handleSupervisorStatus(w http.ResponseWriter, _ *http.Request, 
 
 func (s *Server) handleSupervisorPassword(w http.ResponseWriter, r *http.Request, id reqIdentity) {
 	var req struct {
-		CurrentPassword string `json:"current_password"`
-		NewPassword     string `json:"new_password"`
+		AdminPassword string `json:"admin_password"`
+		NewPassword   string `json:"new_password"`
+		KeepSession   bool   `json:"keep_session"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", "geçersiz JSON gövdesi")
 		return
 	}
-	if len(req.NewPassword) < minSupervisorPassLen {
-		writeError(w, http.StatusBadRequest, "weak_password", fmt.Sprintf("yeni parola en az %d karakter olmalıdır", minSupervisorPassLen))
+	if !s.verifyAdmin(w, r, req.AdminPassword) {
 		return
 	}
-
-	authorized := id.isSupervisor
-	if !authorized {
-		ip := clientIPFromRequest(r)
-		now := s.nowFunc()
-		if allowed, retryAfter := s.guard.checkAllowed(ip, now); !allowed {
-			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-			writeError(w, http.StatusTooManyRequests, "rate_limited", "çok fazla başarısız deneme")
-			return
-		}
-		hash, _, err := s.store.GetSupervisorAuthState()
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error", "supervisor parolası okunamadı")
-			return
-		}
-		ok, vErr := VerifyPassword(req.CurrentPassword, hash)
-		if vErr != nil || !ok {
-			banned, retryAfter := s.guard.recordFailure(ip, now)
-			if banned {
-				w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-				writeError(w, http.StatusTooManyRequests, "rate_limited", "IP geçici olarak engellendi")
-				return
-			}
-			writeError(w, http.StatusUnauthorized, "invalid_password", "mevcut parola hatalı veya geçerli supervisor oturumu yok")
-			return
-		}
-		s.guard.recordSuccess(ip)
-		authorized = true
-	}
-	if !authorized {
-		writeError(w, http.StatusForbidden, "forbidden", "yetkisiz işlem")
+	if len(req.NewPassword) < minSupervisorPassLen {
+		writeError(w, http.StatusBadRequest, "weak_password", fmt.Sprintf("yeni parola en az %d karakter olmalıdır", minSupervisorPassLen))
 		return
 	}
 
@@ -391,6 +364,10 @@ func (s *Server) handleSupervisorPassword(w http.ResponseWriter, r *http.Request
 	}
 
 	now := s.nowFunc()
+	if !req.KeepSession {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "password_version": newVer})
+		return
+	}
 	expiresAt := now.Add(s.cfg.SupervisorTokenTTL)
 	newToken, err := SignSupervisorToken(s.masterKey, SupervisorClaims{
 		Version:   newVer,
@@ -408,6 +385,85 @@ func (s *Server) handleSupervisorPassword(w http.ResponseWriter, r *http.Request
 		"password_version": newVer,
 		"expires_at":       expiresAt.Format(time.RFC3339),
 	})
+}
+
+// verifyAdmin checks the Admin password with the shared brute-force guard.
+// On failure it writes the HTTP error response and returns false.
+func (s *Server) verifyAdmin(w http.ResponseWriter, r *http.Request, password string) bool {
+	ip := clientIPFromRequest(r)
+	now := s.nowFunc()
+	if allowed, retryAfter := s.guard.checkAllowed(ip, now); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "çok fazla başarısız deneme; lütfen daha sonra tekrar deneyin")
+		return false
+	}
+	hash, err := s.store.GetAdminHash()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "admin parolası okunamadı")
+		return false
+	}
+	ok, vErr := VerifyPassword(password, hash)
+	if vErr != nil || !ok {
+		banned, retryAfter := s.guard.recordFailure(ip, now)
+		if banned {
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			writeError(w, http.StatusTooManyRequests, "rate_limited", "IP geçici olarak engellendi")
+			return false
+		}
+		writeError(w, http.StatusUnauthorized, "invalid_admin_password", "admin parolası hatalı")
+		return false
+	}
+	s.guard.recordSuccess(ip)
+	return true
+}
+
+// handleSupervisorRevokeAll invalidates every supervisor session (Admin password required).
+func (s *Server) handleSupervisorRevokeAll(w http.ResponseWriter, r *http.Request, _ reqIdentity) {
+	var req struct {
+		AdminPassword string `json:"admin_password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "geçersiz JSON gövdesi")
+		return
+	}
+	if !s.verifyAdmin(w, r, req.AdminPassword) {
+		return
+	}
+	ver, err := s.store.BumpSupervisorVersion()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "oturumlar sonlandırılamadı")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "password_version": ver})
+}
+
+// handleAdminPassword rotates the Admin password (current Admin password required).
+func (s *Server) handleAdminPassword(w http.ResponseWriter, r *http.Request, _ reqIdentity) {
+	var req struct {
+		CurrentAdminPassword string `json:"current_admin_password"`
+		NewAdminPassword     string `json:"new_admin_password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "geçersiz JSON gövdesi")
+		return
+	}
+	if !s.verifyAdmin(w, r, req.CurrentAdminPassword) {
+		return
+	}
+	if len(req.NewAdminPassword) < minSupervisorPassLen {
+		writeError(w, http.StatusBadRequest, "weak_password", fmt.Sprintf("yeni parola en az %d karakter olmalıdır", minSupervisorPassLen))
+		return
+	}
+	h, err := HashPassword(req.NewAdminPassword)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "yeni parola hash'lenemedi")
+		return
+	}
+	if err := s.store.UpdateAdminPassword(h); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "admin parolası güncellenemedi")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleListClients(w http.ResponseWriter, _ *http.Request, id reqIdentity) {

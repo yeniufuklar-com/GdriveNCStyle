@@ -300,6 +300,123 @@ func (s *Store) EnsureSupervisorPassword(initialPass string) (string, error) {
 	return generated, nil
 }
 
+const (
+	metaAdminHash    = "admin_password_hash"
+	metaAdminVersion = "admin_password_version"
+)
+
+// HasSupervisorPassword reports whether a supervisor password hash is already stored.
+func (s *Store) HasSupervisorPassword() bool {
+	var v string
+	err := s.db.QueryRow(`SELECT value FROM relay_meta WHERE key = ?`, metaSupervisorHash).Scan(&v)
+	return err == nil && strings.TrimSpace(v) != ""
+}
+
+// EnsureAdminPassword initializes the Admin password hash if missing.
+// Priority: explicit initialPass > (seedFromSupervisor: copy current supervisor hash, for
+// seamless upgrades of existing installations) > random generated password (returned once).
+func (s *Store) EnsureAdminPassword(initialPass string, seedFromSupervisor bool) (string, error) {
+	var existing string
+	err := s.db.QueryRow(`SELECT value FROM relay_meta WHERE key = ?`, metaAdminHash).Scan(&existing)
+	if err == nil && strings.TrimSpace(existing) != "" {
+		return "", nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	plain := strings.TrimSpace(initialPass)
+	var hash, generated string
+	switch {
+	case plain != "":
+		h, hErr := HashPassword(plain)
+		if hErr != nil {
+			return "", hErr
+		}
+		hash = h
+	case seedFromSupervisor:
+		var supHash string
+		if qErr := s.db.QueryRow(`SELECT value FROM relay_meta WHERE key = ?`, metaSupervisorHash).Scan(&supHash); qErr == nil && strings.TrimSpace(supHash) != "" {
+			hash = supHash
+		}
+	}
+	if hash == "" {
+		g, gErr := GenerateRandomPassword(20)
+		if gErr != nil {
+			return "", gErr
+		}
+		h, hErr := HashPassword(g)
+		if hErr != nil {
+			return "", hErr
+		}
+		hash, generated = h, g
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO relay_meta(key, value) VALUES (?, ?)`, metaAdminHash, hash); err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO relay_meta(key, value) VALUES (?, ?)`, metaAdminVersion, "1"); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return generated, nil
+}
+
+// GetAdminHash returns the Admin password hash (falls back to the supervisor hash when the
+// admin hash has not been provisioned yet, so older databases keep working).
+func (s *Store) GetAdminHash() (string, error) {
+	var hash string
+	err := s.db.QueryRow(`SELECT value FROM relay_meta WHERE key = ?`, metaAdminHash).Scan(&hash)
+	if err == nil && strings.TrimSpace(hash) != "" {
+		return hash, nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	h, _, sErr := s.GetSupervisorAuthState()
+	return h, sErr
+}
+
+// UpdateAdminPassword replaces the Admin Argon2id hash and bumps the admin version.
+func (s *Store) UpdateAdminPassword(newHash string) error {
+	if strings.TrimSpace(newHash) == "" {
+		return errors.New("yeni parola hash'i boş olamaz")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var cur int64 = 1
+	var verStr string
+	if err := tx.QueryRow(`SELECT value FROM relay_meta WHERE key = ?`, metaAdminVersion).Scan(&verStr); err == nil {
+		if p, pErr := strconv.ParseInt(strings.TrimSpace(verStr), 10, 64); pErr == nil && p >= 1 {
+			cur = p
+		}
+	}
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO relay_meta(key, value) VALUES (?, ?)`, metaAdminHash, newHash); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO relay_meta(key, value) VALUES (?, ?)`, metaAdminVersion, FormatInt64(cur+1)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// BumpSupervisorVersion invalidates every issued supervisor token without changing the password.
+func (s *Store) BumpSupervisorVersion() (int64, error) {
+	hash, _, err := s.GetSupervisorAuthState()
+	if err != nil {
+		return 0, err
+	}
+	return s.UpdateSupervisorPassword(hash)
+}
+
 // GetSupervisorAuthState returns the stored Argon2id hash and current password version.
 func (s *Store) GetSupervisorAuthState() (string, int64, error) {
 	var hash string

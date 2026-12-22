@@ -468,10 +468,87 @@ func (a *App) RelayJobAction(remoteJobID string, action string, priority int) er
 	return nil
 }
 
-// RelaySupervisorAuth verifies the supervisor password against gdrivetools-relay and stores
-// the returned session token encrypted in config.json.
-func (a *App) RelaySupervisorAuth(password string) (*cloudrelay.RelaySupervisorStatusResponse, error) {
-	cli, err := a.activeRelayServerClient()
+// supervisorRelayClient returns a relay_server client for supervisor/admin operations. Unlike
+// activeRelayServerClient it works even when the "use cloud relay" checkbox is off, so the
+// Settings page can always show (and manage) the real server-side session state.
+func (a *App) supervisorRelayClient() (*cloudrelay.RelayServerClient, error) {
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		return nil, err
+	}
+	a.ensureCloudRelayClientIdentity(cfg)
+	rc := cfg.CloudRelayConfigValue()
+	if rc.Provider != config.CloudRelayProviderRelayServer || strings.TrimSpace(rc.EndpointURL) == "" {
+		return nil, fmt.Errorf("GDriveTools Bulut Röle Sunucusu yapılandırılmamış")
+	}
+	rc.Enabled = true
+	prov, err := cloudrelay.NewProvider(&rc)
+	if err != nil {
+		return nil, err
+	}
+	cli, ok := prov.(*cloudrelay.RelayServerClient)
+	if !ok {
+		return nil, fmt.Errorf("yapılandırılmış sağlayıcı relay_server değil")
+	}
+	return cli, nil
+}
+
+// storeSupervisorToken persists (or clears, when token is empty) this device's supervisor session.
+// remember=false keeps the token only for the current app run (cleared on startup/shutdown).
+func (a *App) storeSupervisorToken(token string, remember bool) error {
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		return err
+	}
+	if cfg.CloudRelay == nil {
+		cfg.CloudRelay = config.DefaultCloudRelayConfig()
+	}
+	if strings.TrimSpace(token) == "" {
+		cfg.CloudRelay.SupervisorToken = ""
+		cfg.CloudRelay.SupervisorRemember = false
+		cfg.CloudRelay.ClearSupervisorToken = true
+	} else {
+		cfg.CloudRelay.SupervisorToken = token
+		cfg.CloudRelay.SupervisorRemember = remember
+		cfg.CloudRelay.ClearSupervisorToken = false
+	}
+	if err := config.SaveConfig(cfg); err != nil {
+		return err
+	}
+	a.applyCloudRelayConfig(cfg)
+	if svc := a.activeShareServiceClient(); svc != nil {
+		_, _ = svc.ReloadConfig(a.opCtx())
+	}
+	return nil
+}
+
+// dropSessionOnlySupervisorToken removes a non-remembered supervisor token (app start / exit).
+func (a *App) dropSessionOnlySupervisorToken() {
+	cfg, err := config.LoadConfig()
+	if err != nil || cfg == nil || cfg.CloudRelay == nil {
+		return
+	}
+	if strings.TrimSpace(cfg.CloudRelay.SupervisorToken) == "" || cfg.CloudRelay.SupervisorRemember {
+		return
+	}
+	cfg.CloudRelay.SupervisorToken = ""
+	cfg.CloudRelay.ClearSupervisorToken = true
+	_ = config.SaveConfig(cfg)
+}
+
+func supervisorRememberFromConfig() bool {
+	cfg, err := config.LoadConfig()
+	if err != nil || cfg == nil || cfg.CloudRelay == nil {
+		return false
+	}
+	return cfg.CloudRelay.SupervisorRemember
+}
+
+// RelaySupervisorAuth verifies the supervisor password against gdrivetools-relay. With
+// remember=true the session token is kept encrypted in config.json (30 days); otherwise it
+// lives only until the app is closed.
+func (a *App) RelaySupervisorAuth(password string, remember bool) (*cloudrelay.RelaySupervisorStatusResponse, error) {
+	cli, err := a.supervisorRelayClient()
 	if err != nil {
 		return nil, err
 	}
@@ -482,90 +559,98 @@ func (a *App) RelaySupervisorAuth(password string) (*cloudrelay.RelaySupervisorS
 	if err != nil {
 		return nil, err
 	}
-
-	cfg, err := config.LoadConfig()
-	if err != nil {
+	if err := a.storeSupervisorToken(resp.SupervisorToken, remember); err != nil {
 		return nil, err
-	}
-	if cfg.CloudRelay == nil {
-		cfg.CloudRelay = config.DefaultCloudRelayConfig()
-	}
-	cfg.CloudRelay.SupervisorToken = resp.SupervisorToken
-	cfg.CloudRelay.ClearSupervisorToken = false
-	if err := config.SaveConfig(cfg); err != nil {
-		return nil, err
-	}
-	a.applyCloudRelayConfig(cfg)
-	if svc := a.activeShareServiceClient(); svc != nil {
-		_, _ = svc.ReloadConfig(a.opCtx())
 	}
 	return &cloudrelay.RelaySupervisorStatusResponse{
 		Active:          true,
 		PasswordVersion: resp.PasswordVersion,
+		Remember:        remember,
 	}, nil
 }
 
-// RelaySupervisorStatus checks whether this device currently holds a valid supervisor token.
+// RelaySupervisorStatus asks the server whether this device's stored session is still valid
+// (works even while the relay checkbox is off).
 func (a *App) RelaySupervisorStatus() (*cloudrelay.RelaySupervisorStatusResponse, error) {
-	cli, err := a.activeRelayServerClient()
-	if err != nil {
-		return &cloudrelay.RelaySupervisorStatusResponse{Active: false}, nil
-	}
-	if !cli.HasSupervisorToken() {
+	cli, err := a.supervisorRelayClient()
+	if err != nil || !cli.HasSupervisorToken() {
 		return &cloudrelay.RelaySupervisorStatusResponse{Active: false}, nil
 	}
 	ctx, cancel := context.WithTimeout(a.opCtx(), 6*time.Second)
 	defer cancel()
 
 	st, err := cli.SupervisorStatus(ctx)
+	if errors.Is(err, cloudrelay.ErrSupervisorTokenInvalid) {
+		a.clearLocalSupervisorToken()
+		return &cloudrelay.RelaySupervisorStatusResponse{Active: false}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	if st != nil && !st.Active {
 		a.clearLocalSupervisorToken()
+		return &cloudrelay.RelaySupervisorStatusResponse{Active: false}, nil
+	}
+	if st != nil {
+		st.Remember = supervisorRememberFromConfig()
 	}
 	return st, nil
 }
 
-// RelaySupervisorChangePassword updates the server's supervisor password and replaces the local
-// encrypted token with the newly issued one (all other devices' old tokens are invalidated).
-func (a *App) RelaySupervisorChangePassword(currentPassword, newPassword string) (*cloudrelay.RelaySupervisorStatusResponse, error) {
-	cli, err := a.activeRelayServerClient()
+// RelaySupervisorChangePassword (Admin only) sets a new Supervisor password. Every other
+// device's supervisor session is invalidated. keepSession signs this device in with the new
+// password; otherwise this device's session is cleared as well.
+func (a *App) RelaySupervisorChangePassword(adminPassword, newPassword string, keepSession bool) (*cloudrelay.RelaySupervisorStatusResponse, error) {
+	cli, err := a.supervisorRelayClient()
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(a.opCtx(), 10*time.Second)
 	defer cancel()
 
-	resp, err := cli.SupervisorChangePassword(ctx, currentPassword, newPassword)
-	if errors.Is(err, cloudrelay.ErrSupervisorTokenInvalid) {
-		a.clearLocalSupervisorToken()
-		return nil, err
-	}
+	resp, err := cli.SupervisorChangePassword(ctx, adminPassword, newPassword, keepSession)
 	if err != nil {
 		return nil, err
 	}
+	if keepSession && resp.SupervisorToken != "" {
+		remember := supervisorRememberFromConfig()
+		if err := a.storeSupervisorToken(resp.SupervisorToken, remember); err != nil {
+			return nil, err
+		}
+		return &cloudrelay.RelaySupervisorStatusResponse{Active: true, PasswordVersion: resp.PasswordVersion, Remember: remember}, nil
+	}
+	if err := a.storeSupervisorToken("", false); err != nil {
+		return nil, err
+	}
+	return &cloudrelay.RelaySupervisorStatusResponse{Active: false, PasswordVersion: resp.PasswordVersion}, nil
+}
 
-	cfg, err := config.LoadConfig()
+// RelaySupervisorRevokeAll (Admin only) terminates every device's supervisor session.
+func (a *App) RelaySupervisorRevokeAll(adminPassword string) (*cloudrelay.RelaySupervisorStatusResponse, error) {
+	cli, err := a.supervisorRelayClient()
 	if err != nil {
 		return nil, err
 	}
-	if cfg.CloudRelay == nil {
-		cfg.CloudRelay = config.DefaultCloudRelayConfig()
-	}
-	cfg.CloudRelay.SupervisorToken = resp.SupervisorToken
-	cfg.CloudRelay.ClearSupervisorToken = false
-	if err := config.SaveConfig(cfg); err != nil {
+	ctx, cancel := context.WithTimeout(a.opCtx(), 10*time.Second)
+	defer cancel()
+	if err := cli.SupervisorRevokeAll(ctx, adminPassword); err != nil {
 		return nil, err
 	}
-	a.applyCloudRelayConfig(cfg)
-	if svc := a.activeShareServiceClient(); svc != nil {
-		_, _ = svc.ReloadConfig(a.opCtx())
+	if err := a.storeSupervisorToken("", false); err != nil {
+		return nil, err
 	}
-	return &cloudrelay.RelaySupervisorStatusResponse{
-		Active:          true,
-		PasswordVersion: resp.PasswordVersion,
-	}, nil
+	return &cloudrelay.RelaySupervisorStatusResponse{Active: false}, nil
+}
+
+// RelayAdminChangePassword (Admin only) rotates the Admin password itself.
+func (a *App) RelayAdminChangePassword(currentAdminPassword, newAdminPassword string) error {
+	cli, err := a.supervisorRelayClient()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(a.opCtx(), 10*time.Second)
+	defer cancel()
+	return cli.AdminChangePassword(ctx, currentAdminPassword, newAdminPassword)
 }
 
 // RelaySupervisorLogout clears the locally stored supervisor session token.

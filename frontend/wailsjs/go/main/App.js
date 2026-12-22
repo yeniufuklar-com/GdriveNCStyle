@@ -546,6 +546,10 @@ export function RefreshGDriveAccountQuota(arg1) {
   return window['go']['main']['App']['RefreshGDriveAccountQuota'](arg1);
 }
 
+export function RelayAdminChangePassword(arg1, arg2) {
+  return window['go']['main']['App']['RelayAdminChangePassword'](arg1, arg2);
+}
+
 export function RelayGetClients() {
   return window['go']['main']['App']['RelayGetClients']();
 }
@@ -566,16 +570,20 @@ export function RelayJobAction(arg1, arg2, arg3) {
   return window['go']['main']['App']['RelayJobAction'](arg1, arg2, arg3);
 }
 
-export function RelaySupervisorAuth(arg1) {
-  return window['go']['main']['App']['RelaySupervisorAuth'](arg1);
+export function RelaySupervisorAuth(arg1, arg2) {
+  return window['go']['main']['App']['RelaySupervisorAuth'](arg1, arg2);
 }
 
-export function RelaySupervisorChangePassword(arg1, arg2) {
-  return window['go']['main']['App']['RelaySupervisorChangePassword'](arg1, arg2);
+export function RelaySupervisorChangePassword(arg1, arg2, arg3) {
+  return window['go']['main']['App']['RelaySupervisorChangePassword'](arg1, arg2, arg3);
 }
 
 export function RelaySupervisorLogout() {
   return window['go']['main']['App']['RelaySupervisorLogout']();
+}
+
+export function RelaySupervisorRevokeAll(arg1) {
+  return window['go']['main']['App']['RelaySupervisorRevokeAll'](arg1);
 }
 
 export function RelaySupervisorStatus() {

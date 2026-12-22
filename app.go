@@ -36,7 +36,7 @@ import (
 //go:embed lang/*.json
 var langFS embed.FS
 
-const AppVersion = "3.11.14"
+const AppVersion = "3.11.15"
 
 func (a *App) GetAppVersion() string {
 	return AppVersion
@@ -800,6 +800,7 @@ func (a *App) startup(ctx context.Context) {
 				a.ncManager.RegisterRemoteProfile(p)
 			}
 		}
+		a.dropSessionOnlySupervisorToken()
 		if hostMgr := a.ncManager.HostManager(); hostMgr != nil {
 			if cfg, err := config.LoadConfig(); err == nil && cfg != nil {
 				a.applyNCShareNetworkConfig(cfg)
@@ -1063,6 +1064,7 @@ func (a *App) stopTrayWatcher() <-chan struct{} {
 
 // shutdown is called when the app closes
 func (a *App) shutdown(ctx context.Context) {
+	a.dropSessionOnlySupervisorToken()
 	a.stopDirectRelaySyncLoop()
 	a.detachShareService()
 	a.stopTrayWatcher()

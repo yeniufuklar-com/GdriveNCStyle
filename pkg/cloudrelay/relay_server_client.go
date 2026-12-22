@@ -149,6 +149,7 @@ type RelaySupervisorAuthResponse struct {
 type RelaySupervisorStatusResponse struct {
 	Active          bool  `json:"active"`
 	PasswordVersion int64 `json:"password_version"`
+	Remember        bool  `json:"remember"`
 }
 
 // RelayEventsResponse is returned by GET /api/v1/events.
@@ -562,18 +563,43 @@ func (c *RelayServerClient) SupervisorStatus(ctx context.Context) (*RelaySupervi
 	return &out, err
 }
 
-// SupervisorChangePassword rotates the supervisor password and returns a fresh session token.
-func (c *RelayServerClient) SupervisorChangePassword(ctx context.Context, currentPassword, newPassword string) (*RelaySupervisorAuthResponse, error) {
+// SupervisorChangePassword rotates the supervisor password (Admin password required).
+// When keepSession is true the response carries a fresh supervisor token for this device;
+// otherwise every supervisor session (including this device) is invalidated.
+func (c *RelayServerClient) SupervisorChangePassword(ctx context.Context, adminPassword, newPassword string, keepSession bool) (*RelaySupervisorAuthResponse, error) {
 	var out RelaySupervisorAuthResponse
-	_, err := c.doJSON(ctx, http.MethodPost, "/api/v1/supervisor/password", map[string]string{
-		"current_password": currentPassword,
-		"new_password":     newPassword,
+	_, err := c.doJSON(ctx, http.MethodPost, "/api/v1/supervisor/password", map[string]any{
+		"admin_password": adminPassword,
+		"new_password":   newPassword,
+		"keep_session":   keepSession,
 	}, &out)
 	if err != nil {
 		return nil, err
 	}
-	c.SetSupervisorToken(out.SupervisorToken)
+	if keepSession && out.SupervisorToken != "" {
+		c.SetSupervisorToken(out.SupervisorToken)
+	} else {
+		c.SetSupervisorToken("")
+	}
 	return &out, nil
+}
+
+// SupervisorRevokeAll invalidates every supervisor session (Admin password required).
+func (c *RelayServerClient) SupervisorRevokeAll(ctx context.Context, adminPassword string) error {
+	_, err := c.doJSON(ctx, http.MethodPost, "/api/v1/supervisor/revoke-all", map[string]string{"admin_password": adminPassword}, nil)
+	if err == nil {
+		c.SetSupervisorToken("")
+	}
+	return err
+}
+
+// AdminChangePassword rotates the Admin password (current Admin password required).
+func (c *RelayServerClient) AdminChangePassword(ctx context.Context, currentAdminPassword, newAdminPassword string) error {
+	_, err := c.doJSON(ctx, http.MethodPost, "/api/v1/admin/password", map[string]string{
+		"current_admin_password": currentAdminPassword,
+		"new_admin_password":     newAdminPassword,
+	}, nil)
+	return err
 }
 
 // ListEventsSince performs cursor-based delta synchronization.
