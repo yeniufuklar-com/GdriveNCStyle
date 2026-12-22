@@ -91,7 +91,7 @@ Bu sekmeler büyük hacimli işler için uygundur. Büyük bir indirme, yükleme
 
 | Katman | Teknoloji / Kütüphane | Rol |
 | :--- | :--- | :--- |
-| **Çekirdek & IPC** | Go `1.27.4` · Wails `v2.15.0` | Çoklu platform masaüstü çatısı ve Go–JS köprüsü |
+| **Çekirdek & IPC** | Go `1.27.5` · Wails `v2.15.0` | Çoklu platform masaüstü çatısı ve Go–JS köprüsü |
 | **Ön Yüz (UI)** | Vite `5.4.21` · Vanilla ES6 JS · HTML5 · CSS3 | CSP uyumlu, sıfır framework bağımlılıklı modüler arayüz |
 | **Kalıcı Kuyruk** | `modernc.org/sqlite v1.62.0` | CGO'suz SQLite WAL kuyruk ve durum veritabanı |
 | **Google APIs** | `google.golang.org/api v0.287.1` · `oauth2 v0.37.0` | Drive v3 ve Gmail v1 çoklu hesap OAuth2 istemcileri |

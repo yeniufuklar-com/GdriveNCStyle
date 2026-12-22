@@ -752,6 +752,11 @@ console.log('\n--- Suite 9: Diff List Mode ---');
     assert.equal(declined.confirms.length, 1);
     assert.deepEqual(declined.diff, []);
     assert.deepEqual(declined.backend, [], 'declined Shift+Del warning must not delete');
+
+    // Accepted Shift+Del stays on the legacy permanent delete.
+    const accepted = await run({ permanent: true }, true);
+    assert.deepEqual(accepted.diff, [], 'Shift+Del must not be queued through the diff list');
+    assert.ok(accepted.backend.includes('NCDeletePermanent'), `Shift+Del must call the backend: ${accepted.backend}`);
 }
 console.log('✅ Suite 9 passed: Diff list mode verified.');
 

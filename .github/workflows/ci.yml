@@ -148,7 +148,7 @@ jobs:
         run: go test -v -count=1 ./...
 
       - name: Install Wails CLI
-        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.14.0
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.15.0
 
       - name: Build Production Windows Binary
         run: wails build

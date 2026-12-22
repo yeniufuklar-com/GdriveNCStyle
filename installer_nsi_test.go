@@ -298,6 +298,9 @@ func TestInstallerNSI_UpgradeStopsAndRestartsRunningService(t *testing.T) {
 	// a polite taskkill first and, unless it reports "no such process" (128),
 	// a forced one. nsExec::Exec keeps taskkill's output out of the log.
 	inOrder("StopRunningAppsForUpgrade", block("Function StopRunningAppsForUpgrade", "FunctionEnd"),
+		"Call QueryShareServiceState",
+		"${If} $R0 == 4",
+		"${OrIf} $R0 == 2",
 		"StrCpy $ShareServiceWasRunning 1",
 		`nsExec::ExecToLog '"$SYSDIR\sc.exe" stop ${SHARE_SERVICE_NAME}'`,
 		`nsExec::Exec '"$SYSDIR\taskkill.exe" /IM ${PRODUCT_EXECUTABLE}'`,
