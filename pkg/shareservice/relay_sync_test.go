@@ -419,3 +419,72 @@ func readServiceLog(t *testing.T, dir string) string {
 	}
 	return all.String()
 }
+
+// skippedRelay reports the given skipped item count for every job; a negative
+// count makes the job lookup fail.
+func skippedRelay(t *testing.T, events []cloudrelay.RelayEventInfo, skipped int64) *httptest.Server {
+	t.Helper()
+	base := fakeRelay(t, events, nil)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if id, ok := strings.CutPrefix(r.URL.Path, "/api/v1/jobs/"); ok {
+			if skipped < 0 {
+				http.NotFound(w, r)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(cloudrelay.RelayJobDetailResponse{
+				Job: cloudrelay.RelayJobInfo{ID: id, ClientID: "pc-1", OpType: "move", Status: "COMPLETED", SkippedItems: skipped},
+			})
+			return
+		}
+		base.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+func TestRelayMailReportsSkippedItems(t *testing.T) {
+	cases := []struct {
+		name, event string
+		skipped     int64
+		want, never []string
+	}{
+		{"completed with skips", "job.completed", 3, []string{"tamamlandı", "Atlanan öğe: 3"}, []string{"başarıyla"}},
+		{"completed clean", "job.completed", 0, []string{"başarıyla tamamlandı"}, []string{"Atlanan"}},
+		{"completed, job unreadable", "job.completed", -1, []string{"tamamlandı"}, []string{"başarıyla"}},
+		{"failed with skips", "job.failed", 2, []string{"hatayla sonlandı", "Atlanan öğe: 2"}, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			smtp := startFakeSMTP(t)
+			alerts := NewAlertDispatcher(mailConfig(t, smtp), nil, nil, filepath.Join(t.TempDir(), "s.json"))
+			w, _ := newMailWorker(t, skippedRelay(t, outcomeEvents(1, time.Now(), c.event), c.skipped).URL, alerts, 50*time.Millisecond)
+			w.Start(context.Background())
+			waitFor(t, "mail", 5*time.Second, func() bool { return len(smtp.received()) == 1 })
+			_, text := decodedMail(t, smtp.received()[0])
+			for _, s := range c.want {
+				if !strings.Contains(text, s) {
+					t.Errorf("mail misses %q:\n%s", s, text)
+				}
+			}
+			for _, s := range c.never {
+				if strings.Contains(text, s) {
+					t.Errorf("mail must not say %q:\n%s", s, text)
+				}
+			}
+		})
+	}
+}
+
+func TestRelaySummaryReportsSkippedItems(t *testing.T) {
+	smtp := startFakeSMTP(t)
+	alerts := NewAlertDispatcher(mailConfig(t, smtp), nil, nil, filepath.Join(t.TempDir(), "s.json"))
+	w, _ := newMailWorker(t, skippedRelay(t, outcomeEvents(2, time.Now(), "job.completed"), 4).URL, alerts, 300*time.Millisecond)
+	w.Start(context.Background())
+	waitFor(t, "summary mail", 5*time.Second, func() bool { return len(smtp.received()) == 1 })
+	_, text := decodedMail(t, smtp.received()[0])
+	for _, s := range []string{"Atlanan öğe: 8", "- rj-1: tamamlandı (4 öğe atlandı)"} {
+		if !strings.Contains(text, s) {
+			t.Errorf("summary misses %q:\n%s", s, text)
+		}
+	}
+}

@@ -27,6 +27,8 @@ type relayOutcomes struct {
 	completed, failed, quota int
 	lines                    []string
 	first                    cloudrelay.RelayEventInfo
+	firstSkipped             int64 // skipped items of the first job; negative: unknown
+	skipped                  int64 // skipped items over all jobs whose count is known
 }
 
 func (b *relayOutcomes) total() int { return b.completed + b.failed + b.quota }
@@ -286,8 +288,10 @@ func (w *RelaySyncWorker) applyEvent(ctx context.Context, cli *cloudrelay.RelayS
 		return true
 	}
 
+	skipped := int64(-1) // unknown unless the job can be read
 	if ev.JobID != "" {
 		if detail, err := cli.GetJob(ctx, ev.JobID, 0, 1); err == nil && detail != nil {
+			skipped = detail.Job.SkippedItems
 			_ = db.UpsertRemoteRelayJob(detail.Job, ev.Seq)
 		} else if ctx.Err() != nil {
 			return false
@@ -311,7 +315,7 @@ func (w *RelaySyncWorker) applyEvent(ctx context.Context, cli *cloudrelay.RelayS
 	w.broadcast("cloudrelay:event", ev)
 	if ev.EventType == "job.completed" || ev.EventType == "job.failed" || ev.EventType == "job.cancelled" || ev.EventType == "job.paused_quota" {
 		w.broadcast("cloudrelay:jobs-changed", map[string]any{"action": ev.EventType, "remote_job_id": ev.JobID, "seq": ev.Seq})
-		w.notifyOutcome(ev)
+		w.notifyOutcome(ev, skipped)
 	}
 	return true
 }
@@ -319,7 +323,7 @@ func (w *RelaySyncWorker) applyEvent(ctx context.Context, cli *cloudrelay.RelayS
 // notifyOutcome queues a job outcome for mailLoop; it never waits for mail.
 // Outcomes older than relayMailMaxAge are history (e.g. a first sync) and are
 // not mailed.
-func (w *RelaySyncWorker) notifyOutcome(ev cloudrelay.RelayEventInfo) {
+func (w *RelaySyncWorker) notifyOutcome(ev cloudrelay.RelayEventInfo, skipped int64) {
 	if w.alerts == nil {
 		return
 	}
@@ -345,6 +349,11 @@ func (w *RelaySyncWorker) notifyOutcome(ev cloudrelay.RelayEventInfo) {
 	}
 	if w.pending.total() == 1 {
 		w.pending.first = ev
+		w.pending.firstSkipped = skipped
+	}
+	if skipped > 0 && ev.EventType != "job.paused_quota" {
+		w.pending.skipped += skipped
+		label += fmt.Sprintf(" (%d öğe atlandı)", skipped)
 	}
 	if len(w.pending.lines) < relayMailMaxLines {
 		w.pending.lines = append(w.pending.lines, fmt.Sprintf("- %s: %s", ev.JobID, label))
@@ -394,6 +403,9 @@ func (w *RelaySyncWorker) sendOutcomes(ctx context.Context, batch relayOutcomes)
 		var body strings.Builder
 		fmt.Fprintf(&body, "%d bulut aktarım sonucu:\nTamamlanan: %d\nHatalı: %d\nKota nedeniyle duraklatılan: %d\n\n%s",
 			total, batch.completed, batch.failed, batch.quota, strings.Join(batch.lines, "\n"))
+		if batch.skipped > 0 {
+			fmt.Fprintf(&body, "\n\nAtlanan öğe: %d (ayrıntı için iş öğelerine bakın)", batch.skipped)
+		}
 		if rest := total - len(batch.lines); rest > 0 {
 			fmt.Fprintf(&body, "\n… ve %d iş daha", rest)
 		}
@@ -402,20 +414,29 @@ func (w *RelaySyncWorker) sendOutcomes(ctx context.Context, batch relayOutcomes)
 	}
 
 	ev := batch.first
+	note := ""
+	if batch.firstSkipped > 0 {
+		note = fmt.Sprintf("\nAtlanan öğe: %d (ayrıntı için iş öğelerine bakın)", batch.firstSkipped)
+	}
 	switch ev.EventType {
 	case "job.completed":
+		// Only a job known to have skipped nothing is called fully successful.
+		result := "tamamlandı."
+		if batch.firstSkipped == 0 {
+			result = "başarıyla tamamlandı."
+		}
 		w.alerts.NotifyContext(ctx,
 			"cloudrelay",
 			"completed:"+ev.JobID,
 			brandedMailSubject("Bulut Aktarım Tamamlandı", ""),
-			fmt.Sprintf("Bulut aktarım işi (%s) başarıyla tamamlandı.", ev.JobID),
+			fmt.Sprintf("Bulut aktarım işi (%s) %s%s", ev.JobID, result, note),
 		)
 	case "job.failed":
 		w.alerts.NotifyContext(ctx,
 			"cloudrelay",
 			"failed:"+ev.JobID,
 			brandedMailSubject("Bulut Aktarım Hatası", ""),
-			fmt.Sprintf("Bulut aktarım işi (%s) hatayla sonlandı.\nDetay: %s", ev.JobID, ev.PayloadJSON),
+			fmt.Sprintf("Bulut aktarım işi (%s) hatayla sonlandı.\nDetay: %s%s", ev.JobID, ev.PayloadJSON, note),
 		)
 	case "job.paused_quota":
 		w.alerts.NotifyContext(ctx,
