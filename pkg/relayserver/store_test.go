@@ -1,6 +1,7 @@
 package relayserver
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -121,5 +122,72 @@ func TestStore_RoundRobinAndMaxPerHost(t *testing.T) {
 	j3, _, err := st.PickNextRunnableItem(map[string]int{"ftp://host1:21": 1}, 1, "client-b")
 	if err != nil || j3 != nil {
 		t.Fatalf("expected nil due to maxPerHost=1 on host1, got %+v err=%v", j3, err)
+	}
+}
+
+func TestStore_ResumeAndRetryCredentialPresence(t *testing.T) {
+	st := openTestStore(t)
+	exp := time.Now().UTC().Add(time.Hour)
+	req := CreateJobRequest{
+		OpType:           OpTypeCopy,
+		ScanMode:         ScanModeManifest,
+		ManifestComplete: true,
+		ManifestItems:    []SubmitRootItem{{Path: "a.bin", Name: "a.bin", Size: 10}},
+	}
+
+	job, _, err := st.CreateJob("pc-resume", "PC Resume", req, []byte("encrypted-creds"), exp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PauseJob(job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResumeJob(job.ID); err != nil {
+		t.Fatalf("resume with credentials must succeed (RawBytes RowScan regression): %v", err)
+	}
+	afterResume, err := st.GetJob(job.ID)
+	if err != nil || afterResume.Status != JobStatusPending {
+		t.Fatalf("expected PENDING after resume, got %+v err=%v", afterResume, err)
+	}
+
+	// RetryFailedItems used the same disallowed sql.RawBytes scan.
+	if _, err := st.db.Exec(`UPDATE relay_items SET status = ?, error = 'boom' WHERE job_id = ?`, ItemStatusFailed, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PauseJob(job.ID); err != nil {
+		t.Fatal(err)
+	}
+	retried, err := st.RetryFailedItems(job.ID)
+	if err != nil || retried != 1 {
+		t.Fatalf("retry with credentials must succeed: retried=%d err=%v", retried, err)
+	}
+	afterRetry, err := st.GetJob(job.ID)
+	if err != nil || afterRetry.Status != JobStatusPending {
+		t.Fatalf("expected PENDING after retry, got %+v err=%v", afterRetry, err)
+	}
+	var itemStatus string
+	if err := st.db.QueryRow(`SELECT status FROM relay_items WHERE job_id = ? LIMIT 1`, job.ID).Scan(&itemStatus); err != nil {
+		t.Fatal(err)
+	}
+	if itemStatus != ItemStatusPending {
+		t.Fatalf("expected failed item back to PENDING, got %s", itemStatus)
+	}
+
+	// A job whose credentials were shredded must still report ErrCredentialsMissing.
+	noCreds, _, err := st.CreateJob("pc-nocred", "PC NoCred", req, nil, exp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PauseJob(noCreds.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResumeJob(noCreds.ID); !errors.Is(err, ErrCredentialsMissing) {
+		t.Fatalf("resume without credentials expected ErrCredentialsMissing, got %v", err)
+	}
+	if _, err := st.db.Exec(`UPDATE relay_items SET status = ?, error = 'boom' WHERE job_id = ?`, ItemStatusFailed, noCreds.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RetryFailedItems(noCreds.ID); !errors.Is(err, ErrCredentialsMissing) {
+		t.Fatalf("retry without credentials expected ErrCredentialsMissing, got %v", err)
 	}
 }

@@ -1971,8 +1971,10 @@ func (s *Store) ResumeJob(jobID string) error {
 	defer func() { _ = tx.Rollback() }()
 
 	var status, clientID string
-	var hasCred sql.RawBytes
-	err = tx.QueryRow(`SELECT status, client_id, cred_envelope_enc FROM relay_jobs WHERE id = ?`, jobID).
+	var hasCred int
+	err = tx.QueryRow(`SELECT status, client_id,
+		(cred_envelope_enc IS NOT NULL AND length(cred_envelope_enc) > 0) AS has_credentials
+		FROM relay_jobs WHERE id = ?`, jobID).
 		Scan(&status, &clientID, &hasCred)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
@@ -1983,7 +1985,7 @@ func (s *Store) ResumeJob(jobID string) error {
 	if status != JobStatusPaused && status != JobStatusPausedQuota {
 		return ErrInvalidState
 	}
-	if len(hasCred) == 0 {
+	if hasCred == 0 {
 		return ErrCredentialsMissing
 	}
 
@@ -2045,8 +2047,10 @@ func (s *Store) RetryFailedItems(jobID string) (int64, error) {
 	defer func() { _ = tx.Rollback() }()
 
 	var status, clientID string
-	var hasCred sql.RawBytes
-	err = tx.QueryRow(`SELECT status, client_id, cred_envelope_enc FROM relay_jobs WHERE id = ?`, jobID).
+	var hasCred int
+	err = tx.QueryRow(`SELECT status, client_id,
+		(cred_envelope_enc IS NOT NULL AND length(cred_envelope_enc) > 0) AS has_credentials
+		FROM relay_jobs WHERE id = ?`, jobID).
 		Scan(&status, &clientID, &hasCred)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
@@ -2057,7 +2061,7 @@ func (s *Store) RetryFailedItems(jobID string) (int64, error) {
 	if status != JobStatusFailed && status != JobStatusPaused && status != JobStatusPausedQuota {
 		return 0, ErrInvalidState
 	}
-	if len(hasCred) == 0 {
+	if hasCred == 0 {
 		return 0, ErrCredentialsMissing
 	}
 
