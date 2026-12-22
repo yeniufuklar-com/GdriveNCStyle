@@ -902,14 +902,27 @@ const (
 var errQueueClosed = errors.New("kuyruk veritabanı kapalı")
 
 // insertClaim records a claim; unlike RecordItem a closed database is an error.
-func (q *QueueDB) insertClaim(jobID, srcPath, tgtDir string, size int64, value string) error {
+func (q *QueueDB) insertClaim(jobID, srcPath, tgtDir string, size int64, value string) (int64, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.db == nil {
+		return 0, errQueueClosed
+	}
+	res, err := q.db.Exec(`INSERT INTO queue_items (job_id, src_path, tgt_dir, size, status, error_msg) VALUES (?, ?, ?, ?, ?, ?);`,
+		jobID, srcPath, tgtDir, size, queueItemStatusClaimed, value)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (q *QueueDB) deleteItem(id int64) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.db == nil {
 		return errQueueClosed
 	}
-	_, err := q.db.Exec(`INSERT INTO queue_items (job_id, src_path, tgt_dir, size, status, error_msg) VALUES (?, ?, ?, ?, ?, ?);`,
-		jobID, srcPath, tgtDir, size, queueItemStatusClaimed, value)
+	_, err := q.db.Exec(`DELETE FROM queue_items WHERE id = ?;`, id)
 	return err
 }
 

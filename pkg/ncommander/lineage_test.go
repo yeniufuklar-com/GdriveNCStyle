@@ -22,8 +22,9 @@ import (
 
 type linEngine struct {
 	*TransferEngine
-	mu   sync.Mutex
-	logs []string
+	mu       sync.Mutex
+	logs     []string
+	finished finishLog
 }
 
 func newLinEngine(t *testing.T, qdb *QueueDB, resolve func(string) (FileSource, error)) *linEngine {
@@ -33,7 +34,7 @@ func newLinEngine(t *testing.T, qdb *QueueDB, resolve func(string) (FileSource, 
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		l.logs = append(l.logs, level+" "+msg)
-	}, nil)
+	}, l.finished.add)
 	l.SetQueueDB(qdb)
 	if resolve == nil {
 		resolve = func(string) (FileSource, error) { return NewLocalFileSource(), nil }
@@ -582,7 +583,7 @@ func TestLineageSurvivesResume(t *testing.T) {
 	if err := f.qdb.EnqueueLineageJob(rec, "j1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.qdb.insertClaim("j1", "/s/a", f.dst, 1, "a"); err != nil {
+	if _, err := f.qdb.insertClaim("j1", "/s/a", f.dst, 1, "a"); err != nil {
 		t.Fatal(err)
 	}
 	for _, step := range [][2]string{{"j1", "j2"}, {"j2", "j3"}} {
@@ -594,6 +595,299 @@ func TestLineageSurvivesResume(t *testing.T) {
 		items, err := f.qdb.lineageItems(id)
 		if err != nil || len(items) != 1 || items[0].JobID != "j3" {
 			t.Fatalf("%s sees %+v (%v), want the claim now held by j3", id, items, err)
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Running an item again: the normal path decides, never the path alone
+// ---------------------------------------------------------------------------
+
+type finishLog struct {
+	mu     sync.Mutex
+	events []TransferFinishEvent
+}
+
+func (l *linEngine) captureFinish() *finishLog {
+	f := &l.finished
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.events = nil // only events from now on
+	return f
+}
+
+func (f *finishLog) add(_ string, d interface{}) {
+	if fe, ok := d.(TransferFinishEvent); ok {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.events = append(f.events, fe)
+	}
+}
+
+func (f *finishLog) last(t *testing.T) TransferFinishEvent {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		f.mu.Lock()
+		n := len(f.events)
+		var ev TransferFinishEvent
+		if n > 0 {
+			ev, f.events = f.events[n-1], nil
+		}
+		f.mu.Unlock()
+		if n > 0 {
+			return ev
+		}
+	}
+	t.Fatal("no finish event")
+	return TransferFinishEvent{}
+}
+
+// completedOnce: a.txt failed in the first job and was transferred by a retry
+// of it; the returned ID is the first job's.
+func completedOnce(t *testing.T, op OperationType, policy ConflictAction) (retryFixture, *linEngine, string, string) {
+	t.Helper()
+	f := newRetryFixture(t)
+	dir := filepath.Join(f.src, "F")
+	a := filepath.Join(dir, "a.txt")
+	writeTestFile(t, a, "old version")
+	e := newLinEngine(t, f.qdb, nil)
+	useHook(t, failNames("*"))
+	startMove(t, e, op, dir, f.dst, policy)
+	first := jobIDs(t, f.qdb)[0]
+	useHook(t, failNames())
+	retry(t, e, first)
+	assertFile(t, filepath.Join(f.dst, "F", "a.txt"), "old version")
+	return f, e, a, first
+}
+
+func TestRetryOfACompletedItemSeesAnEditedSource(t *testing.T) {
+	want := map[ConflictAction][]string{
+		ConflictOverwrite:       {"the new version"},
+		ConflictAlwaysOverwrite: {"the new version"},
+		ConflictMD5Verify:       {"the new version"},
+		ConflictSmartSkip:       {"old version", "the new version"},
+	}
+	for policy, expected := range want {
+		t.Run(string(policy), func(t *testing.T) {
+			f, e, a, first := completedOnce(t, OpCopy, policy)
+			writeTestFile(t, a, "the new version")
+			retry(t, e, first)
+			if got := contents(t, f.dst); fmt.Sprint(got) != fmt.Sprint(expected) {
+				t.Fatalf("target = %q, want %q", got, expected)
+			}
+		})
+	}
+}
+
+func TestRetryOfACompletedItemRestoresADeletedTarget(t *testing.T) {
+	f, e, _, first := completedOnce(t, OpCopy, ConflictOverwrite)
+	if err := os.Remove(filepath.Join(f.dst, "F", "a.txt")); err != nil {
+		t.Fatal(err)
+	}
+	retry(t, e, first)
+	assertFile(t, filepath.Join(f.dst, "F", "a.txt"), "old version")
+}
+
+func TestRetryOfAnUnchangedCompletedItemIsSkippedAsIdentical(t *testing.T) {
+	for _, policy := range []ConflictAction{ConflictOverwrite, ConflictSmartSkip, ConflictKeepBoth} {
+		t.Run(string(policy), func(t *testing.T) {
+			f, e, _, first := completedOnce(t, OpCopy, policy)
+			retry(t, e, first)
+			if got := contents(t, f.dst); len(got) != 1 {
+				t.Fatalf("target = %q", got)
+			}
+		})
+	}
+}
+
+func TestRetryOfAMovedItemIsQuiet(t *testing.T) {
+	f, e, a, first := completedOnce(t, OpMove, ConflictOverwrite)
+	assertMissing(t, a)
+	fin := e.captureFinish()
+	e.mu.Lock()
+	e.logs = nil
+	e.mu.Unlock()
+	retry(t, e, first)
+	ev := fin.last(t)
+	if ev.Total != 0 || ev.Processed != 0 || len(ev.Errors) != 0 {
+		t.Fatalf("finish = %+v, want nothing transferred and no error", ev)
+	}
+	if e.logged("ERROR") || e.logged("WARNING", a) {
+		t.Fatalf("noise: %q", e.logs)
+	}
+	if !e.logged("INFO", a, "daha önce") {
+		t.Fatalf("not reported: %q", e.logs)
+	}
+	assertFile(t, filepath.Join(f.dst, "F", "a.txt"), "old version")
+}
+
+// A new file at the path of one a move already took away is another file.
+func TestRetryNeverOverwritesAMovedFileWithItsSuccessor(t *testing.T) {
+	for _, policy := range overwritingPolicies {
+		t.Run(string(policy), func(t *testing.T) {
+			f, e, a, first := completedOnce(t, OpMove, policy)
+			writeTestFile(t, a, "a different file")
+			retry(t, e, first)
+			got := contents(t, f.dst)
+			if countOf(got, "old version") != 1 || countOf(got, "a different file") != 1 {
+				t.Fatalf("target = %q", got)
+			}
+		})
+	}
+}
+
+// Two Drive files with one path: none is ever reported done while untransferred.
+func TestRetryTransfersTheSecondDriveTwin(t *testing.T) {
+	for _, policy := range []ConflictAction{ConflictOverwrite, ConflictSmartSkip} {
+		t.Run(string(policy), func(t *testing.T) {
+			src, m := newMockDriveSource(t, false)
+			folder := m.AddFolder("root", "F")
+			m.AddFile(&simulation.MockFile{ID: "one", Name: "dup.txt", Parents: []string{folder}, Content: []byte("content of one")})
+			m.AddFile(&simulation.MockFile{ID: "two", Name: "dup.txt", Parents: []string{folder}, Content: []byte("content of two, longer")})
+			f := newRetryFixture(t)
+			e := newLinEngine(t, f.qdb, func(kind string) (FileSource, error) {
+				if kind == string(SourceLocal) {
+					return NewLocalFileSource(), nil
+				}
+				return src, nil
+			})
+			useHook(t, failNames("*"))
+			e.StartTransfer(context.Background(), OpMove, src, []string{"/F"}, NewLocalFileSource(), f.dst, policy, 1, 0)
+			waitIdle(t, e.TransferEngine)
+			first := jobIDs(t, f.qdb)[0]
+			useHook(t, failNames())
+			retry(t, e, first)
+			if got := contents(t, f.dst); len(got) != 1 {
+				t.Fatalf("after retry 1: %q", got)
+			}
+			fin := e.captureFinish()
+			retry(t, e, first)
+			ev := fin.last(t)
+			got := contents(t, f.dst)
+			if countOf(got, "content of one") != 1 || countOf(got, "content of two, longer") != 1 {
+				t.Fatalf("target = %q (finish %+v)", got, ev)
+			}
+		})
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Relay: the unsettled marker is stored before the copy starts
+// ---------------------------------------------------------------------------
+
+func relayFixture(t *testing.T, copyFn func(call int, task TransferTask, path string) error) (retryFixture, string, *[]string, anyPairRelay) {
+	t.Helper()
+	f := newRetryFixture(t)
+	a := filepath.Join(f.src, "f.txt")
+	writeTestFile(t, a, contentA)
+	var names []string
+	b := &fakeCloudRelayBridge{enabled: true}
+	b.copyFn = func(_ context.Context, _ string, task TransferTask, dir, name string, _ func(int64, int64)) error {
+		names = append(names, name)
+		return copyFn(len(names), task, filepath.Join(dir, name))
+	}
+	return f, a, &names, anyPairRelay{b}
+}
+
+func TestKillDuringARelayCopyLeavesTheTargetToRclone(t *testing.T) {
+	var f retryFixture
+	f, a, names, relay := relayFixture(t, func(call int, task TransferTask, path string) error {
+		if call == 1 {
+			_ = f.qdb.Close() // nothing after this is recorded
+			return context.Canceled
+		}
+		return os.WriteFile(path, []byte(contentA), 0o644)
+	})
+	e := newLinEngine(t, f.qdb, nil)
+	e.SetCloudRelay(relay)
+	startMove(t, e, OpMove, a, f.dst, ConflictOverwrite)
+
+	qdb, err := NewQueueDB(filepath.Join(f.root, "queue.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = qdb.Close() })
+	e = newLinEngine(t, qdb, nil)
+	e.SetCloudRelay(relay)
+	if _, err := e.startTransferDetails(context.Background(), OpMove, NewLocalFileSource(), detailsForPaths([]string{a}), NewLocalFileSource(), f.dst,
+		ConflictOverwrite, 1, 0, map[string]struct{}{}, jobIDs(t, qdb)[0], "", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, e.TransferEngine)
+	if len(*names) != 2 || (*names)[1] == "f.txt" {
+		t.Fatalf("relay targets = %v, want the resumed job elsewhere", *names)
+	}
+}
+
+func TestFailedRelayCopyReplacesItsOwnTarget(t *testing.T) {
+	f, a, names, relay := relayFixture(t, func(call int, task TransferTask, path string) error {
+		if call == 1 {
+			_ = os.WriteFile(path, []byte("partial"), 0o644)
+			return errors.New("quota")
+		}
+		return os.WriteFile(path, []byte(contentA), 0o644)
+	})
+	e := newLinEngine(t, f.qdb, nil)
+	e.SetCloudRelay(relay)
+	startMove(t, e, OpCopy, a, f.dst, ConflictOverwrite)
+	retry(t, e, jobIDs(t, f.qdb)[0])
+	if fmt.Sprint(*names) != "[f.txt f.txt]" {
+		t.Fatalf("relay targets = %v", *names)
+	}
+	var left int
+	if err := f.qdb.db.QueryRow(`SELECT COUNT(*) FROM queue_items WHERE status = 'CLAIMED' AND src_path = ''`).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("%d unsettled markers left (%v)", left, err)
+	}
+}
+
+func TestUnconfirmedRelayMessageNamesTheNextStep(t *testing.T) {
+	f, a, _, relay := relayFixture(t, func(int, TransferTask, string) error {
+		return &cloudrelay.UnconfirmedJobError{Cause: errors.New("status lost")}
+	})
+	e := newLinEngine(t, f.qdb, nil)
+	e.SetCloudRelay(relay)
+	startMove(t, e, OpCopy, a, f.dst, ConflictOverwrite)
+	if !e.logged("ERROR", "Hedef klasörü kontrol edin", "numaralı") {
+		t.Fatalf("no next step: %q", e.logs)
+	}
+}
+
+// A file name may contain the claim separator.
+func TestClaimOfANameWithTheSeparator(t *testing.T) {
+	f := newRetryFixture(t)
+	a, b := filepath.Join(f.src, "a", "n\x1f1.txt"), filepath.Join(f.src, "b", "n\x1f1.txt")
+	writeTestFile(t, a, contentA)
+	writeTestFile(t, b, contentB)
+	e := newLinEngine(t, f.qdb, nil)
+	only := func(src string) func(TransferTask) error {
+		return func(task TransferTask) error {
+			if task.SourcePath != src {
+				return errors.New("offline")
+			}
+			return nil
+		}
+	}
+	useHook(t, failNames("*"))
+	e.StartTransfer(context.Background(), OpMove, NewLocalFileSource(), []string{a, b}, NewLocalFileSource(), f.dst, ConflictOverwrite, 1, 0)
+	waitIdle(t, e.TransferEngine)
+	first := jobIDs(t, f.qdb)[0]
+	useHook(t, only(a))
+	retry(t, e, first)
+	useHook(t, only(b))
+	retry(t, e, first)
+	assertBothSurvive(t, f.dst)
+}
+
+func TestClaimEncoding(t *testing.T) {
+	for _, c := range [][2]string{{"a.txt", ""}, {"a.txt", "id1"}, {"n\x1f1", ""}, {"n\x1f1", "id1"}} {
+		if name, id := decodeClaim(encodeClaim(c[0], c[1])); name != c[0] || id != c[1] {
+			t.Fatalf("%q decoded as %q, %q", c, name, id)
+		}
+	}
+	// Rows of the previous format.
+	for value, want := range map[string][2]string{"a.txt": {"a.txt", ""}, "a.txt\x1fid1": {"a.txt", "id1"}} {
+		if name, id := decodeClaim(value); name != want[0] || id != want[1] {
+			t.Fatalf("%q decoded as %q, %q", value, name, id)
 		}
 	}
 }

@@ -2203,7 +2203,7 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 			e.emitProgressThrottled(true)
 			close(taskChan)
 		}()
-		var scanOpts scanEnqueueOpts
+		scanOpts := scanEnqueueOpts{claims: claims}
 		if job.Resumed {
 			scanOpts.alreadyCompleted = job.AlreadyCompleted
 			// The carried COMPLETED items now belong to this job's record.
@@ -2257,19 +2257,10 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 					return
 				}
 
-				_, done := job.AlreadyCompleted[task.SourcePath]
-				earlier := !done && claims.completedElsewhere(task.SourcePath)
-				if earlier {
-					// Retry pressed again, or queued twice: not transferred again.
-					e.log("INFO", i18n.Tf("log_operations_080", "NCommander: '%s' bu işin başka bir denemesinde daha önce tamamlandı; yeniden aktarılmadı.", task.SourceName))
-					if task.Op == OpMove {
-						e.taintPath(task.SourceFs.Kind(), task.SourcePath)
-					}
-				}
-				if done || earlier {
+				if _, done := job.AlreadyCompleted[task.SourcePath]; done {
 					// Resumed job: transferred by the earlier (halted) run.
 					targetDirs.markFilled(task.TargetDir) // WP7: holds that file
-					if e.queueDB != nil && job.ID != "" && (earlier || !job.CompletedCarried) {
+					if e.queueDB != nil && job.ID != "" && !job.CompletedCarried {
 						_ = e.queueDB.RecordItem(job.ID, task.SourcePath, task.TargetDir, task.Size, "COMPLETED", "")
 					}
 					e.processedBytes.Add(task.Size)
@@ -2643,6 +2634,27 @@ type scanEnqueueOpts struct {
 	// completedSizes: recorded sizes of those paths (nil: unknown, the
 	// comparison is then relaxed for folders with completed paths).
 	completedSizes map[string]int64
+	// claims of the job's lineage (nil: none).
+	claims *jobClaims
+}
+
+// sourceGone reports that the source is certainly no longer there.
+func sourceGone(ctx context.Context, fs FileSource, parentDir, name, p string) bool {
+	list, err := fs.List(ctx, parentDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+		_, err = fs.Stat(ctx, p)
+		return errors.Is(err, os.ErrNotExist)
+	}
+	for i := range list {
+		if list[i].Name == name {
+			return false
+		}
+	}
+	_, err = fs.Stat(ctx, p)
+	return errors.Is(err, os.ErrNotExist)
 }
 
 func (e *TransferEngine) streamScanAndEnqueueOpts(
@@ -2716,6 +2728,14 @@ func (e *TransferEngine) streamScanAndEnqueueOpts(
 		} else if srcFs.Kind() != SourceLocal {
 			baseName = path.Base(itemPath)
 			parentDir = path.Dir(itemPath)
+		}
+
+		// An earlier attempt of the lineage moved it away: nothing to do, no
+		// error. (A resumed job's own completed items are handled as before.)
+		if _, resumed := opts.alreadyCompleted[itemPath]; op == OpMove && !resumed && opts.claims.completedBefore(itemPath) &&
+			sourceGone(ctx, srcFs, parentDir, baseName, itemPath) {
+			e.log("INFO", i18n.Tf("log_operations_082", "NCommander: '%s' bu işin başka bir denemesinde daha önce taşınmıştı; kaynakta artık yok.", itemPath))
+			continue
 		}
 
 		// Find item info in parent cache
@@ -3698,6 +3718,25 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 		targetEntry = nil
 	}
 
+	// Transferred by an earlier attempt and unchanged there: skipped as
+	// identical (a move still deletes its proven source).
+	if conflict != ConflictSkip {
+		for _, name := range claims.ownCopies(task, finalTargetDir, srcID) {
+			copyPath := joinPath(task.TargetFs.Kind(), finalTargetDir, name)
+			entry, err := task.TargetFs.Stat(ctx, copyPath)
+			if err != nil || entry == nil || !e.provenIdentical(ctx, task, copyPath, entry) {
+				continue
+			}
+			finalTargetName = name
+			e.log("INFO", i18n.Tf("log_operations_080", "NCommander: '%s' bu işin başka bir denemesinde daha önce aktarılmıştı ve hedefte aynı; aktarım atlandı.", task.SourceName))
+			e.processedBytes.Add(task.Size)
+			if err := keepAsCopy(); err != nil {
+				return err
+			}
+			return e.deleteSourceIfMove(ctx, task, "Aynı içerik doğrulandı")
+		}
+	}
+
 	// A file this job wrote from another source is never overwritten, whatever
 	// the policy: identical content is skipped, anything else gets a new name.
 	if targetEntry != nil && conflict != ConflictSkip && conflict != ConflictKeepBoth && conflict != ConflictRename &&
@@ -4054,19 +4093,23 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 				e.emitProgressThrottled(false)
 			}
 
+			// Stored before the copy: a kill or a closing database must not
+			// lose that rclone may be writing this target.
+			settle, err := e.markUnsettled(claims, task, finalTargetDir, finalTargetName)
+			if err != nil {
+				return err
+			}
 			relayErr := relay.CopyFile(ctx, jobID, task, finalTargetDir, finalTargetName, relayProgress)
+			if !errors.Is(relayErr, cloudrelay.ErrJobMayBeRunning) {
+				settle()
+			}
 			if errors.Is(relayErr, errRelayUnsupportedNativeDoc) {
 				// Google Docs/Sheets/Slides require local export; fall through to standard path.
 			} else if errors.Is(relayErr, cloudrelay.ErrJobMayBeRunning) {
 				// Nothing else may use this target, not even this source
 				// again; no local fallback and the source stays.
 				claims.add(task.TargetFs, finalTargetDir, finalTargetName, writtenClaim{})
-				unsettled := task
-				unsettled.SourcePath = ""
-				if err := e.claimTarget(claims, unsettled, finalTargetDir, finalTargetName, ""); err != nil {
-					e.log("ERROR", err.Error())
-				}
-				msg := i18n.Tf("log_relay_job_unconfirmed", "NCommander: '%s': rclone işinin bittiği doğrulanamadı; hedefe hâlâ yazıyor olabilir. Kaynak silinmedi ve yerel aktarıma geçilmedi.", task.SourceName)
+				msg := i18n.Tf("log_relay_job_unconfirmed", "NCommander: '%s': rclone işinin bittiği doğrulanamadı; hedefe hâlâ yazıyor olabilir. Kaynak silinmedi ve yerel aktarıma geçilmedi. Hedef klasörü kontrol edin, sonra yeniden deneyin; yeniden deneme numaralı bir kopya yazar.", task.SourceName)
 				e.log("ERROR", msg)
 				return localizedError{msg: msg, cause: relayErr}
 			} else if relayErr != nil {

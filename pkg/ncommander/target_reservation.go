@@ -167,20 +167,24 @@ type writtenClaim struct {
 	prior     bool   // read from the database when the job started
 }
 
-// claimSep separates the file name from the source file ID in a stored claim;
-// no file name contains it.
+// A stored claim is claimSep + source file ID + claimSep + file name (the name
+// may contain anything). Rows of the previous format are the name, with
+// claimSep + ID appended for a Drive source.
 const claimSep = "\x1f"
 
 func encodeClaim(name, srcID string) string {
-	if srcID == "" {
-		return name
-	}
-	return name + claimSep + srcID
+	return claimSep + srcID + claimSep + name
 }
 
 func decodeClaim(value string) (name, srcID string) {
-	name, srcID, _ = strings.Cut(value, claimSep)
-	return name, srcID
+	if rest, ok := strings.CutPrefix(value, claimSep); ok {
+		srcID, name, _ = strings.Cut(rest, claimSep)
+		return name, srcID
+	}
+	if i := strings.LastIndex(value, claimSep); i >= 0 {
+		return value[:i], value[i+len(claimSep):]
+	}
+	return value, ""
 }
 
 // sourceFileID identifies a Drive source file: two files may share one path.
@@ -200,8 +204,8 @@ func sourceFileID(ctx context.Context, task TransferTask) string {
 type jobClaims struct {
 	jobID string
 	// completed: sources some job of the lineage recorded COMPLETED before
-	// this run; elsewhere: those another job completed without failing them.
-	completed, elsewhere map[string]bool
+	// this run.
+	completed map[string]bool
 
 	mu    sync.Mutex
 	files map[string][]writtenClaim // target key -> claims
@@ -247,15 +251,53 @@ func (c *jobClaims) unsettled(tgtFs FileSource, dir, name string) bool {
 	return false
 }
 
-func (c *jobClaims) completedElsewhere(src string) bool {
-	return c != nil && c.elsewhere[src]
+func (c *jobClaims) completedBefore(src string) bool {
+	return c != nil && c.completed[src]
+}
+
+// sameSource reports that w was written from task's source file: a Drive file
+// is recognised by its ID, any other source by its path.
+func sameSource(w writtenClaim, task TransferTask, srcID string) bool {
+	if task.SourceFs.Kind() == SourceGDrive {
+		return srcID != "" && w.srcID == srcID
+	}
+	return w.src == task.SourcePath
+}
+
+// ownCopies returns the names in dir under which an earlier attempt that
+// completed task's source may have left it.
+func (c *jobClaims) ownCopies(task TransferTask, dir, srcID string) []string {
+	if !c.completedBefore(task.SourcePath) {
+		return nil
+	}
+	kind := task.TargetFs.Kind()
+	c.mu.Lock()
+	var own []string
+	seen := map[string]bool{}
+	for _, claims := range c.files {
+		for _, w := range claims {
+			name := targetChildName(kind, extractBaseName(w.path))
+			if w.prior && w.src != "" && !seen[name] && sameSource(w, task, srcID) && joinPath(kind, dir, name) == w.path {
+				seen[name] = true
+				own = append(own, name)
+			}
+		}
+	}
+	c.mu.Unlock()
+	var out []string
+	for _, name := range own {
+		if !c.unsettled(task.TargetFs, dir, name) {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // loadJobClaims reads what the job's lineage wrote and completed. COMPLETED
 // items without a claim (jobs of older versions) count under their natural
 // name in the recorded folder.
 func (e *TransferEngine) loadJobClaims(jobID string, tgtFs FileSource) (*jobClaims, error) {
-	c := &jobClaims{jobID: jobID, completed: map[string]bool{}, elsewhere: map[string]bool{}, files: map[string][]writtenClaim{}}
+	c := &jobClaims{jobID: jobID, completed: map[string]bool{}, files: map[string][]writtenClaim{}}
 	if e.queueDB == nil || jobID == "" {
 		return c, nil
 	}
@@ -264,13 +306,10 @@ func (e *TransferEngine) loadJobClaims(jobID string, tgtFs FileSource) (*jobClai
 		return nil, err
 	}
 	type jobSource struct{ job, src string }
-	claimed, failed := map[jobSource]bool{}, map[jobSource]bool{}
+	claimed := map[jobSource]bool{}
 	for _, it := range rows {
-		switch it.Status {
-		case queueItemStatusClaimed:
+		if it.Status == queueItemStatusClaimed {
 			claimed[jobSource{it.JobID, it.SrcPath}] = true
-		case "FAILED":
-			failed[jobSource{it.JobID, it.SrcPath}] = true
 		}
 	}
 	identity, kind := fsIdentity(tgtFs), tgtFs.Kind()
@@ -292,13 +331,14 @@ func (e *TransferEngine) loadJobClaims(jobID string, tgtFs FileSource) (*jobClai
 		case queueItemStatusClaimed:
 			name, id := decodeClaim(it.ErrorMsg)
 			add(it.TgtDir, name, writtenClaim{src: it.SrcPath, srcID: id})
+			// A previous-format name containing claimSep is ambiguous: keep
+			// both readings.
+			if name != it.ErrorMsg && !strings.HasPrefix(it.ErrorMsg, claimSep) {
+				add(it.TgtDir, it.ErrorMsg, writtenClaim{src: it.SrcPath})
+			}
 		case "COMPLETED":
 			c.completed[it.SrcPath] = true
-			key := jobSource{it.JobID, it.SrcPath}
-			if it.JobID != jobID && !failed[key] {
-				c.elsewhere[it.SrcPath] = true
-			}
-			if !claimed[key] {
+			if !claimed[jobSource{it.JobID, it.SrcPath}] {
 				add(it.TgtDir, targetChildName(kind, extractBaseName(it.SrcPath)), writtenClaim{src: it.SrcPath})
 			}
 		}
@@ -312,29 +352,38 @@ func (e *TransferEngine) claimTarget(c *jobClaims, task TransferTask, dir, name,
 	if c == nil || c.jobID == "" || e.queueDB == nil {
 		return nil
 	}
-	if err := e.queueDB.insertClaim(c.jobID, task.SourcePath, dir, task.Size, encodeClaim(name, srcID)); err != nil {
+	if _, err := e.queueDB.insertClaim(c.jobID, task.SourcePath, dir, task.Size, encodeClaim(name, srcID)); err != nil {
 		return errors.New(i18n.Tf("log_operations_075", "NCommander: '%s' için hedef kaydı yazılamadı, dosya aktarılmadı: %v", joinPath(task.TargetFs.Kind(), dir, name), err))
 	}
 	return nil
 }
 
+// markUnsettled stores, before a remote job starts, that it may be writing
+// dir/name; the returned func removes the mark once the job has ended.
+func (e *TransferEngine) markUnsettled(c *jobClaims, task TransferTask, dir, name string) (func(), error) {
+	if c == nil || c.jobID == "" || e.queueDB == nil {
+		return func() {}, nil
+	}
+	id, err := e.queueDB.insertClaim(c.jobID, "", dir, task.Size, encodeClaim(name, ""))
+	if err != nil {
+		return nil, errors.New(i18n.Tf("log_operations_075", "NCommander: '%s' için hedef kaydı yazılamadı, dosya aktarılmadı: %v", joinPath(task.TargetFs.Kind(), dir, name), err))
+	}
+	// A mark that cannot be removed only makes a later attempt take a new name.
+	return func() { _ = e.queueDB.deleteItem(id) }, nil
+}
+
 // writtenByOther reports whether the file found at targetPath (key: its
 // reservation key) is one the lineage wrote from another source. A source may
-// replace its own earlier attempt: a Drive file is recognised by its ID, any
-// other source by its path, unless it completed.
+// replace what it wrote itself (sameSource), except that a path a move already
+// completed now holds another file.
 func (c *jobClaims) writtenByOther(task TransferTask, key, targetPath, srcID string) bool {
 	if c == nil {
 		return false
 	}
 	for _, w := range c.at(key) {
-		if w.prior && w.src != "" {
-			if task.SourceFs.Kind() == SourceGDrive {
-				if w.srcID != "" && w.srcID == srcID {
-					continue
-				}
-			} else if w.src == task.SourcePath && !c.completed[w.src] {
-				continue
-			}
+		if w.prior && w.src != "" && sameSource(w, task, srcID) &&
+			(task.SourceFs.Kind() == SourceGDrive || task.Op != OpMove || !c.completed[w.src]) {
+			continue
 		}
 		if task.TargetFs.Kind() != SourceLocal || w.path == targetPath {
 			return true
