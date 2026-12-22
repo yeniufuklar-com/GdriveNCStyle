@@ -146,6 +146,14 @@ Write-Host "  [OK] app.go -> const AppVersion = `"$newVersion`"" -ForegroundColo
 
 $trTitle = "Google Drive Senkronize Arac$([char]0x0131) v$newVersion"
 
+$relayMainPath = Join-Path $rootDir "cmd\gdrivetools-relay\main.go"
+if (Test-Path $relayMainPath) {
+    $relayContent = [System.IO.File]::ReadAllText($relayMainPath, [System.Text.Encoding]::UTF8)
+    $relayContent = $relayContent -replace 'const RelayServerVersion = "[^"]+"', "const RelayServerVersion = `"$newVersion`""
+    [System.IO.File]::WriteAllText($relayMainPath, $relayContent, $utf8NoBom)
+    Write-Host "  [OK] cmd/gdrivetools-relay/main.go -> const RelayServerVersion = `"$newVersion`"" -ForegroundColor Green
+}
+
 # B) wails.json
 $wailsJsonPath = Join-Path $rootDir "wails.json"
 if (Test-Path $wailsJsonPath) {

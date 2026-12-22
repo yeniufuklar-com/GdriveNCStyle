@@ -39,6 +39,7 @@ known_hosts.json
 scripts/drive_ids.local.env
 scripts/dropbox_app_keys.local.env
 scripts/relay_install.local.env
+scripts/relay_vps.local.env
 known_hosts.json.tmp-*
 
 # Temporary files & editors

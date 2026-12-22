@@ -109,6 +109,12 @@ if [ -f "$SVC_MAIN_GO" ]; then
     echo -e "  \e[32m[OK] cmd/gdrivetools-service/main.go -> const ServiceVersion = \"$NEW_VERSION\"\e[0m"
 fi
 
+RELAY_MAIN_GO="$ROOT_DIR/cmd/gdrivetools-relay/main.go"
+if [ -f "$RELAY_MAIN_GO" ]; then
+    sed -i -E "s/const RelayServerVersion = \"[^\"]+\"/const RelayServerVersion = \"$NEW_VERSION\"/" "$RELAY_MAIN_GO"
+    echo -e "  \e[32m[OK] cmd/gdrivetools-relay/main.go -> const RelayServerVersion = \"$NEW_VERSION\"\e[0m"
+fi
+
 # B) wails.json
 WAILS_JSON="$ROOT_DIR/wails.json"
 if [ -f "$WAILS_JSON" ]; then
@@ -131,6 +137,16 @@ PKG_JSON="$ROOT_DIR/frontend/package.json"
 if [ -f "$PKG_JSON" ]; then
     sed -i -E "s/\"version\":\s*\"[^\"]+\"/\"version\": \"$NEW_VERSION\"/" "$PKG_JSON"
     echo -e "  \e[32m[OK] frontend/package.json -> version = \"$NEW_VERSION\"\e[0m"
+fi
+
+# C2) frontend/package-lock.json: yalnızca iki kök sürüm alanı (bağımlılıklara dokunulmaz)
+PKG_LOCK="$ROOT_DIR/frontend/package-lock.json"
+if [ -f "$PKG_LOCK" ]; then
+    sed -i -E \
+        -e "1,/\"packages\":/ s/^(  \"version\": *\")[^\"]+\"/\1$NEW_VERSION\"/" \
+        -e "/^    \"\": *\{/,/^    \}/ s/^(      \"version\": *\")[^\"]+\"/\1$NEW_VERSION\"/" \
+        "$PKG_LOCK"
+    echo -e "  \e[32m[OK] frontend/package-lock.json -> version = \"$NEW_VERSION\"\e[0m"
 fi
 
 # D) frontend/src/modules/state.js
