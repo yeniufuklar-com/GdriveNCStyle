@@ -189,6 +189,36 @@ func TestPreflightClosedWALDatabaseAndOddPath(t *testing.T) {
 	assertUnchanged(t, before, snapshot(t, odd))
 }
 
+// A RUNNING job whose credentials expired is never picked again and is not
+// reset at startup; it must not block every later deploy.
+func TestPreflightRunningWithoutCredentials(t *testing.T) {
+	envFile, dataDir := newPreflightFixture(t, "")
+	seedJobs(t, dataDir, false,
+		testJob{relayserver.JobStatusRunning, false}, // id "a": nothing in flight
+		testJob{relayserver.JobStatusRunning, false}, // id "b": one item in flight
+	)
+	if code, stdout, stderr := preflight(t, "--env-file", envFile); code != 0 || stdout != wantLines("0") {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+
+	db, err := sql.Open("sqlite", filepath.Join(dataDir, relayserver.DatabaseFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for job, status := range map[string]string{"a": relayserver.ItemStatusPending, "b": relayserver.ItemStatusRunning} {
+		if _, err := db.Exec(`INSERT INTO relay_items (job_id, src_rel_path, dst_rel_path, name, status, updated_at)
+			VALUES (?, 's', 'd', 'n', ?, 'now')`, job, status); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if code, stdout, stderr := preflight(t, "--env-file", envFile); code != 4 || stdout != wantLines("1") {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+}
+
 func TestPreflightExposureRefused(t *testing.T) {
 	// Later lines win, as systemd reads an EnvironmentFile.
 	envFile, dataDir := newPreflightFixture(t, "RELAY_API_PASS=\n")

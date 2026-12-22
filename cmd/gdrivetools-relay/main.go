@@ -241,8 +241,9 @@ func readServiceEnv(path string) (map[string]string, error) {
 	return values, scanner.Err()
 }
 
-// countActiveJobs counts the jobs a restart would interrupt: scanning, running,
-// or queued with the credentials it needs to run. It only reads: it neither
+// countActiveJobs counts the jobs a restart would interrupt: scanning, running
+// with stored credentials or with an item in flight, or queued with the
+// credentials it needs to run. It only reads: it neither
 // creates nor migrates anything. A missing database means no jobs.
 func countActiveJobs(dbPath string) (int, error) {
 	if _, err := os.Stat(dbPath); err != nil {
@@ -277,8 +278,12 @@ func countActiveJobs(dbPath string) (int, error) {
 
 	var n int
 	err = db.QueryRow(`SELECT COUNT(*) FROM relay_jobs
-		WHERE status IN (?, ?) OR (status = ? AND cred_envelope_enc IS NOT NULL)`,
-		relayserver.JobStatusScanning, relayserver.JobStatusRunning, relayserver.JobStatusPending).Scan(&n)
+		WHERE status = ?
+		   OR (status IN (?, ?) AND cred_envelope_enc IS NOT NULL)
+		   OR (status = ? AND EXISTS (
+		       SELECT 1 FROM relay_items i WHERE i.job_id = relay_jobs.id AND i.status = ?))`,
+		relayserver.JobStatusScanning, relayserver.JobStatusPending, relayserver.JobStatusRunning,
+		relayserver.JobStatusRunning, relayserver.ItemStatusRunning).Scan(&n)
 	return n, err
 }
 

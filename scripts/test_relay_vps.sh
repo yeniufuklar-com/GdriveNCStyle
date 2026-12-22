@@ -124,13 +124,17 @@ exit 0
 SH
 cat > "$T/fake/curl" <<'SH'
 #!/usr/bin/env bash
-printf '%s\n' "${*: -1}" >> "${R:?}/urls"
+url="${*: -1}"
+printf '%s\n' "$url" >> "${R:?}/urls"
+LC_ALL=C
+[[ "$url" =~ ^https?://(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9._-]+):[0-9]+/health$ ]] || exit 3
 [[ "$(cat "$R/state")" == active ]] || exit 7
 bin="$R/usr/local/bin/gdrivetools-relay"
 rc=0; v="$("$bin" health-probe 2>/dev/null)" || rc=$?
 [[ $rc == 2 ]] && { v="$("$bin" version)"; rc=0; } # gerçek ikili
 [[ $rc == 0 ]] || exit 7
-printf '{"ok":true,"rclone_ok":true,"rclone_version":"v1.0","version":"%s"}\n' "$v"
+ok=true; [[ -n "${FAKE_RCLONE_DOWN:-}" ]] && ok=false
+printf '{"ok":true,"rclone_ok":%s,"rclone_version":"v1.0","version":"%s"}\n' "$ok" "$v"
 SH
 cat > "$T/fake/journalctl" <<'SH'
 #!/usr/bin/env bash
@@ -201,6 +205,48 @@ check "en eskiler silindi" test ! -e "$BACKUPS/relay-backup-20200103-000000-0000
 check "yabancı dizinler duruyor" test -d "$BACKUPS/elle-yedek" -a -d "$BACKUPS/relay-backup-sakla"
 check "https sağlık adresi" grep -qx 'https://127.0.0.1:8443/health' "$R/urls"
 check "gizli değer yazılmadı" hasnt sentinel-secret
+
+for q in '"' "'"; do
+    case_ "relay.env tırnaklı değerler ($q)"
+    printf 'RELAY_LISTEN=%s0.0.0.0:9443%s\nRELAY_DATA_DIR=%s%s%s\nRELAY_TLS_CERT=%s%s\nRELAY_TLS_KEY=%s/k%s\n' \
+        "$q" "$q" "$q" "$DATA" "$q" "$q" "$q" "$q" "$q" > "$R/etc/gdrivetools-relay/relay.env"
+    run deploy "$T/bins/good"
+    check "çıkış 0" is "$RC" 0
+    check "boş TLS sertifikası: http adresi" grep -qx 'http://127.0.0.1:9443/health' "$R/urls"
+    check "veritabanı yedekte" cmp -s "$(backups | tail -n 1)/relay_queue.db" "$DATA/relay_queue.db"
+done
+
+case_ "relay.env CRLF satır sonlu"
+sed -i 's/$/\r/' "$R/etc/gdrivetools-relay/relay.env"
+run deploy "$T/bins/good"
+check "çıkış 0" is "$RC" 0
+check "https sağlık adresi" grep -qx 'https://127.0.0.1:8443/health' "$R/urls"
+check "veritabanı yedekte" cmp -s "$(backups | tail -n 1)/relay_queue.db" "$DATA/relay_queue.db"
+
+case_ "veritabanı beklenen yerde yok"
+rm -- "${DATA:?}/relay_queue.db"
+run deploy "$T/bins/good"
+check "reddedildi" test "$RC" -ne 0
+check "yolu söylüyor" has "$DATA/relay_queue.db"
+check "dokunulmadı" untouched
+check "yedek yok" test -z "$(backups)"
+check "artık yok" no_leftovers
+
+case_ "yedekteki veritabanı eksik kopyalandı"
+printf '#!/usr/bin/env bash\n"%s" "$@" || exit\n[[ "${*: -1}" == */.partial-*/relay_queue.db ]] && : > "${*: -1}"\nexit 0\n' "$(command -v cp)" > "$T/fake/cp"
+chmod +x "$T/fake/cp"
+run deploy "$T/bins/good"
+rm -f -- "${T:?}/fake/cp"
+check "hata" test "$RC" -ne 0
+check "eski sürüm yeniden başlatıldı" running old
+check "bozuk yedek kalmadı" test -z "$(find "$BACKUPS" -mindepth 1 -type d)"
+check "artık yok" no_leftovers
+
+case_ "rclone çalışmıyor: uyarır, geri almaz"
+FAKE_RCLONE_DOWN=1 run deploy "$T/bins/good"
+check "çıkış 0" is "$RC" 0
+check "yeni sürüm çalışıyor" running good
+check "uyarı" has "rclone_ok=false"
 
 case_ "yanlış sürüm"
 run deploy "$T/bins/wrong"
@@ -369,17 +415,22 @@ printf 'RELAY_VPS_HOST=203.0.113.10\n' > "$T/nouser.env"
 ENVF="$T/nouser.env" run status
 check "USER ister" has RELAY_VPS_USER
 check "bağlanılmadı" test ! -e "$T/ssh.log"
-check "betikte kişisel değer yok" bash -c '! grep -Eq "kisisel-ad|/run/media" "$1"' _ "$SCRIPT"
+check "RELAY_VPS_USER için varsayılan yok" grep -qxF 'VPS_USER="${RELAY_VPS_USER:-}"' "$SCRIPT"
+check "betikte mutlak proje yolu yok" bash -c '! grep -q "/run/media" "$1"' _ "$SCRIPT"
 
+real_db() { # gerçek preflight'ın okuyabileceği boş veritabanı
+    rm -- "${DATA:?}"/relay_queue.db*
+    python3 -I -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.executescript("CREATE TABLE relay_jobs(id TEXT, status TEXT, cred_envelope_enc BLOB); CREATE TABLE relay_items(job_id TEXT, status TEXT);"); c.close()' "$DATA/relay_queue.db"
+}
 case_ "gerçek ikili ile preflight"
 if (cd "$REPO" && go build -o "$T/bins/real" ./cmd/gdrivetools-relay); then
-    rm -- "${DATA:?}"/relay_queue.db*
+    real_db
     run deploy "$T/bins/real"
     check "çıkış 0" is "$RC" 0
     check "preflight çıktısı" has "active_jobs=0"
     check "yeni ikili çalışıyor" running real
     new_server
-    rm -- "${DATA:?}"/relay_queue.db*
+    real_db
     sed -i 's/^RELAY_API_PASS=.*/RELAY_API_PASS=/' "$R/etc/gdrivetools-relay/relay.env"
     run deploy "$T/bins/real"
     check "gerçek ret: çıkış 3" is "$RC" 3

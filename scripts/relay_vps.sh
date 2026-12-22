@@ -92,18 +92,15 @@ STOPPED=0 DONE=0 LOCKED=0 LINKED=0 BACKUP="" PARTIAL="" LOG="" OLD_VERSION=""
 
 # Bağlantı kopmuşsa yazma başarısız olur; bu işi yarıda bırakmamalı.
 say() {
-    printf '%s
-' "$*" 2>/dev/null || true
-    if [[ -n "$LOG" ]]; then printf '%s
-' "$*" >> "$LOG" 2>/dev/null || true; fi
+    printf '%s\n' "$*" 2>/dev/null || true
+    if [[ -n "$LOG" ]]; then printf '%s\n' "$*" >> "$LOG" 2>/dev/null || true; fi
 }
 die() { say "Hata: $1"; exit "${2:-1}"; }
 
 env_value() { # relay.env içindeki son atama
     local v
-    v="$(sed -n "s/^[[:space:]]*$1[[:space:]]*=//p" "$ENVF" | tail -n 1 | tr -d '
-' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-    if [[ ${#v} -ge 2 && ( "$v" == "*" || "$v" == '*' ) ]]; then v="${v:1:${#v}-2}"; fi
+    v="$(sed -n "s/^[[:space:]]*$1[[:space:]]*=//p" "$ENVF" | tail -n 1 | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    if [[ ${#v} -ge 2 && ( "$v" == \"*\" || "$v" == \'*\' ) ]]; then v="${v:1:${#v}-2}"; fi
     printf '%s' "$v"
 }
 
@@ -117,18 +114,21 @@ health_url() {
     printf '%s://%s:%s/health' "$scheme" "$host" "$port"
 }
 
-probe_version() { # ayaktaki sunucunun /health sürümü
-    local body
-    body="$(curl -k -sS --max-time 5 "$(health_url)" 2>/dev/null)" || return 1
-    printf '%s' "$body" | grep -o '"version":"[^"]*"' | head -n 1 | cut -d'"' -f4
+probe_health() { curl -k -sS --max-time 5 "$(health_url)" 2>/dev/null; }
+
+body_version() {
+    printf '%s' "$1" | grep -o '"version":"[^"]*"' | head -n 1 | cut -d'"' -f4
 }
 
 wait_healthy() { # beklenen sürüm (boşsa herhangi biri)
-    local want="$1" got deadline=$((SECONDS + HEALTH_TIMEOUT))
+    local want="$1" got body deadline=$((SECONDS + HEALTH_TIMEOUT))
     while :; do
-        if systemctl is-active --quiet "$SERVICE" && got="$(probe_version)" && [[ -n "$got" ]] &&
+        if systemctl is-active --quiet "$SERVICE" && body="$(probe_health)" && got="$(body_version "$body")" && [[ -n "$got" ]] &&
             [[ -z "$want" || "$got" == "$want" ]]; then
             say "/health yanıt veriyor: sürüm $got"
+            if [[ "$body" == *'"rclone_ok":false'* ]]; then
+                say "UYARI: röle ayakta ama rclone'a ulaşamıyor (rclone_ok=false); kopyalar çalışmaz. gdrivetools-rclone servisini kontrol edin."
+            fi
             return 0
         fi
         if (( SECONDS >= deadline )); then return 1; fi
@@ -137,8 +137,7 @@ wait_healthy() { # beklenen sürüm (boşsa herhangi biri)
 }
 
 list_backups() { # yalnızca bu betiğin adlandırdığı dizinler, eskiden yeniye
-    find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'relay-backup-*' -printf '%f
-' 2>/dev/null |
+    find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'relay-backup-*' -printf '%f\n' 2>/dev/null |
         grep -E "$NAME_RE" | sort || true
 }
 
@@ -213,8 +212,7 @@ if [[ "$mode" == deploy ]]; then
     out="$(timeout -k 5 120 "$work/gdrivetools-relay" preflight --env-file "$ENVF" 2>&1)" || rc=$?
     say "Ön denetim:"
     say "$out"
-    active="$(printf '%s
-' "$out" | sed -n 's/^active_jobs=//p')"
+    active="$(printf '%s\n' "$out" | sed -n 's/^active_jobs=//p')"
     case "$rc" in
         0) ;;
         3) die "dışa açıklık denetimi reddetti (exposure); hiçbir şey değiştirilmedi. $ENVF dosyasını düzeltin." 3 ;;
@@ -230,6 +228,9 @@ if [[ "$mode" == deploy ]]; then
     data="$(env_value RELAY_DATA_DIR)"
     data="${data:-./relay_data}"
     [[ "$data" == /* ]] || data="$R/${data#./}" # servis "/" dizininde başlar
+    # Yanlış dizinle devam etmek, veritabanı olmayan bir "yedek" bırakırdı.
+    [[ -f "$data/relay_queue.db" ]] ||
+        die "veritabanı bulunamadı: $data/relay_queue.db ($ENVF içindeki RELAY_DATA_DIR değerini kontrol edin); hiçbir şey değiştirilmedi."
 else
     latest="$(list_backups | tail -n 1)"
     [[ -n "$latest" && -f "$BACKUP_ROOT/$latest/gdrivetools-relay" ]] || die "geri dönülecek yedek yok."
@@ -242,7 +243,7 @@ fi
 
 LOG="$BACKUP_ROOT/last-deploy.log"
 : > "$LOG"
-OLD_VERSION="$(probe_version || true)"
+OLD_VERSION="$(body_version "$(probe_health || true)" || true)"
 
 say "Servis durduruluyor..."
 STOPPED=1
@@ -256,8 +257,9 @@ if [[ "$mode" == deploy ]]; then
     for f in relay_queue.db relay_queue.db-wal relay_queue.db-shm; do
         if [[ -e "$data/$f" ]]; then cp -p "$data/$f" "$PARTIAL/$f"; fi
     done
-    printf '%s
-' "$OLD_VERSION" > "$PARTIAL/version"
+    [[ -f "$PARTIAL/relay_queue.db" && "$(stat -c %s "$PARTIAL/relay_queue.db")" == "$(stat -c %s "$data/relay_queue.db")" ]] ||
+        die "veritabanı yedeği eksik ya da boyutu farklı."
+    printf '%s\n' "$OLD_VERSION" > "$PARTIAL/version"
     sync
     mv "$PARTIAL" "$BACKUP_ROOT/$stamp"
     PARTIAL=""
