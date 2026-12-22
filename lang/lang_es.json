@@ -1691,6 +1691,7 @@
   "log_operations_065": "NCommander: %s detenido por un error permanente (%s). (%d / %d operaciones completadas; el resto queda pendiente)",
   "log_operations_066": "NCommander: %s terminado; se omitieron %d elemento(s). (%d operaciones, %s)",
   "log_operations_071": "NCommander: '%s' ya está en la carpeta de destino (el origen y el destino son el mismo archivo); traslado omitido, el archivo no se ha modificado.",
+  "log_operations_072": "NCommander: el destino de '%s' fue escrito desde otro origen en esta tarea; no se sobrescribe, se transfiere con un nombre nuevo -> '%s'",
   "log_operations_067": "NCommander: '%s' existe en el destino, content_hash de Dropbox verificado; transferencia omitida.",
   "log_operations_068": "NCommander: '%s' existe en el destino, pero el content_hash de Dropbox es distinto. Se numera por seguridad -> '%s'",
   "log_operations_069": "NCommander: '%s' existe en el destino con el mismo tamaño y fecha, pero el content_hash de Dropbox es distinto. Movimiento omitido, origen no eliminado.",

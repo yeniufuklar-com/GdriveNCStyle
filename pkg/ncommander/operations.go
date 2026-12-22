@@ -77,6 +77,9 @@ type TransferJob struct {
 }
 
 // TransferEngine manages multi-worker concurrent file transfers between any FileSource backends (Local, GDrive, FTP, SFTP)
+// priorClaimsKey carries the written files of a retried job into the new one.
+type priorClaimsKey struct{}
+
 type TransferEngine struct {
 	mu            sync.Mutex
 	isRunning     atomic.Bool
@@ -115,8 +118,8 @@ type TransferEngine struct {
 
 	taskQueueSize int // queue capacity for taskChan (default: 131072)
 
-	inFlightMu    sync.Mutex
-	inFlightNames map[string]struct{}
+	// locks: files reserved by running tasks (see target_reservation.go).
+	locks targetRegistry
 	// badTargetNames: invalid stored TargetNames already logged (once each).
 	badTargetNames sync.Map
 
@@ -212,7 +215,6 @@ func NewTransferEngine(logger func(string, string), eventEmitter func(string, in
 		EventEmitter:  eventEmitter,
 		RateLimiter:   gdrive.NewRateLimiter(0),
 		taskQueueSize: 131072,
-		inFlightNames: make(map[string]struct{}),
 	}
 	e.breakers = newBreakerSet(func(label string) *CircuitBreaker {
 		cb := NewCircuitBreaker(func(evt CircuitBreakerEvent) {
@@ -950,6 +952,12 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 
 	e.log("INFO", i18n.Tf("log_operations_009", "NCommander: %d adet başarısız dosya yeniden kuyruğa ekleniyor (Orijinal İş: %s)...", len(items), jobID))
 
+	prior, _, err := e.claimRows(jobID, tgtFs.Kind())
+	if err != nil {
+		return fmt.Errorf("aktarım kayıtları sorgulanamadı: %w", err)
+	}
+	ctx := context.WithValue(context.Background(), priorClaimsKey{}, prior)
+
 	if hasRelTarget(origDetails) || isDiffJobDetails(origDetails) {
 		// A retried diff item keeps its stored snapshots (Snapshot,
 		// TargetSnapshot): it is re-verified like the first attempt, so an
@@ -958,11 +966,11 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 		// carry no snapshot (size+MD5 verification still applies to
 		// moves). Every item keeps its exact name (ExactName).
 		details := withExactName(retryItemDetails(srcFs.Kind(), tgtFs.Kind(), targetDir, origDetails, failedItems), isDiffJobDetails(origDetails))
-		_, err := e.startTransferDetails(context.Background(), op, srcFs, details, tgtFs, targetDir, conflict, workers, maxSpeed, nil, "", "", nil)
+		_, err := e.startTransferDetails(ctx, op, srcFs, details, tgtFs, targetDir, conflict, workers, maxSpeed, nil, "", "", nil)
 		return err
 	}
 
-	e.StartTransfer(context.Background(), op, srcFs, items, tgtFs, targetDir, conflict, workers, maxSpeed)
+	e.StartTransfer(ctx, op, srcFs, items, tgtFs, targetDir, conflict, workers, maxSpeed)
 	return nil
 }
 
@@ -1576,6 +1584,13 @@ func (e *TransferEngine) startTransferDetailsWithOptions(
 		} else {
 			_ = e.queueDB.EnqueueJob(rec)
 		}
+		// A retry starts with the files its original job wrote.
+		prior, _ := ctx.Value(priorClaimsKey{}).([]QueueItemRecord)
+		for _, it := range prior {
+			if err := e.queueDB.RecordItem(jobID, it.SrcPath, it.TgtDir, it.Size, queueItemStatusClaimed, it.ErrorMsg); err != nil {
+				return "", fmt.Errorf("yeniden deneme kaydı yazılamadı (İş ID: %s): %w", jobID, err)
+			}
+		}
 	}
 
 	job := TransferJob{
@@ -1932,6 +1947,13 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 	endJobScopes := beginJobScopes(srcFs, tgtFs)
 	defer endJobScopes()
 	targetDirs := e.newJobTargetDirsFor(tgtFs.Kind())
+	claims, err := e.loadJobClaims(job.ID, tgtFs)
+	if err != nil {
+		// Without the list of written files nothing may be overwritten.
+		msg := i18n.Tf("log_operations_014", "NCommander tarama hatası: %v", err)
+		e.log("ERROR", msg)
+		return false, []string{msg}, nil
+	}
 
 	// WP1: a permanent error class halts the job. gateCtx stops the scanner and
 	// every worker before its next task (including workers parked behind the
@@ -2173,7 +2195,8 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 							return herr
 						}
 					}
-					return e.executeTaskWithDirs(withTaskOutcome(transferCtx, outcome), workerID, task, conflict, targetDirs)
+					taskCtx := context.WithValue(withTaskOutcome(transferCtx, outcome), jobClaimsKey{}, claims)
+					return e.executeTaskWithDirs(taskCtx, workerID, task, conflict, targetDirs)
 				}()
 				if counted {
 					jobQuota.After(task.Size, outcome.written.Load())
@@ -3411,6 +3434,21 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 		return e.skipSelfMove(task)
 	}
 
+	// No other task may look at or write this target, or (on a move) take
+	// this source, until the file is verified and the source deleted.
+	naturalName := finalTargetName
+	naturalKey := targetKey(task.TargetFs, finalTargetDir, naturalName)
+	keys := []string{naturalKey}
+	if task.Op == OpMove {
+		keys = append(keys, sourceKey(task.SourceFs, task.SourcePath))
+	}
+	releaseTargets, err := e.reserveTargets(ctx, keys...)
+	if err != nil {
+		return err
+	}
+	defer releaseTargets()
+	claims := claimsFrom(ctx)
+
 	// §12.3: a diff list move or copy verifies its source before anything
 	// is copied (a source changed since the compare — even emptied by
 	// mistake — never replaces the other side; a same-account Drive move
@@ -3472,6 +3510,43 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 		}
 	}
 
+	// keepAsCopy records, before a move deletes its source, that the existing
+	// target is now that file's copy.
+	keepAsCopy := func() error {
+		if task.Op != OpMove {
+			return nil
+		}
+		if err := e.claimTarget(claims, task, finalTargetDir, finalTargetName); err != nil {
+			e.taintPath(task.SourceFs.Kind(), task.SourcePath)
+			return err
+		}
+		claims.add(task.TargetFs, finalTargetDir, finalTargetName, task.SourcePath, false)
+		return nil
+	}
+
+	// A file this job wrote from another source is never overwritten, whatever
+	// the policy: identical content is skipped, anything else gets a new name.
+	if targetEntry != nil && conflict != ConflictSkip && conflict != ConflictKeepBoth && conflict != ConflictRename &&
+		claims.writtenByOther(task, naturalKey, targetPath) {
+		if e.provenIdentical(ctx, task, targetPath, targetEntry) {
+			e.log("INFO", i18n.Tf("log_operations_049", "NCommander: '%s' hedefte doğrulandı (MD5 hash eşleşti), aktarım atlandı.", task.SourceName))
+			e.processedBytes.Add(task.Size)
+			if err := keepAsCopy(); err != nil {
+				return err
+			}
+			return e.deleteSourceIfMove(ctx, task, "Aynı içerik doğrulandı")
+		}
+		uniqueName, rel := e.generateUniqueName(ctx, task.TargetFs, finalTargetDir, targetChildName(task.TargetFs.Kind(), task.SourceName))
+		if rel != nil {
+			defer rel()
+		}
+		finalTargetName = uniqueName
+		targetPath = joinPath(task.TargetFs.Kind(), finalTargetDir, finalTargetName)
+		ctx = WithReservedTarget(ctx, task.TargetFs.Kind(), targetPath)
+		e.log("WARNING", i18n.Tf("log_operations_072", "NCommander: '%s' için hedef bu işte başka bir kaynaktan yazıldı; üzerine yazılmıyor, yeni adla aktarılıyor -> '%s'", task.SourceName, finalTargetName))
+		targetEntry = nil
+	}
+
 	if targetEntry != nil {
 		switch conflict {
 		case ConflictSkip:
@@ -3505,6 +3580,9 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 						}
 						if equal {
 							e.log("INFO", i18n.Tf("log_operations_067", "NCommander: '%s' hedefte mevcut, Dropbox content_hash doğrulandı, aktarım atlandı.", task.SourceName))
+							if err := keepAsCopy(); err != nil {
+								return err
+							}
 							return e.deleteSourceIfMove(ctx, task, "Akıllı Atla: Dropbox content_hash")
 						}
 						if known || hashErr != nil {
@@ -3521,6 +3599,9 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 						if srcErr == nil && tgtErr == nil && srcMD5 != "" && tgtMD5 != "" {
 							if strings.EqualFold(srcMD5, tgtMD5) {
 								e.log("INFO", i18n.Tf("log_operations_041", "NCommander: '%s' hedefte güncel (Boyut & Tarih aynı, MD5 doğrulandı: %s), aktarım atlandı.", task.SourceName, srcMD5))
+								if err := keepAsCopy(); err != nil {
+									return err
+								}
 								return e.deleteSourceIfMove(ctx, task, "Akıllı Atla: Boyut & Tarih Aynı + MD5 Doğrulandı")
 							}
 							e.log("WARNING", i18n.Tf("log_operations_042", "NCommander: '%s' hedefte aynı boyut ve tarihle mevcut ancak MD5 farklı (kaynak %s, hedef %s)! Taşıma atlandı, kaynak silinmedi.", task.SourceName, srcMD5, tgtMD5))
@@ -3570,6 +3651,9 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 						e.log("INFO", i18n.Tf("log_operations_044", "NCommander: '%s' hedefte mevcut, MD5 hash doğrulandı (%s), aktarım atlandı.", task.SourceName, srcMD5))
 					}
 					e.processedBytes.Add(task.Size)
+					if err := keepAsCopy(); err != nil {
+						return err
+					}
 					return e.deleteSourceIfMove(ctx, task, reason)
 
 				case known || md5Known:
@@ -3648,6 +3732,9 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 						e.log("INFO", i18n.Tf("log_operations_049", "NCommander: '%s' hedefte doğrulandı (MD5 hash eşleşti), aktarım atlandı.", task.SourceName))
 					}
 					e.processedBytes.Add(task.Size)
+					if err := keepAsCopy(); err != nil {
+						return err
+					}
 					if err := e.deleteSourceIfMove(ctx, task, reason); err != nil {
 						return err
 					}
@@ -3679,6 +3766,13 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 	startTime := time.Now()
 
 	isOverwrite := targetEntry != nil && (conflict == ConflictOverwrite || conflict == ConflictAlwaysOverwrite)
+
+	// Claimed before anything is written, so a crash keeps the claim too. A
+	// write that then fails only makes a later source take a new name.
+	if err := e.claimTarget(claims, task, finalTargetDir, finalTargetName); err != nil {
+		return err
+	}
+	claims.add(task.TargetFs, finalTargetDir, finalTargetName, task.SourcePath, false)
 
 	// ⚡ HIGH PERFORMANCE: Google Drive ➔ Google Drive Server-Side Cloud Acceleration (0 KB Internet Usage)
 	if !isOverwrite && task.SourceFs.Kind() == SourceGDrive && task.TargetFs.Kind() == SourceGDrive {
@@ -3832,7 +3926,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 	}
 
 	// Stream copy from source to target
-	err := e.streamCopyFile(ctx, task.SourceFs, task.SourcePath, task.TargetFs, targetPath, task.Size, task.ModTime, reportProgress, srcHash)
+	err = e.streamCopyFile(ctx, task.SourceFs, task.SourcePath, task.TargetFs, targetPath, task.Size, task.ModTime, reportProgress, srcHash)
 	if err != nil {
 		if (ctx != nil && ctx.Err() != nil) || e.stopRequested.Load() {
 			e.log("WARNING", fmt.Sprintf("[Worker #%d] 🛑 %s durduruldu: '%s'", workerID, opLabel, task.SourceName))
@@ -4059,32 +4153,33 @@ func (e *TransferEngine) spoolCopyRemoteToRemote(
 	return nil
 }
 
-func inFlightKey(kind FileSourceKind, dir, name string) string {
-	cleanDir := filepath.Clean(dir)
-	if kind == SourceLocal {
-		cleanDir = strings.ToLower(cleanDir)
-		name = strings.ToLower(name)
-	}
-	return fmt.Sprintf("%s:%s/%s", kind, cleanDir, name)
+func (e *TransferEngine) reserveInFlight(kind FileSourceKind, dir, name string) (bool, func()) {
+	release, _ := e.locks.take([]string{reservationKey(string(kind), kind, dir, name)})
+	return release != nil, release
 }
 
-func (e *TransferEngine) reserveInFlight(kind FileSourceKind, dir, name string) (bool, func()) {
-	key := inFlightKey(kind, dir, name)
-	e.inFlightMu.Lock()
-	defer e.inFlightMu.Unlock()
-	if e.inFlightNames == nil {
-		e.inFlightNames = make(map[string]struct{})
-	}
-	if _, exists := e.inFlightNames[key]; exists {
+// reserveCandidate claims a generated name without ever waiting: in the
+// engine's registry and, above it, in the source's own index (Drive).
+func (e *TransferEngine) reserveCandidate(fs FileSource, dir, name string) (bool, func()) {
+	release, _ := e.locks.take([]string{targetKey(fs, dir, name)})
+	if release == nil {
 		return false, nil
 	}
-	e.inFlightNames[key] = struct{}{}
-	release := func() {
-		e.inFlightMu.Lock()
-		defer e.inFlightMu.Unlock()
-		delete(e.inFlightNames, key)
+	reserver, ok := fs.(NameReserver)
+	if !ok {
+		return true, release
 	}
-	return true, release
+	reserved, undo := reserver.ReserveName(dir, name)
+	if !reserved {
+		release()
+		return false, nil
+	}
+	return true, func() {
+		if undo != nil {
+			undo()
+		}
+		release()
+	}
 }
 
 func (e *TransferEngine) generateUniqueName(ctx context.Context, targetFs FileSource, targetDir string, baseName string) (string, func()) {
@@ -4101,13 +4196,7 @@ func (e *TransferEngine) generateUniqueName(ctx context.Context, targetFs FileSo
 		candidate := fmt.Sprintf("%s (%d)%s", nameOnly, counter, ext)
 		candPath := joinPath(targetFs.Kind(), targetDir, candidate)
 
-		var reserved bool
-		var release func()
-		if reserver, ok := targetFs.(NameReserver); ok {
-			reserved, release = reserver.ReserveName(targetDir, candidate)
-		} else {
-			reserved, release = e.reserveInFlight(targetFs.Kind(), targetDir, candidate)
-		}
+		reserved, release := e.reserveCandidate(targetFs, targetDir, candidate)
 
 		if !reserved {
 			// Already reserved by another worker in-flight

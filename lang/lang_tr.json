@@ -1691,6 +1691,7 @@
   "log_operations_065": "NCommander: %s işlemi kalıcı hata (%s) nedeniyle durdu. (%d / %d işlem tamamlandı; kalanlar bekleyen)",
   "log_operations_066": "NCommander: %s işlemi tamamlandı; %d öğe atlandı. (%d işlem, %s)",
   "log_operations_071": "NCommander: '%s' zaten hedef klasörde (kaynak ve hedef aynı dosya); taşıma atlandı, dosyaya dokunulmadı.",
+  "log_operations_072": "NCommander: '%s' için hedef bu işte başka bir kaynaktan yazıldı; üzerine yazılmıyor, yeni adla aktarılıyor -> '%s'",
   "log_operations_067": "NCommander: '%s' hedefte mevcut, Dropbox content_hash doğrulandı, aktarım atlandı.",
   "log_operations_068": "NCommander: '%s' hedefte mevcut ancak Dropbox content_hash farklı! Güvenlik için numaralandırılıyor -> '%s'",
   "log_operations_069": "NCommander: '%s' hedefte aynı boyut ve tarihle mevcut ancak Dropbox content_hash farklı! Taşıma atlandı, kaynak silinmedi.",

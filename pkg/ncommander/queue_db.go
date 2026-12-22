@@ -800,6 +800,31 @@ func (q *QueueDB) GetFailedItems(jobID string) ([]QueueItemRecord, error) {
 	return items, rows.Err()
 }
 
+// getClaimAndCompletedItems returns the rows of jobID that name a file the job
+// wrote: CLAIMED (error_msg = file name in tgt_dir) and COMPLETED.
+func (q *QueueDB) getClaimAndCompletedItems(jobID string) ([]QueueItemRecord, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.db == nil {
+		return nil, nil
+	}
+	rows, err := q.db.Query(`SELECT src_path, tgt_dir, size, status, COALESCE(error_msg, '') FROM queue_items
+		WHERE job_id = ? AND status IN ('CLAIMED', 'COMPLETED') ORDER BY id ASC;`, jobID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []QueueItemRecord
+	for rows.Next() {
+		it := QueueItemRecord{JobID: jobID}
+		if err := rows.Scan(&it.SrcPath, &it.TgtDir, &it.Size, &it.Status, &it.ErrorMsg); err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
 // GetCompletedItemPaths returns the distinct source paths recorded as
 // COMPLETED for jobID. Used to resume a halted job without redoing the files
 // it already transferred.
@@ -897,7 +922,7 @@ func (q *QueueDB) ReleaseResumeClaim(jobID string) error {
 }
 
 // ReplaceJobForResume inserts rec (the resumed job) and, in the same
-// transaction, moves the COMPLETED items of oldID to it and deletes oldID
+// transaction, moves the COMPLETED and CLAIMED items of oldID to it and deletes oldID
 // with its other items. The completed set is therefore never lost: not when
 // the new job pauses again before reaching those files, not on a crash.
 func (q *QueueDB) ReplaceJobForResume(oldID string, rec TransferJobRecord) error {
@@ -925,7 +950,7 @@ func (q *QueueDB) ReplaceJobForResume(oldID string, rec TransferJobRecord) error
 			worker_count, max_speed_mbps, pause_reason, resume_after) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', NULL);`,
 			[]interface{}{rec.ID, rec.OpType, rec.SrcKind, rec.TgtKind, rec.ItemsJSON, rec.TargetDir, rec.ConflictPolicy, rec.Status,
 				nowStr, nowStr, rec.Priority, rec.WorkerCount, rec.MaxSpeedMBps}},
-		{`UPDATE queue_items SET job_id = ? WHERE job_id = ? AND status = 'COMPLETED';`, []interface{}{rec.ID, oldID}},
+		{`UPDATE queue_items SET job_id = ? WHERE job_id = ? AND status IN ('COMPLETED', 'CLAIMED');`, []interface{}{rec.ID, oldID}},
 		{`DELETE FROM queue_items WHERE job_id = ?;`, []interface{}{oldID}},
 		{`DELETE FROM queue_jobs WHERE id = ?;`, []interface{}{oldID}},
 	}

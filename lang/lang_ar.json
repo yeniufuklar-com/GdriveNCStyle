@@ -1691,6 +1691,7 @@
   "log_operations_065": "NCommander: توقف %s بسبب خطأ دائم (%s). (اكتمل %d / %d عملية؛ الباقي منتظر)",
   "log_operations_066": "NCommander: اكتمل %s؛ تم تخطي %d عنصر. (%d عملية، %s)",
   "log_operations_071": "NCommander: '%s' موجود بالفعل في مجلد الهدف (المصدر والهدف هما الملف نفسه)؛ تم تخطي النقل ولم يُمس الملف.",
+  "log_operations_072": "NCommander: هدف '%s' كُتب من مصدر آخر في هذه المهمة؛ لن تتم الكتابة فوقه، يتم النقل باسم جديد -> '%s'",
   "log_operations_067": "NCommander: '%s' موجود في الهدف، تم التحقق من content_hash في Dropbox، تم تخطي النقل.",
   "log_operations_068": "NCommander: '%s' موجود في الهدف لكن content_hash في Dropbox مختلف! تتم إضافة رقم للأمان -> '%s'",
   "log_operations_069": "NCommander: '%s' موجود في الهدف بالحجم والتاريخ نفسيهما لكن content_hash في Dropbox مختلف! تم تخطي النقل، ولم يُحذف المصدر.",

@@ -125,6 +125,7 @@ func itemCounts(t *testing.T, qdb *QueueDB, jobID string) (failed, completed int
 			failed = n
 		case "COMPLETED":
 			completed = n
+		case queueItemStatusClaimed: // a written target's record, not an item
 		default:
 			t.Errorf("unexpected item status %q x%d", st, n)
 		}
