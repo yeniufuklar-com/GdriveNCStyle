@@ -1806,9 +1806,12 @@ func (s *GDriveFileSource) Delete(ctx context.Context, virtualPath string) error
 
 	if err == nil {
 		s.InvalidateFolderCache(virtualPath)
-		s.removeFileFromIndex(path.Dir(norm), path.Base(norm))
-		if meta != nil && meta.Name != "" {
-			s.removeFileFromIndex(path.Dir(norm), meta.Name)
+		// An ID path says nothing about the parent folder.
+		if !strings.HasPrefix(virtualPath, "id:") {
+			s.removeFileFromIndex(path.Dir(norm), path.Base(norm))
+			if meta != nil && meta.Name != "" {
+				s.removeFileFromIndex(path.Dir(norm), meta.Name)
+			}
 		}
 	}
 	return err
@@ -2522,8 +2525,17 @@ func (s *GDriveFileSource) ServerSideMoveTo(ctx context.Context, target *GDriveF
 	if sourceParentPath == SharedWithMeVirtualPath && !s.isScopedLink() {
 		return nil, fmt.Errorf("sanal 'Benimle Paylaşılanlar' kökündeki öğeler sunucu tarafında taşınamaz; kopyalama kullanın")
 	}
-	sourceParentID, err := s.ResolveFolderID(ctx, sourceParentPath)
-	if err != nil {
+	var sourceParentID string
+	var err error
+	if id, ok := strings.CutPrefix(sourceVirtualPath, "id:"); ok {
+		get := srv.Files.Get(id).Context(ctx).Fields("parents").SupportsAllDrives(true)
+		s.applyResourceKeys(get.Header())
+		f, gErr := get.Do()
+		if gErr != nil {
+			return nil, gErr
+		}
+		sourceParentID = strings.Join(f.Parents, ",")
+	} else if sourceParentID, err = s.ResolveFolderID(ctx, sourceParentPath); err != nil {
 		return nil, err
 	}
 	if sourceParentID == SharedWithMeVirtualID {
@@ -2571,7 +2583,9 @@ func (s *GDriveFileSource) ServerSideMoveTo(ctx context.Context, target *GDriveF
 		if res != nil {
 			target.commitFileInIndex(targetVirtualDir, res)
 		}
-		s.removeFileFromIndex(sourceParentPath, meta.Name)
+		if !strings.HasPrefix(sourceVirtualPath, "id:") {
+			s.removeFileFromIndex(sourceParentPath, meta.Name)
+		}
 		s.InvalidateFolderCache(sourceVirtualPath)
 		target.InvalidateFolderCache(targetVirtualDir)
 	}

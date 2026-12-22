@@ -214,6 +214,18 @@ type TransferTask struct {
 	// check before any work (a folder item, a vanished item); the worker
 	// records it SKIPPED and runs nothing.
 	skipReason string
+	// sourceID: set for a Drive file that shares its path with another entry;
+	// the path alone would not say which file is meant.
+	sourceID string
+}
+
+// readPath is what the source file is read and deleted by. SourcePath stays
+// the readable path used for names, records and folder bookkeeping.
+func (t TransferTask) readPath() string {
+	if t.sourceID != "" {
+		return "id:" + t.sourceID
+	}
+	return t.SourcePath
 }
 
 // TransferScanEvent represents pre-transfer scanning status

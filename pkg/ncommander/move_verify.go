@@ -117,8 +117,8 @@ func (e *TransferEngine) verifyMoveAndDeleteSource(ctx context.Context, task Tra
 
 	var srcMD5 string
 	if src != nil {
-		if task.Size > 0 && src.n != task.Size && !isGoogleNativeSource(ctx, task.SourceFs, task.SourcePath) &&
-			!sizeConfirmedByRestat(ctx, task.SourceFs, task.SourcePath, src.n) {
+		if task.Size > 0 && src.n != task.Size && !isGoogleNativeSource(ctx, task.SourceFs, task.readPath()) &&
+			!sizeConfirmedByRestat(ctx, task.SourceFs, task.readPath(), src.n) {
 			e.log("WARNING", i18n.Tf("log_move_verify_001", "NCommander: Taşıma (%s) - '%s' kaynaktan %d bayt okundu, beklenen %d. Kaynak silinmedi!",
 				reason, task.SourceName, src.n, task.Size))
 			e.taintPath(task.SourceFs.Kind(), task.SourcePath)
@@ -128,7 +128,7 @@ func (e *TransferEngine) verifyMoveAndDeleteSource(ctx context.Context, task Tra
 		srcMD5 = src.sumHex()
 	} else {
 		var err error
-		srcMD5, err = e.computeContentMD5(ctx, task.SourceFs, task.SourcePath)
+		srcMD5, err = e.computeContentMD5(ctx, task.SourceFs, task.readPath())
 		if err != nil || srcMD5 == "" {
 			e.log("WARNING", i18n.Tf("log_move_verify_002", "NCommander: Taşıma (%s) - '%s' kaynak MD5 hesaplanamadı (%v). İçerik eşitliği kanıtlanamadığı için kaynak silinmedi.",
 				reason, task.SourceName, err))

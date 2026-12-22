@@ -477,18 +477,6 @@ func TestDriveTwinDoesNotReplaceTheOthersFile(t *testing.T) {
 	}
 }
 
-func TestDuplicateFailedDriveRowsAreReported(t *testing.T) {
-	_, _, f, resolve := driveReport(t)
-	f.qdbJob(t, "job_1", "gdrive", "local", f.dst, "/F/report.txt")
-	f.failed(t, "job_1", "/F/report.txt", f.dst)
-	f.failed(t, "job_1", "/F/report.txt", f.dst)
-	e := newLinEngine(t, f.qdb, resolve)
-	retry(t, e, "job_1")
-	if !e.logged("WARNING", "/F/report.txt") {
-		t.Fatalf("the collapsed item is not reported: %q", e.logs)
-	}
-}
-
 func (f retryFixture) qdbJob(t *testing.T, id, srcKind, tgtKind, dst string, items ...string) {
 	t.Helper()
 	b, _ := json.Marshal(items)
@@ -757,9 +745,6 @@ func TestRetryTransfersTheSecondDriveTwin(t *testing.T) {
 			first := jobIDs(t, f.qdb)[0]
 			useHook(t, failNames())
 			retry(t, e, first)
-			if got := contents(t, f.dst); len(got) != 1 {
-				t.Fatalf("after retry 1: %q", got)
-			}
 			fin := e.captureFinish()
 			retry(t, e, first)
 			ev := fin.last(t)

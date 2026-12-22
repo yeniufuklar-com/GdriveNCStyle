@@ -206,7 +206,8 @@ const SKIP_REASONS = {
     changed_since_compare: ['diff_skip_changed', 'karşılaştırmadan sonra değişmiş'],
     not_found: ['diff_skip_not_found', 'bulunamadı'],
     too_large_to_verify: ['diff_skip_too_large', 'doğrulanamayacak kadar büyük'],
-    same_file: ['diff_skip_same_file', 'kaynak ve hedef aynı dosya']
+    same_file: ['diff_skip_same_file', 'kaynak ve hedef aynı dosya'],
+    same_path: ['diff_skip_same_path', 'aynı yolda birden fazla Drive dosyası']
 };
 
 // Short text of a queue item's SKIPPED reason code (tfn = t/tf-style).

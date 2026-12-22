@@ -189,10 +189,13 @@ func decodeClaim(value string) (name, srcID string) {
 
 // sourceFileID identifies a Drive source file: two files may share one path.
 func sourceFileID(ctx context.Context, task TransferTask) string {
+	if task.sourceID != "" {
+		return task.sourceID
+	}
 	if task.SourceFs.Kind() != SourceGDrive {
 		return ""
 	}
-	entry, err := task.SourceFs.Stat(ctx, task.SourcePath)
+	entry, err := task.SourceFs.Stat(ctx, task.readPath())
 	if err != nil || entry == nil {
 		return ""
 	}
@@ -209,6 +212,8 @@ type jobClaims struct {
 
 	mu    sync.Mutex
 	files map[string][]writtenClaim // target key -> claims
+	// prior claims by source path and by Drive file ID.
+	bySource, byID map[string][]writtenClaim
 }
 
 type jobClaimsKey struct{}
@@ -230,6 +235,16 @@ func (c *jobClaims) put(key string, w writtenClaim) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.files[key] = append(c.files[key], w)
+	if !w.prior || w.src == "" {
+		return
+	}
+	if c.bySource == nil {
+		c.bySource, c.byID = map[string][]writtenClaim{}, map[string][]writtenClaim{}
+	}
+	c.bySource[w.src] = append(c.bySource[w.src], w)
+	if w.srcID != "" {
+		c.byID[w.srcID] = append(c.byID[w.srcID], w)
+	}
 }
 
 func (c *jobClaims) at(key string) []writtenClaim {
@@ -274,13 +289,15 @@ func (c *jobClaims) ownCopies(task TransferTask, dir, srcID string) []string {
 	c.mu.Lock()
 	var own []string
 	seen := map[string]bool{}
-	for _, claims := range c.files {
-		for _, w := range claims {
-			name := targetChildName(kind, extractBaseName(w.path))
-			if w.prior && w.src != "" && !seen[name] && sameSource(w, task, srcID) && joinPath(kind, dir, name) == w.path {
-				seen[name] = true
-				own = append(own, name)
-			}
+	claims := c.bySource[task.SourcePath]
+	if task.SourceFs.Kind() == SourceGDrive {
+		claims = c.byID[srcID]
+	}
+	for _, w := range claims {
+		name := targetChildName(kind, extractBaseName(w.path))
+		if !seen[name] && sameSource(w, task, srcID) && joinPath(kind, dir, name) == w.path {
+			seen[name] = true
+			own = append(own, name)
 		}
 	}
 	c.mu.Unlock()
@@ -413,14 +430,14 @@ func (e *TransferEngine) provenIdentical(ctx context.Context, task TransferTask,
 	if tgt.Size != task.Size {
 		return false
 	}
-	equal, known, err := e.sameContent(ctx, task.SourceFs, task.SourcePath, task.TargetFs, targetPath, nil)
+	equal, known, err := e.sameContent(ctx, task.SourceFs, task.readPath(), task.TargetFs, targetPath, nil)
 	if err != nil {
 		return false
 	}
 	if known {
 		return equal
 	}
-	src, srcErr := e.getFileMD5(ctx, task.SourceFs, task.SourcePath, nil)
+	src, srcErr := e.getFileMD5(ctx, task.SourceFs, task.readPath(), nil)
 	dst, dstErr := e.getFileMD5(ctx, task.TargetFs, targetPath, tgt)
 	return srcErr == nil && dstErr == nil && src != "" && strings.EqualFold(src, dst)
 }

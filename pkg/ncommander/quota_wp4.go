@@ -23,12 +23,20 @@ var testHookBeforeTask atomic.Pointer[func(TransferTask) error]
 // file, a failed upload or a parent-only move write nothing).
 type taskOutcome struct {
 	written atomic.Bool
+	// alreadyDone: found transferred by an earlier attempt.
+	alreadyDone atomic.Bool
 }
 
 type taskOutcomeKey struct{}
 
 func withTaskOutcome(ctx context.Context, o *taskOutcome) context.Context {
 	return context.WithValue(ctx, taskOutcomeKey{}, o)
+}
+
+func markAlreadyDone(ctx context.Context) {
+	if o, ok := ctx.Value(taskOutcomeKey{}).(*taskOutcome); ok {
+		o.alreadyDone.Store(true)
+	}
 }
 
 // markTaskWritten flags the task of ctx as having written its bytes.

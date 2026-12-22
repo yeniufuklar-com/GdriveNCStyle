@@ -24,6 +24,9 @@ const (
 	VerifyReasonTooLarge = "too_large_to_verify"
 	// VerifyReasonSameFile: a move whose target is the source file itself.
 	VerifyReasonSameFile = "same_file"
+	// VerifyReasonSamePath: one of several Drive files with one path, left
+	// alone by the conflict policy.
+	VerifyReasonSamePath = "same_path"
 )
 
 // QueueItemStatusSkipped: bilerek işlenmeyen öğe (yeniden doğrulamadan
@@ -326,6 +329,8 @@ func (e *TransferEngine) recordDiffSkip(jobID string, task TransferTask, reason,
 	switch {
 	case reason == VerifyReasonSameFile:
 		// Logged where it was detected (skipSelfMove).
+	case reason == VerifyReasonSamePath:
+		e.log("WARNING", i18n.Tf("log_operations_084", "NCommander: '%s' yolundaki aynı adlı Drive dosyalarından biri çakışma kuralı gereği aktarılmadı; kaynakta duruyor.", task.SourcePath))
 	case targetPath != "":
 		e.log("WARNING", i18n.Tf("log_diff_027", "NCommander: Hedefteki '%s' karşılaştırmadan sonra değişmiş ya da silinmiş (%s); atlandı: üzerine yazılmadı, kaynak '%s' olduğu gibi duruyor.", targetPath, reason, task.SourcePath))
 	default:

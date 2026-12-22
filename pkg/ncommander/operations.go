@@ -1000,16 +1000,6 @@ func (e *TransferEngine) retryJob(jobID string, taken map[string]bool) error {
 		}
 	}
 
-	// Drive allows two files of one path; the record cannot tell them apart.
-	if srcFs.Kind() == SourceGDrive {
-		count := map[string]int{}
-		for _, it := range failedItems {
-			if count[it.SrcPath]++; count[it.SrcPath] == 2 {
-				e.log("WARNING", i18n.Tf("log_operations_081", "NCommander: '%s' yolunda birden fazla başarısız Drive dosyası var; yalnızca biri yeniden deneniyor, kalanları kaynakta kontrol edin.", it.SrcPath))
-			}
-		}
-	}
-
 	// An item found inside a folder item goes back to the folder it had, so
 	// that folder must be inside the job's target.
 	inFolder := false
@@ -1478,7 +1468,7 @@ func (e *TransferEngine) verifyRelayMoveAndDeleteSource(ctx context.Context, tas
 		return fmt.Errorf("bulut rölesi taşıma doğrulaması başarısız: boyut uyuşmazlığı (beklenen %d, hedef %d): %s", task.Size, tgtStat.Size, task.SourceName)
 	}
 	if tgtStat.Md5Checksum != "" {
-		if srcStat, sErr := task.SourceFs.Stat(ctx, task.SourcePath); sErr == nil && srcStat != nil && srcStat.Md5Checksum != "" {
+		if srcStat, sErr := task.SourceFs.Stat(ctx, task.readPath()); sErr == nil && srcStat != nil && srcStat.Md5Checksum != "" {
 			if !strings.EqualFold(srcStat.Md5Checksum, tgtStat.Md5Checksum) {
 				e.taintPath(task.SourceFs.Kind(), task.SourcePath)
 				e.log("ERROR", i18n.Tf("log_operations_relay_md5_mismatch", "[Rclone Bulut Rölesi] ❌ '%s' MD5 uyuşmazlığı (kaynak %s, hedef %s). Kaynak silinmedi.", task.SourceName, srcStat.Md5Checksum, tgtStat.Md5Checksum))
@@ -2257,7 +2247,10 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 					return
 				}
 
-				if _, done := job.AlreadyCompleted[task.SourcePath]; done {
+				// A Drive path does not identify a file: a twin, or on a move
+				// whatever still is there, takes the normal (proven) path.
+				_, done := job.AlreadyCompleted[task.SourcePath]
+				if done && !(task.SourceFs.Kind() == SourceGDrive && (task.sourceID != "" || task.Op == OpMove)) {
 					// Resumed job: transferred by the earlier (halted) run.
 					targetDirs.markFilled(task.TargetDir) // WP7: holds that file
 					if e.queueDB != nil && job.ID != "" && !job.CompletedCarried {
@@ -2437,7 +2430,11 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 					breakersSuccess(jobCBs)
 					gate.OnSuccess() // WP3: additive increase
 					if e.queueDB != nil && job.ID != "" {
-						_ = e.queueDB.RecordItem(job.ID, task.SourcePath, task.TargetDir, task.Size, "COMPLETED", "")
+						// A resumed job already carries the row of a file
+						// found transferred.
+						if !(job.CompletedCarried && outcome.alreadyDone.Load()) {
+							_ = e.queueDB.RecordItem(job.ID, task.SourcePath, task.TargetDir, task.Size, "COMPLETED", "")
+						}
 					}
 					completedTasks.Add(1)
 				}
@@ -2638,23 +2635,40 @@ type scanEnqueueOpts struct {
 	claims *jobClaims
 }
 
-// sourceGone reports that the source is certainly no longer there.
-func sourceGone(ctx context.Context, fs FileSource, parentDir, name, p string) bool {
-	list, err := fs.List(ctx, parentDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return true
+// sharesName reports that more than one entry of list is called name.
+func sharesName(list []FileEntry, name string) bool {
+	n := 0
+	for i := range list {
+		if !list[i].IsVirtual && list[i].Name == name {
+			n++
 		}
-		_, err = fs.Stat(ctx, p)
-		return errors.Is(err, os.ErrNotExist)
+	}
+	return n > 1
+}
+
+// sourceGone reports that the source is certainly no longer there. The parent
+// listing is shared with the scan (cache).
+func sourceGone(ctx context.Context, fs FileSource, cache map[string][]FileEntry, parentDir, name, p string) bool {
+	list, ok := cache[parentDir]
+	if !ok {
+		var err error
+		list, err = fs.List(ctx, parentDir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			_, err = fs.Stat(ctx, p)
+			return errors.Is(err, os.ErrNotExist)
+		}
+		cache[parentDir] = list // a missing parent: empty
 	}
 	for i := range list {
 		if list[i].Name == name {
 			return false
 		}
+		if strings.EqualFold(normName(list[i].Name), normName(name)) {
+			_, err := fs.Stat(ctx, p)
+			return errors.Is(err, os.ErrNotExist)
+		}
 	}
-	_, err = fs.Stat(ctx, p)
-	return errors.Is(err, os.ErrNotExist)
+	return true
 }
 
 func (e *TransferEngine) streamScanAndEnqueueOpts(
@@ -2674,6 +2688,7 @@ func (e *TransferEngine) streamScanAndEnqueueOpts(
 		return fmt.Errorf("sanal 'Benimle Paylaşılanlar' köküne doğrudan aktarım yapılamaz")
 	}
 	parentCache := make(map[string][]FileEntry)
+	twinsSent := map[string]bool{} // Drive file IDs
 
 	// enqueueSkip hands a diff list item that failed its snapshot check to
 	// the workers, which record it SKIPPED (§12.3) without running anything.
@@ -2733,7 +2748,7 @@ func (e *TransferEngine) streamScanAndEnqueueOpts(
 		// An earlier attempt of the lineage moved it away: nothing to do, no
 		// error. (A resumed job's own completed items are handled as before.)
 		if _, resumed := opts.alreadyCompleted[itemPath]; op == OpMove && !resumed && opts.claims.completedBefore(itemPath) &&
-			sourceGone(ctx, srcFs, parentDir, baseName, itemPath) {
+			sourceGone(ctx, srcFs, parentCache, parentDir, baseName, itemPath) {
 			e.log("INFO", i18n.Tf("log_operations_082", "NCommander: '%s' bu işin başka bir denemesinde daha önce taşınmıştı; kaynakta artık yok.", itemPath))
 			continue
 		}
@@ -2765,7 +2780,9 @@ func (e *TransferEngine) streamScanAndEnqueueOpts(
 					n++
 				}
 			}
-			if n > 1 {
+			// Drive twins without a snapshot (retried folder children) are
+			// each transferred by ID.
+			if n > 1 && !(srcFs.Kind() == SourceGDrive && !item.IsDir && !item.hasSnapshots()) {
 				e.log("WARNING", i18n.Tf("log_diff_026", "NCommander: '%s' adını taşıyan birden fazla öğe var (karşılaştırmadan sonra eklenmiş olabilir); atlandı.", itemPath))
 				skipTgt := itemTgtDir
 				if item.IsDir {
@@ -2962,36 +2979,54 @@ func (e *TransferEngine) streamScanAndEnqueueOpts(
 				return err
 			}
 		} else {
-			e.recordStreamPreviewItem(jobID, QueuePreviewItem{
-				Name:        matched.Name,
-				Path:        matched.FullPath,
-				IsDir:       false,
-				Size:        matched.Size,
-				SizeDisplay: FormatSizeDisplay(matched.Size, false),
-			})
-
-			task := TransferTask{
-				SourceFs:       srcFs,
-				SourcePath:     matched.FullPath,
-				SourceName:     matched.Name,
-				TargetFs:       tgtFs,
-				TargetDir:      itemTgtDir,
-				RelativePath:   matched.Name,
-				Size:           matched.Size,
-				ModTime:        matched.ModifiedUtc,
-				IsDir:          false,
-				Op:             op,
-				Snapshot:       item.Snapshot,
-				TargetSnapshot: item.TargetSnapshot,
-				TargetName:     item.TargetName,
+			files := []FileEntry{*matched}
+			if srcFs.Kind() == SourceGDrive && sharesName(list, matched.Name) {
+				// The path names several files: each goes by its own ID.
+				files = files[:0]
+				for i := range list {
+					if !list[i].IsDir && !list[i].IsVirtual && list[i].Name == matched.Name && !twinsSent[list[i].DriveID] {
+						twinsSent[list[i].DriveID] = true
+						files = append(files, list[i])
+					}
+				}
 			}
-			select {
-			case taskChan <- task:
-				e.totalTasks.Add(1)
-				e.totalBytes.Add(task.Size)
-				e.emitProgressThrottled(false)
-			case <-ctx.Done():
-				return ctx.Err()
+			for _, file := range files {
+				twinID := ""
+				if srcFs.Kind() == SourceGDrive && sharesName(list, file.Name) {
+					twinID = file.DriveID
+				}
+				e.recordStreamPreviewItem(jobID, QueuePreviewItem{
+					Name:        file.Name,
+					Path:        file.FullPath,
+					IsDir:       false,
+					Size:        file.Size,
+					SizeDisplay: FormatSizeDisplay(file.Size, false),
+				})
+
+				task := TransferTask{
+					SourceFs:       srcFs,
+					SourcePath:     file.FullPath,
+					SourceName:     file.Name,
+					TargetFs:       tgtFs,
+					TargetDir:      itemTgtDir,
+					RelativePath:   file.Name,
+					Size:           file.Size,
+					ModTime:        file.ModifiedUtc,
+					IsDir:          false,
+					Op:             op,
+					Snapshot:       item.Snapshot,
+					TargetSnapshot: item.TargetSnapshot,
+					TargetName:     item.TargetName,
+					sourceID:       twinID,
+				}
+				select {
+				case taskChan <- task:
+					e.totalTasks.Add(1)
+					e.totalBytes.Add(task.Size)
+					e.emitProgressThrottled(false)
+				case <-ctx.Done():
+					return ctx.Err()
+				}
 			}
 		}
 	}
@@ -3078,6 +3113,10 @@ func (e *TransferEngine) streamScanDirRecursive(
 	}
 
 	for _, child := range validChildren {
+		twinID := ""
+		if srcFs.Kind() == SourceGDrive && !child.IsDir && sharesName(validChildren, child.Name) {
+			twinID = child.DriveID
+		}
 		childTgtPath := joinPath(tgtFs.Kind(), currentTgtDir, targetChildName(tgtFs.Kind(), child.Name))
 
 		if child.IsDir {
@@ -3136,6 +3175,7 @@ func (e *TransferEngine) streamScanDirRecursive(
 				ModTime:      child.ModifiedUtc,
 				IsDir:        false,
 				Op:           op,
+				sourceID:     twinID,
 			}
 			select {
 			case taskChan <- fileTask:
@@ -3438,7 +3478,7 @@ func (e *TransferEngine) deleteSourceIfMove(ctx context.Context, task TransferTa
 	// changed since the compare (also during the copy) → kept and skipped.
 	// The target holds the copy that was just verified.
 	if task.Snapshot != nil {
-		ok, why, verr := verifySnapshot(ctx, task.SourceFs, task.SourcePath, task.Snapshot, snapshotTolerance(task.SourceFs.Kind()))
+		ok, why, verr := verifySnapshot(ctx, task.SourceFs, task.readPath(), task.Snapshot, snapshotTolerance(task.SourceFs.Kind()))
 		if verr != nil {
 			e.taintPath(task.SourceFs.Kind(), task.SourcePath)
 			return fmt.Errorf("kaynak silinmeden önce yeniden doğrulanamadı (%s): %w", task.SourcePath, verr)
@@ -3474,14 +3514,23 @@ func (e *TransferEngine) deleteSourceIfMove(ctx context.Context, task TransferTa
 		}
 	}
 
-	delErr := task.SourceFs.Delete(ctx, task.SourcePath)
+	delErr := task.SourceFs.Delete(ctx, task.readPath())
 	if delErr != nil {
 		e.log("WARNING", i18n.Tf("log_operations_035", "NCommander: Taşıma (%s) - Kaynak dosya silinemedi ('%s'): %v", reason, task.SourceName, delErr))
 		e.taintPath(task.SourceFs.Kind(), task.SourcePath)
 		return &sourceDeleteError{err: delErr}
 	}
+	forgetSourceIndex(task)
 	e.log("INFO", i18n.Tf("log_operations_036", "NCommander: Taşıma (%s) - Kaynak dosya silindi: '%s'", reason, task.SourceName))
 	return nil
+}
+
+// forgetSourceIndex drops the cached listing of a folder a file left by ID:
+// the source cannot tell which folder that was.
+func forgetSourceIndex(task TransferTask) {
+	if gd, ok := task.SourceFs.(*GDriveFileSource); ok && task.sourceID != "" {
+		gd.InvalidateFolderIndex(path.Dir(normalizeVirtualPath(task.SourcePath)))
+	}
 }
 
 // sameDriveRoot reports whether two Drive sources resolve paths from the same
@@ -3635,7 +3684,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 	// deletes the source as part of the move); a move verifies it again
 	// right before the source is deleted.
 	if (task.Op == OpMove || task.Op == OpCopy) && task.Snapshot != nil {
-		ok, why, verr := verifySnapshot(ctx, task.SourceFs, task.SourcePath, task.Snapshot, snapshotTolerance(task.SourceFs.Kind()))
+		ok, why, verr := verifySnapshot(ctx, task.SourceFs, task.readPath(), task.Snapshot, snapshotTolerance(task.SourceFs.Kind()))
 		if verr != nil {
 			return fmt.Errorf("kaynak yeniden doğrulanamadı (%s): %w", task.SourcePath, verr)
 		}
@@ -3664,7 +3713,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 		targetEntry = nil
 	}
 	if task.Op == OpMove {
-		same, err := sameDriveFile(ctx, task.SourceFs, task.SourcePath, task.TargetFs, targetPath, targetEntry)
+		same, err := sameDriveFile(ctx, task.SourceFs, task.readPath(), task.TargetFs, targetPath, targetEntry)
 		if err != nil {
 			return err
 		}
@@ -3718,9 +3767,18 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 		targetEntry = nil
 	}
 
+	// left reports a twin the policy leaves alone: its content is not at the
+	// target, so it is not done. Other files count as before.
+	left := func() error {
+		if task.sourceID == "" {
+			return nil
+		}
+		return &diffSkipError{reason: VerifyReasonSamePath, targetHolds: true}
+	}
+
 	// Transferred by an earlier attempt and unchanged there: skipped as
 	// identical (a move still deletes its proven source).
-	if conflict != ConflictSkip {
+	if conflict != ConflictSkip || task.sourceID != "" {
 		for _, name := range claims.ownCopies(task, finalTargetDir, srcID) {
 			copyPath := joinPath(task.TargetFs.Kind(), finalTargetDir, name)
 			entry, err := task.TargetFs.Stat(ctx, copyPath)
@@ -3728,6 +3786,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 				continue
 			}
 			finalTargetName = name
+			markAlreadyDone(ctx)
 			e.log("INFO", i18n.Tf("log_operations_080", "NCommander: '%s' bu işin başka bir denemesinde daha önce aktarılmıştı ve hedefte aynı; aktarım atlandı.", task.SourceName))
 			e.processedBytes.Add(task.Size)
 			if err := keepAsCopy(); err != nil {
@@ -3739,7 +3798,8 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 
 	// A file this job wrote from another source is never overwritten, whatever
 	// the policy: identical content is skipped, anything else gets a new name.
-	if targetEntry != nil && conflict != ConflictSkip && conflict != ConflictKeepBoth && conflict != ConflictRename &&
+	// (Twins also under Skip: the sibling's file is not one the user had.)
+	if targetEntry != nil && (conflict != ConflictSkip || task.sourceID != "") && conflict != ConflictKeepBoth && conflict != ConflictRename &&
 		claims.writtenByOther(task, naturalKey, targetPath, srcID) {
 		if e.provenIdentical(ctx, task, targetPath, targetEntry) {
 			e.log("INFO", i18n.Tf("log_operations_049", "NCommander: '%s' hedefte doğrulandı (MD5 hash eşleşti), aktarım atlandı.", task.SourceName))
@@ -3765,16 +3825,22 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 		case ConflictSkip:
 			e.log("INFO", i18n.Tf("log_operations_039", "NCommander: '%s' hedefte mevcut, kullanıcı kuralı (Atla) gereği atlandı.", task.SourceName))
 			e.processedBytes.Add(task.Size)
+			if task.sourceID != "" && e.provenIdentical(ctx, task, targetPath, targetEntry) {
+				if err := keepAsCopy(); err != nil {
+					return err
+				}
+				return e.deleteSourceIfMove(ctx, task, "Aynı içerik doğrulandı")
+			}
 			if task.Op == OpMove {
 				e.taintPath(task.SourceFs.Kind(), task.SourcePath)
 			}
-			return nil
+			return left()
 
 		case ConflictSmartSkip, "":
 			// Smart Skip: If size matches
 			if targetEntry.Size == task.Size {
 				// 1. Fast Path: If timestamps match within 2 seconds
-				if task.ModTime != nil && targetEntry.ModifiedUtc != nil {
+				if task.sourceID == "" && task.ModTime != nil && targetEntry.ModifiedUtc != nil {
 					diffSec := task.ModTime.Sub(*targetEntry.ModifiedUtc).Seconds()
 					if diffSec <= 2 && diffSec >= -2 {
 						if task.Op != OpMove {
@@ -3787,7 +3853,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 						// Move: size+date equality is NOT proof of equal content.
 						// The source may only be deleted after content equality is proven.
 						e.processedBytes.Add(task.Size)
-						equal, known, hashErr := e.sameContent(ctx, task.SourceFs, task.SourcePath, task.TargetFs, targetPath, nil)
+						equal, known, hashErr := e.sameContent(ctx, task.SourceFs, task.readPath(), task.TargetFs, targetPath, nil)
 						if hashErr != nil && ctx.Err() != nil {
 							return ctx.Err()
 						}
@@ -3807,7 +3873,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 							e.taintPath(task.SourceFs.Kind(), task.SourcePath)
 							return nil
 						}
-						srcMD5, srcErr := e.computeContentMD5(ctx, task.SourceFs, task.SourcePath)
+						srcMD5, srcErr := e.computeContentMD5(ctx, task.SourceFs, task.readPath())
 						tgtMD5, tgtErr := e.computeContentMD5(ctx, task.TargetFs, targetPath)
 						if srcErr == nil && tgtErr == nil && srcMD5 != "" && tgtMD5 != "" {
 							if strings.EqualFold(srcMD5, tgtMD5) {
@@ -3832,7 +3898,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 				if task.Op == OpMove {
 					proof = nil // a move is proven by a fresh Stat only
 				}
-				equal, known, hashErr := e.sameContent(ctx, task.SourceFs, task.SourcePath, task.TargetFs, targetPath, proof)
+				equal, known, hashErr := e.sameContent(ctx, task.SourceFs, task.readPath(), task.TargetFs, targetPath, proof)
 				if hashErr != nil {
 					if ctx.Err() != nil {
 						return ctx.Err()
@@ -3842,13 +3908,13 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 					if task.Op == OpMove {
 						e.taintPath(task.SourceFs.Kind(), task.SourcePath)
 					}
-					return nil
+					return left()
 				}
 				var srcMD5, tgtMD5 string
 				md5Known := false
 				if !known {
 					var srcErr, tgtErr error
-					srcMD5, srcErr = e.getFileMD5(ctx, task.SourceFs, task.SourcePath, nil)
+					srcMD5, srcErr = e.getFileMD5(ctx, task.SourceFs, task.readPath(), nil)
 					tgtMD5, tgtErr = e.getFileMD5(ctx, task.TargetFs, targetPath, targetEntry)
 					md5Known = srcErr == nil && tgtErr == nil && srcMD5 != "" && tgtMD5 != ""
 					equal = md5Known && strings.EqualFold(srcMD5, tgtMD5)
@@ -3892,7 +3958,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 					if task.Op == OpMove {
 						e.taintPath(task.SourceFs.Kind(), task.SourcePath)
 					}
-					return nil
+					return left()
 				}
 			} else {
 				// Different size: Auto-number to prevent collision and preserve both files on Windows/target
@@ -3916,7 +3982,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 					if task.Op == OpMove {
 						e.taintPath(task.SourceFs.Kind(), task.SourcePath)
 					}
-					return nil
+					return left()
 				}
 			}
 
@@ -3927,12 +3993,12 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 				if task.Op == OpMove {
 					proof = nil // a move is proven by a fresh Stat only
 				}
-				equal, known, hashErr := e.sameContent(ctx, task.SourceFs, task.SourcePath, task.TargetFs, targetPath, proof)
+				equal, known, hashErr := e.sameContent(ctx, task.SourceFs, task.readPath(), task.TargetFs, targetPath, proof)
 				if hashErr != nil && ctx.Err() != nil {
 					return ctx.Err()
 				}
 				if !known && hashErr == nil {
-					srcMD5, srcErr := e.getFileMD5(ctx, task.SourceFs, task.SourcePath, nil)
+					srcMD5, srcErr := e.getFileMD5(ctx, task.SourceFs, task.readPath(), nil)
 					tgtMD5, tgtErr := e.getFileMD5(ctx, task.TargetFs, targetPath, targetEntry)
 					equal = srcErr == nil && tgtErr == nil && srcMD5 != "" && tgtMD5 != "" && strings.EqualFold(srcMD5, tgtMD5)
 				}
@@ -3997,10 +4063,13 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 			if isSameAccount {
 				if task.Op == OpMove {
 					e.log("INFO", i18n.Tf("log_operations_052", "[Worker #%d] ⚡ [Drive Cloud Server-Side] Taşıma yapılıyor (0 KB İnternet): '%s' ➔ '%s'", workerID, task.SourceName, finalTargetDir))
-					_, cloudErr = srcGDrive.ServerSideMoveTo(ctx, tgtGDrive, task.SourcePath, finalTargetDir, finalTargetName)
+					_, cloudErr = srcGDrive.ServerSideMoveTo(ctx, tgtGDrive, task.readPath(), finalTargetDir, finalTargetName)
+					if cloudErr == nil {
+						forgetSourceIndex(task)
+					}
 				} else {
 					e.log("INFO", i18n.Tf("log_operations_053", "[Worker #%d] ⚡ [Drive Cloud Server-Side] Kopyalama yapılıyor (0 KB İnternet): '%s' ➔ '%s'", workerID, task.SourceName, finalTargetDir))
-					_, cloudErr = srcGDrive.ServerSideCopyTo(ctx, tgtGDrive, task.SourcePath, finalTargetDir, finalTargetName)
+					_, cloudErr = srcGDrive.ServerSideCopyTo(ctx, tgtGDrive, task.readPath(), finalTargetDir, finalTargetName)
 				}
 			} else {
 				// 🚀 Cross-Account Transfer: Yöntem A (Bulut İçi Paylaşım Köprüsü - 0 KB İnternet)
@@ -4010,10 +4079,10 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 				}
 				if task.Op == OpMove {
 					e.log("INFO", i18n.Tf("log_operations_054", "[Worker #%d] 🚀 [Hesaplar Arası Bulut MOVE (Yöntem A)] '%s' ➔ %s (%s)", workerID, task.SourceName, tgtEmail, finalTargetDir))
-					_, cloudErr = srcGDrive.CrossAccountServerSideMove(ctx, tgtGDrive, task.SourcePath, finalTargetDir, finalTargetName, true)
+					_, cloudErr = srcGDrive.CrossAccountServerSideMove(ctx, tgtGDrive, task.readPath(), finalTargetDir, finalTargetName, true)
 				} else {
 					e.log("INFO", i18n.Tf("log_operations_055", "[Worker #%d] 🚀 [Hesaplar Arası Bulut COPY (Yöntem A)] '%s' ➔ %s (%s)", workerID, task.SourceName, tgtEmail, finalTargetDir))
-					_, cloudErr = srcGDrive.CrossAccountServerSideCopy(ctx, tgtGDrive, task.SourcePath, finalTargetDir, finalTargetName)
+					_, cloudErr = srcGDrive.CrossAccountServerSideCopy(ctx, tgtGDrive, task.readPath(), finalTargetDir, finalTargetName)
 				}
 			}
 
@@ -4073,7 +4142,11 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 	// ⚡ HIGH PERFORMANCE: Remote ⇄ Cloud Relay Transfer (0 KB Local Internet Usage)
 	if relay, relaySem := e.cloudRelaySnapshot(); relay != nil && relay.IsEnabled() && relay.SupportsPair(task.SourceFs, task.TargetFs) {
 		jobID, forceLocal := e.activeRelayContext()
-		if !forceLocal && !isGoogleNativeSource(ctx, task.SourceFs, task.SourcePath) {
+		if !forceLocal && !isGoogleNativeSource(ctx, task.SourceFs, task.readPath()) {
+			if task.sourceID != "" {
+				// rclone would pick one of them by path; no silent local fallback.
+				return errors.New(i18n.Tf("log_operations_083", "NCommander: '%s' yolunda aynı adlı birden fazla Drive dosyası var; bulut rölesi bunları ayırt edemediği için aktarılmadı. Birinin adını değiştirip yeniden deneyin.", task.SourcePath))
+			}
 			if relaySem != nil {
 				select {
 				case relaySem <- struct{}{}:
@@ -4155,7 +4228,7 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 	}
 
 	// Stream copy from source to target
-	err = e.streamCopyFile(ctx, task.SourceFs, task.SourcePath, task.TargetFs, targetPath, task.Size, task.ModTime, reportProgress, srcHash)
+	err = e.streamCopyFile(ctx, task.SourceFs, task.readPath(), task.TargetFs, targetPath, task.Size, task.ModTime, reportProgress, srcHash)
 	if err != nil {
 		if (ctx != nil && ctx.Err() != nil) || e.stopRequested.Load() {
 			e.log("WARNING", fmt.Sprintf("[Worker #%d] 🛑 %s durduruldu: '%s'", workerID, opLabel, task.SourceName))
