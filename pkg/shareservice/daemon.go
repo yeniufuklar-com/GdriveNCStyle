@@ -16,17 +16,17 @@ import (
 
 // Daemon runs the 24/7 headless NCShare service, security guard, watchdog, logger, mailer, and IPC server.
 type Daemon struct {
-	mu          sync.RWMutex
-	version     string
-	dataDir     string
-	startedAt   time.Time
-	cfg         *config.AppConfig
-	svcCfg      config.ShareServiceConfig
-	logger      *ServiceLogger
-	guard       *ncommander.NCShareAccessGuard
-	hostMgr     *ncommander.NCShareHostManager
-	mailer      *SMTPMailer
-	alerts      *AlertDispatcher
+	mu           sync.RWMutex
+	version      string
+	dataDir      string
+	startedAt    time.Time
+	cfg          *config.AppConfig
+	svcCfg       config.ShareServiceConfig
+	logger       *ServiceLogger
+	guard        *ncommander.NCShareAccessGuard
+	hostMgr      *ncommander.NCShareHostManager
+	mailer       *SMTPMailer
+	alerts       *AlertDispatcher
 	scheduler    *ReportScheduler
 	watchdog     *TunnelWatchdog
 	ipc          *IPCServer
@@ -206,7 +206,7 @@ func (d *Daemon) Start(parent context.Context) error {
 			d.alerts.Notify(
 				"service",
 				"started",
-				"[GDriveTools Servis] Paylaşım Servisi Başlatıldı",
+				brandedMailSubject("Paylaşım Servisi Başlatıldı", ""),
 				fmt.Sprintf("Servis PID %d ile başlatıldı.\nYüklenen kalıcı paylaşım sayısı: %d", os.Getpid(), len(loaded)),
 			)
 		}
@@ -447,7 +447,7 @@ func (d *Daemon) handleSecurityEvent(ev ncommander.NCShareSecurityEvent) {
 		d.alerts.Notify(
 			"security",
 			ev.Kind+":"+ev.RemoteIP,
-			fmt.Sprintf("[GDriveTools Güvenlik Uyarısı] %s (%s)", ev.Kind, ev.RemoteIP),
+			brandedMailSubject("Güvenlik Bildirimi", fmt.Sprintf("%s (%s)", ev.Kind, ev.RemoteIP)),
 			fmt.Sprintf("Olay: %s\nİstemci IP: %s\nPaylaşım: %s\nYol: %s\nDetay: %s",
 				ev.Kind, ev.RemoteIP, ev.ShareID, ev.Path, ev.Detail),
 		)
@@ -475,7 +475,7 @@ func (d *Daemon) handleShareLifecycle(event string, info ncommander.NCShareInfo,
 		d.alerts.Notify(
 			"share",
 			info.ShareID+":"+reason,
-			fmt.Sprintf("[GDriveTools Paylaşım] Link Arşivlendi: %s", info.Name),
+			brandedMailSubject("Paylaşım Bağlantısı Arşivlendi", info.Name),
 			fmt.Sprintf("Paylaşım: %s (%s)\nNeden: %s\nİndirme: %d/%d",
 				info.Name, info.ShareID, reason, info.DownloadCount, info.MaxDownloads),
 		)

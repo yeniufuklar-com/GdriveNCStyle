@@ -185,7 +185,7 @@ func (w *TunnelWatchdog) CheckOnce(ctx context.Context) {
 				w.alerts.Notify(
 					"tunnel",
 					item.ShareID,
-					fmt.Sprintf("[GDriveTools Uyarı] Tünel Bağlantısı Koptu: %s", item.Name),
+					brandedMailSubject("Tünel Bağlantısı Koptu", item.Name),
 					fmt.Sprintf("Paylaşım: %s (%s)\nBulut tüneli bağlantısı kesildi. Servis otomatik olarak yeniden bağlanmayı deniyor.", item.Name, item.ShareID),
 				)
 			}

@@ -29,18 +29,18 @@ type RelaySyncStatus struct {
 // RelaySyncWorker maintains a single authoritative delta+SSE sync connection between
 // gdrivetools-relay and the local SQLite queue.db when gdrivetools-service is running.
 type RelaySyncWorker struct {
-	mu       sync.RWMutex
-	dataDir  string
-	queueDB  *ncommander.QueueDB
-	ownsDB   bool
-	cfg      config.CloudRelayConfig
-	client   *cloudrelay.RelayServerClient
-	logger   *ServiceLogger
-	alerts   *AlertDispatcher
-	ipc      *IPCServer
-	status   RelaySyncStatus
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
+	mu      sync.RWMutex
+	dataDir string
+	queueDB *ncommander.QueueDB
+	ownsDB  bool
+	cfg     config.CloudRelayConfig
+	client  *cloudrelay.RelayServerClient
+	logger  *ServiceLogger
+	alerts  *AlertDispatcher
+	ipc     *IPCServer
+	status  RelaySyncStatus
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
 }
 
 // NewRelaySyncWorker creates a RelaySyncWorker backed by dataDir/queue.db (or an injected QueueDB in tests).
@@ -285,21 +285,21 @@ func (w *RelaySyncWorker) notifyOutcome(ev cloudrelay.RelayEventInfo) {
 		w.alerts.Notify(
 			"cloudrelay",
 			"completed:"+ev.JobID,
-			"[GDriveTools Bulut Röle] Aktarım Tamamlandı",
+			brandedMailSubject("Bulut Aktarım Tamamlandı", ""),
 			fmt.Sprintf("Bulut aktarım işi (%s) başarıyla tamamlandı.", ev.JobID),
 		)
 	case "job.failed":
 		w.alerts.Notify(
 			"cloudrelay",
 			"failed:"+ev.JobID,
-			"[GDriveTools Bulut Röle] Aktarım Hatası",
+			brandedMailSubject("Bulut Aktarım Hatası", ""),
 			fmt.Sprintf("Bulut aktarım işi (%s) hatayla sonlandı.\nDetay: %s", ev.JobID, ev.PayloadJSON),
 		)
 	case "job.paused_quota":
 		w.alerts.Notify(
 			"cloudrelay",
 			"quota:"+ev.JobID,
-			"[GDriveTools Bulut Röle] Google Drive Kotası Doldu",
+			brandedMailSubject("Bulut Aktarımı Google Drive Kotası Doldu", ""),
 			fmt.Sprintf("Bulut aktarım işi (%s) kota nedeniyle duraklatıldı.", ev.JobID),
 		)
 	}

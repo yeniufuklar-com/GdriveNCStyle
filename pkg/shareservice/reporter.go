@@ -66,14 +66,14 @@ type IPCountStat struct {
 
 // ShareDigestItem summarizes one active share for the digest report.
 type ShareDigestItem struct {
-	ShareID       string `json:"share_id"`
-	Name          string `json:"name"`
-	Kind          string `json:"kind"`
-	Permission    string `json:"permission"`
-	Downloads     int    `json:"downloads"`
-	MaxDownloads  int    `json:"max_downloads"`
-	ExpiresText   string `json:"expires_text"`
-	TunnelActive  bool   `json:"tunnel_active"`
+	ShareID      string `json:"share_id"`
+	Name         string `json:"name"`
+	Kind         string `json:"kind"`
+	Permission   string `json:"permission"`
+	Downloads    int    `json:"downloads"`
+	MaxDownloads int    `json:"max_downloads"`
+	ExpiresText  string `json:"expires_text"`
+	TunnelActive bool   `json:"tunnel_active"`
 }
 
 // DigestStats aggregates share activity, security events, and service metrics for an email report.
@@ -241,11 +241,10 @@ func RenderDigestEmail(stats DigestStats) (subject, textBody, htmlBody string) {
 	if host == "" {
 		host = "localhost"
 	}
-	subject = fmt.Sprintf("[GDriveTools Servis Raporu] %s — %d Aktif Paylaşım, %d İndirme",
-		host, stats.ActiveShareCount, stats.TotalDownloads)
+	subject = brandedMailSubject("Sistem Raporu", stats.WindowEnd.Local().Format("02.01.2006"))
 
 	var tb strings.Builder
-	tb.WriteString(fmt.Sprintf("GDriveTools 7/24 Paylaşım Servisi Raporu (%s)\n", host))
+	tb.WriteString(fmt.Sprintf("GDrive Araçları 7/24 Paylaşım Servisi Raporu (%s)\n", host))
 	tb.WriteString(fmt.Sprintf("Dönem: %s - %s\n", stats.WindowStart.Local().Format("2006-01-02 15:04"), stats.WindowEnd.Local().Format("2006-01-02 15:04")))
 	tb.WriteString(fmt.Sprintf("Çalışma Süresi: %s\n\n", stats.Uptime.Round(time.Second)))
 	tb.WriteString(fmt.Sprintf("- Aktif Paylaşımlar: %d (Web Link: %d, Magnet: %d)\n", stats.ActiveShareCount, stats.WebLinkCount, stats.MagnetShareCount))
@@ -275,7 +274,7 @@ func RenderDigestEmail(stats DigestStats) (subject, textBody, htmlBody string) {
 	var hb strings.Builder
 	hb.WriteString(`<!DOCTYPE html><html><body style="font-family:Segoe UI,Roboto,Arial,sans-serif;background:#f8fafc;color:#0f172a;padding:20px;">`)
 	hb.WriteString(`<div style="max-width:680px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:10px;padding:22px;">`)
-	hb.WriteString(fmt.Sprintf(`<h2 style="margin:0 0 6px 0;color:#1e40af;">GDriveTools Paylaşım Servisi Raporu</h2>`))
+	hb.WriteString(fmt.Sprintf(`<h2 style="margin:0 0 6px 0;color:#1e40af;">GDrive Araçları Paylaşım Servisi Raporu</h2>`))
 	hb.WriteString(fmt.Sprintf(`<p style="margin:0 0 16px 0;font-size:13px;color:#64748b;">Sunucu: <strong>%s</strong> • Dönem: %s – %s • Uptime: %s</p>`,
 		html.EscapeString(host),
 		stats.WindowStart.Local().Format("2006-01-02 15:04"),
@@ -749,10 +748,10 @@ func SendTestMail(ctx context.Context, cfg config.ShareServiceConfig, mailer *SM
 		return fmt.Errorf("SMTP parolası çözülemedi: %w", err)
 	}
 	hostname, _ := os.Hostname()
-	subject := "[GDriveTools] Paylaşım Servisi SMTP Test E-postası"
-	text := fmt.Sprintf("Bu bir test e-postasıdır.\nSunucu: %s\nZaman: %s\nSMTP yapılandırmanız başarıyla çalışıyor.",
+	subject := brandedMailSubject("SMTP Bağlantı Doğrulaması", "")
+	text := fmt.Sprintf("Bu, SMTP bağlantı doğrulaması için gönderilen otomatik bir bildirimdir.\nSunucu: %s\nZaman: %s\nSMTP yapılandırmanız başarıyla çalışıyor.",
 		hostname, time.Now().Local().Format("2006-01-02 15:04:05"))
-	htmlBody := fmt.Sprintf(`<div style="font-family:Segoe UI,Roboto,Arial,sans-serif;padding:18px;border:1px solid #cbd5e1;border-radius:8px;max-width:520px;"><h3 style="margin:0 0 8px 0;color:#0f766e;">GDriveTools SMTP Bağlantısı Başarılı</h3><p style="font-size:13px;color:#334155;">Paylaşım servisi e-posta raporlama ayarlarınız doğrulandı.</p><p style="font-size:12px;color:#64748b;">Sunucu: <strong>%s</strong> • %s</p></div>`,
+	htmlBody := fmt.Sprintf(`<div style="font-family:Segoe UI,Roboto,Arial,sans-serif;padding:18px;border:1px solid #cbd5e1;border-radius:8px;max-width:520px;"><h3 style="margin:0 0 8px 0;color:#0f766e;">GDrive Araçları SMTP Bağlantı Doğrulaması</h3><p style="font-size:13px;color:#334155;">Paylaşım servisi e-posta raporlama ayarlarınız doğrulandı.</p><p style="font-size:12px;color:#64748b;">Sunucu: <strong>%s</strong> • %s</p></div>`,
 		html.EscapeString(hostname), time.Now().Local().Format("2006-01-02 15:04:05"))
 
 	return mailer.Send(ctx, SMTPConfig{

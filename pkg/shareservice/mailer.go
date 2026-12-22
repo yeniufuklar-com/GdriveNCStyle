@@ -153,7 +153,7 @@ func (m *SMTPMailer) Send(ctx context.Context, cfg SMTPConfig, msg MailMessage) 
 		cleanTo = append(cleanTo, parsed.Address)
 	}
 
-	rawMIME, err := buildMIMEMessage(fromAddr.String(), cleanTo, msg)
+	rawMIME, err := buildMIMEMessage(fromAddr, cleanTo, msg)
 	if err != nil {
 		return err
 	}
@@ -266,10 +266,21 @@ func randomBoundary() string {
 	return "GDT_" + hex.EncodeToString(b)
 }
 
-func buildMIMEMessage(from string, to []string, msg MailMessage) ([]byte, error) {
+func buildMIMEMessage(from *mail.Address, to []string, msg MailMessage) ([]byte, error) {
+	if from == nil || strings.TrimSpace(from.Address) == "" {
+		return nil, errors.New("gönderici adresi boş")
+	}
+	if strings.TrimSpace(from.Name) == "" {
+		from.Name = mailFromDisplayName
+	}
 	subject := sanitizeHeaderValue(msg.Subject)
 	if subject == "" {
-		subject = "GDriveTools Share Service"
+		subject = brandedMailSubject("Sistem Bildirimi", "")
+	}
+	textBody := strings.TrimRight(msg.TextBody, "\r\n") + "\n\n" + mailFooterPlain(from.Address)
+	htmlBody := ""
+	if strings.TrimSpace(msg.HTMLBody) != "" {
+		htmlBody = strings.TrimRight(msg.HTMLBody, "\r\n") + mailFooterHTML(from.Address)
 	}
 	var buf bytes.Buffer
 
@@ -280,10 +291,15 @@ func buildMIMEMessage(from string, to []string, msg MailMessage) ([]byte, error)
 		buf.WriteString("\r\n")
 	}
 
-	writeHeader("From", from)
+	writeHeader("From", from.String())
 	writeHeader("To", strings.Join(to, ", "))
+	writeHeader("Reply-To", from.Address)
 	writeHeader("Subject", encodeRFC2047IfNeeded(subject))
 	writeHeader("Date", time.Now().Format(time.RFC1123Z))
+	writeHeader("Message-ID", newMessageID(from.Address))
+	writeHeader("Organization", encodeRFC2047IfNeeded(mailBrandName))
+	writeHeader("X-Mailer", encodeRFC2047IfNeeded(mailXMailer))
+	writeHeader("Auto-Submitted", "auto-generated")
 	writeHeader("MIME-Version", "1.0")
 
 	hasAttach := len(msg.AttachmentData) > 0 && strings.TrimSpace(msg.AttachmentName) != ""
@@ -296,26 +312,26 @@ func buildMIMEMessage(from string, to []string, msg MailMessage) ([]byte, error)
 		buf.WriteString("--" + mixedBoundary + "\r\n")
 	}
 
-	if strings.TrimSpace(msg.HTMLBody) != "" {
+	if htmlBody != "" {
 		buf.WriteString(fmt.Sprintf("Content-Type: multipart/alternative; boundary=\"%s\"\r\n\r\n", altBoundary))
 
 		// Plain text part
 		buf.WriteString("--" + altBoundary + "\r\n")
 		buf.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
 		buf.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
-		writeBase64Wrapped(&buf, []byte(msg.TextBody))
+		writeBase64Wrapped(&buf, []byte(textBody))
 
 		// HTML part
 		buf.WriteString("--" + altBoundary + "\r\n")
 		buf.WriteString("Content-Type: text/html; charset=UTF-8\r\n")
 		buf.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
-		writeBase64Wrapped(&buf, []byte(msg.HTMLBody))
+		writeBase64Wrapped(&buf, []byte(htmlBody))
 
 		buf.WriteString("--" + altBoundary + "--\r\n")
 	} else {
 		buf.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
 		buf.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
-		writeBase64Wrapped(&buf, []byte(msg.TextBody))
+		writeBase64Wrapped(&buf, []byte(textBody))
 	}
 
 	if hasAttach {
