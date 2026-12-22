@@ -66,13 +66,17 @@ func dropboxEntryToFileEntry(entry dropbox.Metadata, parentDisplay string) FileE
 	if name == "" {
 		name = path.Base(fullPath)
 	}
-	modTime, modTimeStr := dropboxModTime(entry.ServerModified)
+	// client_modified is the file's own date; server_modified is the upload
+	// time and would make every uploaded file look changed.
+	modTime, modTimeStr := dropboxModTime(entry.ClientModified)
 	if modTime == nil {
-		modTime, modTimeStr = dropboxModTime(entry.ClientModified)
+		modTime, modTimeStr = dropboxModTime(entry.ServerModified)
 	}
 	var size int64
+	var contentHash string
 	if !isDir {
 		size = entry.Size
+		contentHash = entry.ContentHash
 	}
 	return FileEntry{
 		Name:        name,
@@ -84,6 +88,7 @@ func dropboxEntryToFileEntry(entry dropbox.Metadata, parentDisplay string) FileE
 		ModifiedUtc: modTime,
 		ModTimeStr:  modTimeStr,
 		Extension:   path.Ext(name),
+		ContentHash: contentHash,
 	}
 }
 

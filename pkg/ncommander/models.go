@@ -51,6 +51,7 @@ type FileEntry struct {
 	DriveID     string     `json:"drive_id,omitempty"`     // Only for Google Drive
 	MimeType    string     `json:"mime_type,omitempty"`    // Only for Google Drive
 	Md5Checksum string     `json:"md5_checksum,omitempty"` // MD5 digest for Google Drive / Hash-verified files
+	ContentHash string     `json:"content_hash,omitempty"` // Dropbox content_hash (files only)
 	SharedBy    string     `json:"shared_by,omitempty"`    // Only for Google Drive shared items
 	IsVirtual   bool       `json:"is_virtual,omitempty"`   // Virtual folder marker (e.g. __shared_with_me__)
 

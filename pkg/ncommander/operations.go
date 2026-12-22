@@ -3410,8 +3410,25 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 						}
 
 						// Move: size+date equality is NOT proof of equal content.
-						// The source may only be deleted after MD5 equality is proven.
+						// The source may only be deleted after content equality is proven.
 						e.processedBytes.Add(task.Size)
+						equal, known, hashErr := e.sameContent(ctx, task.SourceFs, task.SourcePath, task.TargetFs, targetPath, nil)
+						if hashErr != nil && ctx.Err() != nil {
+							return ctx.Err()
+						}
+						if equal {
+							e.log("INFO", i18n.Tf("log_operations_067", "NCommander: '%s' hedefte mevcut, Dropbox content_hash doğrulandı, aktarım atlandı.", task.SourceName))
+							return e.deleteSourceIfMove(ctx, task, "Akıllı Atla: Dropbox content_hash")
+						}
+						if known || hashErr != nil {
+							if known {
+								e.log("WARNING", i18n.Tf("log_operations_069", "NCommander: '%s' hedefte aynı boyut ve tarihle mevcut ancak Dropbox content_hash farklı! Taşıma atlandı, kaynak silinmedi.", task.SourceName))
+							} else {
+								e.log("WARNING", i18n.Tf("log_operations_070", "NCommander: '%s' hedefte aynı boyutta mevcut ancak Dropbox content_hash alınamadı (%v). Aktarım atlandı, kaynak silinmedi.", task.SourceName, hashErr))
+							}
+							e.taintPath(task.SourceFs.Kind(), task.SourcePath)
+							return nil
+						}
 						srcMD5, srcErr := e.computeContentMD5(ctx, task.SourceFs, task.SourcePath)
 						tgtMD5, tgtErr := e.computeContentMD5(ctx, task.TargetFs, targetPath)
 						if srcErr == nil && tgtErr == nil && srcMD5 != "" && tgtMD5 != "" {
@@ -3428,30 +3445,62 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 					}
 				}
 
-				// 2. Timestamps differ (or missing), but size matches: Verify MD5 hash
-				srcMD5, srcErr := e.getFileMD5(ctx, task.SourceFs, task.SourcePath, nil)
-				tgtMD5, tgtErr := e.getFileMD5(ctx, task.TargetFs, targetPath, targetEntry)
+				// 2. Timestamps differ (or missing), but size matches: compare
+				// content (Dropbox content_hash, otherwise MD5)
+				proof := targetEntry
+				if task.Op == OpMove {
+					proof = nil // a move is proven by a fresh Stat only
+				}
+				equal, known, hashErr := e.sameContent(ctx, task.SourceFs, task.SourcePath, task.TargetFs, targetPath, proof)
+				if hashErr != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					e.log("WARNING", i18n.Tf("log_operations_070", "NCommander: '%s' hedefte aynı boyutta mevcut ancak Dropbox content_hash alınamadı (%v). Aktarım atlandı, kaynak silinmedi.", task.SourceName, hashErr))
+					e.processedBytes.Add(task.Size)
+					if task.Op == OpMove {
+						e.taintPath(task.SourceFs.Kind(), task.SourcePath)
+					}
+					return nil
+				}
+				var srcMD5, tgtMD5 string
+				md5Known := false
+				if !known {
+					var srcErr, tgtErr error
+					srcMD5, srcErr = e.getFileMD5(ctx, task.SourceFs, task.SourcePath, nil)
+					tgtMD5, tgtErr = e.getFileMD5(ctx, task.TargetFs, targetPath, targetEntry)
+					md5Known = srcErr == nil && tgtErr == nil && srcMD5 != "" && tgtMD5 != ""
+					equal = md5Known && strings.EqualFold(srcMD5, tgtMD5)
+				}
 
-				if srcErr == nil && tgtErr == nil && srcMD5 != "" && tgtMD5 != "" {
-					if strings.EqualFold(srcMD5, tgtMD5) {
-						e.log("INFO", i18n.Tf("log_operations_044", "NCommander: '%s' hedefte mevcut, MD5 hash doğrulandı (%s), aktarım atlandı.", task.SourceName, srcMD5))
-						e.processedBytes.Add(task.Size)
-						if err := e.deleteSourceIfMove(ctx, task, "Akıllı Atla: MD5 Hash Doğrulandı"); err != nil {
-							return err
-						}
-						return nil
+				switch {
+				case equal:
+					reason := "Akıllı Atla: MD5 Hash Doğrulandı"
+					if known {
+						reason = "Akıllı Atla: Dropbox content_hash"
+						e.log("INFO", i18n.Tf("log_operations_067", "NCommander: '%s' hedefte mevcut, Dropbox content_hash doğrulandı, aktarım atlandı.", task.SourceName))
 					} else {
-						// MD5 differs: Same name & size, but different contents! Number/rename to protect target
-						uniqueName, rel := e.generateUniqueName(ctx, task.TargetFs, finalTargetDir, targetChildName(task.TargetFs.Kind(), task.SourceName))
-						if rel != nil {
-							defer rel()
-						}
-						finalTargetName = uniqueName
-						targetPath = joinPath(task.TargetFs.Kind(), finalTargetDir, finalTargetName)
-						ctx = WithReservedTarget(ctx, task.TargetFs.Kind(), targetPath)
+						e.log("INFO", i18n.Tf("log_operations_044", "NCommander: '%s' hedefte mevcut, MD5 hash doğrulandı (%s), aktarım atlandı.", task.SourceName, srcMD5))
+					}
+					e.processedBytes.Add(task.Size)
+					return e.deleteSourceIfMove(ctx, task, reason)
+
+				case known || md5Known:
+					// Same name & size, but different contents! Number/rename to protect target
+					uniqueName, rel := e.generateUniqueName(ctx, task.TargetFs, finalTargetDir, targetChildName(task.TargetFs.Kind(), task.SourceName))
+					if rel != nil {
+						defer rel()
+					}
+					finalTargetName = uniqueName
+					targetPath = joinPath(task.TargetFs.Kind(), finalTargetDir, finalTargetName)
+					ctx = WithReservedTarget(ctx, task.TargetFs.Kind(), targetPath)
+					if known {
+						e.log("WARNING", i18n.Tf("log_operations_068", "NCommander: '%s' hedefte mevcut ancak Dropbox content_hash farklı! Güvenlik için numaralandırılıyor -> '%s'", task.SourceName, finalTargetName))
+					} else {
 						e.log("WARNING", i18n.Tf("log_operations_045", "NCommander: '%s' hedefte mevcut ancak MD5 hash farklı! Güvenlik için numaralandırılıyor -> '%s'", task.SourceName, finalTargetName))
 					}
-				} else {
+
+				default:
 					// Fallback when both MD5 and ModTime cannot verify equality:
 					// Content equality not proven: DO NOT delete source in OpMove!
 					e.log("INFO", i18n.Tf("log_operations_046", "NCommander: '%s' hedefte mevcut ve boyutu aynı (%s), ancak içerik eşitliği doğrulanamadığından aktarım atlandı.", task.SourceName, FormatSizeDisplay(task.Size, false)))
@@ -3488,14 +3537,31 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 			}
 
 		case ConflictMD5Verify:
-			// MD5 Verify: Check exact content MD5 hash
+			// MD5 Verify: compare exact content (Dropbox content_hash, otherwise MD5)
 			if targetEntry.Size == task.Size {
-				srcMD5, srcErr := e.getFileMD5(ctx, task.SourceFs, task.SourcePath, nil)
-				tgtMD5, tgtErr := e.getFileMD5(ctx, task.TargetFs, targetPath, targetEntry)
-				if srcErr == nil && tgtErr == nil && srcMD5 != "" && tgtMD5 != "" && strings.EqualFold(srcMD5, tgtMD5) {
-					e.log("INFO", i18n.Tf("log_operations_049", "NCommander: '%s' hedefte doğrulandı (MD5 hash eşleşti), aktarım atlandı.", task.SourceName))
+				proof := targetEntry
+				if task.Op == OpMove {
+					proof = nil // a move is proven by a fresh Stat only
+				}
+				equal, known, hashErr := e.sameContent(ctx, task.SourceFs, task.SourcePath, task.TargetFs, targetPath, proof)
+				if hashErr != nil && ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if !known && hashErr == nil {
+					srcMD5, srcErr := e.getFileMD5(ctx, task.SourceFs, task.SourcePath, nil)
+					tgtMD5, tgtErr := e.getFileMD5(ctx, task.TargetFs, targetPath, targetEntry)
+					equal = srcErr == nil && tgtErr == nil && srcMD5 != "" && tgtMD5 != "" && strings.EqualFold(srcMD5, tgtMD5)
+				}
+				if equal {
+					reason := "MD5 Doğrulandı"
+					if known {
+						reason = "Dropbox content_hash"
+						e.log("INFO", i18n.Tf("log_operations_067", "NCommander: '%s' hedefte mevcut, Dropbox content_hash doğrulandı, aktarım atlandı.", task.SourceName))
+					} else {
+						e.log("INFO", i18n.Tf("log_operations_049", "NCommander: '%s' hedefte doğrulandı (MD5 hash eşleşti), aktarım atlandı.", task.SourceName))
+					}
 					e.processedBytes.Add(task.Size)
-					if err := e.deleteSourceIfMove(ctx, task, "MD5 Doğrulandı"); err != nil {
+					if err := e.deleteSourceIfMove(ctx, task, reason); err != nil {
 						return err
 					}
 					return nil
@@ -4011,6 +4077,57 @@ func (e *TransferEngine) getFileMD5(ctx context.Context, fs FileSource, filePath
 		}
 	}
 	return "", fmt.Errorf("MD5 hash bu dosya kaynağı için desteklenmiyor")
+}
+
+// sameContent compares two files by Dropbox content_hash. It applies to
+// Local↔Dropbox and Dropbox↔Dropbox only; any other pair returns known=false
+// with a nil error, and the caller uses MD5. known=true: both hashes were
+// obtained. An error (also a missing hash) proves nothing.
+//
+// tgt is the target's listing entry, whose hash may be reused; nil reads it
+// again (required when the result permits deleting a source).
+func (e *TransferEngine) sameContent(ctx context.Context, srcFs FileSource, srcPath string, tgtFs FileSource, tgtPath string, tgt *FileEntry) (equal, known bool, err error) {
+	src, dst := srcFs.Kind(), tgtFs.Kind()
+	if !(src == SourceDropbox && (dst == SourceDropbox || dst == SourceLocal)) &&
+		!(src == SourceLocal && dst == SourceDropbox) {
+		return false, false, nil
+	}
+	srcHash, err := dropboxContentHashOf(ctx, srcFs, srcPath, nil)
+	if err != nil {
+		return false, false, err
+	}
+	tgtHash, err := dropboxContentHashOf(ctx, tgtFs, tgtPath, tgt)
+	if err != nil {
+		return false, false, err
+	}
+	return strings.EqualFold(srcHash, tgtHash), true, nil
+}
+
+// dropboxContentHashOf returns the content_hash of a Dropbox file (from
+// metadata) or of a local file (computed by streaming it).
+func dropboxContentHashOf(ctx context.Context, fs FileSource, filePath string, cached *FileEntry) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if fs.Kind() == SourceLocal {
+		f, err := os.Open(filePath)
+		if err != nil {
+			return "", err
+		}
+		defer f.Close()
+		return dropbox.ContentHashHex(&contextReader{ctx: ctx, r: f})
+	}
+	if cached == nil || cached.ContentHash == "" {
+		entry, err := fs.Stat(ctx, filePath)
+		if err != nil {
+			return "", err
+		}
+		cached = entry
+	}
+	if cached == nil || cached.ContentHash == "" {
+		return "", fmt.Errorf("content_hash yok: %s", filePath)
+	}
+	return cached.ContentHash, nil
 }
 
 func (e *TransferEngine) emitProgressThrottled(force bool) {

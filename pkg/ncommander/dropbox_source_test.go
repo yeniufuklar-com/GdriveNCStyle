@@ -9,10 +9,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"gdrive_mirror_wails/pkg/dropbox"
 )
@@ -330,4 +333,252 @@ func TestDropboxSourceCalculateFileHash(t *testing.T) {
 		t.Fatalf("MD5 = %q", md5sum)
 	}
 
+}
+
+func TestAuditDropboxMtime(t *testing.T) {
+	src := newDropboxTestSource(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{".tag":"file","name":"a.txt","path_display":"/a.txt","size":5,"client_modified":"2020-01-01T00:00:00Z","server_modified":"2026-12-22T10:00:00Z"}`)
+	})
+	e, err := src.Stat(context.Background(), "/a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	st, newer, _ := ClassifyFile(FileFacts{Size: 5, Mtime: &m}, FileFacts{Size: 5, Mtime: e.ModifiedUtc}, ProfileFor(SourceLocal, SourceDropbox, DiffOptions{}))
+	if st != "" {
+		t.Fatalf("identical just-uploaded file classified %q newer=%s", st, newer)
+	}
+}
+
+func TestDropboxEntryDateFallbackAndContentHash(t *testing.T) {
+	e := dropboxEntryToFileEntry(dropbox.Metadata{
+		Tag: "file", Name: "a.txt", PathDisplay: "/a.txt",
+		ServerModified: "2026-12-22T10:00:00Z", ContentHash: "abc",
+	}, "/")
+	want := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	if e.ModifiedUtc == nil || !e.ModifiedUtc.Equal(want) {
+		t.Fatalf("ModifiedUtc = %v, want server_modified %v", e.ModifiedUtc, want)
+	}
+	if e.ContentHash != "abc" {
+		t.Fatalf("ContentHash = %q, want abc", e.ContentHash)
+	}
+}
+
+// fakeDropbox is an in-memory Dropbox holding files by path.
+type fakeDropbox struct {
+	mu        sync.Mutex
+	files     map[string]string
+	modified  time.Time
+	noHash    bool
+	downloads int
+	uploads   []string
+}
+
+func (f *fakeDropbox) meta(p string) map[string]any {
+	m := map[string]any{
+		".tag": "file", "name": path.Base(p), "path_display": p, "size": len(f.files[p]),
+		"client_modified": f.modified.Format(time.RFC3339),
+		"server_modified": "2030-01-01T00:00:00Z",
+	}
+	if !f.noHash {
+		h, _ := dropbox.ContentHashHex(strings.NewReader(f.files[p]))
+		m["content_hash"] = h
+	}
+	return m
+}
+
+func (f *fakeDropbox) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var arg struct {
+		Path string `json:"path"`
+	}
+	if h := r.Header.Get("Dropbox-API-Arg"); h != "" {
+		_ = json.Unmarshal([]byte(h), &arg)
+	} else {
+		_ = json.NewDecoder(r.Body).Decode(&arg)
+	}
+	_, found := f.files[arg.Path]
+	if r.URL.Path == "/2/files/upload" {
+		data, _ := io.ReadAll(r.Body)
+		f.files[arg.Path] = string(data)
+		f.uploads = append(f.uploads, arg.Path)
+		h, _ := dropbox.ContentHashHex(bytes.NewReader(data))
+		m := f.meta(arg.Path)
+		m["content_hash"] = h
+		_ = json.NewEncoder(w).Encode(m)
+		return
+	}
+	if !found {
+		writeDropboxError(w, http.StatusConflict, "path/not_found/")
+		return
+	}
+	switch r.URL.Path {
+	case "/2/files/get_metadata":
+		_ = json.NewEncoder(w).Encode(f.meta(arg.Path))
+	case "/2/files/download":
+		f.downloads++
+		_, _ = io.WriteString(w, f.files[arg.Path])
+	case "/2/files/delete_v2":
+		delete(f.files, arg.Path)
+		_, _ = io.WriteString(w, `{}`)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+var dropboxTestMtime = time.Date(2024, 5, 6, 7, 8, 9, 0, time.UTC)
+
+// runLocalToDropbox transfers a local a.txt ("hello") onto an existing
+// /a.txt holding remote. sameDate picks matching or differing dates.
+func runLocalToDropbox(t *testing.T, op OperationType, conflict ConflictAction, remote string, sameDate, noHash bool) (*fakeDropbox, string) {
+	t.Helper()
+	fake := &fakeDropbox{files: map[string]string{"/a.txt": remote}, modified: dropboxTestMtime, noHash: noHash}
+	if !sameDate {
+		fake.modified = dropboxTestMtime.Add(-48 * time.Hour)
+	}
+	tgt := newDropboxTestSource(t, fake.ServeHTTP)
+	src := filepath.Join(t.TempDir(), "a.txt")
+	if err := os.WriteFile(src, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(src, dropboxTestMtime, dropboxTestMtime); err != nil {
+		t.Fatal(err)
+	}
+	mtime := dropboxTestMtime
+	engine := NewTransferEngine(func(string, string) {}, nil)
+	task := TransferTask{
+		Op: op, SourceFs: NewLocalFileSource(), SourcePath: src, SourceName: "a.txt",
+		TargetFs: tgt, TargetDir: "/", Size: 5, ModTime: &mtime,
+	}
+	if err := engine.executeTask(context.Background(), 1, task, conflict); err != nil {
+		t.Fatalf("executeTask: %v", err)
+	}
+	return fake, src
+}
+
+func sourceExists(t *testing.T, p string) bool {
+	t.Helper()
+	_, err := os.Stat(p)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return err == nil
+}
+
+func TestSmartSkip_LocalToDropbox(t *testing.T) {
+	t.Run("same hash is skipped", func(t *testing.T) {
+		fake, _ := runLocalToDropbox(t, OpCopy, ConflictSmartSkip, "hello", false, false)
+		if len(fake.uploads) != 0 || fake.downloads != 0 {
+			t.Fatalf("uploads=%v downloads=%d, want none", fake.uploads, fake.downloads)
+		}
+	})
+	t.Run("different hash is uploaded under a numbered name", func(t *testing.T) {
+		fake, _ := runLocalToDropbox(t, OpCopy, ConflictSmartSkip, "HELLO", false, false)
+		if fake.files["/a.txt"] != "HELLO" || fake.files["/a (1).txt"] != "hello" {
+			t.Fatalf("files = %v", fake.files)
+		}
+	})
+}
+
+func TestDropboxMove_SmartSkip(t *testing.T) {
+	for _, sameDate := range []bool{true, false} {
+		name := map[bool]string{true: "matching dates", false: "differing dates"}[sameDate]
+		t.Run(name+"/equal hash deletes source", func(t *testing.T) {
+			fake, src := runLocalToDropbox(t, OpMove, ConflictSmartSkip, "hello", sameDate, false)
+			if sourceExists(t, src) {
+				t.Fatal("source kept, want deleted")
+			}
+			if len(fake.uploads) != 0 || fake.downloads != 0 {
+				t.Fatalf("uploads=%v downloads=%d, want none", fake.uploads, fake.downloads)
+			}
+		})
+		t.Run(name+"/missing hash keeps source", func(t *testing.T) {
+			// Same content: without a hash nothing is proven, so the source stays.
+			fake, src := runLocalToDropbox(t, OpMove, ConflictSmartSkip, "hello", sameDate, true)
+			if !sourceExists(t, src) {
+				t.Fatal("source deleted without a content hash")
+			}
+			if len(fake.uploads) != 0 || fake.files["/a.txt"] != "hello" {
+				t.Fatalf("uploads=%v files=%v, want target untouched", fake.uploads, fake.files)
+			}
+		})
+	}
+	t.Run("matching dates/different hash keeps source", func(t *testing.T) {
+		fake, src := runLocalToDropbox(t, OpMove, ConflictSmartSkip, "HELLO", true, false)
+		if !sourceExists(t, src) {
+			t.Fatal("source deleted although content differs")
+		}
+		if len(fake.uploads) != 0 || fake.downloads != 0 || fake.files["/a.txt"] != "HELLO" {
+			t.Fatalf("uploads=%v downloads=%d files=%v", fake.uploads, fake.downloads, fake.files)
+		}
+	})
+	t.Run("differing dates/different hash keeps target", func(t *testing.T) {
+		// The source is moved, but to a numbered name.
+		fake, _ := runLocalToDropbox(t, OpMove, ConflictSmartSkip, "HELLO", false, false)
+		if fake.files["/a.txt"] != "HELLO" || fake.files["/a (1).txt"] != "hello" {
+			t.Fatalf("files = %v", fake.files)
+		}
+	})
+}
+
+func TestDropboxConflictMD5Verify_LocalToDropbox(t *testing.T) {
+	fake, src := runLocalToDropbox(t, OpMove, ConflictMD5Verify, "hello", false, false)
+	if sourceExists(t, src) {
+		t.Fatal("source kept, want deleted")
+	}
+	if len(fake.uploads) != 0 || fake.downloads != 0 {
+		t.Fatalf("uploads=%v downloads=%d, want none", fake.uploads, fake.downloads)
+	}
+}
+
+func TestDropboxSameContentPairs(t *testing.T) {
+	fake := &fakeDropbox{files: map[string]string{"/a.txt": "hello", "/b.txt": "hello", "/c.txt": "HELLO"}, modified: dropboxTestMtime}
+	dbx := newDropboxTestSource(t, fake.ServeHTTP)
+	local := NewLocalFileSource()
+	lp := filepath.Join(t.TempDir(), "a.txt")
+	if err := os.WriteFile(lp, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	engine := NewTransferEngine(func(string, string) {}, nil)
+	ctx := context.Background()
+	cases := []struct {
+		name         string
+		src          FileSource
+		srcPath      string
+		tgt          FileSource
+		tgtPath      string
+		equal, known bool
+	}{
+		{"dropbox to local", dbx, "/a.txt", local, lp, true, true},
+		{"dropbox to dropbox equal", dbx, "/a.txt", dbx, "/b.txt", true, true},
+		{"dropbox to dropbox differing", dbx, "/a.txt", dbx, "/c.txt", false, true},
+		{"local to local", local, lp, local, lp, false, false},
+	}
+	for _, c := range cases {
+		equal, known, err := engine.sameContent(ctx, c.src, c.srcPath, c.tgt, c.tgtPath, nil)
+		if err != nil || equal != c.equal || known != c.known {
+			t.Errorf("%s: equal=%v known=%v err=%v", c.name, equal, known, err)
+		}
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, known, err := engine.sameContent(cancelled, local, lp, dbx, "/a.txt", nil); known || !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled: known=%v err=%v", known, err)
+	}
+}
+
+// A diff snapshot taken from a listing must still verify against Stat.
+func TestDropboxSnapshotUsesSameDate(t *testing.T) {
+	fake := &fakeDropbox{files: map[string]string{"/a.txt": "hello"}, modified: dropboxTestMtime}
+	src := newDropboxTestSource(t, fake.ServeHTTP)
+	listed := dropboxEntryToFileEntry(dropbox.Metadata{
+		Tag: "file", Name: "a.txt", PathDisplay: "/a.txt", Size: 5,
+		ClientModified: dropboxTestMtime.Format(time.RFC3339), ServerModified: "2030-01-01T00:00:00Z",
+	}, "/")
+	snap := &ItemSnapshot{Size: 5, MtimeUnixNano: listed.ModifiedUtc.UnixNano()}
+	ok, why, err := verifySnapshot(context.Background(), src, "/a.txt", snap, snapshotTolerance(SourceDropbox))
+	if err != nil || !ok {
+		t.Fatalf("verifySnapshot = %v %q %v", ok, why, err)
+	}
 }
