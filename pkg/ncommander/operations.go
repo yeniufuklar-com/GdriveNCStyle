@@ -856,13 +856,16 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 	if jobID == "" {
 		// Items of delete jobs and of diff list jobs are retried per job
 		// only: never folded into an unverified copy of all failed items.
-		// SKIPPED rows (diff items that failed their re-verification) are
-		// never retried: the user compares again (F9).
+		// SKIPPED rows are never retried (see below).
 		failedItems = e.withoutDeleteJobItems(onlyFailedRows(failedItems))
 	}
+	nothingToRetry := fmt.Errorf("bu işlem için (%s) yeniden denenecek hatalı dosya bulunamadı", jobID)
 	if len(failedItems) == 0 {
-		return fmt.Errorf("bu işlem için (%s) yeniden denenecek hatalı dosya bulunamadı", jobID)
+		return nothingToRetry
 	}
+	// A SKIPPED item was left alone on purpose (diff item changed since the
+	// compare, move onto itself): retrying it could move it somewhere else.
+	failedItems = onlyFailedRows(failedItems)
 
 	// Determine operation details from the original job if available
 	var op OperationType = OpCopy
@@ -877,14 +880,8 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 		origJob, err := e.queueDB.GetJob(jobID)
 		if err == nil && origJob != nil {
 			origDetails, _ = ParseQueueItemsJSON(origJob.ItemsJSON)
-			if isDiffJobDetails(origDetails) {
-				// A diff job's retry runs only its FAILED items; a SKIPPED
-				// item changed since the compare and is never re-run
-				// without a new compare.
-				failedItems = onlyFailedRows(failedItems)
-				if len(failedItems) == 0 {
-					return fmt.Errorf("bu işte (%s) yeniden denenecek hatalı öğe yok; atlanan öğeler için yeniden karşılaştırın (F9)", jobID)
-				}
+			if len(failedItems) == 0 && isDiffJobDetails(origDetails) {
+				return fmt.Errorf("bu işte (%s) yeniden denenecek hatalı öğe yok; atlanan öğeler için yeniden karşılaştırın (F9)", jobID)
 			}
 			parsed, perr := parseJobOp(origJob.OpType)
 			if perr != nil {
@@ -907,7 +904,11 @@ func (e *TransferEngine) RetryFailedItems(jobID string) error {
 		}
 	}
 
-	if targetDir == "" && len(failedItems) > 0 {
+	if len(failedItems) == 0 {
+		return nothingToRetry
+	}
+
+	if targetDir == "" {
 		targetDir = failedItems[0].TgtDir
 	}
 
@@ -2706,7 +2707,7 @@ func (e *TransferEngine) streamScanAndEnqueueOpts(
 
 		if matched.IsDir {
 			targetPath := joinPath(tgtFs.Kind(), itemTgtDir, targetChildName(tgtFs.Kind(), matched.Name))
-			if isSameFileSystem(srcFs, tgtFs) && isSameOrInside(srcFs.Kind(), matched.FullPath, targetPath) {
+			if isFolderIntoItself(srcFs, matched.FullPath, tgtFs, targetPath) {
 				return fmt.Errorf("kaynak ve hedef klasör aynı ya da iç içe olamaz: %s -> %s", matched.FullPath, targetPath)
 			}
 
@@ -3074,7 +3075,7 @@ func (e *TransferEngine) scanAndPrepareTasksDetailed(
 
 		if matched.IsDir {
 			targetPath := joinPath(tgtFs.Kind(), itemTgtDir, targetChildName(tgtFs.Kind(), matched.Name))
-			if isSameFileSystem(srcFs, tgtFs) && isSameOrInside(srcFs.Kind(), matched.FullPath, targetPath) {
+			if isFolderIntoItself(srcFs, matched.FullPath, tgtFs, targetPath) {
 				return nil, nil, 0, fmt.Errorf("kaynak ve hedef klasör aynı ya da iç içe olamaz: %s -> %s", matched.FullPath, targetPath)
 			}
 
@@ -3284,9 +3285,21 @@ func (e *TransferEngine) deleteSourceIfMove(ctx context.Context, task TransferTa
 	return nil
 }
 
+// sameDriveRoot reports whether two Drive sources resolve paths from the same
+// root: a share link and My Drive of one account are one file system whose
+// equal paths name different files.
+func sameDriveRoot(a, b FileSource) bool {
+	ga, okA := a.(*GDriveFileSource)
+	gb, okB := b.(*GDriveFileSource)
+	if okA && okB {
+		return ga.rootFolderID == gb.rootFolderID && ga.singleFileID == gb.singleFileID
+	}
+	return true
+}
+
 // sameFileTarget reports whether tgtPath names the very file at srcPath: the
-// same file system and equal paths (Dropbox paths ignore letter case), or on
-// Local the same inode (symlinked folders, bind mounts, hard links). A Stat
+// same file system and equal paths (Dropbox paths ignore letter case, Drive
+// paths count only under the same root), or on Local the same inode (symlinked folders, bind mounts, hard links). A Stat
 // error proves nothing by inode; the path comparison still applies.
 func sameFileTarget(srcFs FileSource, srcPath string, tgtFs FileSource, tgtPath string) bool {
 	if !isSameFileSystem(srcFs, tgtFs) {
@@ -3302,6 +3315,9 @@ func sameFileTarget(srcFs FileSource, srcPath string, tgtFs FileSource, tgtPath 
 		src, srcErr := os.Stat(srcPath)
 		tgt, tgtErr := os.Stat(tgtPath)
 		return srcErr == nil && tgtErr == nil && os.SameFile(src, tgt)
+	case SourceGDrive:
+		// Other roots: left to sameDriveFile, which compares IDs.
+		return sameDriveRoot(srcFs, tgtFs) && samePath(kind, srcPath, tgtPath)
 	default:
 		return samePath(kind, srcPath, tgtPath)
 	}
@@ -3309,13 +3325,25 @@ func sameFileTarget(srcFs FileSource, srcPath string, tgtFs FileSource, tgtPath 
 
 // sameDriveFile reports whether the existing target entry is the source file
 // itself: Drive IDs are global, so this also holds across accounts and for
-// different paths ("id:" sources, shared folders).
-func sameDriveFile(ctx context.Context, srcFs FileSource, srcPath string, tgtFs FileSource, tgt *FileEntry) bool {
-	if srcFs.Kind() != SourceGDrive || tgtFs.Kind() != SourceGDrive || tgt == nil || tgt.DriveID == "" {
-		return false
+// different paths ("id:" sources, shared folders). An error means the two
+// could not be told apart: nothing may be overwritten or deleted then.
+func sameDriveFile(ctx context.Context, srcFs FileSource, srcPath string, tgtFs FileSource, tgtPath string, tgt *FileEntry) (bool, error) {
+	if srcFs.Kind() != SourceGDrive || tgtFs.Kind() != SourceGDrive || tgt == nil {
+		return false, nil
 	}
 	src, err := srcFs.Stat(ctx, srcPath)
-	return err == nil && src != nil && src.DriveID == tgt.DriveID
+	if err != nil {
+		return false, fmt.Errorf("kaynak ve hedefin aynı dosya olup olmadığı doğrulanamadı (%s): %w", srcPath, err)
+	}
+	if src != nil && src.DriveID != "" && tgt.DriveID != "" {
+		return src.DriveID == tgt.DriveID, nil
+	}
+	// Without both IDs only two different plain paths of one root prove it.
+	if !strings.HasPrefix(srcPath, "id:") && !strings.HasPrefix(tgtPath, "id:") &&
+		sameDriveRoot(srcFs, tgtFs) && !samePath(SourceGDrive, srcPath, tgtPath) {
+		return false, nil
+	}
+	return false, fmt.Errorf("kaynak ve hedefin aynı dosya olup olmadığı doğrulanamadı (Drive kimliği yok): %s", srcPath)
 }
 
 // skipSelfMove leaves a file that would be moved onto itself alone: nothing
@@ -3417,8 +3445,14 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 		}
 		targetEntry = nil
 	}
-	if task.Op == OpMove && sameDriveFile(ctx, task.SourceFs, task.SourcePath, task.TargetFs, targetEntry) {
-		return e.skipSelfMove(task)
+	if task.Op == OpMove {
+		same, err := sameDriveFile(ctx, task.SourceFs, task.SourcePath, task.TargetFs, targetPath, targetEntry)
+		if err != nil {
+			return err
+		}
+		if same {
+			return e.skipSelfMove(task)
+		}
 	}
 
 	// §12.3: the diff list saw a file at the target. It must still be the
@@ -4369,13 +4403,19 @@ func jobItemDetails(job TransferJob) []QueueItemDetail {
 	return detailsForPaths(job.Items)
 }
 
-// isSameOrInside is isSubPath with Dropbox's case-insensitive paths, for the
-// "folder into itself" check.
-func isSameOrInside(kind FileSourceKind, parent, sub string) bool {
+// isFolderIntoItself reports whether the target folder is the source folder or
+// lies inside it: by path (Dropbox ignores letter case), and on Local also an
+// existing target that is the source folder under another name (symlink).
+func isFolderIntoItself(srcFs FileSource, srcDir string, tgtFs FileSource, tgtDir string) bool {
+	if !isSameFileSystem(srcFs, tgtFs) {
+		return false
+	}
+	kind := srcFs.Kind()
+	parent, sub := srcDir, tgtDir
 	if kind == SourceDropbox {
 		parent, sub = strings.ToLower(parent), strings.ToLower(sub)
 	}
-	return isSubPath(kind, parent, sub)
+	return isSubPath(kind, parent, sub) || (kind == SourceLocal && sameFileTarget(srcFs, srcDir, tgtFs, tgtDir))
 }
 
 func isSubPath(kind FileSourceKind, parent, sub string) bool {

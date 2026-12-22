@@ -26,8 +26,8 @@ const (
 	VerifyReasonSameFile = "same_file"
 )
 
-// QueueItemStatusSkipped: fark listesi işinde yeniden doğrulamadan geçemeyen
-// ve bu yüzden işlenmeyen öğe. Hata değildir (iş başarısız sayılmaz), ancak
+// QueueItemStatusSkipped: bilerek işlenmeyen öğe (yeniden doğrulamadan
+// geçemeyen fark listesi öğesi, kendi üzerine taşınan dosya). Hata değildir (iş başarısız sayılmaz), ancak
 // "başarısız öğeleri yeniden dene" akışında görünür.
 const QueueItemStatusSkipped = "SKIPPED"
 
@@ -206,8 +206,8 @@ func verifyDirScan(ctx context.Context, fs FileSource, p string, snap *ItemSnaps
 	return true, "", res, nil
 }
 
-// diffSkipError: bir görev yeniden doğrulamadan geçemedi ve atlandı (hata
-// değil). targetHolds: hedefte yine de bu öğenin bir kopyası var (kopyalama
+// diffSkipError: bir görev bilerek atlandı (hata değil): yeniden doğrulamadan
+// geçemedi ya da dosya kendi üzerine taşınıyordu. targetHolds: hedefte yine de bu öğenin bir kopyası var (kopyalama
 // bitti, yalnızca kaynağın silinmesi atlandı).
 type diffSkipError struct {
 	reason      string

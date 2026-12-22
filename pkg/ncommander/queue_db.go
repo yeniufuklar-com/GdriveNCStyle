@@ -742,9 +742,9 @@ func (q *QueueDB) RecordItem(jobID string, srcPath, tgtDir string, size int64, s
 }
 
 // GetFailedItems returns all failed items for a specific job, or all failed items if jobID is empty.
-// SKIPPED items (diff list items left untouched by the re-verification,
-// error_msg = reason code) are listed too, for display: RetryFailedItems
-// never retries them (the user compares again, F9).
+// SKIPPED items (left untouched on purpose: diff list re-verification or a
+// move onto itself; error_msg = reason code) are listed too, for display:
+// RetryFailedItems never retries them.
 func (q *QueueDB) GetFailedItems(jobID string) ([]QueueItemRecord, error) {
 	if q == nil {
 		return nil, nil
