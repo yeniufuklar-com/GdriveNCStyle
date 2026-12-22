@@ -28,6 +28,13 @@ func TestMain(m *testing.M) {
 	// can resolve or create the real one (build/bin, ~/.config/GDriveTools).
 	restoreDataDir := appdir.Override(dir)
 	restore := SetKnownHostsPath(filepath.Join(dir, "known_hosts.json"))
+	// The SSH fallback tunnel dials ssh.localhost.run; no test may leave the
+	// machine. Tests of the SSH provider itself construct it with a dial hook.
+	sshTunnelFactory = func(string) TunnelProvider {
+		p := NewMockTunnelProvider("ssh_reverse_tunnel", "")
+		p.startErr = errors.New("ssh tunnel disabled in tests")
+		return p
+	}
 	code := m.Run()
 	restore()
 	restoreDataDir()

@@ -1171,6 +1171,9 @@ var (
 	cloudflareTunnelFactory = func(scheme string) TunnelProvider {
 		return NewCloudflareTunnelProviderWithScheme(scheme)
 	}
+	sshTunnelFactory = func(scheme string) TunnelProvider {
+		return NewSSHTunnelProviderWithScheme(scheme)
+	}
 	tailscaleStatusQueryFunc   = GetTailscaleStatus
 	ensureTailnetForwarderFunc = EnsureEmbeddedTailnetForwarder
 )
@@ -1320,7 +1323,7 @@ func setupShareNetworkingEx(
 		}
 		return []TunnelProvider{
 			cloudflareTunnelFactory(scheme),
-			NewSSHTunnelProviderWithScheme(scheme),
+			sshTunnelFactory(scheme),
 		}
 	}
 

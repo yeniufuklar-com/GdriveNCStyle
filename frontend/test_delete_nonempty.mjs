@@ -125,6 +125,8 @@ const createPerformDelete = () => {
         'scheduleDeletePill',
         'hideDeletePill',
         'formatNCErrorDetails',
+        'diffOperationSide',
+        'tryDiffOperation',
         'options',
         performDeleteBody
     );
@@ -149,6 +151,9 @@ const createPerformDelete = () => {
         const schedFn = extra.scheduleDeletePill || (() => {});
         const hideFn = extra.hideDeletePill || (() => {});
         const fmtErrFn = extra.formatNCErrorDetails || ((err) => ({ message: err?.message || String(err), details: '' }));
+        // No ready F9 diff list unless a case says otherwise: legacy delete flow.
+        const diffSideFn = extra.diffOperationSide || (() => null);
+        const tryDiffFn = extra.tryDiffOperation || (async () => false);
         return fn(
             ncState,
             getEffectiveSelection,
@@ -167,6 +172,8 @@ const createPerformDelete = () => {
             schedFn,
             hideFn,
             fmtErrFn,
+            diffSideFn,
+            tryDiffFn,
             options
         );
     };
@@ -702,6 +709,51 @@ console.log('\n--- Suite 8: Protected System Path Error ---');
 }
 console.log('✅ Suite 8 passed: Protected system path handling verified.');
 
+// =========================================================================
+// SUITE 9: Ready F9 diff list takes over / warns
+// =========================================================================
+console.log('\n--- Suite 9: Diff List Mode ---');
+{
+    const performDeleteFn = createPerformDelete();
+    const run = async (options, confirmAnswer) => {
+        const calls = { backend: [], diff: [], confirms: [] };
+        const ncState = {
+            activePanelId: 'left',
+            isDeleting: false,
+            panels: { left: { source: 'local', currentPath: '/home/user', selectedItems: new Set(['/home/user/dir']) } },
+        };
+        await performDeleteFn(
+            ncState,
+            () => ['/home/user/dir'],
+            () => {},
+            async (msg) => { calls.confirms.push(msg); return confirmAnswer; },
+            () => {},
+            async (cmd) => { calls.backend.push(cmd); return { hasNonEmpty: false }; },
+            formatBytes,
+            fakeT,
+            () => {},
+            options,
+            {
+                diffOperationSide: () => 'left',
+                tryDiffOperation: async (op) => { calls.diff.push(op); return true; },
+            }
+        );
+        return calls;
+    };
+
+    // Plain delete is handled by the diff list: no legacy backend call.
+    const queued = await run({}, true);
+    assert.deepEqual(queued.diff, ['delete']);
+    assert.deepEqual(queued.backend, [], 'diff-list delete must not fall through to the legacy delete');
+
+    // Shift+Del ignores the diff list, so declining its warning deletes nothing.
+    const declined = await run({ permanent: true }, false);
+    assert.equal(declined.confirms.length, 1);
+    assert.deepEqual(declined.diff, []);
+    assert.deepEqual(declined.backend, [], 'declined Shift+Del warning must not delete');
+}
+console.log('✅ Suite 9 passed: Diff list mode verified.');
+
 console.log('\n=======================================================');
-console.log('🎉 ALL NON-EMPTY DELETE FRONTEND TESTS PASSED (8/8)!');
+console.log('🎉 ALL NON-EMPTY DELETE FRONTEND TESTS PASSED (9/9)!');
 console.log('=======================================================');

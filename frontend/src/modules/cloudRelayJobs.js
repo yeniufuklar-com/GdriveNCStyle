@@ -1,7 +1,7 @@
 // frontend/src/modules/cloudRelayJobs.js
 // 24/7 Cloud Relay Hub panel + Supervisor controls + live file progress + expandable summary drawer
 
-import { EventsOn } from '../../wailsjs/runtime/runtime';
+import { EventsOn } from '../../wailsjs/runtime/runtime.js';
 import { t } from './i18n.js';
 import { escapeHtml, formatBytesProgress } from './state.js';
 import { showAppAlert, showAppConfirm } from './dialogs.js';

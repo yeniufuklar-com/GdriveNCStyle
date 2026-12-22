@@ -1,7 +1,7 @@
 // frontend/src/main.js
 // Main entry point for Google Drive Aynalama Desktop Application
 
-import { EventsOn } from '../wailsjs/runtime/runtime';
+import { EventsOn } from '../wailsjs/runtime/runtime.js';
 import {
     GetConfig,
     EnsureAuthenticated,
@@ -10,7 +10,7 @@ import {
     PauseDedup,
     ResumeDedup,
     StopDedup
-} from '../wailsjs/go/main/App';
+} from '../wailsjs/go/main/App.js';
 
 import {
     state,

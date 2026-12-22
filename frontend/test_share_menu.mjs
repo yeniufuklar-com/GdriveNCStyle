@@ -159,7 +159,15 @@ assert.equal(needsPublicRoleConfirm('anyone', 'commenter'), true);
 assert.equal(needsPublicRoleConfirm('anyone', 'reader'), false);
 assert.equal(needsPublicRoleConfirm('domain', 'writer'), false);
 // F5: NC keyboard handler yields to the share dialog; its Esc stops propagation
-assert.ok(/function handleGlobalKeydown\(e\) \{[\s\S]{0,400}nc-share-modal/.test(ncSrc), 'handleGlobalKeydown must return early while the share modal is open');
+const kdStart = ncSrc.indexOf('function handleGlobalKeydown(e) {');
+assert.ok(kdStart >= 0, 'handleGlobalKeydown must exist');
+// Everything before the first read of the event: only owner checks may run there.
+const kdBody = ncSrc.slice(kdStart);
+const kdGuards = kdBody.slice(0, kdBody.search(/\be\.(key|code|ctrlKey|altKey|shiftKey|metaKey)\b/));
+assert.ok(
+    /getElementById\('nc-share-modal'\);\s*if \(shareModalEl && shareModalEl\.style\.display && shareModalEl\.style\.display !== 'none'\) return;/.test(kdGuards),
+    'handleGlobalKeydown must return early while the share modal is open'
+);
 assert.ok(/e\.key !== 'Escape'[\s\S]{0,400}e\.stopPropagation\(\)/.test(dialogSrc), 'share Esc handler must stop propagation');
 console.log('✅ Suite 6 passed.');
 

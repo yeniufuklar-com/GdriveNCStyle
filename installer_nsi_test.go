@@ -264,17 +264,52 @@ func TestInstallerNSI_UpgradeStopsAndRestartsRunningService(t *testing.T) {
 		"advapi32::OpenSCManagerW",
 		"advapi32::OpenServiceW",
 		"advapi32::QueryServiceStatus",
-		"Function StopRunningAppsForUpgrade",
-		`nsExec::ExecToLog '"$SYSDIR\sc.exe" stop ${SHARE_SERVICE_NAME}'`,
-		`nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /IM ${PRODUCT_EXECUTABLE}'`,
-		`Section "-RestartService"`,
-		"${If} $ShareServiceWasRunning == 1",
-		`nsExec::ExecToLog '"$SYSDIR\sc.exe" start ${SHARE_SERVICE_NAME}'`,
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("NSIS upgrade service lifecycle missing %q", want)
 		}
 	}
+
+	// block returns the script from head up to the next end line.
+	block := func(head, end string) string {
+		i := strings.Index(joined, head)
+		if i < 0 {
+			t.Fatalf("installer script lacks %q", head)
+		}
+		j := strings.Index(joined[i:], end)
+		if j < 0 {
+			t.Fatalf("%q is not closed by %q", head, end)
+		}
+		return joined[i : i+j]
+	}
+	inOrder := func(name, body string, wants ...string) {
+		rest := body
+		for _, want := range wants {
+			i := strings.Index(rest, want)
+			if i < 0 {
+				t.Errorf("%s: missing (or out of order) %q in:\n%s", name, want, body)
+				return
+			}
+			rest = rest[i+len(want):]
+		}
+	}
+
+	// The running service is remembered and stopped, then the app is closed:
+	// a polite taskkill first and, unless it reports "no such process" (128),
+	// a forced one. nsExec::Exec keeps taskkill's output out of the log.
+	inOrder("StopRunningAppsForUpgrade", block("Function StopRunningAppsForUpgrade", "FunctionEnd"),
+		"StrCpy $ShareServiceWasRunning 1",
+		`nsExec::ExecToLog '"$SYSDIR\sc.exe" stop ${SHARE_SERVICE_NAME}'`,
+		`nsExec::Exec '"$SYSDIR\taskkill.exe" /IM ${PRODUCT_EXECUTABLE}'`,
+		"${If} $R7 == 128",
+		"${Else}",
+		`nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM ${PRODUCT_EXECUTABLE}'`,
+		"${EndIf}",
+	)
+	inOrder("-RestartService", block(`Section "-RestartService"`, "SectionEnd"),
+		"${If} $ShareServiceWasRunning == 1",
+		`nsExec::ExecToLog '"$SYSDIR\sc.exe" start ${SHARE_SERVICE_NAME}'`,
+	)
 
 	secStart := strings.Index(joined, "Section\n")
 	secEnd := strings.Index(joined[secStart:], "SectionEnd") + secStart

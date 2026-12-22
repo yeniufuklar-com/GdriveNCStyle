@@ -873,9 +873,20 @@ func TestNCShareSource_EndpointFallback(t *testing.T) {
 	_, validSrc, _, _ := setupNCShareClientFixture(t, NCSharePermRW, "")
 
 	// Inject a dead/unreachable endpoint before the active one
+	// The fixture server listens on 127.0.0.1 only; the magnet also lists LAN
+	// addresses, which refuse the connection on a machine that has one.
 	payload := validSrc.Payload()
+	liveEndpoint := ""
+	for _, ep := range payload.Endpoints {
+		if strings.HasPrefix(ep, "http://127.0.0.1:") {
+			liveEndpoint = ep
+		}
+	}
+	if liveEndpoint == "" {
+		t.Fatalf("fixture magnet lacks a loopback endpoint: %v", payload.Endpoints)
+	}
 	deadEndpoint := "http://127.0.0.1:59999" // unreachable port
-	payload.Endpoints = []string{deadEndpoint, validSrc.Payload().Endpoints[0]}
+	payload.Endpoints = []string{deadEndpoint, liveEndpoint}
 
 	fallbackMagnet, err := FormatMagnetURI(payload, "FallbackTest")
 	if err != nil {
