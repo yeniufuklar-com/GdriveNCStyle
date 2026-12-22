@@ -2923,7 +2923,7 @@ func (a *App) NCDelete(sourceKind string, items []string) error {
 	if !a.ensureSourceAuthenticated(sourceKind) {
 		return fmt.Errorf("Google Drive bağlantısı kurulamadı: %s", sourceKind)
 	}
-	ctx, cleanup := a.startDeleteCtx(a.opCtx(), 0)
+	ctx, cleanup := a.startDeleteCtx(dropbox.WithLongRetryWait(a.opCtx()), 0)
 	defer cleanup()
 
 	if strings.EqualFold(strings.TrimSpace(sourceKind), "local") {

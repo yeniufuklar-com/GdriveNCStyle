@@ -41,7 +41,13 @@ func (e *APIError) Error() string {
 	if detail == "" {
 		detail = "bilinmeyen hata"
 	}
-	return fmt.Sprintf("Dropbox API hatası (HTTP %d): %s", e.StatusCode, detail)
+	msg := fmt.Sprintf("Dropbox API hatası (HTTP %d): %s", e.StatusCode, detail)
+	if e.RetryAfter > 0 && errors.Is(e.Err, ErrRateLimited) {
+		// Rounded up without overflowing on huge values.
+		secs := (e.RetryAfter-1)/time.Second + 1
+		msg += fmt.Sprintf(" — Dropbox istek sınırı aşıldı, %d saniye bekleyip tekrar deneyin", secs)
+	}
+	return msg
 }
 
 func (e *APIError) Unwrap() error {

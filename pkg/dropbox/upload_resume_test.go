@@ -188,7 +188,7 @@ func TestUploadFinishLostResponseUnproven(t *testing.T) {
 	data := patternData(20 << 20)
 	f := &fakeSession{
 		metaHash: strings.Repeat("0", 64),
-		onFinish: lostFinish(`{"error_summary":"lookup_failed/closed/","error":{".tag":"lookup_failed"}}`),
+		onFinish: lostFinish(`{"error_summary":"lookup_failed/closed/","error":{".tag":"lookup_failed","lookup_failed":{".tag":"closed"}}}`),
 	}
 	_, err := runSessionUpload(t, f, data)
 	if err == nil || !strings.Contains(err.Error(), "lookup_failed/closed") {
@@ -201,7 +201,7 @@ func TestUploadFinishLostResponseUnproven(t *testing.T) {
 
 func TestUploadFinishErrorWithoutAmbiguity(t *testing.T) {
 	f := &fakeSession{onFinish: func(_ *fakeSession, w http.ResponseWriter, _ int64, _ []byte) bool {
-		writeAPIError(w, `{"error_summary":"lookup_failed/closed/","error":{".tag":"lookup_failed"}}`)
+		writeAPIError(w, `{"error_summary":"lookup_failed/closed/","error":{".tag":"lookup_failed","lookup_failed":{".tag":"closed"}}}`)
 		return true
 	}}
 	_, err := runSessionUpload(t, f, patternData(20<<20))
@@ -372,5 +372,60 @@ func TestAuditPagingStale(t *testing.T) {
 	}
 	if e[1].Size != 0 || e[1].ServerModified != "" {
 		t.Fatalf("folder on page 2 inherited stale fields: %+v", e[1])
+	}
+}
+
+// dropConnection closes the client connection without answering.
+func dropConnection(t *testing.T, w http.ResponseWriter) {
+	conn, _, err := w.(http.Hijacker).Hijack()
+	if err != nil {
+		t.Errorf("hijack: %v", err)
+		return
+	}
+	_ = conn.Close()
+}
+
+// Every finish attempt commits or follows a commit, and none gets an answer
+// that settles the outcome.
+func TestUploadFinishNeverAnswered(t *testing.T) {
+	data := patternData(20 << 20)
+	cases := map[string]func(*testing.T, http.ResponseWriter){
+		"dropped":     dropConnection,
+		"server_5xx":  func(_ *testing.T, w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) },
+		"unparseable": func(_ *testing.T, w http.ResponseWriter) { _, _ = io.WriteString(w, `<html>`) },
+		"short_body": func(_ *testing.T, w http.ResponseWriter) {
+			w.Header().Set("Content-Length", "100")
+			_, _ = io.WriteString(w, `{`)
+		},
+	}
+	for name, answer := range cases {
+		for proven, hash := range map[string]string{"proven": "", "unproven": strings.Repeat("0", 64)} {
+			t.Run(name+"/"+proven, func(t *testing.T) {
+				t.Parallel()
+				f := &fakeSession{metaHash: hash, onFinish: func(f *fakeSession, w http.ResponseWriter, _ int64, body []byte) bool {
+					if !f.committed {
+						f.data = append(f.data, body...)
+						f.committed = true
+						f.commits++
+					}
+					answer(f.t, w)
+					return true
+				}}
+				progress, err := runSessionUpload(t, f, data)
+				if hash == "" {
+					if err != nil {
+						t.Fatalf("Upload: %v", err)
+					}
+					assertUploaded(t, f, data, progress)
+					return
+				}
+				if err == nil {
+					t.Fatal("Upload succeeded without proof")
+				}
+				if f.metaCalls == 0 {
+					t.Fatal("get_metadata was not consulted")
+				}
+			})
+		}
 	}
 }

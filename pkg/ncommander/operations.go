@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"gdrive_mirror_wails/pkg/dropbox"
 	"gdrive_mirror_wails/pkg/gdrive"
 	"gdrive_mirror_wails/pkg/i18n"
 )
@@ -1886,7 +1887,7 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 	if baseCtx == nil {
 		baseCtx = context.Background()
 	}
-	transferCtx, cancel := context.WithCancel(baseCtx)
+	transferCtx, cancel := context.WithCancel(dropbox.WithLongRetryWait(baseCtx))
 	e.mu.Lock()
 	e.activeCancel = cancel
 	if e.stopRequested.Load() {

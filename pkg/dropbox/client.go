@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -23,7 +24,25 @@ const (
 	maxAPIResponseBytes   = 64 << 20
 	singleUploadMaxBytes  = 8 << 20
 	uploadChunkBytes      = 8 << 20
+	// maxUnmarkedRetryWait is the longest Retry-After waited out on a context
+	// without WithLongRetryWait.
+	maxUnmarkedRetryWait = 30 * time.Second
 )
+
+type longRetryWaitKey struct{}
+
+// WithLongRetryWait marks ctx as cancellable by the user, so a request may
+// wait out any Retry-After. Without the marker a Retry-After above 30 s fails
+// the request at once instead of blocking a caller that cannot be stopped.
+func WithLongRetryWait(ctx context.Context) context.Context {
+	return context.WithValue(ctx, longRetryWaitKey{}, true)
+}
+
+// HasLongRetryWait reports whether ctx carries the WithLongRetryWait marker.
+func HasLongRetryWait(ctx context.Context) bool {
+	marked, _ := ctx.Value(longRetryWaitKey{}).(bool)
+	return marked
+}
 
 // ClientOptions configures a Dropbox API client. Base URLs are injectable for tests.
 type ClientOptions struct {
@@ -104,6 +123,12 @@ type listFolderResponse struct {
 	HasMore bool       `json:"has_more"`
 }
 
+// mayWaitRetry reports whether ctx allows waiting retryAfter before a retry.
+// A request is never retried earlier than Dropbox asked.
+func mayWaitRetry(ctx context.Context, retryAfter time.Duration) bool {
+	return retryAfter <= maxUnmarkedRetryWait || HasLongRetryWait(ctx)
+}
+
 // retryDelay returns how long to wait before the retry following attempt
 // (0-based). A server-supplied Retry-After is honored in full.
 func retryDelay(attempt int, retryAfter time.Duration) time.Duration {
@@ -132,8 +157,10 @@ func parseRetryAfter(resp *http.Response) time.Duration {
 	if raw == "" {
 		return 0
 	}
-	if secs, err := strconv.Atoi(raw); err == nil && secs > 0 {
-		return time.Duration(secs) * time.Second
+	// An out-of-range value parses as the int64 limit; clamp it so the
+	// multiplication cannot overflow.
+	if secs, err := strconv.ParseInt(raw, 10, 64); (err == nil || errors.Is(err, strconv.ErrRange)) && secs > 0 {
+		return time.Duration(min(secs, math.MaxInt64/int64(time.Second))) * time.Second
 	}
 	if when, err := http.ParseTime(raw); err == nil {
 		if d := time.Until(when); d > 0 {
@@ -195,7 +222,7 @@ func (c *Client) doJSON(ctx context.Context, endpoint string, arg any, out any) 
 			return nil
 		}
 		apiErr := classifyAPIError(resp.StatusCode, raw, parseRetryAfter(resp))
-		if apiErr.retryable() && attempt < maxDropboxAttempts-1 {
+		if apiErr.retryable() && attempt < maxDropboxAttempts-1 && mayWaitRetry(ctx, apiErr.RetryAfter) {
 			if c.waitRetry(ctx, attempt, apiErr.RetryAfter) {
 				continue
 			}
@@ -235,9 +262,10 @@ func (c *Client) doContent(ctx context.Context, endpoint string, arg any, body [
 	return err
 }
 
-// doContentTracked is doContent that also reports whether an earlier, retried
-// attempt had an ambiguous outcome (transport error or 5xx): the server may
-// have processed that attempt although its response never arrived.
+// doContentTracked is doContent that also reports whether any attempt, the
+// last one included, had an ambiguous outcome (transport error, unreadable or
+// unparseable response, or 5xx): the server may have processed that attempt
+// although no usable response arrived.
 func (c *Client) doContentTracked(ctx context.Context, endpoint string, arg any, body []byte, out any) (ambiguous bool, err error) {
 	argJSON, err := headerSafeJSON(arg)
 	if err != nil {
@@ -261,8 +289,8 @@ func (c *Client) doContentTracked(ctx context.Context, endpoint string, arg any,
 			if errors.Is(mapped, ErrAuth) {
 				return ambiguous, mapped
 			}
+			ambiguous = true
 			if attempt < maxDropboxAttempts-1 && c.waitRetry(ctx, attempt, 0) {
-				ambiguous = true
 				continue
 			}
 			return ambiguous, fmt.Errorf("Dropbox içerik isteği başarısız (%s): %w", endpoint, mapped)
@@ -273,8 +301,8 @@ func (c *Client) doContentTracked(ctx context.Context, endpoint string, arg any,
 			if ctx.Err() != nil {
 				return ambiguous, ctx.Err()
 			}
+			ambiguous = true
 			if attempt < maxDropboxAttempts-1 && c.waitRetry(ctx, attempt, 0) {
-				ambiguous = true
 				continue
 			}
 			return ambiguous, readErr
@@ -282,15 +310,15 @@ func (c *Client) doContentTracked(ctx context.Context, endpoint string, arg any,
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			if out != nil && len(bytes.TrimSpace(raw)) > 0 {
 				if err := json.Unmarshal(raw, out); err != nil {
-					return ambiguous, fmt.Errorf("Dropbox yanıtı çözümlenemedi (%s): %w", endpoint, err)
+					return true, fmt.Errorf("Dropbox yanıtı çözümlenemedi (%s): %w", endpoint, err)
 				}
 			}
 			return ambiguous, nil
 		}
 		apiErr := classifyAPIError(resp.StatusCode, raw, parseRetryAfter(resp))
-		if apiErr.retryable() && attempt < maxDropboxAttempts-1 {
+		ambiguous = ambiguous || resp.StatusCode >= 500
+		if apiErr.retryable() && attempt < maxDropboxAttempts-1 && mayWaitRetry(ctx, apiErr.RetryAfter) {
 			if c.waitRetry(ctx, attempt, apiErr.RetryAfter) {
-				ambiguous = ambiguous || apiErr.StatusCode >= 500
 				continue
 			}
 			return ambiguous, ctx.Err()
@@ -332,7 +360,7 @@ func (c *Client) doDownload(ctx context.Context, endpoint string, arg any) (io.R
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		_ = resp.Body.Close()
 		apiErr := classifyAPIError(resp.StatusCode, raw, parseRetryAfter(resp))
-		if apiErr.retryable() && attempt < maxDropboxAttempts-1 {
+		if apiErr.retryable() && attempt < maxDropboxAttempts-1 && mayWaitRetry(ctx, apiErr.RetryAfter) {
 			if c.waitRetry(ctx, attempt, apiErr.RetryAfter) {
 				continue
 			}
@@ -615,11 +643,10 @@ func (c *Client) uploadSession(ctx context.Context, path string, reader io.Reade
 				report()
 				continue
 			}
-			// A finish whose response was lost has closed the session, so the
-			// retry fails. Succeed only if the file is provably in place.
-			var apiErr *APIError
+			// A lost response may hide a commit (and a retry then fails on the
+			// closed session). Succeed only if the file is provably in place.
 			size := offset + int64(len(data))
-			if ambiguous && errors.As(err, &apiErr) && c.committed(ctx, path, size, hasher) {
+			if ambiguous && ctx.Err() == nil && c.committed(ctx, path, size, hasher) {
 				offset = size
 				report()
 				return nil
