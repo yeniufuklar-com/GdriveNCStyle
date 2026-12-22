@@ -178,14 +178,22 @@ func isLoopbackListen(addr string) (bool, error) {
 	return ip != nil && ip.IsLoopback(), nil
 }
 
-// validateExposure refuses a listener that others can reach while the API
-// accepts anonymous requests.
+// validateExposure refuses a listener that others can reach unless logging in to
+// the API requires a secret.
 func validateExposure(cfg relayserver.Config) error {
 	loopback, err := isLoopbackListen(cfg.ListenAddr)
 	if err != nil {
 		return fmt.Errorf("dinleme adresi çözümlenemedi (RELAY_LISTEN): %w", err)
 	}
-	if loopback || cfg.HasAPICredential() {
+	if loopback {
+		return nil
+	}
+	// The API accepts either mode, so a token does not make up for a Basic login
+	// that needs no password.
+	if strings.TrimSpace(cfg.APIUsername) != "" && cfg.APIPassword == "" {
+		return fmt.Errorf("%q adresi dışarıya açık ve RELAY_API_USER tanımlı ama RELAY_API_PASS boş: kullanıcı adı parolasız giriş yapabilir. RELAY_API_PASS tanımlayın, RELAY_API_USER değerini kaldırıp RELAY_API_TOKEN kullanın ya da RELAY_LISTEN için loopback bir adres (örn. 127.0.0.1:8443) kullanın", cfg.ListenAddr)
+	}
+	if strings.TrimSpace(cfg.APIToken) != "" || cfg.APIPassword != "" {
 		return nil
 	}
 	return fmt.Errorf("%q adresi dışarıya açık ama API kimlik bilgisi yok: RELAY_API_USER/RELAY_API_PASS veya RELAY_API_TOKEN tanımlayın ya da RELAY_LISTEN için loopback bir adres (örn. 127.0.0.1:8443) kullanın", cfg.ListenAddr)

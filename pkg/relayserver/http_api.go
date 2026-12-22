@@ -134,9 +134,22 @@ func NewServer(cfg Config, store *Store, cipher *EnvelopeCipher, engine *Engine,
 	return s
 }
 
-// Handler returns the root http.Handler.
+// Handler returns the root http.Handler. It arms the body read deadline on every
+// request with a body: net/http waits for an unread body even when the request is
+// answered early (401, 404, 405), which an unauthenticated peer could abuse.
 func (s *Server) Handler() http.Handler {
-	return s.mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength != 0 {
+			s.armBodyDeadline(http.NewResponseController(w))
+		}
+		s.mux.ServeHTTP(w, r)
+	})
+}
+
+// armBodyDeadline gives the request body bodyReadTimeout to arrive.
+func (s *Server) armBodyDeadline(rc *http.ResponseController) {
+	// Writers without deadline support (httptest recorders) return an error.
+	_ = rc.SetReadDeadline(time.Now().Add(s.bodyReadTimeout))
 }
 
 func (s *Server) registerRoutes() {
@@ -200,12 +213,6 @@ func secureEqual(a, b string) bool {
 func (c Config) apiAuthModes() (bearer, basic bool) {
 	return strings.TrimSpace(c.APIToken) != "",
 		strings.TrimSpace(c.APIUsername) != "" || c.APIPassword != ""
-}
-
-// HasAPICredential reports whether the API rejects anonymous requests.
-func (c Config) HasAPICredential() bool {
-	bearer, basic := c.apiAuthModes()
-	return bearer || basic
 }
 
 func (s *Server) checkAPIAuth(r *http.Request) bool {
@@ -292,15 +299,19 @@ func (s *Server) supervisorTokenValid(token string) (bool, error) {
 // it would also cut SSE streams.
 func (s *Server) decodeJSONBody(w http.ResponseWriter, r *http.Request, limit int64, dst any) error {
 	rc := http.NewResponseController(w)
-	// Writers without deadline support (httptest recorders) return an error.
-	_ = rc.SetReadDeadline(time.Now().Add(s.bodyReadTimeout))
+	s.armBodyDeadline(rc)
 	body := http.MaxBytesReader(w, r.Body, limit)
 	err := json.NewDecoder(body).Decode(dst)
-	// Clear the deadline only once the whole body has arrived. Otherwise it stays
-	// armed, so that net/http cannot block while discarding the rest.
-	if _, drainErr := io.Copy(io.Discard, body); drainErr == nil {
-		_ = rc.SetReadDeadline(time.Time{})
+	// A stalled or over-limit tail makes the request incomplete even if the JSON
+	// value itself decoded. The deadline then stays armed, so that net/http cannot
+	// block while discarding the rest.
+	if _, drainErr := io.Copy(io.Discard, body); drainErr != nil {
+		if err == nil {
+			err = drainErr
+		}
+		return err
 	}
+	_ = rc.SetReadDeadline(time.Time{})
 	return err
 }
 

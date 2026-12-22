@@ -30,6 +30,10 @@ func TestValidateExposure(t *testing.T) {
 		{"localhost", relayserver.Config{ListenAddr: "localhost:8443"}, false},
 		{"password", relayserver.Config{ListenAddr: "0.0.0.0:8443", APIUsername: "relay", APIPassword: "test-pass"}, false},
 		{"bearer token", relayserver.Config{ListenAddr: "0.0.0.0:8443", APIToken: "test-token"}, false},
+		{"password only", relayserver.Config{ListenAddr: "0.0.0.0:8443", APIPassword: "test-pass"}, false},
+		{"user without password", relayserver.Config{ListenAddr: "0.0.0.0:8443", APIUsername: "relay"}, true},
+		{"user without password beside token", relayserver.Config{ListenAddr: "0.0.0.0:8443", APIUsername: "relay", APIToken: "test-token"}, true},
+		{"user without password on loopback", relayserver.Config{ListenAddr: "127.0.0.1:8443", APIUsername: "relay"}, false},
 		{"blank token", relayserver.Config{ListenAddr: "0.0.0.0:8443", APIToken: "  "}, true},
 		{"missing port", relayserver.Config{ListenAddr: "127.0.0.1"}, true},
 		{"unparsable with credential", relayserver.Config{ListenAddr: "::1:8443:x", APIToken: "test-token"}, true},
@@ -38,6 +42,15 @@ func TestValidateExposure(t *testing.T) {
 		err := validateExposure(tc.cfg)
 		if (err != nil) != tc.wantErr {
 			t.Errorf("%s: validateExposure(%q) err=%v, wantErr=%v", tc.name, tc.cfg.ListenAddr, err, tc.wantErr)
+		}
+	}
+}
+
+func TestValidateExposureNamesEmptyPassword(t *testing.T) {
+	for _, token := range []string{"", "test-token"} {
+		err := validateExposure(relayserver.Config{ListenAddr: "0.0.0.0:8443", APIUsername: "relay", APIToken: token})
+		if err == nil || !strings.Contains(err.Error(), "RELAY_API_PASS boş") {
+			t.Errorf("token=%q: message must say RELAY_API_PASS is empty, got %v", token, err)
 		}
 	}
 }
