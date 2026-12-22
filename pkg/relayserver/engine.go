@@ -539,6 +539,34 @@ func (e *Engine) findUniqueDstPath(ctx context.Context, dstSpec cloudrelay.Remot
 	return "", fmt.Errorf("çakışmayan dosya adı bulunamadı: %s", dstRel)
 }
 
+type smartSkipDecision int
+
+const (
+	smartSkipVerified   smartSkipDecision = iota // content proven identical
+	smartSkipKeepSource                          // unproven: transfer nothing, delete nothing
+	smartSkipRename                              // different: copy under a unique name
+)
+
+// decideSmartSkip resolves a smart_skip conflict. Equality is proven only by
+// matching size and MD5; size and modification time alone are never enough.
+func decideSmartSkip(src, dst *RemoteEntry, expectedSize int64, op string) smartSkipDecision {
+	if dst.Size != expectedSize {
+		return smartSkipRename
+	}
+	if src.MD5 == "" || dst.MD5 == "" {
+		return smartSkipKeepSource
+	}
+	if strings.EqualFold(src.MD5, dst.MD5) {
+		return smartSkipVerified
+	}
+	sameTime := !src.ModTime.IsZero() && !dst.ModTime.IsZero() &&
+		absDuration(src.ModTime.Sub(dst.ModTime)) <= 2*time.Second
+	if sameTime && op == OpTypeMove {
+		return smartSkipKeepSource
+	}
+	return smartSkipRename
+}
+
 func (e *Engine) handleItemCancellation(jobID string, itemID int64) {
 	j, err := e.store.GetJob(jobID)
 	if err != nil {
@@ -624,35 +652,31 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 			}
 			dstRel = uniquePath
 		case ConflictSmartSkip:
-			if dstEntry.Size == expectedSize {
-				sameTime := !srcEntry.ModTime.IsZero() && !dstEntry.ModTime.IsZero() &&
-					absDuration(srcEntry.ModTime.Sub(dstEntry.ModTime)) <= 2*time.Second
-				bothMD5 := srcEntry.MD5 != "" && dstEntry.MD5 != ""
-				sameMD5 := bothMD5 && strings.EqualFold(srcEntry.MD5, dstEntry.MD5)
-				diffMD5 := bothMD5 && !strings.EqualFold(srcEntry.MD5, dstEntry.MD5)
-
-				if sameTime || sameMD5 {
-					// Content already matches; for F6 move, safely remove source after verifying.
-					if job.OpType == OpTypeMove {
-						if dErr := e.backend.DeleteFile(ctx, env.Src, item.SrcRelPath); dErr != nil {
-							_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, "kaynak silinemedi: "+dErr.Error())
-							e.maybeFinalizeJob(job, &env)
-							return
-						}
-					}
-					_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusSkipped, 0, "")
-					e.maybeFinalizeJob(job, &env)
-					return
-				}
-				if diffMD5 {
-					uniquePath, uErr := e.findUniqueDstPath(ctx, env.Dst, dstRel)
-					if uErr != nil {
-						_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, uErr.Error())
+			switch decideSmartSkip(srcEntry, dstEntry, expectedSize, job.OpType) {
+			case smartSkipVerified:
+				// Content proven identical; for F6 move it is safe to remove the source.
+				if job.OpType == OpTypeMove {
+					if dErr := e.backend.DeleteFile(ctx, env.Src, item.SrcRelPath); dErr != nil {
+						_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, "kaynak silinemedi: "+dErr.Error())
 						e.maybeFinalizeJob(job, &env)
 						return
 					}
-					dstRel = uniquePath
 				}
+				_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusSkipped, 0, "")
+				e.maybeFinalizeJob(job, &env)
+				return
+			case smartSkipKeepSource:
+				_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusSkipped, 0, "içerik eşitliği doğrulanamadı; kaynak silinmedi")
+				e.maybeFinalizeJob(job, &env)
+				return
+			case smartSkipRename:
+				uniquePath, uErr := e.findUniqueDstPath(ctx, env.Dst, dstRel)
+				if uErr != nil {
+					_ = e.store.FinishItem(job.ID, job.ClientID, item.ID, ItemStatusFailed, 0, uErr.Error())
+					e.maybeFinalizeJob(job, &env)
+					return
+				}
+				dstRel = uniquePath
 			}
 		case ConflictOverwrite:
 			// Proceed directly to overwrite destination.

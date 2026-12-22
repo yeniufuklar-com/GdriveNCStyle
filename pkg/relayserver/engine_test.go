@@ -510,3 +510,99 @@ func TestEngine_CopiesEmptyDirectories(t *testing.T) {
 		t.Fatalf("expected NO source empty dirs removed on mkdir failure, got %v", removed)
 	}
 }
+
+func TestEngine_SmartSkipMoveKeepsUnverifiedSource(t *testing.T) {
+	st := openTestStore(t)
+	cipher, _ := NewEnvelopeCipher(testMasterKey(t))
+	mb := newMockBackend()
+	now := time.Now()
+	mb.putFile("src", "a.rar", 500, "md5-A", now)
+	mb.putFile("dst", "a.rar", 500, "md5-B", now)
+	eng := NewEngine(st, cipher, mb, DefaultConfig())
+	if err := eng.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Stop()
+	env := CredentialEnvelope{Src: cloudrelay.RemoteSpec{Type: "sftp", Label: "src"}, Dst: cloudrelay.RemoteSpec{Type: "drive", Label: "dst"}}
+	blob, _ := cipher.Encrypt(env)
+	j, _, err := st.CreateJob("pc", "PC", CreateJobRequest{OpType: OpTypeMove, ConflictPolicy: ConflictSmartSkip, ScanMode: ScanModeManifest, ManifestComplete: true, ManifestItems: []SubmitRootItem{{Path: "a.rar", Name: "a.rar", Size: 500}}, Credentials: env}, blob, time.Now().UTC().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.Wake()
+	done := waitForJobStatus(t, st, j.ID, JobStatusCompleted)
+	if !mb.hasFile("src", "a.rar") {
+		t.Fatal("DATA LOSS: source deleted while MD5 differs from target")
+	}
+	if done.SkippedItems != 1 {
+		t.Fatalf("expected 1 skipped item, got %+v", done)
+	}
+	items, err := st.ListJobItems(j.ID, 0, 10)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("list items: %v %+v", err, items)
+	}
+	if items[0].Status != ItemStatusSkipped || items[0].Error != "içerik eşitliği doğrulanamadı; kaynak silinmedi" {
+		t.Fatalf("unexpected item status/message: %q %q", items[0].Status, items[0].Error)
+	}
+}
+
+func TestEngine_SmartSkipNeverOverwritesDifferentTarget(t *testing.T) {
+	for name, sz := range map[string]int64{"different_size": 777, "same_size_diff_time_no_md5": 500} {
+		t.Run(name, func(t *testing.T) {
+			st := openTestStore(t)
+			cipher, _ := NewEnvelopeCipher(testMasterKey(t))
+			mb := newMockBackend()
+			now := time.Now()
+			mb.putFile("src", "a.rar", 500, "", now)
+			mb.putFile("dst", "a.rar", sz, "ORIGINAL", now.Add(-time.Hour))
+			eng := NewEngine(st, cipher, mb, DefaultConfig())
+			if err := eng.Start(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			defer eng.Stop()
+			env := CredentialEnvelope{Src: cloudrelay.RemoteSpec{Type: "ftp", Label: "src"}, Dst: cloudrelay.RemoteSpec{Type: "drive", Label: "dst"}}
+			blob, _ := cipher.Encrypt(env)
+			j, _, err := st.CreateJob("pc", "PC", CreateJobRequest{OpType: OpTypeCopy, ConflictPolicy: ConflictSmartSkip, ScanMode: ScanModeManifest, ManifestComplete: true, ManifestItems: []SubmitRootItem{{Path: "a.rar", Name: "a.rar", Size: 500}}, Credentials: env}, blob, time.Now().UTC().Add(time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			eng.Wake()
+			waitForJobStatus(t, st, j.ID, JobStatusCompleted)
+			mb.mu.Lock()
+			got := mb.remotes["dst"]["a.rar"].entry.MD5
+			mb.mu.Unlock()
+			if got != "ORIGINAL" {
+				t.Fatal("target overwritten under smart_skip")
+			}
+		})
+	}
+}
+
+func TestDecideSmartSkip(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-time.Hour)
+	entry := func(size int64, md5 string, mod time.Time) *RemoteEntry {
+		return &RemoteEntry{Size: size, MD5: md5, ModTime: mod}
+	}
+	cases := []struct {
+		name     string
+		src, dst *RemoteEntry
+		expected int64
+		op       string
+		want     smartSkipDecision
+	}{
+		{"size differs", entry(500, "a", now), entry(777, "a", now), 500, OpTypeMove, smartSkipRename},
+		{"md5 equal", entry(500, "abc", now), entry(500, "ABC", old), 500, OpTypeMove, smartSkipVerified},
+		{"md5 differs, same time, move", entry(500, "a", now), entry(500, "b", now), 500, OpTypeMove, smartSkipKeepSource},
+		{"md5 differs, same time, copy", entry(500, "a", now), entry(500, "b", now), 500, OpTypeCopy, smartSkipRename},
+		{"md5 differs, different time, move", entry(500, "a", now), entry(500, "b", old), 500, OpTypeMove, smartSkipRename},
+		{"md5 missing", entry(500, "", now), entry(500, "b", old), 500, OpTypeCopy, smartSkipKeepSource},
+		{"ftp: no md5, same size and time, move", entry(500, "", now), entry(500, "b", now), 500, OpTypeMove, smartSkipKeepSource},
+		{"zero byte, md5 equal", entry(0, "d41d", now), entry(0, "d41d", now), 0, OpTypeMove, smartSkipVerified},
+	}
+	for _, c := range cases {
+		if got := decideSmartSkip(c.src, c.dst, c.expected, c.op); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
