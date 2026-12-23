@@ -120,6 +120,7 @@ var Items = []string{
 	"config.json",
 	"accounts.json",
 	"dropbox_accounts.json",
+	"dropbox_app_keys.json",
 	"credentials.json",
 	"tokens",
 	"token.json",

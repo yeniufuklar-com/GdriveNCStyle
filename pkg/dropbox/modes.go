@@ -30,9 +30,9 @@ var OAuthScopes = []string{
 	"files.content.write",
 }
 
-// FullDropboxAppKey and AppFolderDropboxAppKey are populated at build time with
-// -ldflags -X (they are public client identifiers, not secrets). When empty the
-// related connection mode is shown as not configured.
+// FullDropboxAppKey and AppFolderDropboxAppKey can be populated at build time
+// with -ldflags -X (they are public client identifiers, not secrets). The
+// user's dropbox_app_keys.json takes precedence; see app_keys.go.
 var (
 	FullDropboxAppKey      = ""
 	AppFolderDropboxAppKey = ""
@@ -50,33 +50,65 @@ func ParseAccessMode(raw string) (AccessMode, error) {
 	}
 }
 
-// AppKeyForMode returns the registered Dropbox app key for mode.
+// AppKeyForMode returns the app key to use for mode: the user's own key, else
+// the one embedded at build time.
 func AppKeyForMode(mode AccessMode) (string, error) {
-	var key string
-	switch mode {
-	case AccessModeFull:
-		key = strings.TrimSpace(FullDropboxAppKey)
-	case AccessModeAppFolder:
-		key = strings.TrimSpace(AppFolderDropboxAppKey)
-	default:
+	if mode != AccessModeFull && mode != AccessModeAppFolder {
 		return "", fmt.Errorf("%w: %q", ErrInvalidMode, mode)
 	}
+	// A damaged key file is reported by GetIntegrationStatus.
+	user, _ := loadUserAppKeys()
+	key, _ := effectiveAppKey(mode, user)
 	if key == "" {
 		return "", fmt.Errorf("%w: %s", ErrNotConfigured, mode)
 	}
 	return key, nil
 }
 
+func effectiveAppKey(mode AccessMode, user AppKeys) (key, source string) {
+	own, builtin := user.Full, FullDropboxAppKey
+	if mode == AccessModeAppFolder {
+		own, builtin = user.AppFolder, AppFolderDropboxAppKey
+	}
+	if own != "" {
+		return own, keySourceUser
+	}
+	if builtin = strings.TrimSpace(builtin); builtin != "" {
+		return builtin, keySourceBuiltin
+	}
+	return "", ""
+}
+
 // IntegrationStatus tells the UI which Dropbox connection modes are available.
 type IntegrationStatus struct {
 	FullConfigured      bool `json:"full_configured"`
 	AppFolderConfigured bool `json:"app_folder_configured"`
+	// Sources are "user", "builtin" or "" (no key).
+	FullSource      string `json:"full_source"`
+	AppFolderSource string `json:"app_folder_source"`
+	// Only the user's own keys, to fill the form.
+	FullKey      string   `json:"full_key"`
+	AppFolderKey string   `json:"app_folder_key"`
+	KeysError    string   `json:"keys_error"`
+	RedirectURL  string   `json:"redirect_url"`
+	Scopes       []string `json:"scopes"`
 }
 
-// GetIntegrationStatus reports which Dropbox app keys were embedded at build time.
+// GetIntegrationStatus reports which Dropbox app keys are available.
 func GetIntegrationStatus() IntegrationStatus {
-	return IntegrationStatus{
-		FullConfigured:      strings.TrimSpace(FullDropboxAppKey) != "",
-		AppFolderConfigured: strings.TrimSpace(AppFolderDropboxAppKey) != "",
+	user, err := loadUserAppKeys()
+	status := IntegrationStatus{
+		FullKey:      user.Full,
+		AppFolderKey: user.AppFolder,
+		RedirectURL:  OAuthRedirectURL,
+		Scopes:       append([]string(nil), OAuthScopes...),
 	}
+	if err != nil {
+		status.KeysError = err.Error()
+	}
+	_, status.FullSource = effectiveAppKey(AccessModeFull, user)
+	_, status.AppFolderSource = effectiveAppKey(AccessModeAppFolder, user)
+	status.FullConfigured = status.FullSource != ""
+	status.AppFolderConfigured = status.AppFolderSource != ""
+	return status
 }

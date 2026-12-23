@@ -35,6 +35,9 @@ type AccountProfile struct {
 	StorageUsed  int64      `json:"storage_used"`
 	StorageTotal int64      `json:"storage_total"`
 	TokenPath    string     `json:"token_path"`
+	// AppKey is the app key the refresh token was issued for. Empty for
+	// accounts connected before it was stored, until their first refresh.
+	AppKey string `json:"app_key,omitempty"`
 }
 
 // AccountManager coordinates Dropbox OAuth profiles and their token files.
@@ -43,8 +46,8 @@ type AccountManager struct {
 	filePath  string
 	profiles  []AccountProfile
 	logger    func(string, string)
-	authorize func(context.Context, AccessMode) (*oauth2.Token, error)
-	newClient func(context.Context, AccessMode, string) (*Client, error)
+	authorize func(ctx context.Context, mode AccessMode, appKey string) (*oauth2.Token, error)
+	newClient func(ctx context.Context, appKey, tokenFile string, onRefresh func()) (*Client, error)
 }
 
 // NewAccountManager creates a manager backed by dropbox_accounts.json.
@@ -53,11 +56,11 @@ func NewAccountManager(logger func(string, string)) *AccountManager {
 		filePath: filepath.Join(dataDir(), AccountsFileName),
 		logger:   logger,
 	}
-	m.authorize = func(ctx context.Context, mode AccessMode) (*oauth2.Token, error) {
-		return AuthorizeNewAccount(ctx, mode, logger)
+	m.authorize = func(ctx context.Context, mode AccessMode, appKey string) (*oauth2.Token, error) {
+		return AuthorizeNewAccount(ctx, mode, appKey, logger)
 	}
-	m.newClient = func(ctx context.Context, mode AccessMode, tokenFile string) (*Client, error) {
-		return NewClientForTokenFile(ctx, mode, tokenFile, logger)
+	m.newClient = func(_ context.Context, appKey, tokenFile string, onRefresh func()) (*Client, error) {
+		return newTokenClient(appKey, tokenFile, logger, onRefresh)
 	}
 	m.loadProfiles()
 	return m
@@ -179,7 +182,9 @@ func safeRemoveTokenFile(path string) {
 // AddNewAccount runs the browser OAuth flow for mode, stores the token and
 // returns the new (or refreshed) profile.
 func (m *AccountManager) AddNewAccount(ctx context.Context, mode AccessMode) (*AccountProfile, error) {
-	if _, err := AppKeyForMode(mode); err != nil {
+	// One key for the whole sign-in, even if the saved key changes meanwhile.
+	appKey, err := AppKeyForMode(mode)
+	if err != nil {
 		return nil, err
 	}
 	id := fmt.Sprintf("dropbox_%d", fsutil.UniqueNano())
@@ -187,27 +192,14 @@ func (m *AccountManager) AddNewAccount(ctx context.Context, mode AccessMode) (*A
 	if err := os.MkdirAll(filepath.Dir(tokenAbs), 0o700); err != nil {
 		return nil, fmt.Errorf("Dropbox token dizini oluşturulamadı: %w", err)
 	}
-	logger := m.logger
-	authorize := m.authorize
-	if authorize == nil {
-		authorize = func(ctx context.Context, mode AccessMode) (*oauth2.Token, error) {
-			return AuthorizeNewAccount(ctx, mode, logger)
-		}
-	}
-	tok, err := authorize(ctx, mode)
+	tok, err := m.authorize(ctx, mode, appKey)
 	if err != nil {
 		return nil, err
 	}
 	if err := SaveToken(tokenAbs, tok); err != nil {
 		return nil, fmt.Errorf("Dropbox token kaydedilemedi: %w", err)
 	}
-	newClient := m.newClient
-	if newClient == nil {
-		newClient = func(ctx context.Context, mode AccessMode, tokenFile string) (*Client, error) {
-			return NewClientForTokenFile(ctx, mode, tokenFile, logger)
-		}
-	}
-	client, err := newClient(ctx, mode, tokenAbs)
+	client, err := m.newClient(ctx, appKey, tokenAbs, nil)
 	if err != nil {
 		safeRemoveTokenFile(tokenAbs)
 		return nil, err
@@ -255,6 +247,7 @@ func (m *AccountManager) AddNewAccount(ctx context.Context, mode AccessMode) (*A
 		duplicate.StorageUsed = used
 		duplicate.StorageTotal = total
 		duplicate.TokenPath = tokenRel
+		duplicate.AppKey = appKey
 		profile = *duplicate
 	} else {
 		profile = AccountProfile{
@@ -267,6 +260,7 @@ func (m *AccountManager) AddNewAccount(ctx context.Context, mode AccessMode) (*A
 			StorageUsed:  used,
 			StorageTotal: total,
 			TokenPath:    tokenRel,
+			AppKey:       appKey,
 		}
 		m.profiles = append(m.profiles, profile)
 	}
@@ -323,13 +317,34 @@ func (m *AccountManager) ClientForAccount(ctx context.Context, accountID string)
 	if tokenFile == "" {
 		return nil, fmt.Errorf("Dropbox hesabının token yolu boş: %s", profile.ID)
 	}
-	newClient := m.newClient
-	if newClient == nil {
-		newClient = func(ctx context.Context, mode AccessMode, tokenFile string) (*Client, error) {
-			return NewClientForTokenFile(ctx, mode, tokenFile, m.logger)
+	appKey := strings.TrimSpace(profile.AppKey)
+	var onRefresh func()
+	if appKey == "" {
+		if appKey, err = AppKeyForMode(profile.AccessMode); err != nil {
+			return nil, err
 		}
+		onRefresh = func() { m.pinAppKey(profile.ID, profile.TokenPath, appKey) }
 	}
-	return newClient(ctx, profile.AccessMode, tokenFile)
+	return m.newClient(ctx, appKey, tokenFile, onRefresh)
+}
+
+// pinAppKey stores the app key that just refreshed an account's token. The
+// token path guards against a sign-in that replaced the token meanwhile.
+func (m *AccountManager) pinAppKey(accountID, tokenPath, appKey string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.profiles {
+		p := &m.profiles[i]
+		if p.ID != accountID || p.TokenPath != tokenPath || p.AppKey != "" {
+			continue
+		}
+		p.AppKey = appKey
+		if err := m.saveProfilesLocked(); err != nil {
+			p.AppKey = ""
+			m.log("WARNING", fmt.Sprintf("Dropbox hesabı güncellenemedi: %v", err))
+		}
+		return
+	}
 }
 
 // RefreshQuota updates the account's used/allocated storage from Dropbox.

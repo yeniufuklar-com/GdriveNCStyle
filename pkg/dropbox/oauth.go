@@ -11,6 +11,7 @@ import (
 	"html"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,22 +24,58 @@ import (
 	"golang.org/x/oauth2"
 )
 
+// OAuth endpoints; tests replace them.
+var (
+	oauthAuthURL  = "https://www.dropbox.com/oauth2/authorize"
+	oauthTokenURL = "https://api.dropboxapi.com/oauth2/token"
+)
+
+// appKeyHint follows authorization errors that a wrong app key can cause.
+const appKeyHint = "hesap başka bir Dropbox App Key ile bağlanmış olabilir; Yardım > Dropbox Kurulumu ekranından App Key'i kontrol edin"
+
 func oauthConfig(mode AccessMode) (*oauth2.Config, error) {
 	key, err := AppKeyForMode(mode)
 	if err != nil {
 		return nil, err
 	}
+	return oauthConfigWithKey(key), nil
+}
+
+func oauthConfigWithKey(key string) *oauth2.Config {
 	return &oauth2.Config{
 		ClientID:    key,
 		Scopes:      OAuthScopes,
 		RedirectURL: OAuthRedirectURL,
 		Endpoint: oauth2.Endpoint{
-			AuthURL:  "https://www.dropbox.com/oauth2/authorize",
-			TokenURL: "https://api.dropboxapi.com/oauth2/token",
+			AuthURL:  oauthAuthURL,
+			TokenURL: oauthTokenURL,
 			// Dropbox expects client_id in the form body for public/PKCE clients.
 			AuthStyle: oauth2.AuthStyleInParams,
 		},
-	}, nil
+	}
+}
+
+// exchangeCode trades the authorization code for a token with a refresh token.
+func exchangeCode(config *oauth2.Config, code, verifier string) (*oauth2.Token, error) {
+	ctx := context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{
+		Transport: oauthHTTPTransport(),
+		Timeout:   30 * time.Second,
+	})
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	tok, err := config.Exchange(ctx, code, oauth2.VerifierOption(verifier))
+	if err != nil {
+		return nil, fmt.Errorf("Dropbox yetkilendirme kodu değiştirilemedi: %w", mapTokenError(err))
+	}
+	if strings.TrimSpace(tok.RefreshToken) == "" {
+		return nil, fmt.Errorf("Dropbox yenileme token'ı alınamadı; uygulamanın offline erişim izni etkin olmalı")
+	}
+	return tok, nil
+}
+
+// redactedAuthURL hides the app key before the URL is logged.
+func redactedAuthURL(authURL, appKey string) string {
+	return strings.ReplaceAll(authURL, "client_id="+url.QueryEscape(appKey), "client_id=***")
 }
 
 func oauthHTTPTransport() *http.Transport {
@@ -48,17 +85,14 @@ func oauthHTTPTransport() *http.Transport {
 	return &http.Transport{}
 }
 
-// AuthorizeNewAccount runs the browser OAuth 2.0 PKCE flow for mode and returns
-// the resulting token. The token includes a refresh token because offline access
+// AuthorizeNewAccount runs the browser OAuth 2.0 PKCE flow for mode with
+// appKey and returns the resulting token. The token includes a refresh token because offline access
 // is requested.
-func AuthorizeNewAccount(ctx context.Context, mode AccessMode, logger func(string, string)) (*oauth2.Token, error) {
+func AuthorizeNewAccount(ctx context.Context, mode AccessMode, appKey string, logger func(string, string)) (*oauth2.Token, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	config, err := oauthConfig(mode)
-	if err != nil {
-		return nil, err
-	}
+	config := oauthConfigWithKey(appKey)
 	listener, err := net.Listen("tcp", "127.0.0.1:53682")
 	if err != nil {
 		return nil, fmt.Errorf("Dropbox OAuth dinleme portu açılamadı (127.0.0.1:53682): %w", err)
@@ -98,7 +132,7 @@ func AuthorizeNewAccount(ctx context.Context, mode AccessMode, logger func(strin
 	}()
 
 	if logger != nil {
-		logger("DEBUG", fmt.Sprintf("Dropbox OAuth tarayıcısı açılıyor (mod: %s): %s", mode, authURL))
+		logger("DEBUG", fmt.Sprintf("Dropbox OAuth tarayıcısı açılıyor (mod: %s): %s", mode, redactedAuthURL(authURL, appKey)))
 	}
 	openDropboxBrowser(authURL)
 
@@ -113,26 +147,13 @@ func AuthorizeNewAccount(ctx context.Context, mode AccessMode, logger func(strin
 	case <-waitCtx.Done():
 		shutdown()
 		if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
-			return nil, fmt.Errorf("Dropbox tarayıcı yetkilendirme işlemi zaman aşımına uğradı (3 dakika)")
+			return nil, fmt.Errorf("Dropbox tarayıcı yetkilendirme işlemi zaman aşımına uğradı (3 dakika); Dropbox sayfasında hata gördüyseniz Yardım > Dropbox Kurulumu ekranından App Key'i ve yönlendirme adresini kontrol edin")
 		}
 		return nil, waitCtx.Err()
 	}
 	shutdown()
 
-	exchangeCtx := context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{
-		Transport: oauthHTTPTransport(),
-		Timeout:   30 * time.Second,
-	})
-	exchangeCtx, exchangeCancel := context.WithTimeout(exchangeCtx, 60*time.Second)
-	defer exchangeCancel()
-	tok, err := config.Exchange(exchangeCtx, code, oauth2.VerifierOption(verifier))
-	if err != nil {
-		return nil, fmt.Errorf("Dropbox yetkilendirme kodu değiştirilemedi: %w", err)
-	}
-	if strings.TrimSpace(tok.RefreshToken) == "" {
-		return nil, fmt.Errorf("Dropbox yenileme token'ı alınamadı; uygulamanın offline erişim izni etkin olmalı")
-	}
-	return tok, nil
+	return exchangeCode(config, code, verifier)
 }
 
 func newDropboxOAuthCallbackHandler(expectedState string, codeChan chan<- string, errChan chan<- error) http.Handler {
@@ -171,15 +192,15 @@ func newDropboxOAuthCallbackHandler(expectedState string, codeChan chan<- string
 	})
 }
 
-func openDropboxBrowser(url string) {
+func openDropboxBrowser(target string) {
 	var err error
 	switch runtime.GOOS {
 	case "windows":
-		err = exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
+		err = exec.Command("rundll32", "url.dll,FileProtocolHandler", target).Start()
 	case "darwin":
-		err = exec.Command("open", url).Start()
+		err = exec.Command("open", target).Start()
 	default:
-		err = exec.Command("xdg-open", url).Start()
+		err = exec.Command("xdg-open", target).Start()
 	}
 	_ = err
 }
@@ -230,6 +251,9 @@ type savingTokenSource struct {
 	tokenFile string
 	last      *oauth2.Token
 	logger    func(string, string)
+	// onRefresh runs after Dropbox issued a new access token, which proves
+	// that the app key matches the refresh token.
+	onRefresh func()
 }
 
 func (s *savingTokenSource) Token() (*oauth2.Token, error) {
@@ -250,7 +274,11 @@ func (s *savingTokenSource) Token() (*oauth2.Token, error) {
 		if saveErr != nil && s.logger != nil {
 			s.logger("WARNING", fmt.Sprintf("Dropbox token güncellenemedi: %v", saveErr))
 		}
+		refreshed := s.last != nil && s.last.AccessToken != tok.AccessToken
 		s.last = cloneOAuthToken(tok)
+		if refreshed && s.onRefresh != nil {
+			s.onRefresh()
+		}
 	}
 	return tok, nil
 }
@@ -264,8 +292,10 @@ func mapTokenError(err error) error {
 	}
 	var retrieveErr *oauth2.RetrieveError
 	if errors.As(err, &retrieveErr) {
-		if retrieveErr.ErrorCode == "invalid_grant" || retrieveErr.Response != nil && retrieveErr.Response.StatusCode == 401 {
-			return fmt.Errorf("%w: %v", ErrAuth, err)
+		// Dropbox may append a description to the error code.
+		if retrieveErr.ErrorCode == "invalid_grant" || strings.HasPrefix(retrieveErr.ErrorCode, "invalid_client") ||
+			retrieveErr.Response != nil && retrieveErr.Response.StatusCode == 401 {
+			return fmt.Errorf("%w: %s: %v", ErrAuth, appKeyHint, err)
 		}
 	}
 	return err
@@ -274,13 +304,17 @@ func mapTokenError(err error) error {
 // NewClientForTokenFile loads and refreshes a stored Dropbox token and returns
 // an authenticated API client. Refreshed tokens are written back atomically.
 func NewClientForTokenFile(ctx context.Context, mode AccessMode, tokenFile string, logger func(string, string)) (*Client, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	config, err := oauthConfig(mode)
+	key, err := AppKeyForMode(mode)
 	if err != nil {
 		return nil, err
 	}
+	return newTokenClient(key, tokenFile, logger, nil)
+}
+
+// newTokenClient is NewClientForTokenFile for a known app key; onRefresh (may
+// be nil) runs after every successful token refresh.
+func newTokenClient(appKey, tokenFile string, logger func(string, string), onRefresh func()) (*Client, error) {
+	config := oauthConfigWithKey(appKey)
 	tok, err := LoadToken(tokenFile)
 	if err != nil {
 		return nil, fmt.Errorf("Dropbox oturumu okunamadı (%s): %w", filepath.Base(tokenFile), err)
@@ -296,6 +330,7 @@ func NewClientForTokenFile(ctx context.Context, mode AccessMode, tokenFile strin
 		tokenFile: tokenFile,
 		last:      cloneOAuthToken(tok),
 		logger:    logger,
+		onRefresh: onRefresh,
 	}
 	if _, err := source.Token(); err != nil {
 		return nil, fmt.Errorf("Dropbox oturumu doğrulanamadı: %w", mapTokenError(err))

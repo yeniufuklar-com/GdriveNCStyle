@@ -88,7 +88,7 @@ func TestAccountManagerAddDedupeModeAndRemove(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	var authCount atomic.Int32
-	m.authorize = func(ctx context.Context, mode AccessMode) (*oauth2.Token, error) {
+	m.authorize = func(ctx context.Context, mode AccessMode, appKey string) (*oauth2.Token, error) {
 		n := authCount.Add(1)
 		return &oauth2.Token{
 			AccessToken:  fmt.Sprintf("access-%d-%s", n, mode),
@@ -97,7 +97,7 @@ func TestAccountManagerAddDedupeModeAndRemove(t *testing.T) {
 			Expiry:       time.Now().Add(time.Hour),
 		}, nil
 	}
-	m.newClient = func(ctx context.Context, mode AccessMode, tokenFile string) (*Client, error) {
+	m.newClient = func(ctx context.Context, appKey, tokenFile string, onRefresh func()) (*Client, error) {
 		return NewClient(ClientOptions{
 			HTTPClient:     srv.Client(),
 			APIBaseURL:     srv.URL,

@@ -27,6 +27,7 @@ token.json
 tokens/
 accounts.json
 dropbox_accounts.json
+dropbox_app_keys.json
 config.json
 remote_profiles.json
 favorites.json
