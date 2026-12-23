@@ -34,8 +34,11 @@ func TestDropboxAppKeysSaveImportExport(t *testing.T) {
 	a := isolateApp(t, NewApp())
 	out := filepath.Join(t.TempDir(), "exported.json")
 
-	if ready, err := a.dropboxAppKeysExportData(); err == nil {
-		t.Fatalf("export without keys = %q, want error", ready)
+	if err := a.exportDropboxAppKeys(out); err == nil {
+		t.Fatal("export without keys succeeded")
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("export without keys wrote a file: %v", err)
 	}
 	if err := a.SaveDropboxAppKeys("", ""); err == nil {
 		t.Fatal("empty keys accepted")

@@ -2487,7 +2487,7 @@ func (a *App) ExportDropboxAppKeysFile() (bool, error) {
 		return false, fmt.Errorf("uygulama henüz hazır değil")
 	}
 	// Fail before the dialog when there is nothing to export.
-	if _, err := a.dropboxAppKeysExportData(); err != nil {
+	if _, err := dropbox.ExportAppKeys(); err != nil {
 		return false, err
 	}
 	target, err := runtime.SaveFileDialog(rctx, runtime.SaveDialogOptions{
@@ -2507,12 +2507,8 @@ func (a *App) ExportDropboxAppKeysFile() (bool, error) {
 	return true, nil
 }
 
-func (a *App) dropboxAppKeysExportData() ([]byte, error) {
-	return dropbox.ExportAppKeys()
-}
-
 func (a *App) exportDropboxAppKeys(path string) error {
-	data, err := a.dropboxAppKeysExportData()
+	data, err := dropbox.ExportAppKeys()
 	if err == nil {
 		err = fsutil.WriteFileAtomic(path, data, 0o600)
 	}
