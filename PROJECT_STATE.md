@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v3.11.21**
+- **Güncel Sürüm:** **v3.11.22**
 - **Sürümleme Kuralı:** SemVer (`MAJOR.MINOR.PATCH`). Hedef sürüm numarası her derleme ve sürüm artırımından önce proje sahibine sorulur (AGENTS.md); derleme, Drive senkronu ve push için ayrıca açık onay gerekir. (Eski `2.0.XX` yazımı v2.4.0 öncesine aittir.)
 - **Çalışma Alanı:** Repo kök dizini (`GdriveNCStyle/`)
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,10 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 61. Windows düzeltmeleri & 3.11.22
+- **Kapsam:** Go testlerinin Windows'ta ilk tam çalıştırılmasında çıkan hatalar: eşsiz iş/hesap/geçici dosya kimlikleri (`fsutil.UniqueNano`), açık dosyanın üzerine kayıtta sınırlı yeniden deneme, korunan Dropbox klasörleri, NCShare sabit port denetimi.
+- **Testler:** GitHub Actions kontrollerinin dördü de geçti (PR 2). Gerçek Dropbox, SMTP ve tünel denemesi yapılmadı.
 
 ### 60. Stabilizasyon & 3.11.21
 - **Kapsam:** Konsültasyon özetine göre denetim (`docs/DENETIM_RAPORU_2026-12-22.md`, B1–B19) ve plan (`docs/superpowers/plans/2026-12-22-stabilizasyon-3.11.21.md`). B12 sonraya bırakıldı; B19 (GitHub Actions'ın gerçekte çalışması) push ile sınanır.
