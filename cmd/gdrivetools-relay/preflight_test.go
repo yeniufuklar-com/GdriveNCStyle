@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"database/sql"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -122,6 +124,18 @@ func wantLines(active string) string {
 	return "version=" + RelayServerVersion + "\nexposure=ok\nactive_jobs=" + active + "\n"
 }
 
+func TestSQLiteFileURI(t *testing.T) {
+	q := url.Values{"mode": {"ro"}}
+	for path, want := range map[string]string{
+		"/var/lib/relay/a?b#c%20/relay.db": "file:///var/lib/relay/a%3Fb%23c%2520/relay.db?mode=ro",
+		"C:/Users/x y/relay.db":            "file:///C:/Users/x%20y/relay.db?mode=ro",
+	} {
+		if got := sqliteFileURI(path, q); got != want {
+			t.Errorf("%s: got %s, want %s", path, got, want)
+		}
+	}
+}
+
 func TestPreflightMissingDatabaseIsZeroAndCreatesNothing(t *testing.T) {
 	envFile, dataDir := newPreflightFixture(t, "")
 	code, stdout, stderr := preflight(t, "--env-file", envFile)
@@ -173,6 +187,9 @@ func TestPreflightActiveJobsInLiveWAL(t *testing.T) {
 func TestPreflightClosedWALDatabaseAndOddPath(t *testing.T) {
 	envFile, dataDir := newPreflightFixture(t, "")
 	odd := dataDir + " a?b#c%20"
+	if runtime.GOOS == "windows" {
+		odd = dataDir + " a#c%20" // '?' cannot be in a Windows name
+	}
 	seedJobs(t, dataDir, false, testJob{relayserver.JobStatusRunning, true})
 	if err := os.Rename(dataDir, odd); err != nil {
 		t.Fatal(err)
@@ -280,6 +297,10 @@ func TestPreflightErrors(t *testing.T) {
 		"missing env file":   {"--env-file", filepath.Join(t.TempDir(), "none.env")},
 		"unknown flag":       {"--nope"},
 		"extra argument":     {"extra"},
+	}
+	if runtime.GOOS == "windows" {
+		t.Log("skipping \"data dir is a file\": Windows reports a path below a file as missing, which means no jobs; the relay runs on Linux only")
+		delete(cases, "data dir is a file")
 	}
 	for name, args := range cases {
 		code, stdout, stderr := preflight(t, args...)

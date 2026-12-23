@@ -241,6 +241,17 @@ func readServiceEnv(path string) (map[string]string, error) {
 	return values, scanner.Err()
 }
 
+// sqliteFileURI builds the file: URI of a database. A Windows path becomes
+// file:///C:/dir/x.db; without the third slash SQLite reads "C:" as a host.
+func sqliteFileURI(dbPath string, query url.Values) string {
+	p := filepath.ToSlash(dbPath)
+	if len(p) > 1 && p[1] == ':' {
+		p = "/" + p
+	}
+	u := url.URL{Scheme: "file", Path: p, RawQuery: query.Encode()}
+	return u.String()
+}
+
 // countActiveJobs counts the jobs a restart would interrupt: scanning, running
 // with stored credentials or with an item in flight, or queued with the
 // credentials it needs to run. It only reads: it neither
@@ -269,8 +280,7 @@ func countActiveJobs(dbPath string) (int, error) {
 			query.Set("immutable", "1")
 		}
 	}
-	dsn := url.URL{Scheme: "file", Path: dbPath, RawQuery: query.Encode()}
-	db, err := sql.Open("sqlite", dsn.String())
+	db, err := sql.Open("sqlite", sqliteFileURI(dbPath, query))
 	if err != nil {
 		return 0, err
 	}
