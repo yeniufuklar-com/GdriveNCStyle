@@ -410,12 +410,15 @@ func (e *TransferEngine) planVerifiedFolder(op OperationType, srcFs FileSource, 
 			t := *ent.Mtime
 			mt = &t
 		}
+		task := TransferTask{
+			SourceFs: srcFs, SourcePath: ent.FullPath, SourceName: name,
+			TargetFs: tgtFs, TargetDir: parentTgt, RelativePath: name,
+			Size: ent.Size, ModTime: mt, Op: op,
+		}
+		task.setDriveSource(FileEntry{Name: name, FullPath: ent.FullPath, Size: ent.Size, ModifiedUtc: mt,
+			DriveID: ent.DriveID, MimeType: ent.MimeType, Md5Checksum: ent.Md5, driveName: ent.driveName}, false)
 		plan = append(plan, verifiedFolderTask{
-			task: TransferTask{
-				SourceFs: srcFs, SourcePath: ent.FullPath, SourceName: name,
-				TargetFs: tgtFs, TargetDir: parentTgt, RelativePath: name,
-				Size: ent.Size, ModTime: mt, Op: op,
-			},
+			task:    task,
 			preview: QueuePreviewItem{Name: name, Path: ent.FullPath, Size: ent.Size, SizeDisplay: FormatSizeDisplay(ent.Size, false)},
 		})
 	}

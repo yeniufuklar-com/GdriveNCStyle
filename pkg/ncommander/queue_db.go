@@ -40,6 +40,12 @@ type QueueItemDetail struct {
 	// target folder instead of the source name; a diff list overwrite keeps
 	// the existing target's raw name (e.g. NFD on macOS/NCShare).
 	TargetName string `json:"target_name,omitempty"`
+	// DriveID: the Google Drive item the user picked; Path alone may name
+	// several.
+	DriveID string `json:"drive_id,omitempty"`
+	// AllTwins: a retried child of a folder item: every Drive file at Path
+	// belongs to the job.
+	AllTwins bool `json:"all_twins,omitempty"`
 }
 
 func extractBaseName(p string) string {

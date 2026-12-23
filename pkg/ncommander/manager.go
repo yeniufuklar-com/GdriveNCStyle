@@ -690,6 +690,9 @@ func (m *Manager) StartTransferWithOptions(
 			bridge.ProviderName() == config.CloudRelayProviderRelayServer &&
 			bridge.SupportsPair(src, tgt) {
 			if rb, ok := bridge.(*NCommanderCloudRelayBridge); ok {
+				if tErr := refuseRelayTwins(ctx, src, items); tErr != nil {
+					return tErr
+				}
 				info, rErr := rb.SubmitServerJob(ctx, op, src, tgt, items, targetDir, conflict)
 				if rErr != nil {
 					return rErr
@@ -1108,8 +1111,11 @@ func (m *Manager) DeleteWithOptions(ctx context.Context, sourceKind string, item
 
 	var deletedTotal atomic.Int64
 	totalTop := len(itemPaths)
+	picked := driveSelection{fs: src}
 
-	for _, p := range itemPaths {
+	for _, raw := range itemPaths {
+		item := selectedItem(raw)
+		p := item.Path
 		select {
 		case <-ctx.Done():
 			m.emitEvent("nc:delete-progress", DeleteProgressEvent{
@@ -1258,7 +1264,11 @@ func (m *Manager) DeleteWithOptions(ctx context.Context, sourceKind string, item
 			SourceKind:   sourceKind,
 		})
 
-		if err := src.Delete(ctx, p); err != nil {
+		itemCtx, target, err := picked.locate(ctx, item)
+		if err == nil {
+			err = src.Delete(itemCtx, target)
+		}
+		if err != nil {
 			if logger != nil {
 				logger("ERROR", i18n.Tf("log_manager_011", "NCommander: ❌ Silinemedi ('%s'): %v", p, err))
 			}

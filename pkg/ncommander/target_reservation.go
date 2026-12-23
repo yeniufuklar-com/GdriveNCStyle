@@ -195,7 +195,7 @@ func sourceFileID(ctx context.Context, task TransferTask) string {
 	if task.SourceFs.Kind() != SourceGDrive {
 		return ""
 	}
-	entry, err := task.SourceFs.Stat(ctx, task.readPath())
+	entry, err := task.SourceFs.Stat(ctx, task.SourcePath)
 	if err != nil || entry == nil {
 		return ""
 	}
@@ -264,6 +264,16 @@ func (c *jobClaims) unsettled(tgtFs FileSource, dir, name string) bool {
 		}
 	}
 	return false
+}
+
+// hasID reports that an earlier attempt claimed a target for the Drive file.
+func (c *jobClaims) hasID(id string) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.byID[id]) > 0
 }
 
 func (c *jobClaims) completedBefore(src string) bool {
@@ -429,6 +439,9 @@ func (e localizedError) Unwrap() error { return e.cause }
 func (e *TransferEngine) provenIdentical(ctx context.Context, task TransferTask, targetPath string, tgt *FileEntry) bool {
 	if tgt.Size != task.Size {
 		return false
+	}
+	if task.Op == OpMove {
+		ctx = freshSource(ctx)
 	}
 	equal, known, err := e.sameContent(ctx, task.SourceFs, task.readPath(), task.TargetFs, targetPath, nil)
 	if err != nil {

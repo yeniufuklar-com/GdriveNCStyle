@@ -62,6 +62,10 @@ type FileEntry struct {
 	WebLinkShared    bool   `json:"weblink_shared,omitempty"`
 	WebLinkShareID   string `json:"weblink_share_id,omitempty"`
 	WebLinkCount     int    `json:"weblink_count,omitempty"`
+
+	// Google Drive listings only: the stored name (Name may add an export
+	// extension) and the ID of the listed folder.
+	driveName, driveParentID string
 }
 
 var sizeUnits = []string{"B", "KB", "MB", "GB", "TB"}
@@ -214,9 +218,15 @@ type TransferTask struct {
 	// check before any work (a folder item, a vanished item); the worker
 	// records it SKIPPED and runs nothing.
 	skipReason string
-	// sourceID: set for a Drive file that shares its path with another entry;
-	// the path alone would not say which file is meant.
+	// refusal: the scan could not tell which file is meant; the worker
+	// records the item FAILED with this message.
+	refusal string
+	// sourceID: the listed Drive file; it is read, proven and deleted by this
+	// ID. listed is its listing entry.
 	sourceID string
+	listed   *FileEntry
+	// twin: other entries of the Drive folder have the same path.
+	twin bool
 }
 
 // readPath is what the source file is read and deleted by. SourcePath stays

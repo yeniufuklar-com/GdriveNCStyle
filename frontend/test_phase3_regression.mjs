@@ -1291,6 +1291,29 @@ assert.deepEqual(estimateSelectionBytes([{ path: '/a', is_dir: false }, { path: 
 assert.deepEqual(estimateSelectionBytes([{ path: '/a', is_dir: false }, { path: '/d', is_dir: true }], panelEntries), { bytes: 100, known: false },
     'a selected folder makes the total unknown (streaming scan): no blocking pre-flight');
 assert.deepEqual(estimateSelectionBytes([{ path: '/zz', is_dir: false }], panelEntries), { bytes: 0, known: false }, 'unknown entry: unknown total');
+const twinEntries = [{ full_path: '/t', drive_id: 'one', size: 10, is_dir: false }, { full_path: '/t', drive_id: 'two', size: 7, is_dir: false }];
+assert.deepEqual(estimateSelectionBytes([{ path: '/t', is_dir: false, drive_id: 'one' }], twinEntries), { bytes: 10, known: true }, 'two Drive files with one path keep their own size');
+
+// A picked Drive entry is sent with its ID; other entries stay plain paths.
+const pickFns = ['selectionItem', 'getEffectiveSelection', 'getEffectiveSelectedEntries'].map(n => {
+    const m = tabNCommanderJs.match(new RegExp(`(?:export )?(function ${n}\\([^)]*\\)\\s*\\{[\\s\\S]*?\\n\\})`));
+    assert.ok(m, `${n} must exist`);
+    return m[1];
+}).join('\n');
+const pickState = { panels: { left: { filteredEntries: [], selectedItems: new Set(), selectedIndex: 0 } } };
+const pickApi = new Function('ncState', 'getEntryKey', `${pickFns}\nreturn { getEffectiveSelection, getEffectiveSelectedEntries };`)(
+    pickState, e => e.drive_id || e.full_path);
+const pickPanel = pickState.panels.left;
+pickPanel.filteredEntries = [{ full_path: '/t', name: 't', drive_id: 'one', is_dir: false }, { full_path: '/t', name: 't', drive_id: 'two', is_dir: false }];
+pickPanel.selectedItems = new Set(['two']);
+assert.deepEqual(pickApi.getEffectiveSelection('left').map(s => JSON.parse(s)), [{ path: '/t', name: 't', is_dir: false, drive_id: 'two' }]);
+assert.deepEqual(pickApi.getEffectiveSelectedEntries('left'), [{ path: '/t', name: 't', is_dir: false, drive_id: 'two' }]);
+pickPanel.selectedItems = new Set(['one', 'two']);
+assert.deepEqual(pickApi.getEffectiveSelection('left').map(s => JSON.parse(s).drive_id), ['one', 'two'], 'both picked = both');
+pickPanel.filteredEntries = [{ full_path: 'C:\\\\x', name: 'x', is_dir: false }];
+pickPanel.selectedItems = new Set();
+assert.deepEqual(pickApi.getEffectiveSelection('left'), ['C:\\\\x'], 'entries without a Drive ID stay plain paths');
+assert.deepEqual(pickApi.getEffectiveSelectedEntries('left'), [{ path: 'C:\\\\x', name: 'x', is_dir: false }]);
 
 const pausedM = extractFn(quotaJs, 'formatPausedJobStatus');
 const formatPausedJobStatus = new Function('t', 'formatQuotaTime', pausedM[1], pausedM[2]).bind(null, fakeT18, formatQuotaTime);

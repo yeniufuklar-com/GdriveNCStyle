@@ -300,7 +300,7 @@ func TestDriveTwinsOnTheServerSide(t *testing.T) {
 			f := newTwins(t, "F", twinA, twinB)
 			out := f.m.AddFolder("root", "out")
 			fin := f.e.captureFinish()
-			f.e.StartTransfer(context.Background(), op, f.src, []string{"/F/dup.txt"}, f.src, "/out", ConflictOverwrite, 1, 0)
+			f.e.StartTransfer(context.Background(), op, f.src, []string{picked("/F/dup.txt", "one"), picked("/F/dup.txt", "two")}, f.src, "/out", ConflictOverwrite, 1, 0)
 			waitIdle(t, f.e.TransferEngine)
 			ev := fin.last(t)
 			list, err := f.src.List(context.Background(), "/out")

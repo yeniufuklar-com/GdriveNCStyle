@@ -63,7 +63,10 @@ func CalculateDeleteSummary(ctx context.Context, src FileSource, items []string,
 
 	totalItemsCounted := 0
 
-	for _, itemPath := range items {
+	picked := driveSelection{fs: src}
+	for _, raw := range items {
+		item := selectedItem(raw)
+		itemPath := item.Path
 		if ctx != nil && ctx.Err() != nil {
 			if summary.HasNonEmpty || len(summary.Items) > 0 {
 				summary.Truncated = true
@@ -76,7 +79,11 @@ func CalculateDeleteSummary(ctx context.Context, src FileSource, items []string,
 			break
 		}
 
-		st, err := src.Stat(ctx, itemPath)
+		var st *FileEntry
+		itemCtx, target, err := picked.locate(ctx, item)
+		if err == nil {
+			st, err = src.Stat(itemCtx, target)
+		}
 		if err != nil {
 			if ctx != nil && ctx.Err() != nil {
 				if summary.HasNonEmpty || len(summary.Items) > 0 {
@@ -125,7 +132,7 @@ func CalculateDeleteSummary(ctx context.Context, src FileSource, items []string,
 		}
 
 		// Regular directory: perform BFS walk
-		queue := []string{itemPath}
+		queue := []string{target}
 		walkDone := false
 
 		for len(queue) > 0 && !walkDone {
@@ -217,7 +224,11 @@ func CalculateDeleteSummary(ctx context.Context, src FileSource, items []string,
 				if de.IsDir && !entryIsSymlink {
 					itemSum.Dirs++
 					itemSum.NonEmpty = true
-					queue = append(queue, de.FullPath)
+					next := de.FullPath
+					if strings.HasPrefix(currentDir, "id:") && de.DriveID != "" {
+						next = "id:" + de.DriveID // a path below an ID does not resolve
+					}
+					queue = append(queue, next)
 				} else {
 					itemSum.Files++
 					itemSum.Bytes += de.Size

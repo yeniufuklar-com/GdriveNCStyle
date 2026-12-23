@@ -131,15 +131,15 @@ func (e *TransferEngine) MergeDuplicateFolders(
 				continue
 			}
 
-			var childPaths []string
+			var childItems []QueueItemDetail
 			for _, ch := range children {
 				if ch.Name != ".." {
-					childPaths = append(childPaths, ch.FullPath)
+					childItems = append(childItems, QueueItemDetail{Path: ch.FullPath, Name: ch.Name, IsDir: ch.IsDir, DriveID: ch.DriveID})
 				}
 			}
 
-			if len(childPaths) > 0 {
-				tasks, subFolders, _, scanErr := e.ScanAndPrepareTasks(ctx, OpMove, fs, childPaths, fs, masterFolder.FullPath)
+			if len(childItems) > 0 {
+				tasks, subFolders, _, scanErr := e.scanAndPrepareTasksDetailed(ctx, OpMove, fs, childItems, fs, masterFolder.FullPath)
 				if scanErr != nil {
 					errMsg := i18n.Tf("log_merge_ops_010", "Ön tarama hatası (%s): %v", dupFolder.FullPath, scanErr)
 					result.Errors = append(result.Errors, errMsg)
@@ -258,11 +258,31 @@ func (e *TransferEngine) DeduplicateFilesInDirectory(
 
 	var fileEntries []FileEntry
 	if len(selectedPaths) >= 2 {
+		sel := driveSelection{fs: fs}
+		seen := map[string]bool{} // Drive IDs: a file is never its own duplicate
 		for _, sp := range selectedPaths {
-			entry, err := fs.Stat(ctx, sp)
-			if err == nil && entry != nil && !entry.IsDir {
-				fileEntries = append(fileEntries, *entry)
+			item := selectedItem(sp)
+			var entry *FileEntry
+			var err error
+			if fs.Kind() == SourceGDrive && !strings.HasPrefix(item.Path, "id:") {
+				var shared bool
+				entry, shared, err = sel.find(ctx, item)
+				if err == nil && shared && item.DriveID == "" {
+					err = errAmbiguousDrivePath(item.Path)
+				}
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				entry, err = fs.Stat(ctx, item.Path)
 			}
+			if err != nil || entry == nil || entry.IsDir || seen[entry.DriveID] {
+				continue
+			}
+			if entry.DriveID != "" {
+				seen[entry.DriveID] = true
+			}
+			fileEntries = append(fileEntries, *entry)
 		}
 	}
 

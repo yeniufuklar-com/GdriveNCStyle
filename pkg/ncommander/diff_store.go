@@ -735,6 +735,7 @@ func (m *Manager) NoteMutation(sourceKind, p string) {
 	if m == nil || strings.TrimSpace(p) == "" {
 		return
 	}
+	p = selectedItem(p).Path
 	fs, _ := m.resolveDiffSource(sourceKind)
 	s := &m.diff
 	s.mu.Lock()
@@ -764,7 +765,7 @@ func (m *Manager) NoteTransferMutation(op OperationType, srcKind string, items [
 		if strings.TrimSpace(it) == "" {
 			continue
 		}
-		m.NoteMutation(tgtKind, joinPath(tk, targetDir, targetChildName(tk, extractBaseName(it))))
+		m.NoteMutation(tgtKind, joinPath(tk, targetDir, targetChildName(tk, extractBaseName(selectedItem(it).Path))))
 		if op == OpMove {
 			m.NoteMutation(srcKind, it)
 		}

@@ -661,6 +661,82 @@ func (s *GDriveFileSource) removeFileFromIndex(parentVirtualPath, baseName strin
 	}
 }
 
+// forgetID drops exactly the item with this ID from the folder indices (and a
+// folder's own cache entries); a same-named item stays.
+func (s *GDriveFileSource) forgetID(ctx context.Context, id string, meta *drive.File) {
+	drop := func(idx *folderIndexEntry) {
+		if idx == nil || meta == nil {
+			return
+		}
+		for _, name := range []string{meta.Name, getVirtualDisplayName(meta.Name, meta.MimeType)} {
+			for _, items := range []map[string]*cachedFileItem{idx.files, idx.dirs} {
+				if it := items[name]; it != nil && it.id == id {
+					delete(items, name)
+				}
+			}
+		}
+	}
+	var folders []string
+	s.cacheMu.Lock()
+	if listed := listedSource(ctx, id); listed != nil && !listed.IsDir && !strings.HasPrefix(listed.FullPath, "id:") {
+		drop(s.folderIndices[path.Dir(normalizeVirtualPath(listed.FullPath))])
+	} else {
+		for p, idx := range s.folderIndices {
+			drop(idx)
+			if idx != nil && idx.folderID == id {
+				folders = append(folders, p)
+			}
+		}
+		for p, e := range s.folderIDCache {
+			if e.id == id {
+				folders = append(folders, p)
+			}
+		}
+	}
+	s.cacheMu.Unlock()
+	for _, p := range folders {
+		s.invalidateFolderIfID(p, id)
+	}
+}
+
+// onlyItemAt asks Drive whether the listed file is still the only item with
+// its name in its folder.
+func (s *GDriveFileSource) onlyItemAt(ctx context.Context, listed *FileEntry) (bool, error) {
+	srv := s.Service()
+	if srv == nil {
+		return false, fmt.Errorf("Google Drive servisi bağlı değil")
+	}
+	if s.isSingleFileLink() {
+		return true, nil
+	}
+	parentID := listed.driveParentID
+	if parentID == "" {
+		var err error
+		if parentID, err = s.ResolveFolderID(ctx, path.Dir(normalizeVirtualPath(listed.FullPath))); err != nil {
+			return false, err
+		}
+	}
+	name := gdrive.EscapeDriveQueryLiteral(driveFileOf(listed).Name)
+	q := fmt.Sprintf("'%s' in parents and name = '%s' and trashed = false", parentID, name)
+	if parentID == SharedWithMeVirtualID {
+		q = fmt.Sprintf("sharedWithMe = true and name = '%s' and trashed = false", name)
+	}
+	call := srv.Files.List().Context(ctx).Q(q).Fields("files(id, name)").SupportsAllDrives(true).IncludeItemsFromAllDrives(true).PageSize(100)
+	s.applyResourceKeys(call.Header())
+	res, err := call.Do()
+	if err != nil {
+		return false, err
+	}
+	n, found := 0, false
+	for _, f := range res.Files {
+		if f.Name == driveFileOf(listed).Name {
+			n++
+			found = found || f.Id == listed.DriveID
+		}
+	}
+	return found && n == 1, nil
+}
+
 // matchFileInIndexLocked looks up baseName in idx.files prioritizing exact match,
 // then falls back to case-insensitive match (returning ErrAmbiguous if >1 match found).
 func matchFileInIndexLocked(idx *folderIndexEntry, baseName string) (*cachedFileItem, error) {
@@ -1194,6 +1270,8 @@ func (s *GDriveFileSource) List(ctx context.Context, virtualPath string) ([]File
 			MimeType:    f.MimeType,
 			Md5Checksum: f.Md5Checksum,
 			SharedBy:    s.sharerEmailForFileLocked(f),
+
+			driveName: f.Name, driveParentID: folderID,
 		})
 	}
 	s.cacheMu.Unlock()
@@ -1219,6 +1297,9 @@ func (s *GDriveFileSource) resolveFileID(ctx context.Context, remotePath string)
 		rawID := strings.TrimPrefix(remotePath, "id:")
 		if s.isSingleFileLink() && rawID != s.singleFileID {
 			return "", nil, fmt.Errorf("Drive dosyası bulunamadı (id:%s): %w", rawID, os.ErrNotExist)
+		}
+		if listed := listedSource(ctx, rawID); listed != nil {
+			return rawID, driveFileOf(listed), nil
 		}
 		getCall := srv.Files.Get(rawID).Context(ctx).Fields("id, name, mimeType, size, modifiedTime, md5Checksum, ownedByMe, owners(emailAddress, displayName), sharingUser(emailAddress, displayName)").SupportsAllDrives(true)
 		s.applyResourceKeys(getCall.Header())
@@ -1806,8 +1887,9 @@ func (s *GDriveFileSource) Delete(ctx context.Context, virtualPath string) error
 
 	if err == nil {
 		s.InvalidateFolderCache(virtualPath)
-		// An ID path says nothing about the parent folder.
-		if !strings.HasPrefix(virtualPath, "id:") {
+		if strings.HasPrefix(virtualPath, "id:") {
+			s.forgetID(ctx, fileID, meta)
+		} else {
 			s.removeFileFromIndex(path.Dir(norm), path.Base(norm))
 			if meta != nil && meta.Name != "" {
 				s.removeFileFromIndex(path.Dir(norm), meta.Name)
@@ -2520,14 +2602,20 @@ func (s *GDriveFileSource) ServerSideMoveTo(ctx context.Context, target *GDriveF
 		return nil, fmt.Errorf("Google Drive servisi bağlı değil")
 	}
 
-	normSource := normalizeVirtualPath(sourceVirtualPath)
-	sourceParentPath := path.Dir(normSource)
+	// A listed file read by ID keeps the folder it was listed in.
+	pathInFolder, listedParentID := sourceVirtualPath, ""
+	if listed := listedSource(ctx, strings.TrimPrefix(sourceVirtualPath, "id:")); listed != nil {
+		pathInFolder, listedParentID = listed.FullPath, listed.driveParentID
+	}
+	sourceParentPath := path.Dir(normalizeVirtualPath(pathInFolder))
 	if sourceParentPath == SharedWithMeVirtualPath && !s.isScopedLink() {
 		return nil, fmt.Errorf("sanal 'Benimle Paylaşılanlar' kökündeki öğeler sunucu tarafında taşınamaz; kopyalama kullanın")
 	}
 	var sourceParentID string
 	var err error
-	if id, ok := strings.CutPrefix(sourceVirtualPath, "id:"); ok {
+	if listedParentID != "" {
+		sourceParentID = listedParentID
+	} else if id, ok := strings.CutPrefix(pathInFolder, "id:"); ok {
 		get := srv.Files.Get(id).Context(ctx).Fields("parents").SupportsAllDrives(true)
 		s.applyResourceKeys(get.Header())
 		f, gErr := get.Do()
@@ -2583,7 +2671,9 @@ func (s *GDriveFileSource) ServerSideMoveTo(ctx context.Context, target *GDriveF
 		if res != nil {
 			target.commitFileInIndex(targetVirtualDir, res)
 		}
-		if !strings.HasPrefix(sourceVirtualPath, "id:") {
+		if strings.HasPrefix(sourceVirtualPath, "id:") {
+			s.forgetID(ctx, fileID, meta)
+		} else {
 			s.removeFileFromIndex(sourceParentPath, meta.Name)
 		}
 		s.InvalidateFolderCache(sourceVirtualPath)
@@ -2731,6 +2821,10 @@ func (s *GDriveFileSource) CrossAccountServerSideMove(
 	}
 
 	s.InvalidateFolderCache(sourceVirtualPath)
+	if strings.HasPrefix(sourceVirtualPath, "id:") {
+		s.forgetID(ctx, fileID, meta)
+		return copied, nil
+	}
 	normSource := normalizeVirtualPath(sourceVirtualPath)
 	sourceParentPath := path.Dir(normSource)
 	s.removeFileFromIndex(sourceParentPath, path.Base(normSource))

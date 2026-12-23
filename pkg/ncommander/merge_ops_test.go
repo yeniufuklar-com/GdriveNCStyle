@@ -165,6 +165,13 @@ func (m *mockFileSource) SaveContent(ctx context.Context, p string, c string) er
 }
 func (m *mockFileSource) OpenDefault(ctx context.Context, p string) error { return nil }
 func (m *mockFileSource) Download(ctx context.Context, remotePath string, target io.Writer, progress func(transferred int64, total int64)) error {
+	if id, ok := strings.CutPrefix(remotePath, "id:"); ok {
+		for p, entry := range m.stats {
+			if entry.DriveID == id {
+				remotePath = p
+			}
+		}
+	}
 	if data, ok := m.files[remotePath]; ok {
 		_, err := target.Write(data)
 		return err

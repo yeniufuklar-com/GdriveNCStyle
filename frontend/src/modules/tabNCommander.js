@@ -3394,6 +3394,15 @@ function getSelectedLocalWebLinkEntry(panelId) {
 }
 
 /**
+ * Backend form of one picked entry: its path, or for a Google Drive entry a
+ * JSON detail with its drive_id (two Drive files can share one path).
+ */
+function selectionItem(entry) {
+    if (!entry.drive_id) return entry.full_path;
+    return JSON.stringify({ path: entry.full_path, name: entry.name, is_dir: Boolean(entry.is_dir), drive_id: entry.drive_id });
+}
+
+/**
  * Get active selected items (or cursor item if none selected)
  */
 function getEffectiveSelection(panelId) {
@@ -3402,7 +3411,7 @@ function getEffectiveSelection(panelId) {
         const selectedPaths = [];
         panel.filteredEntries.forEach(entry => {
             if (panel.selectedItems.has(getEntryKey(entry))) {
-                selectedPaths.push(entry.full_path);
+                selectedPaths.push(selectionItem(entry));
             }
         });
         if (selectedPaths.length > 0) {
@@ -3411,7 +3420,7 @@ function getEffectiveSelection(panelId) {
     }
     const current = panel.filteredEntries[panel.selectedIndex];
     if (current) {
-        return [current.full_path];
+        return [selectionItem(current)];
     }
     return [];
 }
@@ -3430,7 +3439,8 @@ export function getEffectiveSelectedEntries(panelId) {
                 results.push({
                     path: entry.full_path,
                     name: entry.name,
-                    is_dir: Boolean(entry.is_dir)
+                    is_dir: Boolean(entry.is_dir),
+                    ...(entry.drive_id ? { drive_id: entry.drive_id } : {})
                 });
             }
         });
@@ -3444,7 +3454,8 @@ export function getEffectiveSelectedEntries(panelId) {
         return [{
             path: current.full_path,
             name: current.name,
-            is_dir: Boolean(current.is_dir)
+            is_dir: Boolean(current.is_dir),
+            ...(current.drive_id ? { drive_id: current.drive_id } : {})
         }];
     }
     return [];
@@ -3853,7 +3864,9 @@ export async function performDelete(options = {}) {
         return;
     }
 
-    const firstRaw = String(items[0] || '');
+    // Drive entries are JSON details (see selectionItem): show their path.
+    const paths = items.map(it => (String(it).startsWith('{') ? JSON.parse(it).path : it));
+    const firstRaw = String(paths[0] || '');
     const firstBase = firstRaw.split(/[\\/]+/).filter(Boolean).pop() || firstRaw;
     const opLabel = items.length === 1
         ? firstBase
@@ -3912,7 +3925,7 @@ export async function performDelete(options = {}) {
                 const defaultMsg = useTrash
                     ? "'{name}' klasörü dolu: {files} dosya, {dirs} alt klasör ({size}). İçindekilerle birlikte çöp kutusuna taşınacak. Devam edilsin mi?"
                     : "'{name}' klasörü dolu: {files} dosya, {dirs} alt klasör ({size}). İçindekilerle birlikte KALICI olarak silinecek. Devam edilsin mi?";
-                const name = (nonEmptyItems[0] && nonEmptyItems[0].name) ? nonEmptyItems[0].name : items[0];
+                const name = (nonEmptyItems[0] && nonEmptyItems[0].name) ? nonEmptyItems[0].name : paths[0];
                 confirmMsg = t(key, defaultMsg)
                     .replace('{name}', name)
                     .replace('{files}', filesStr)
@@ -3982,7 +3995,7 @@ export async function performDelete(options = {}) {
                 showNCDeleteToast(t('nc_delete_cancelled', '🛑 Silme işlemi durduruldu.'), true, 2600);
             } else if (errStr.includes('korunan sistem klasörü')) {
                 const protMsg = t('nc_delete_protected_path', 'Korunan sistem klasörü silinemez: {path}')
-                    .replace('{path}', items.length === 1 ? items[0] : (errStr.split(':').slice(1).join(':').trim() || items.join(', ')));
+                    .replace('{path}', items.length === 1 ? paths[0] : (errStr.split(':').slice(1).join(':').trim() || paths.join(', ')));
                 showAppAlert(protMsg, t('dialog_title_error', 'Hata'), { type: 'error' });
             } else {
                 const formatted = formatNCErrorDetails(err, 'delete');
@@ -4058,7 +4071,7 @@ export async function performDeduplicateFiles() {
     if (panel.selectedItems.size > 1) {
         panel.filteredEntries.forEach(entry => {
             if (panel.selectedItems.has(getEntryKey(entry)) && !entry.is_dir && entry.name !== '..') {
-                selectedPaths.push(entry.full_path);
+                selectedPaths.push(selectionItem(entry));
             }
         });
     }

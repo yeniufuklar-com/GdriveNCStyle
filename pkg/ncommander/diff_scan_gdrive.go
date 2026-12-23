@@ -205,6 +205,7 @@ func (g *gdriveScanner) Scan(ctx context.Context, rootPath string, progress Scan
 				MimeType:     f.MimeType,
 				FullPath:     full,
 				Uncomparable: isGoogleWorkspaceNative(f.MimeType),
+				driveName:    f.Name,
 			}
 			if sink == nil || !sink.Discard {
 				res.Entries[it.key] = append(res.Entries[it.key], se)

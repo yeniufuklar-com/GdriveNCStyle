@@ -636,8 +636,8 @@ func TestDeleteJobDriveUsesExactItem(t *testing.T) {
 			deletes = append(deletes, c)
 		}
 	}
-	if strings.Join(deletes, "|") != "delete:/F/one.txt" {
-		t.Fatalf("deletes = %v, want only delete:/F/one.txt", deletes)
+	if strings.Join(deletes, "|") != "delete:id:ID1" {
+		t.Fatalf("deletes = %v, want only delete:id:ID1", deletes)
 	}
 	items := itemsByPath(t, f.Manager, jobID)
 	assertSkipped(t, items, "/F/dup.txt", VerifyReasonChanged)

@@ -332,6 +332,34 @@ console.log('\n--- Suite 4: Scenario 1 - Empty Folder or Files Only (hasNonEmpty
         assert.equal(deleteCalled, false, 'NCDelete must NOT be called when permanent: true');
     }
 
+    // 4A2: picked Drive entries reach the backend with their ID; texts show the path
+    {
+        const item = JSON.stringify({ path: '/F/dup.txt', name: 'dup.txt', is_dir: false, drive_id: 'two' });
+        const uiState = { timer: null, toastTimer: null, visible: false, cancelled: false, label: '', phase: '', count: 0 };
+        const sent = [];
+        const alerts = [];
+        await performDeleteFn(
+            { activePanelId: 'left', isDeleting: false, panels: { left: { source: 'gdrive', currentPath: '/F', filteredEntries: [], selectedItems: new Set() } } },
+            () => [item],
+            (msg) => alerts.push(msg),
+            async () => true,
+            () => {},
+            async (cmd, source, items) => {
+                sent.push([cmd, items]);
+                if (cmd === 'NCDelete') throw new Error('korunan sistem klasörü silinemez: x');
+                return { hasNonEmpty: false, totalFiles: 1, totalDirs: 0, totalBytes: 1, truncated: false, items: [{ name: 'dup.txt' }] };
+            },
+            formatBytes,
+            fakeT,
+            () => {},
+            {},
+            { deleteOpUiState: uiState }
+        );
+        assert.deepEqual(sent, [['NCDeleteSummary', [item]], ['NCDelete', [item]]]);
+        assert.ok(alerts.length === 1 && alerts[0].includes('/F/dup.txt') && !alerts[0].includes('{'), `alert shows the path: ${alerts}`);
+        assert.ok(!uiState.label.includes('{') && !uiState.label.includes('drive_id'), `label: ${uiState.label}`);
+    }
+
     // 4B: Drive source (trash confirmation)
     {
         let confirmedMessage = '';

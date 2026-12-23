@@ -316,9 +316,9 @@ func (e *TransferEngine) deleteJobItem(ctx context.Context, srcFs FileSource, it
 		out.trashed = true
 	case SourceGDrive:
 		// GDriveFileSource.Delete moves the item to the Drive trash (and
-		// keeps its folder caches right). The path was checked just above
-		// to resolve to the listed item.
-		out.err = srcFs.Delete(ctx, target)
+		// keeps its folder caches right). By ID: another item may take the
+		// path after the check just above.
+		out.err = srcFs.Delete(withListedSource(ctx, matched), "id:"+matched.DriveID)
 		out.trashed = true
 		if out.err == nil && matched.IsDir && e.afterDriveTrash != nil {
 			// Other sources of the account must drop the folder's IDs.

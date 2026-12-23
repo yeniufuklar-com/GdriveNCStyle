@@ -37,6 +37,7 @@ export function estimateSelectionBytes(selected, panelEntries) {
     const sizes = new Map();
     (Array.isArray(panelEntries) ? panelEntries : []).forEach(e => {
         if (e && typeof e.full_path === 'string') sizes.set(e.full_path, e);
+        if (e && e.drive_id) sizes.set(`id:${e.drive_id}`, e);
     });
     let bytes = 0;
     let known = true;
@@ -45,7 +46,7 @@ export function estimateSelectionBytes(selected, panelEntries) {
             known = false;
             return;
         }
-        const entry = sizes.get(s.path);
+        const entry = sizes.get(s.drive_id ? `id:${s.drive_id}` : s.path);
         const n = entry ? Number(entry.size) : NaN;
         if (!entry || entry.is_dir || !Number.isFinite(n) || n < 0) {
             known = false;

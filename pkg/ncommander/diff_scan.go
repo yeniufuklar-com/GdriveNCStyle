@@ -31,6 +31,7 @@ type ScanEntry struct {
 	MimeType     string
 	FullPath     string
 	Uncomparable bool
+	driveName    string // stored Drive name (Name may add an export extension)
 }
 
 // ScanResult bir kökün tarama sonucu. Entries anahtarı NFC-normalize edilmiş
@@ -408,6 +409,8 @@ func (g *genericScanner) Scan(ctx context.Context, rootPath string, progress Sca
 				DriveID:  e.DriveID,
 				MimeType: e.MimeType,
 				FullPath: e.FullPath,
+
+				driveName: e.driveName,
 			}
 			if sink == nil || !sink.Discard {
 				res.Entries[key] = append(res.Entries[key], se)

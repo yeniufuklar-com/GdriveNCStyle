@@ -69,7 +69,7 @@ func isGoogleNativeSource(ctx context.Context, fs FileSource, p string) bool {
 // SFTP/FTP list a symlink with the link's own size while Download follows it,
 // or the file grew after the scan).
 func sizeConfirmedByRestat(ctx context.Context, fs FileSource, p string, transferred int64) bool {
-	entry, err := fs.Stat(ctx, p)
+	entry, err := fs.Stat(freshSource(ctx), p)
 	return err == nil && entry != nil && !entry.IsDir && entry.Size == transferred
 }
 
@@ -128,7 +128,7 @@ func (e *TransferEngine) verifyMoveAndDeleteSource(ctx context.Context, task Tra
 		srcMD5 = src.sumHex()
 	} else {
 		var err error
-		srcMD5, err = e.computeContentMD5(ctx, task.SourceFs, task.readPath())
+		srcMD5, err = e.computeContentMD5(freshSource(ctx), task.SourceFs, task.readPath())
 		if err != nil || srcMD5 == "" {
 			e.log("WARNING", i18n.Tf("log_move_verify_002", "NCommander: Taşıma (%s) - '%s' kaynak MD5 hesaplanamadı (%v). İçerik eşitliği kanıtlanamadığı için kaynak silinmedi.",
 				reason, task.SourceName, err))
