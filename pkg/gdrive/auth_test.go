@@ -346,14 +346,16 @@ func TestValidateAndSaveCredentials_NoPartialReads(t *testing.T) {
 				return
 			default:
 			}
+			opened := time.Now()
 			b, err := os.ReadFile(target)
 			if err == nil && len(b) != len(testCredsJSON) && len(b) != len(big) {
 				bad <- len(b)
 				return
 			}
 			// Real readers read once. Windows cannot replace a file while it
-			// is open, so a reader that never lets go would block every save.
-			time.Sleep(time.Millisecond)
+			// is open, so a reader that never lets go would block every save:
+			// leave the file closed for as long as it was open.
+			time.Sleep(time.Since(opened) + time.Millisecond)
 		}
 	}()
 	for i := 0; i < 5; i++ {

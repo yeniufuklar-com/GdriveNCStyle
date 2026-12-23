@@ -492,14 +492,15 @@ func TestNCShareAdversarial_SessionKickAndStreamAbort(t *testing.T) {
 	ctx := context.Background()
 	mgr, src, info, dir := setupNCShareTestFixture(t, NCSharePermRW, "")
 
-	// Create a large file (2 MB) for streaming transfer
+	// The file must be larger than the socket buffers between server and client:
+	// what already left the server when the kick comes still arrives.
+	const largeSize = 128 << 20
 	largePath := filepath.Join(dir, "large_file.dat")
-	largeData := make([]byte, 2*1024*1024)
-	for i := range largeData {
-		largeData[i] = byte(i % 256)
+	if err := os.WriteFile(largePath, nil, 0644); err != nil {
+		t.Fatalf("Failed to create large test file: %v", err)
 	}
-	if err := os.WriteFile(largePath, largeData, 0644); err != nil {
-		t.Fatalf("Failed to write large test file: %v", err)
+	if err := os.Truncate(largePath, largeSize); err != nil {
+		t.Fatalf("Failed to size large test file: %v", err)
 	}
 
 	// Verify client connects and session is created
@@ -528,17 +529,13 @@ func TestNCShareAdversarial_SessionKickAndStreamAbort(t *testing.T) {
 	var wg sync.WaitGroup
 	var downloadErr error
 	var streamStarted = make(chan struct{})
+	var kicked = make(chan struct{})
+	writer := &gatedWriter{started: streamStarted, resume: kicked}
 
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		slowWriter := &delayedWriter{
-			onFirstWrite: func() {
-				close(streamStarted)
-			},
-			delay: 10 * time.Millisecond,
-		}
-		downloadErr = src.Download(ctx, "large_file.dat", slowWriter, nil)
+		downloadErr = src.Download(ctx, "large_file.dat", writer, nil)
 	}()
 
 	// Wait for transfer to begin
@@ -552,10 +549,14 @@ func TestNCShareAdversarial_SessionKickAndStreamAbort(t *testing.T) {
 	if err := mgr.KickSession(info.ShareID, sessID); err != nil {
 		t.Fatalf("KickSession failed: %v", err)
 	}
+	close(kicked)
 
 	wg.Wait()
 	if downloadErr == nil {
 		t.Errorf("Expected download to fail after session kick, but it succeeded")
+	}
+	if writer.written >= largeSize {
+		t.Errorf("client received all %d bytes despite the kick", writer.written)
 	}
 
 	// 2. Verify all subsequent client requests fail
@@ -565,21 +566,18 @@ func TestNCShareAdversarial_SessionKickAndStreamAbort(t *testing.T) {
 	}
 }
 
-type delayedWriter struct {
-	onFirstWrite func()
-	delay        time.Duration
-	once         sync.Once
-	written      int64
+// gatedWriter reports its first write and holds it until resume is closed.
+type gatedWriter struct {
+	started chan struct{}
+	resume  chan struct{}
+	once    sync.Once
+	written int64
 }
 
-func (dw *delayedWriter) Write(p []byte) (int, error) {
-	dw.once.Do(func() {
-		if dw.onFirstWrite != nil {
-			dw.onFirstWrite()
-		}
-	})
-	time.Sleep(dw.delay)
-	dw.written += int64(len(p))
+func (w *gatedWriter) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.started) })
+	<-w.resume
+	w.written += int64(len(p))
 	return len(p), nil
 }
 
