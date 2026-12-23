@@ -99,6 +99,17 @@ The app uses your own Google Cloud OAuth client, so your data never passes throu
 2. Create an **OAuth client ID** of type *Desktop app* and download it as `credentials.json` (see [`credentials.json.example`](credentials.json.example) for the format).
 3. In the app, import `credentials.json` and add your Google account(s).
 
+### Connecting Dropbox
+
+The packages contain no Dropbox App Key, so you register your own Dropbox app once:
+
+1. Open the [Dropbox App Console](https://www.dropbox.com/developers/apps) and create an app with **Scoped access**. *Full Dropbox* and *App folder* are separate apps; create the one(s) you want.
+2. Under **Settings**, add the redirect URI shown in the app (`http://127.0.0.1:53682/dropbox/callback`).
+3. Under **Permissions**, enable `account_info.read`, `files.metadata.read`, `files.metadata.write`, `files.content.read` and `files.content.write`, then press **Submit**.
+4. In the app, open the setup guide's **Dropbox** tab, enter the App Key and press save (or import a `dropbox_app_keys.json` file), then add your account.
+
+The App Secret is never needed; do not enter or share it.
+
 Tokens and settings are stored only on your computer. Never commit your `credentials.json` or tokens; they are already listed in `.gitignore`.
 
 ---

@@ -47,44 +47,9 @@ jobs:
       - name: Install Wails CLI
         run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.15.0
 
-      # Dropbox App Keys come from repository secrets so that GitHub masks them
-      # in the logs (the step env header and the ldflags wails build prints).
-      # Without them the release cannot add Dropbox accounts.
+      # No Dropbox App Keys are embedded: users enter their own in the program.
       - name: Build Production Binary
-        shell: bash
-        env:
-          DROPBOX_FULL_APP_KEY: ${{ secrets.DROPBOX_FULL_APP_KEY }}
-          DROPBOX_APP_FOLDER_APP_KEY: ${{ secrets.DROPBOX_APP_FOLDER_APP_KEY }}
-        run: |
-          set -euo pipefail
-          ldflags=""
-          add_key() { # $1 = variable name, $2 = Go symbol in pkg/dropbox
-            local value="${!1:-}"
-            local raw="$value"
-            value="${value#"${value%%[![:space:]]*}"}" # trim leading
-            value="${value%"${value##*[![:space:]]}"}" # trim trailing
-            if [ -z "$value" ]; then
-              echo "::warning::Repository secret $1 is not set; building without that Dropbox App Key."
-              return 0
-            fi
-            if [[ "$value" =~ [[:space:]] ]]; then
-              echo "::error::Repository secret $1 contains whitespace inside the key."
-              exit 1
-            fi
-            # GitHub masks the secret as stored; a trimmed copy is a different
-            # string, so it has to be masked too.
-            if [ "$value" != "$raw" ]; then
-              echo "::add-mask::$value"
-            fi
-            ldflags="$ldflags -X gdrive_mirror_wails/pkg/dropbox.$2=$value"
-          }
-          add_key DROPBOX_FULL_APP_KEY FullDropboxAppKey
-          add_key DROPBOX_APP_FOLDER_APP_KEY AppFolderDropboxAppKey
-          if [ -n "$ldflags" ]; then
-            wails build -ldflags "$ldflags"
-          else
-            wails build
-          fi
+        run: wails build
 
       - name: Package Release ZIP
         shell: pwsh

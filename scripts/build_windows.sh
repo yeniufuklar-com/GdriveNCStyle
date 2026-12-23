@@ -10,25 +10,32 @@ cd "$PROJECT_ROOT"
 
 echo "=== GDrive Araçları Windows (.exe) Derlemesi Başlatılıyor ==="
 
-# Dropbox uygulama anahtarları (opsiyonel; yoksa Dropbox ekleme devre dışıdır)
-if [ -f "scripts/dropbox_app_keys.local.env" ]; then
-    set -a
-    # shellcheck disable=SC1091
-    . "scripts/dropbox_app_keys.local.env"
-    set +a
-fi
+# Dropbox App Key'leri varsayılan olarak pakete gömülmez: her kullanıcı kendi
+# anahtarını programda girer veya içe aktarır. Gömmek için
+# GDT_EMBED_DROPBOX_KEYS=1 verin (anahtarlar ortamdan ya da
+# scripts/dropbox_app_keys.local.env dosyasından okunur).
 DROPBOX_LDFLAGS=""
-if [ -n "${DROPBOX_FULL_APP_KEY:-}" ]; then
-    DROPBOX_LDFLAGS="$DROPBOX_LDFLAGS -X gdrive_mirror_wails/pkg/dropbox.FullDropboxAppKey=${DROPBOX_FULL_APP_KEY}"
+if [ "${GDT_EMBED_DROPBOX_KEYS:-}" = "1" ]; then
+    if [ -f "scripts/dropbox_app_keys.local.env" ]; then
+        set -a
+        # shellcheck disable=SC1091
+        . "scripts/dropbox_app_keys.local.env"
+        set +a
+    fi
+    if [ -n "${DROPBOX_FULL_APP_KEY:-}" ]; then
+        DROPBOX_LDFLAGS="$DROPBOX_LDFLAGS -X gdrive_mirror_wails/pkg/dropbox.FullDropboxAppKey=${DROPBOX_FULL_APP_KEY}"
+    fi
+    if [ -n "${DROPBOX_APP_FOLDER_APP_KEY:-}" ]; then
+        DROPBOX_LDFLAGS="$DROPBOX_LDFLAGS -X gdrive_mirror_wails/pkg/dropbox.AppFolderDropboxAppKey=${DROPBOX_APP_FOLDER_APP_KEY}"
+    fi
+    echo "Dropbox App Keys: gömülüyor (Full=$([ -n "${DROPBOX_FULL_APP_KEY:-}" ] && echo yes || echo no), App Folder=$([ -n "${DROPBOX_APP_FOLDER_APP_KEY:-}" ] && echo yes || echo no))"
+else
+    echo "Dropbox App Keys: gömülmüyor"
 fi
-if [ -n "${DROPBOX_APP_FOLDER_APP_KEY:-}" ]; then
-    DROPBOX_LDFLAGS="$DROPBOX_LDFLAGS -X gdrive_mirror_wails/pkg/dropbox.AppFolderDropboxAppKey=${DROPBOX_APP_FOLDER_APP_KEY}"
-fi
-echo "Dropbox App Keys: Full=$([ -n "${DROPBOX_FULL_APP_KEY:-}" ] && echo yes || echo no), App Folder=$([ -n "${DROPBOX_APP_FOLDER_APP_KEY:-}" ] && echo yes || echo no)"
 
 # 0. Mevcut JSON ve yapılandırma dosyalarını koruma altına al
 BACKUP_DIR=$(mktemp -d 2>/dev/null || mktemp -d -t 'gdrive_bak')
-for f in config.json token.json credentials.json remote_profiles.json favorites.json dropbox_accounts.json; do
+for f in config.json token.json credentials.json remote_profiles.json favorites.json dropbox_accounts.json dropbox_app_keys.json; do
     if [ -f "build/bin/$f" ]; then
         cp "build/bin/$f" "$BACKUP_DIR/$f"
     elif [ -f "$f" ]; then
@@ -104,7 +111,7 @@ echo "3. Yapılandırma ve dil dosyaları güvenceye alınıyor..."
 mkdir -p build/bin/lang
 cp -r lang/* build/bin/lang/ 2>/dev/null || true
 
-for f in config.json token.json credentials.json remote_profiles.json favorites.json dropbox_accounts.json; do
+for f in config.json token.json credentials.json remote_profiles.json favorites.json dropbox_accounts.json dropbox_app_keys.json; do
     if [ -f "$BACKUP_DIR/$f" ]; then
         cp "$BACKUP_DIR/$f" "build/bin/$f"
     elif [ -f "$f" ]; then

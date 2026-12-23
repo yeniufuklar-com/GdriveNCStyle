@@ -18,33 +18,38 @@ $ErrorActionPreference = "Stop"
 $ProjectRoot = Resolve-Path "$PSScriptRoot\.."
 Set-Location $ProjectRoot
 
-# Optional Dropbox app keys (public client identifiers, not secrets).
-# Read from process environment first, then scripts\dropbox_app_keys.local.env.
-$dropboxFullKey = $env:DROPBOX_FULL_APP_KEY
-$dropboxAppFolderKey = $env:DROPBOX_APP_FOLDER_APP_KEY
-$dropboxKeysFile = Join-Path $ProjectRoot "scripts\dropbox_app_keys.local.env"
-if (Test-Path $dropboxKeysFile) {
-    foreach ($line in Get-Content $dropboxKeysFile) {
-        if ($line -match '^\s*DROPBOX_FULL_APP_KEY\s*=\s*(.*?)\s*$') {
-            $dropboxFullKey = $Matches[1].Trim('"').Trim("'")
-        }
-        if ($line -match '^\s*DROPBOX_APP_FOLDER_APP_KEY\s*=\s*(.*?)\s*$') {
-            $dropboxAppFolderKey = $Matches[1].Trim('"').Trim("'")
+# Dropbox app keys are not embedded by default: every user enters or imports
+# their own in the program. Set GDT_EMBED_DROPBOX_KEYS=1 to embed them (read
+# from the process environment, then scripts\dropbox_app_keys.local.env).
+$dropboxLdFlags = @()
+if ($env:GDT_EMBED_DROPBOX_KEYS -eq "1") {
+    $dropboxFullKey = $env:DROPBOX_FULL_APP_KEY
+    $dropboxAppFolderKey = $env:DROPBOX_APP_FOLDER_APP_KEY
+    $dropboxKeysFile = Join-Path $ProjectRoot "scripts\dropbox_app_keys.local.env"
+    if (Test-Path $dropboxKeysFile) {
+        foreach ($line in Get-Content $dropboxKeysFile) {
+            if ($line -match '^\s*DROPBOX_FULL_APP_KEY\s*=\s*(.*?)\s*$') {
+                $dropboxFullKey = $Matches[1].Trim('"').Trim("'")
+            }
+            if ($line -match '^\s*DROPBOX_APP_FOLDER_APP_KEY\s*=\s*(.*?)\s*$') {
+                $dropboxAppFolderKey = $Matches[1].Trim('"').Trim("'")
+            }
         }
     }
-}
-$dropboxLdFlags = @()
-if (-not [string]::IsNullOrWhiteSpace($dropboxFullKey)) {
-    $dropboxLdFlags += "-X gdrive_mirror_wails/pkg/dropbox.FullDropboxAppKey=$dropboxFullKey"
-}
-if (-not [string]::IsNullOrWhiteSpace($dropboxAppFolderKey)) {
-    $dropboxLdFlags += "-X gdrive_mirror_wails/pkg/dropbox.AppFolderDropboxAppKey=$dropboxAppFolderKey"
+    if (-not [string]::IsNullOrWhiteSpace($dropboxFullKey)) {
+        $dropboxLdFlags += "-X gdrive_mirror_wails/pkg/dropbox.FullDropboxAppKey=$dropboxFullKey"
+    }
+    if (-not [string]::IsNullOrWhiteSpace($dropboxAppFolderKey)) {
+        $dropboxLdFlags += "-X gdrive_mirror_wails/pkg/dropbox.AppFolderDropboxAppKey=$dropboxAppFolderKey"
+    }
+    Write-Host ("Dropbox App Keys: gomuluyor (Full=" + $(if ($dropboxFullKey) { "yes" } else { "no" }) + ", App Folder=" + $(if ($dropboxAppFolderKey) { "yes" } else { "no" }) + ")") -ForegroundColor DarkGray
+} else {
+    Write-Host "Dropbox App Keys: gomulmuyor" -ForegroundColor DarkGray
 }
 $wailsExtraArgs = @()
 if ($dropboxLdFlags.Count -gt 0) {
     $wailsExtraArgs = @("-ldflags", ($dropboxLdFlags -join " "))
 }
-Write-Host ("Dropbox App Keys: Full=" + $(if ($dropboxFullKey) { "yes" } else { "no" }) + ", App Folder=" + $(if ($dropboxAppFolderKey) { "yes" } else { "no" })) -ForegroundColor DarkGray
 
 Write-Host "=====================================================================" -ForegroundColor Cyan
 Write-Host "   GDrive Araclari - Windows Derleme Scripti (PowerShell)            " -ForegroundColor Cyan
@@ -105,7 +110,7 @@ Write-Host ""
 Write-Host "[2/5] Kullanici ayarlari guvenceye aliniyor..." -ForegroundColor Yellow
 $backupDir = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), [System.IO.Path]::GetRandomFileName())
 New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
-$configFiles = @("config.json", "token.json", "credentials.json", "remote_profiles.json", "favorites.json", "accounts.json", "dropbox_accounts.json")
+$configFiles = @("config.json", "token.json", "credentials.json", "remote_profiles.json", "favorites.json", "accounts.json", "dropbox_accounts.json", "dropbox_app_keys.json")
 foreach ($f in $configFiles) {
     $src = Join-Path "build\bin" $f
     if (Test-Path $src) {

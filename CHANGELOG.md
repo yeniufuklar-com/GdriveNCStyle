@@ -5,6 +5,16 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+### ⚠️ Yükseltmeden önce okuyun
+- **Dropbox kullananlar:** Paketlerde artık Dropbox App Key bulunmuyor. Yükseltmeden sonra anahtarınızı bir kez girin veya `dropbox_app_keys.json` dosyasından içe aktarın (Yardım > Dropbox Kurulumu). Bağlı hesaplar silinmez; anahtar girilince yeniden giriş yapmadan çalışır. Daha önce bağlanan hesaplar için aynı Dropbox uygulamasının anahtarını kullanın.
+
+### Added
+- Kurulum rehberine **Dropbox** sekmesi: App Key girme, dosyadan içe aktarma, dışa aktarma ve hesap bağlama.
+
+### Changed
+- Her Dropbox hesabı bağlandığı App Key'i hatırlar; anahtarı sonradan değiştirmek eski hesapları bozmaz.
+- Derleme betikleri App Key'i yalnızca `GDT_EMBED_DROPBOX_KEYS=1` verilirse gömer; yayın iş akışı anahtar gömmez.
+
 ## [3.11.22] - 2026-12-23
 
 ### Fixed

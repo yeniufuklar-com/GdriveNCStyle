@@ -34,7 +34,7 @@ echo ""
 
 # 0. Ayar ve Yapılandırma Dosyalarını Güvenceye Al
 BACKUP_DIR=$(mktemp -d /tmp/gdrive_cfg_bak_XXXXXX)
-for f in config.json credentials.json remote_profiles.json accounts.json dropbox_accounts.json token.json favorites.json; do
+for f in config.json credentials.json remote_profiles.json accounts.json dropbox_accounts.json token.json favorites.json dropbox_app_keys.json; do
     if [ -f "build/bin/$f" ]; then
         cp "build/bin/$f" "$BACKUP_DIR/$f"
     elif [ -f "$f" ]; then
@@ -77,7 +77,7 @@ bash scripts/package_portable_windows.sh
 # 8. Kullanıcı Yapılandırmalarını Geri Yükle
 echo ""
 echo "[+] Kullanıcı ayar ve token dosyaları build/bin/ dizinine geri yükleniyor..."
-for f in config.json credentials.json remote_profiles.json accounts.json dropbox_accounts.json token.json favorites.json; do
+for f in config.json credentials.json remote_profiles.json accounts.json dropbox_accounts.json token.json favorites.json dropbox_app_keys.json; do
     if [ -f "$BACKUP_DIR/$f" ]; then
         cp "$BACKUP_DIR/$f" "build/bin/$f"
     fi
