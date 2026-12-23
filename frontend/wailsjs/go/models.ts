@@ -1655,6 +1655,7 @@ export namespace ncommander {
 	    drive_id?: string;
 	    mime_type?: string;
 	    md5_checksum?: string;
+	    content_hash?: string;
 	    shared_by?: string;
 	    is_virtual?: boolean;
 	    is_shared?: boolean;
@@ -1683,6 +1684,7 @@ export namespace ncommander {
 	        this.drive_id = source["drive_id"];
 	        this.mime_type = source["mime_type"];
 	        this.md5_checksum = source["md5_checksum"];
+	        this.content_hash = source["content_hash"];
 	        this.shared_by = source["shared_by"];
 	        this.is_virtual = source["is_virtual"];
 	        this.is_shared = source["is_shared"];
