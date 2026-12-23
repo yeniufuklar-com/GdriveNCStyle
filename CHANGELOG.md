@@ -4,6 +4,48 @@ Bu projedeki tüm önemli değişiklikler bu dosyada belgelenecektir.
 Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve [SemVer](https://semver.org/lang/tr/) sürümleme modeline dayanır.
 
 ## [Unreleased]
+
+## [3.11.21] - 2026-12-23
+
+### ⚠️ Yükseltmeden önce okuyun
+- **Bulut Röle sunucusunu da güncelleyin:** Akıllı Atla ile taşımadaki dosya kaybı sunucu tarafındadır. Yalnızca masaüstünü güncellemek eski röledeki hatayı gidermez.
+- **Röle artık parolasız dışa açılmaz:** Loopback dışındaki bir adreste `RELAY_API_PASS` veya `RELAY_API_TOKEN` yoksa sunucu başlamaz. `RELAY_API_USER` tanımlı, parolası boşsa token olsa bile başlamaz.
+- **3.11.20'ye geri dönecekseniz** önce NCommander'daki başarısız işler listesini temizleyin; eski sürüm yeni koruma kayıtlarını tanımaz.
+
+### Fixed
+- **Bulut Röle, dosya kaybı:** Akıllı Atla ile taşımada içeriği farklı bir dosya "aynı" sayılıp kaynağı silinebiliyordu. Kaynak artık yalnızca hedefteki içerik doğrulandığında silinir; doğrulanamazsa dosya notla atlanır ve kaynak kalır.
+- **Bulut Röle, aynı hedefe yazan dosyalar:** İki öğe aynı hedef dosyayı aynı anda yazamaz; yazılan hedefler kopyadan önce kalıcı kaydedilir ve sunucu yeniden başlasa da korunur. Durdurulan bir kopyanın gerçekten bittiği doğrulanmadan hedef serbest kalmaz (iptal/duraklatma en çok 15 saniye sürebilir).
+- **Bulut Röle, atlanan kopyalar:** rclone'un boyut ve tarih aynı diye atladığı kopya artık başarı sayılmaz; "Üzerine yaz" içeriği gerçekten yeniler.
+- **NCommander, dosya kaybı:** Hedefte aynı ada dönüşen iki dosyanın birbirinin üzerine yazması, klasör taşımasında "Başarısızları yeniden dene"nin dosyaları yanlış klasöre koyması veya ezmesi ve bir dosyanın kendi üzerine taşınması artık kayba yol açmaz. Koruma işin yeniden denemelerini ve devamlarını da kapsar.
+- **NCommander, yeniden deneme sonucu:** Yeniden deneme bir dosyayı yalnızca yolu aynı diye "tamamlandı" saymaz; değişen dosya aktarılır, aynı kalan atlanır, aktarılamayan bildirilir. Drive'da `(1)`, `(2)` kopyaları birikmez; geçmişi temizlemek süren aktarımı bozmaz.
+- **NCommander, Drive'da aynı adlı dosyalar:** Aynı klasördeki aynı adlı dosyalar ayrı ayrı aktarılır (önceden biri atlanıp iş başarılı görünüyordu). F5, F6 ve F8 yalnızca seçilen dosyaya uygulanır; F8 diğer dosyayı çöpe atmaz.
+- **NCommander, boyutu bilinmeyen kaynaklar:** Google Dokümanlar gibi boyutu bilinmeyen kaynaklar taşımada silinmez.
+- **Dropbox:** Türkçe karakterli adlarda yükleme/indirme başlığı, büyük dosya oturumlarının kopma sonrası sürdürülmesi, hız sınırı beklemesi, tarih ve içerik karşılaştırması düzeltildi.
+- **E-posta:** İleti kodlaması ve başlıkları düzeltildi; Bulut Röle iş sonuçları ve uyarıları gönderilir, aynı anda biten işler tek iletide toplanır.
+- **Tünel yedeği:** Otomatik modda çalışmayan tünelden sonrakine geçilir.
+
+### Changed
+- **MD5 vermeyen FTP/SFTP hedefleri:** Akıllı Atla aynı boyuttaki dosyayı tarihi farklı olsa da atlar; içerik değiştiyse "Üzerine yaz" seçin.
+- **Bulut Röle politikaları:** "Yalnızca yeniyse" ve "MD5 doğrula" rölede desteklenmez; sessizce başka politika uygulanmaz, yerel aktarım önerilir.
+- **Yeniden dene:** Özgün klasörü belirlenemeyen dosya yeniden denenmez, nedeni bildirilir.
+- **Drive'da aynı adlı klasörler:** Hangisinin kastedildiği bilinemediği için kopyalanmaz ve taşınmaz; hata olarak bildirilir, klasörler kaynakta kalır. Birinin adını değiştirip üst klasörü yeniden aktarın.
+- **Adlandırılmış Cloudflare tüneli:** Otomatik modda genel adresi (public host) girilmemişse durdurulur ve sıradaki tünel denenir.
+
+- **`scripts/relay_vps.sh deploy`:** Kurmadan önce sürümü, sunucu ayarını ve süren işleri denetler, ikiliyi ve veritabanını yedekler, yeni sürüm sağlıklı açılmazsa eskisine döner. `rollback` komutu eklendi. Ayarlar git'e girmeyen `scripts/relay_vps.local.env` dosyasından okunur.
+- **`gdrivetools-relay`:** `version` ve salt okunur `preflight` komutları eklendi.
+
+### Security
+- Go 1.27.5 ve bağımlılık güncellemeleri; `govulncheck` CI zincirine eklendi.
+
+### Internal
+- GitHub Actions CI ve sürüm akışları tüm Go ve frontend testlerini çalıştırır; tünel testleri dış ağa çıkmaz. Dropbox App Key'leri depo **secret**'larından okunur (`DROPBOX_FULL_APP_KEY`, `DROPBOX_APP_FOLDER_APP_KEY`).
+
+### Bilinen sınırlar
+- Aynı fiziksel klasöre iki ayrı profil, protokol veya adresle ulaşılırsa aynı hedef olduğu anlaşılmaz; büyük/küçük harf ayırmayan FTP/SFTP/NCShare hedefleri de tanınmaz. Böyle bir klasöre aynı anda iki aktarım göndermeyin.
+- MD5 vermeyen hedeflerde "Yeniden adlandır" ile yeniden denenen taşıma `(1)`, `(2)` kopyaları ekleyebilir; dosya kaybolmaz.
+- Bulut Röle sunucusuna gönderilen klasör işleri, klasörün içindeki aynı adlı Drive dosyalarını denetlemez; böyle klasörlerde röle yerine normal aktarımı kullanın.
+- `relay_vps.sh deploy` sunucudaki servis dosyalarını değiştirmez; rclone'un `--max-stats-groups` ayarı yalnızca `install_relay_server.sh` yeniden çalıştırılınca eklenir.
+
 ## [3.11.20] - 2026-12-22
 
 ### Changed

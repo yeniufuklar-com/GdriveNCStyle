@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v3.11.20**
+- **Güncel Sürüm:** **v3.11.21**
 - **Sürümleme Kuralı:** SemVer (`MAJOR.MINOR.PATCH`). Hedef sürüm numarası her derleme ve sürüm artırımından önce proje sahibine sorulur (AGENTS.md); derleme, Drive senkronu ve push için ayrıca açık onay gerekir. (Eski `2.0.XX` yazımı v2.4.0 öncesine aittir.)
 - **Çalışma Alanı:** Repo kök dizini (`GdriveNCStyle/`)
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -17,11 +17,19 @@
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
 
+### 60. Stabilizasyon & 3.11.21
+- **Kapsam:** Konsültasyon özetine göre denetim (`docs/DENETIM_RAPORU_2026-12-22.md`, B1–B19) ve plan (`docs/superpowers/plans/2026-12-22-stabilizasyon-3.11.21.md`). B12 sonraya bırakıldı; B19 (GitHub Actions'ın gerçekte çalışması) push ile sınanır.
+- **Dosya kaybı düzeltmeleri:** Rölede hedef kaydı kopyadan önce kalıcı yazılır (`relay_writes`, ek tablo; `synchronous=FULL`), kaynak yalnızca kanıtlanan kopyadan sonra silinir (`pkg/relayserver/reserve.go`, `pkg/cloudrelay/transfer_proof.go`, `job_end.go`). NCommander'da hedefler iş soyu boyunca ayrılır (`target_reservation.go`, `queue_items` içinde `CLAIMED` satırları) ve Drive kaynakları tek kimlikle okunur, doğrulanır, silinir (`drive_identity.go`).
+- **Diğer:** Dropbox başlık/oturum/karşılaştırma düzeltmeleri, e-posta ve röle uyarıları, tünel yedeği, dışa açık rölede kimlik bilgisi zorunluluğu, Go 1.27.5 ve bağımlılıklar, CI'da tüm Go ve frontend testleri + `govulncheck`.
+- **VPS:** `scripts/relay_vps.sh deploy` ön denetim, yedek ve otomatik geri dönüş yapar; `rollback` vardır. Röle sürümü (`RelayServerVersion`) artık masaüstüyle birlikte artar; `bump_version` betikleri de günceller.
+- **Canlı denenmeyenler:** Gerçek Dropbox hesabı, SMTP ve farklı posta sağlayıcıları, gerçek tüneller, Windows ve macOS'ta çalışma. rclone 1.76.1 yalnızca yerel FTP/SFTP sunucularıyla denendi.
+- **Sonraki işler:** Drive'da aynı adlı klasörlerin aktarılması; röle sunucusu işlerinde aynı adlı Drive dosyası denetimi; `pkg/sftp` v1.13.13 ve `grpc` v1.83.2; Dockerfile'daki golang:1.22; yeni masaüstü eski röleyle konuşunca uyarı; uzun Dropbox beklemelerinde günlük satırı.
+
 ### 59. Kurumsal E-Posta Kimliği & 3.11.20 Derlemesi
 - **Marka:** E-posta konusu, `From` görünen adı, `Organization`, `Reply-To`, `X-Mailer` ve altbilgi için **`GDrive Araçları Rapor Servis Hizmeti`** kullanılıyor; mail kimliğinden `Yeni Ufuklar Bilgisayar Bilişim Teknolojileri` kaldırıldı.
 - **Teknik başlıklar:** Her mesaja tekil `Message-ID` (`<hex@domain>`), `Organization`, `Reply-To`, `X-Mailer` ve `Auto-Submitted: auto-generated` eklendi. Düz metin ve HTML gövdelere kurumsal altbilgi eklendi.
 - **Konu başlıkları:** Rapor `[GDrive Araçları Rapor Servis Hizmeti] Sistem Raporu — GG.AA.YYYY`; SMTP doğrulama `[...] SMTP Bağlantı Doğrulaması`; güvenlik, servis, paylaşım, tünel ve bulut uyarıları aynı marka altında standartlaştırıldı. Test mailindeki "Test" ifadesi kaldırıldı.
-- **Testler:** `go test ./pkg/shareservice` ve frontend regresyon suite'i 26/26 geçti. `go test ./...` içindeki `pkg/ncommander` ağ/tünel testleri ve NSIS upgrade testi bu ortamda ayrıca başarısız (bu değişikliklerle ilgisiz).
+- **Testler:** `go test ./pkg/shareservice` ve frontend regresyon suite'i 26/26 geçti (yalnızca `test_phase3_regression.mjs`; diğer frontend test dosyaları o sırada zincirde değildi, 3.11.21'de hepsi eklendi). `go test ./...` içindeki `pkg/ncommander` ağ/tünel testleri ve NSIS upgrade testi bu ortamda ayrıca başarısız (bu değişikliklerle ilgisiz).
 - **Derleme:** Full dağıtım **3.11.20** başarılı: Linux binary/deb/AppImage; Windows exe/service/NSIS setup/portable ZIP. Build artifact Drive senkronizasyonu ortamda `gdrive` CLI bulunmadığı için yapılamadı.
 - **Teslimat doğrulaması:** 22.12.2026 17:39'da gönderilen `[GDrive Araçları Rapor Servis Hizmeti] Paylaşım Servisi Başlatıldı` bildirimi Gmail Gelen Kutusu'na ulaştı (`GDrive Araçları Rapor Servis Hizmeti <service@yeniufuklar.net>`). Bu, mailin MailChannels/PMG filtresini bu alıcı için geçtiğini doğruluyor.
 - **Sürüm politikası:** Bu derleme **3.11.20**; sonraki derleme **3.11.21**.

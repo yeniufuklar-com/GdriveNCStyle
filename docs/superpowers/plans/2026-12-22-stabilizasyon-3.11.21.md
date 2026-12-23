@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go, Wails v2, Vanilla JS, SQLite, GitHub Actions.
 
-**Spec:** `docs/DENETIM_RAPORU_2026-12-22.md` (B1–B19). Hazır kırmızı testler: `docs/superpowers/plans/2026-12-22-kanit-testleri/`.
+**Spec:** `docs/DENETIM_RAPORU_2026-12-22.md` (B1–B19). Kırmızı kanıt testleri paketlerdeki testlere taşındı.
 
 ## Orkestrasyon
 
@@ -157,6 +157,12 @@ Karar tablosu, yukarıdan aşağı ilk eşleşen:
 - [ ] Kullanıcıya sorulur: sürüm numarası, full derleme, Drive senkronu, VPS'e röle kurulumu.
 
 **Canlı kabul (kullanıcıyla):** Türkçe adlı küçük ve 100 MB'tan büyük dosyayı Dropbox'a yükle/indir; rölede Akıllı Atla ile F6; Gmail, Outlook ve Yahoo'da SPF/DKIM/DMARC sonucu.
+
+### Sonradan eklenen görevler (kullanıcı onayıyla)
+
+- **Task 7b:** NCommander'da dosyanın kendi üzerine taşınması dosyayı siliyordu; artık atlanır.
+- **Task 9b:** Aynı hedef ada dönüşen kaynaklar, "Başarısızları yeniden dene" ve Drive'da aynı adlı dosyalar (hedef ayırma, iş soyu, tek Drive kimliği).
+- **Task 10:** `scripts/relay_vps.sh deploy` ön denetim, yedek, geri dönüş; röle `version` / `preflight`.
 
 ## Sonraki paketler (bu planın dışında, ayrı plan)
 
