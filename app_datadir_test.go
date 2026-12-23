@@ -211,7 +211,7 @@ func TestDataDir_ExeDirLayoutKeepsWorkingDirFallbacks(t *testing.T) {
 	if got := gdrive.GetAccountsFilePath(); got != gdrive.AccountsFileName {
 		t.Errorf("accounts: %s, want ./accounts.json", got)
 	}
-	if got := gdrive.ResolveTokenPath("tokens/token_acc_decoy.json"); got != filepath.Join("tokens", "token_acc_decoy.json") {
+	if got := filepath.FromSlash(gdrive.ResolveTokenPath("tokens/token_acc_decoy.json")); got != filepath.Join("tokens", "token_acc_decoy.json") {
 		t.Errorf("token path: %s", got)
 	}
 	if err := os.MkdirAll(filepath.Join(dataDir, "lang"), 0o755); err != nil {

@@ -351,6 +351,9 @@ func TestValidateAndSaveCredentials_NoPartialReads(t *testing.T) {
 				bad <- len(b)
 				return
 			}
+			// Real readers read once. Windows cannot replace a file while it
+			// is open, so a reader that never lets go would block every save.
+			time.Sleep(time.Millisecond)
 		}
 	}()
 	for i := 0; i < 5; i++ {

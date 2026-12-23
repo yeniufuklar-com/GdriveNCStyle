@@ -744,7 +744,8 @@ func TestWP7_SFTP_CreateDirectoryTracked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(createdPaths(got), ",") != dir+"/a,"+dir+"/a/b" {
+	want := normalizeVirtualPath(dir) // SFTP form of a Windows path: "/C:/..."
+	if strings.Join(createdPaths(got), ",") != want+"/a,"+want+"/a/b" {
 		t.Fatalf("created = %v", createdPaths(got))
 	}
 	if got, err := src.CreateDirectoryTracked(ctx, dir+"/a/b"); err != nil || len(got) != 0 {

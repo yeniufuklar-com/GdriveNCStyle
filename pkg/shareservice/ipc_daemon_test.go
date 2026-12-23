@@ -2,6 +2,7 @@ package shareservice
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -30,6 +31,7 @@ func TestDaemonLifecycleIPCAuthAndShareEnforcement(t *testing.T) {
 	cfg := &config.AppConfig{
 		NCShareIncludePublicIP: boolPtr(false),
 		NCShareEnableUPnP:      boolPtr(false),
+		NCShareFixedPort:       freeTCPPort(t),
 		ShareService:           config.DefaultShareServiceConfig(),
 	}
 	cfg.ShareService.RateLimitPerMin = 60
@@ -138,3 +140,16 @@ func TestDaemonLifecycleIPCAuthAndShareEnforcement(t *testing.T) {
 }
 
 func boolPtr(v bool) *bool { return &v }
+
+// freeTCPPort returns a port nobody uses now. The default share port lies in
+// the range where Windows reserves blocks, so tests must not depend on it.
+func freeTCPPort(t *testing.T) *int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return &port
+}

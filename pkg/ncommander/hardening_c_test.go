@@ -1197,14 +1197,17 @@ func TestHardening2_Rename_BackslashAllowedOutsideWindowsLocal(t *testing.T) {
 	dir := t.TempDir()
 	f := filepath.Join(dir, "orig.txt")
 	_ = os.WriteFile(f, []byte("x"), 0644)
-	if err := src.Rename(context.Background(), f, `back\slash.txt`); err != nil {
-		t.Fatalf("SFTP rename with backslash should succeed: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, `back\slash.txt`)); err != nil {
-		t.Errorf("renamed file missing: %v", err)
-	}
+	if runtime.GOOS == "windows" {
+		t.Log("skipping the renames to a name with a backslash: the test's SFTP server stores on this machine, where it separates folders")
+	} else {
+		if err := src.Rename(context.Background(), f, `back\slash.txt`); err != nil {
+			t.Fatalf("SFTP rename with backslash should succeed: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, `back\slash.txt`)); err != nil {
+			t.Errorf("renamed file missing: %v", err)
+		}
+		f = filepath.Join(dir, `back\slash.txt`)
 
-	if runtime.GOOS != "windows" {
 		lf := filepath.Join(dir, "local.txt")
 		_ = os.WriteFile(lf, []byte("y"), 0644)
 		if err := NewLocalFileSource().Rename(context.Background(), lf, `a\b.txt`); err != nil {
@@ -1215,7 +1218,7 @@ func TestHardening2_Rename_BackslashAllowedOutsideWindowsLocal(t *testing.T) {
 		}
 	}
 	// '/' stays forbidden everywhere.
-	if err := src.Rename(context.Background(), filepath.Join(dir, `back\slash.txt`), "x/y"); err == nil {
+	if err := src.Rename(context.Background(), f, "x/y"); err == nil {
 		t.Errorf("'/' must be rejected for SFTP")
 	}
 }

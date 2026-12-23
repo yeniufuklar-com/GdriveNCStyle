@@ -3,6 +3,7 @@ package shareservice
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -45,7 +46,9 @@ func TestServiceLoggerRedactionPermissionsRotationAndQuery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat log file: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
+	if runtime.GOOS == "windows" {
+		t.Log("skipping the 0600 check: Windows has no POSIX permission bits")
+	} else if perm := info.Mode().Perm(); perm != 0o600 {
 		t.Fatalf("log file perm = %o, want 0600", perm)
 	}
 

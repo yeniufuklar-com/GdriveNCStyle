@@ -9,7 +9,10 @@ import (
 )
 
 func TestHTTPAPI_JobLabelsLiveEnrichmentAndSummary(t *testing.T) {
-	_, ts, st, _ := setupTestAPIServer(t)
+	srv, ts, st, _ := setupTestAPIServer(t)
+	// The states below are written straight into the database; a live worker
+	// would pick up the pending items of the RUNNING job on a slow machine.
+	srv.engine.Stop()
 
 	// Create a manifest job paused initially (ManifestComplete: false) so items stay deterministic
 	resp := doAPIRequest(t, http.MethodPost, ts.URL+"/api/v1/jobs", "pc-alpha", "AlphaPC", "", CreateJobRequest{

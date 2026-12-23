@@ -3,7 +3,6 @@ package ncommander
 import (
 	"context"
 	"io"
-	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -14,12 +13,9 @@ import (
 // markerSource records whether the calls of a job carry the long retry wait
 // marker.
 type markerSource struct {
-	*LocalFileSource
+	*virtualSource
 	calls, unmarked *atomic.Int32
 }
-
-// Kind reports Dropbox so no local shortcut (file copy, system trash) is taken.
-func (s markerSource) Kind() FileSourceKind { return SourceDropbox }
 
 func (s markerSource) note(ctx context.Context) {
 	s.calls.Add(1)
@@ -30,7 +26,7 @@ func (s markerSource) note(ctx context.Context) {
 
 func (s markerSource) Download(ctx context.Context, p string, w io.Writer, progress func(int64, int64)) error {
 	s.note(ctx)
-	return s.LocalFileSource.Download(ctx, p, w, progress)
+	return s.virtualSource.Download(ctx, p, w, progress)
 }
 
 // Delete only records: the test must not touch the system trash.
@@ -40,15 +36,16 @@ func (s markerSource) Delete(ctx context.Context, _ string) error {
 }
 
 func TestJobContextsAllowLongRetryWait(t *testing.T) {
-	src := filepath.Join(t.TempDir(), "a.txt")
-	if err := os.WriteFile(src, []byte("abc"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// A Dropbox source with Dropbox paths, so no local shortcut (file copy,
+	// system trash) is taken.
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "a.txt"), "abc")
+	const src = "/a.txt"
 	details := []QueueItemDetail{{Path: src, Name: "a.txt"}}
 
 	for name, op := range map[string]OperationType{"copy": OpCopy, "delete": OpDelete} {
 		t.Run(name, func(t *testing.T) {
-			fs := markerSource{NewLocalFileSource(), &atomic.Int32{}, &atomic.Int32{}}
+			fs := markerSource{newVirtualSource(SourceDropbox, root), &atomic.Int32{}, &atomic.Int32{}}
 			job := TransferJob{ID: "job_" + name, Op: op, SrcFs: fs, Items: []string{src}, ItemsDetail: details, WorkerCount: 1}
 			if op == OpCopy {
 				job.TgtFs, job.TargetDir = NewLocalFileSource(), t.TempDir()

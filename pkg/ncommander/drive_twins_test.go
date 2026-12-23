@@ -276,14 +276,15 @@ func TestOwnCopiesScales(t *testing.T) {
 	const n = 20000
 	c := &jobClaims{completed: map[string]bool{}, files: map[string][]writtenClaim{}}
 	fs := NewLocalFileSource()
+	dst := filepath.FromSlash("/d")
 	for i := 0; i < n; i++ {
 		src := fmt.Sprintf("/s/%d", i)
 		c.completed[src] = true
-		c.put(fmt.Sprintf("k%d", i), writtenClaim{src: src, path: fmt.Sprintf("/d/%d", i), prior: true})
+		c.put(fmt.Sprintf("k%d", i), writtenClaim{src: src, path: filepath.Join(dst, fmt.Sprint(i)), prior: true})
 	}
 	start := time.Now()
 	for i := 0; i < n; i++ {
-		got := c.ownCopies(TransferTask{SourceFs: fs, TargetFs: fs, SourcePath: fmt.Sprintf("/s/%d", i)}, "/d", "")
+		got := c.ownCopies(TransferTask{SourceFs: fs, TargetFs: fs, SourcePath: fmt.Sprintf("/s/%d", i)}, dst, "")
 		if len(got) != 1 {
 			t.Fatalf("item %d: %v", i, got)
 		}

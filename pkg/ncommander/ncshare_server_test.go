@@ -1123,18 +1123,22 @@ func TestNCShareHostManager_PersistentTLSCert(t *testing.T) {
 	certPath := filepath.Join(certDir, ncShareCertFileName)
 	keyPath := filepath.Join(certDir, ncShareKeyFileName)
 
+	posixModes := runtime.GOOS != "windows"
+	if !posixModes {
+		t.Log("skipping the file mode checks: Windows has no POSIX permission bits")
+	}
 	certInfo, err := os.Stat(certPath)
 	if err != nil {
 		t.Fatalf("expected %s to be created: %v", certPath, err)
 	}
-	if certInfo.Mode().Perm() != 0o644 {
+	if posixModes && certInfo.Mode().Perm() != 0o644 {
 		t.Errorf("expected cert mode 0644, got %04o", certInfo.Mode().Perm())
 	}
 	keyInfo, err := os.Stat(keyPath)
 	if err != nil {
 		t.Fatalf("expected %s to be created: %v", keyPath, err)
 	}
-	if keyInfo.Mode().Perm() != 0o600 {
+	if posixModes && keyInfo.Mode().Perm() != 0o600 {
 		t.Errorf("expected key mode 0600, got %04o", keyInfo.Mode().Perm())
 	}
 

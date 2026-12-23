@@ -2,6 +2,7 @@ package appdir
 
 import (
 	"errors"
+	"path/filepath"
 	"testing"
 )
 
@@ -132,7 +133,8 @@ func TestResolve_WindowsInstalledDecisionTable(t *testing.T) {
 }
 
 // Resolve wires the decision in for GOOS=windows only. Forward slashes keep
-// the host's filepath.Dir meaningful on Linux.
+// the host's filepath.Dir meaningful on Linux; on Windows it returns the exe
+// dir with backslashes, so expectations go through filepath.FromSlash.
 func TestResolve_WindowsInstalledLayout(t *testing.T) {
 	vars := map[string]string{
 		"ProgramFiles": `C:\Program Files`,
@@ -140,19 +142,19 @@ func TestResolve_WindowsInstalledLayout(t *testing.T) {
 	}
 	installed := winEnv("C:/Program Files/GDriveTools/GDriveTools.exe", vars, nil, nil, nil)
 	r := Resolve(installed)
-	if r.Dir != `C:\Users\u\AppData\Local\GDriveTools` || r.Source != SourceWindowsInstalled || r.ExeDir != "C:/Program Files/GDriveTools" {
+	if r.Dir != `C:\Users\u\AppData\Local\GDriveTools` || r.Source != SourceWindowsInstalled || r.ExeDir != filepath.FromSlash("C:/Program Files/GDriveTools") {
 		t.Fatalf("installed: got %+v", r)
 	}
 	// M1 ("existing data in the exe dir wins") does not apply: winEnv's
 	// HasAppData always reports data, yet the installed layout is chosen.
 
 	portable := winEnv("C:/Users/u/Desktop/GDriveTools/GDriveTools.exe", vars, nil, nil, nil)
-	if r := Resolve(portable); r.Dir != "C:/Users/u/Desktop/GDriveTools" || r.Source != SourceExeDir {
+	if r := Resolve(portable); r.Dir != filepath.FromSlash("C:/Users/u/Desktop/GDriveTools") || r.Source != SourceExeDir {
 		t.Fatalf("portable: got %+v", r)
 	}
 	flagged := winEnv("C:/Program Files/GDriveTools/GDriveTools.exe", vars,
-		map[string]bool{`C:/Program Files/GDriveTools\portable.flag`: true}, nil, nil)
-	if r := Resolve(flagged); r.Dir != "C:/Program Files/GDriveTools" || r.Source != SourceExeDir {
+		map[string]bool{filepath.FromSlash("C:/Program Files/GDriveTools") + `\portable.flag`: true}, nil, nil)
+	if r := Resolve(flagged); r.Dir != filepath.FromSlash("C:/Program Files/GDriveTools") || r.Source != SourceExeDir {
 		t.Fatalf("portable.flag: got %+v", r)
 	}
 	// The same environment on Linux/macOS never takes the Windows branch.
@@ -163,7 +165,7 @@ func TestResolve_WindowsInstalledLayout(t *testing.T) {
 		env.GOOS = goos
 		env.HasAppData = func(string) bool { return false }
 		env.Writable = func(string) bool { return true }
-		if r := Resolve(env); r.Source != SourceExeDir || r.Dir != "/opt/Program Files/GDriveTools" {
+		if r := Resolve(env); r.Source != SourceExeDir || r.Dir != filepath.FromSlash("/opt/Program Files/GDriveTools") {
 			t.Fatalf("%s: got %+v", goos, r)
 		}
 	}
@@ -236,7 +238,7 @@ func TestLegacyLookups_WindowsInstalled(t *testing.T) {
 
 func TestVirtualStoreDir(t *testing.T) {
 	got := VirtualStoreDir("/home/u/local", "/opt/Program Files/GDriveTools")
-	if want := "/home/u/local/VirtualStore/opt/Program Files/GDriveTools"; got != want {
+	if want := filepath.FromSlash("/home/u/local/VirtualStore/opt/Program Files/GDriveTools"); got != want {
 		t.Fatalf("got %s, want %s", got, want)
 	}
 }
@@ -325,7 +327,7 @@ func TestWindowsInstalledDataDir_KnownFolderAndFallbackChain(t *testing.T) {
 	}
 	env.EnsureUserDir = func(string) error { return errors.New("denied") }
 	r := Resolve(env)
-	if r.Source != SourceWindowsNoUserDir || r.Dir != "C:/Program Files/GDriveTools" {
+	if r.Source != SourceWindowsNoUserDir || r.Dir != filepath.FromSlash("C:/Program Files/GDriveTools") {
 		t.Fatalf("no user dir: %+v", r)
 	}
 	restore := OverrideResult(r)

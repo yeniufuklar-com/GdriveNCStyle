@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -58,7 +59,11 @@ func TestThrottleWiring_ServicesOfSameAccountShareThrottle(t *testing.T) {
 	if thA1 == thB {
 		t.Fatal("accounts A and B must not share a throttle")
 	}
-	if thA1 != ThrottleForTokenFile(tokA) || thA1.AccountID() != "acc_A" {
+	wantLabel := "acc_A"
+	if runtime.GOOS == "windows" {
+		wantLabel = "acc_a" // the key, and so the label, ignores case like the file system
+	}
+	if thA1 != ThrottleForTokenFile(tokA) || thA1.AccountID() != wantLabel {
 		t.Fatalf("throttle key/label: %q / %q", thA1.Key(), thA1.AccountID())
 	}
 	if ThrottleForService(&drive.Service{}) != nil {

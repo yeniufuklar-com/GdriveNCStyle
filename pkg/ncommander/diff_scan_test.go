@@ -317,6 +317,10 @@ func TestGenericScannerNFCKeysAndDuplicates(t *testing.T) {
 }
 
 func TestRelPathFor(t *testing.T) {
+	weird := `we\ird`
+	if runtime.GOOS == "windows" {
+		weird = "we/ird" // a backslash is always a separator in a local Windows path
+	}
 	cases := []struct {
 		kind       FileSourceKind
 		root, full string
@@ -330,7 +334,7 @@ func TestRelPathFor(t *testing.T) {
 		{SourceLocal, `C:\Veri`, `C:\Veriler\x`, "", false},
 		{SourceLocal, `C:\Veri`, `D:\Veri\x`, "", false},
 		{SourceLocal, "/home/u/data", "/home/u/data/a/b.txt", "a/b.txt", true},
-		{SourceLocal, "/home/u/data", `/home/u/data/we\ird`, `we\ird`, true},
+		{SourceLocal, "/home/u/data", `/home/u/data/we\ird`, weird, true},
 		{SourceLocal, "/", "/etc/x", "etc/x", true},
 		{SourceFTP, "/pub", "/pub/x/y", "x/y", true},
 		{SourceFTP, "/pub/", "/pub/x/", "x", true},

@@ -265,18 +265,20 @@ func TestRetryKeepsSanitisedWindowsFolderNames(t *testing.T) {
 	old := targetNameOS
 	targetNameOS = "windows"
 	defer func() { targetNameOS = old }()
-	f := newRetryFixture(t)
-	dir := filepath.Join(f.src, "F:1")
-	a := filepath.Join(dir, "sub?", "i.txt")
-	writeTestFile(t, a, "content A")
-	f.job(t, "job_1", OpCopy, f.dst, "overwrite", dir)
-	f.failed(t, "job_1", a, filepath.Join(f.dst, "F_1", "sub_"))
-	runEngine(t, f.qdb, func(e *TransferEngine) {
-		if err := e.RetryFailedItems("job_1"); err != nil {
-			t.Fatal(err)
-		}
+	eachOddSource(t, func(t *testing.T, on func(string) oddNames) {
+		f := newRetryFixture(t)
+		src := on(f.src)
+		a := src.write(t, "content A", "F:1", "sub?", "i.txt")
+		f.qdbJob(t, "job_1", string(src.fs.Kind()), "local", f.dst, src.join("F:1"))
+		f.failed(t, "job_1", a, filepath.Join(f.dst, "F_1", "sub_"))
+		runEngine(t, f.qdb, func(e *TransferEngine) {
+			e.SourceResolver = src.resolve
+			if err := e.RetryFailedItems("job_1"); err != nil {
+				t.Fatal(err)
+			}
+		})
+		assertFile(t, filepath.Join(f.dst, "F_1", "sub_", "i.txt"), "content A")
 	})
-	assertFile(t, filepath.Join(f.dst, "F_1", "sub_", "i.txt"), "content A")
 }
 
 func TestRetryRefusesWhenTheFolderCannotBeRebuilt(t *testing.T) {
@@ -342,8 +344,8 @@ func TestRetryAllKeepsJobsApart(t *testing.T) {
 	assertFile(t, b, "content B, longer") // job_b copies
 }
 
-// A Drive folder name with a slash becomes two folders at a local target; the
-// retry uses the folders of the first attempt.
+// A Drive folder name with a slash becomes two folders at a local target (one
+// folder "a_b" on Windows, whose name rules replace the slash); the retry uses the folders of the first attempt.
 func TestRetryKeepsDriveFolderNamesWithSlash(t *testing.T) {
 	src, m := newMockDriveSource(t, false)
 	sub := m.AddFolder(m.AddFolder("root", "F"), "a/b")
@@ -371,6 +373,6 @@ func TestRetryKeepsDriveFolderNamesWithSlash(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	assertFile(t, filepath.Join(f.dst, "F", "a", "b", "i.txt"), "content")
+	assertFile(t, filepath.Join(f.dst, "F", targetChildName(SourceLocal, "a/b"), "i.txt"), "content")
 	assertMissing(t, filepath.Join(f.dst, "i.txt"))
 }

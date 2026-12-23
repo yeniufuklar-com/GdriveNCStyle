@@ -108,16 +108,16 @@ func failNames(names ...string) func(TransferTask) error {
 const contentA, contentB = "content of A", "content of B, longer"
 
 // windowsPair: two files that get one name under Windows name rules.
-func windowsPair(t *testing.T) (f retryFixture, dir string) {
+func windowsPair(t *testing.T, on func(string) oddNames) (f retryFixture, src oddNames, dir string) {
 	t.Helper()
 	old := targetNameOS
 	targetNameOS = "windows"
 	t.Cleanup(func() { targetNameOS = old })
 	f = newRetryFixture(t)
-	dir = filepath.Join(f.src, "F")
-	writeTestFile(t, filepath.Join(dir, "r:1.txt"), contentA)
-	writeTestFile(t, filepath.Join(dir, "r?1.txt"), contentB)
-	return f, dir
+	src = on(f.src)
+	src.write(t, contentA, "F", "r:1.txt")
+	src.write(t, contentB, "F", "r?1.txt")
+	return f, src, src.join("F")
 }
 
 func assertBothSurvive(t *testing.T, dst string) {
@@ -132,7 +132,12 @@ var overwritingPolicies = []ConflictAction{ConflictOverwrite, ConflictAlwaysOver
 
 func startMove(t *testing.T, e *linEngine, op OperationType, dir, dst string, policy ConflictAction) {
 	t.Helper()
-	e.StartTransfer(context.Background(), op, NewLocalFileSource(), []string{dir}, NewLocalFileSource(), dst, policy, 1, 0)
+	startMoveFrom(t, e, op, NewLocalFileSource(), dir, dst, policy)
+}
+
+func startMoveFrom(t *testing.T, e *linEngine, op OperationType, src FileSource, dir, dst string, policy ConflictAction) {
+	t.Helper()
+	e.StartTransfer(context.Background(), op, src, []string{dir}, NewLocalFileSource(), dst, policy, 1, 0)
 	waitIdle(t, e.TransferEngine)
 }
 
@@ -145,248 +150,270 @@ func retry(t *testing.T, e *linEngine, jobID string) {
 }
 
 func TestLineageLaterRetrySeesWhatAnEarlierRetryWrote(t *testing.T) {
-	for _, policy := range overwritingPolicies {
-		t.Run(string(policy), func(t *testing.T) {
-			f, dir := windowsPair(t)
-			e := newLinEngine(t, f.qdb, nil)
-			useHook(t, failNames("*"))
-			startMove(t, e, OpMove, dir, f.dst, policy)
-			first := jobIDs(t, f.qdb)[0]
-			useHook(t, failNames("r?1.txt"))
-			retry(t, e, first)
-			useHook(t, failNames())
-			retry(t, e, first)
-			assertBothSurvive(t, f.dst)
-		})
-	}
+	eachOddSource(t, func(t *testing.T, on func(string) oddNames) {
+		for _, policy := range overwritingPolicies {
+			t.Run(string(policy), func(t *testing.T) {
+				f, src, dir := windowsPair(t, on)
+				e := newLinEngine(t, f.qdb, src.resolve)
+				useHook(t, failNames("*"))
+				startMoveFrom(t, e, OpMove, src.fs, dir, f.dst, policy)
+				first := jobIDs(t, f.qdb)[0]
+				useHook(t, failNames("r?1.txt"))
+				retry(t, e, first)
+				useHook(t, failNames())
+				retry(t, e, first)
+				assertBothSurvive(t, f.dst)
+			})
+		}
+	})
 }
 
 func TestLineageRetryClickedWhileTheOriginalRuns(t *testing.T) {
-	for _, policy := range overwritingPolicies {
-		t.Run(string(policy), func(t *testing.T) {
-			f, dir := windowsPair(t)
-			e := newLinEngine(t, f.qdb, nil)
-			blocked, release := make(chan struct{}), make(chan struct{})
-			var failedA, heldB atomic.Bool
-			useHook(t, func(task TransferTask) error {
-				if task.SourceName == "r:1.txt" && failedA.CompareAndSwap(false, true) {
-					return errors.New("target offline")
+	eachOddSource(t, func(t *testing.T, on func(string) oddNames) {
+		for _, policy := range overwritingPolicies {
+			t.Run(string(policy), func(t *testing.T) {
+				f, src, dir := windowsPair(t, on)
+				e := newLinEngine(t, f.qdb, src.resolve)
+				blocked, release := make(chan struct{}), make(chan struct{})
+				var failedA, heldB atomic.Bool
+				useHook(t, func(task TransferTask) error {
+					if task.SourceName == "r:1.txt" && failedA.CompareAndSwap(false, true) {
+						return errors.New("target offline")
+					}
+					if task.SourceName == "r?1.txt" && heldB.CompareAndSwap(false, true) {
+						close(blocked)
+						<-release
+					}
+					return nil
+				})
+				e.StartTransfer(context.Background(), OpMove, src.fs, []string{dir}, NewLocalFileSource(), f.dst, policy, 1, 0)
+				select {
+				case <-blocked:
+				case <-time.After(10 * time.Second):
+					t.Fatal("B did not start")
 				}
-				if task.SourceName == "r?1.txt" && heldB.CompareAndSwap(false, true) {
-					close(blocked)
-					<-release
+				if err := e.RetryFailedItems(jobIDs(t, f.qdb)[0]); err != nil {
+					t.Fatal(err)
 				}
-				return nil
+				close(release)
+				waitIdle(t, e.TransferEngine)
+				assertBothSurvive(t, f.dst)
 			})
-			e.StartTransfer(context.Background(), OpMove, NewLocalFileSource(), []string{dir}, NewLocalFileSource(), f.dst, policy, 1, 0)
-			select {
-			case <-blocked:
-			case <-time.After(10 * time.Second):
-				t.Fatal("B did not start")
-			}
-			if err := e.RetryFailedItems(jobIDs(t, f.qdb)[0]); err != nil {
-				t.Fatal(err)
-			}
-			close(release)
-			waitIdle(t, e.TransferEngine)
-			assertBothSurvive(t, f.dst)
-		})
-	}
+		}
+	})
 }
 
 func TestLineageRetryOfARetry(t *testing.T) {
-	for _, policy := range overwritingPolicies {
-		t.Run(string(policy), func(t *testing.T) {
-			f, dir := windowsPair(t)
-			e := newLinEngine(t, f.qdb, nil)
-			useHook(t, failNames("*"))
-			startMove(t, e, OpMove, dir, f.dst, policy)
-			useHook(t, failNames("r?1.txt"))
-			retry(t, e, jobIDs(t, f.qdb)[0])
-			useHook(t, failNames())
-			retry(t, e, jobIDs(t, f.qdb)[1])
-			assertBothSurvive(t, f.dst)
-		})
-	}
+	eachOddSource(t, func(t *testing.T, on func(string) oddNames) {
+		for _, policy := range overwritingPolicies {
+			t.Run(string(policy), func(t *testing.T) {
+				f, src, dir := windowsPair(t, on)
+				e := newLinEngine(t, f.qdb, src.resolve)
+				useHook(t, failNames("*"))
+				startMoveFrom(t, e, OpMove, src.fs, dir, f.dst, policy)
+				useHook(t, failNames("r?1.txt"))
+				retry(t, e, jobIDs(t, f.qdb)[0])
+				useHook(t, failNames())
+				retry(t, e, jobIDs(t, f.qdb)[1])
+				assertBothSurvive(t, f.dst)
+			})
+		}
+	})
 }
 
 // Clearing the history while a retry waits must not make it forget what the
 // lineage wrote.
 func TestLineageSurvivesClearingTheHistory(t *testing.T) {
-	f, dir := windowsPair(t)
-	m := NewManager(nil, func(string, string) {}, nil)
-	m.transferEngine.SetQueueDB(f.qdb)
-	e := m.transferEngine
-	useHook(t, failNames("*"))
-	e.StartTransfer(context.Background(), OpMove, NewLocalFileSource(), []string{dir}, NewLocalFileSource(), f.dst, ConflictOverwrite, 1, 0)
-	waitIdle(t, e)
-	first := jobIDs(t, f.qdb)[0]
-	useHook(t, failNames("r?1.txt"))
-	if err := m.RetryFailedItems(first); err != nil {
-		t.Fatal(err)
-	}
-	waitIdle(t, e)
-
-	blocked, release := make(chan struct{}), make(chan struct{})
-	var held atomic.Bool
-	useHook(t, func(task TransferTask) error {
-		if task.SourceName == "other.txt" && held.CompareAndSwap(false, true) {
-			close(blocked)
-			<-release
+	eachOddSource(t, func(t *testing.T, on func(string) oddNames) {
+		f, src, dir := windowsPair(t, on)
+		m := NewManager(nil, func(string, string) {}, nil)
+		m.transferEngine.SetQueueDB(f.qdb)
+		e := m.transferEngine
+		e.SourceResolver = src.resolve
+		useHook(t, failNames("*"))
+		e.StartTransfer(context.Background(), OpMove, src.fs, []string{dir}, NewLocalFileSource(), f.dst, ConflictOverwrite, 1, 0)
+		waitIdle(t, e)
+		first := jobIDs(t, f.qdb)[0]
+		useHook(t, failNames("r?1.txt"))
+		if err := m.RetryFailedItems(first); err != nil {
+			t.Fatal(err)
 		}
-		return nil
+		waitIdle(t, e)
+
+		blocked, release := make(chan struct{}), make(chan struct{})
+		var held atomic.Bool
+		useHook(t, func(task TransferTask) error {
+			if task.SourceName == "other.txt" && held.CompareAndSwap(false, true) {
+				close(blocked)
+				<-release
+			}
+			return nil
+		})
+		other := filepath.Join(f.root, "other.txt")
+		writeTestFile(t, other, "other")
+		e.StartTransfer(context.Background(), OpCopy, NewLocalFileSource(), []string{other}, NewLocalFileSource(), filepath.Join(f.root, "o"), ConflictOverwrite, 1, 0)
+		<-blocked
+		if err := m.RetryFailedItems(first); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.ClearUnfinishedJobs(); err != nil {
+			t.Fatal(err)
+		}
+		close(release)
+		waitIdle(t, e)
+		assertBothSurvive(t, f.dst)
 	})
-	other := filepath.Join(f.root, "other.txt")
-	writeTestFile(t, other, "other")
-	e.StartTransfer(context.Background(), OpCopy, NewLocalFileSource(), []string{other}, NewLocalFileSource(), filepath.Join(f.root, "o"), ConflictOverwrite, 1, 0)
-	<-blocked
-	if err := m.RetryFailedItems(first); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.ClearUnfinishedJobs(); err != nil {
-		t.Fatal(err)
-	}
-	close(release)
-	waitIdle(t, e)
-	assertBothSurvive(t, f.dst)
 }
 
 // An item an earlier retry completed is not transferred again by Retry on the
 // original job.
 func TestLineageRetryDoesNotRerunCompletedItems(t *testing.T) {
-	f, dir := windowsPair(t)
-	e := newLinEngine(t, f.qdb, nil)
-	useHook(t, failNames("*"))
-	startMove(t, e, OpCopy, dir, f.dst, ConflictKeepBoth)
-	first := jobIDs(t, f.qdb)[0]
-	useHook(t, failNames())
-	retry(t, e, first)
-	retry(t, e, first)
-	got := contents(t, f.dst)
-	if len(got) != 2 {
-		t.Fatalf("target = %q, want no second copy", got)
-	}
-	if !e.logged("INFO", "r:1.txt", "daha önce") {
-		t.Fatalf("the skip is not reported: %q", e.logs)
-	}
+	eachOddSource(t, func(t *testing.T, on func(string) oddNames) {
+		f, src, dir := windowsPair(t, on)
+		e := newLinEngine(t, f.qdb, src.resolve)
+		useHook(t, failNames("*"))
+		startMoveFrom(t, e, OpCopy, src.fs, dir, f.dst, ConflictKeepBoth)
+		first := jobIDs(t, f.qdb)[0]
+		useHook(t, failNames())
+		retry(t, e, first)
+		retry(t, e, first)
+		got := contents(t, f.dst)
+		if len(got) != 2 {
+			t.Fatalf("target = %q, want no second copy", got)
+		}
+		if !e.logged("INFO", "r:1.txt", "daha önce") {
+			t.Fatalf("the skip is not reported: %q", e.logs)
+		}
+	})
 }
 
 func TestRetryJobAndItsLineageAreStoredTogether(t *testing.T) {
-	for _, kind := range []string{"folder", "files"} {
-		t.Run(kind, func(t *testing.T) {
-			f, dir := windowsPair(t)
-			e := newLinEngine(t, f.qdb, nil)
-			items := []string{dir}
-			if kind == "files" {
-				items = []string{filepath.Join(dir, "r:1.txt")}
-			}
-			useHook(t, failNames("*"))
-			e.StartTransfer(context.Background(), OpMove, NewLocalFileSource(), items, NewLocalFileSource(), f.dst, ConflictOverwrite, 1, 0)
-			waitIdle(t, e.TransferEngine)
-			first := jobIDs(t, f.qdb)[0]
-			useHook(t, failNames())
-			if _, err := f.qdb.db.Exec(`CREATE TRIGGER boom BEFORE INSERT ON queue_items WHEN NEW.status = 'LINEAGE' BEGIN SELECT RAISE(ABORT, 'boom'); END`); err != nil {
-				t.Fatal(err)
-			}
-			if err := e.RetryFailedItems(first); err == nil {
-				t.Fatal("the retry started without its lineage")
-			}
-			waitIdle(t, e.TransferEngine)
-			if got := jobIDs(t, f.qdb); len(got) != 1 {
-				t.Fatalf("jobs = %v, want no row left behind", got)
-			}
-			if got := contents(t, f.dst); len(got) != 0 {
-				t.Fatalf("target = %q", got)
-			}
-		})
-	}
+	eachOddSource(t, func(t *testing.T, on func(string) oddNames) {
+		for _, kind := range []string{"folder", "files"} {
+			t.Run(kind, func(t *testing.T) {
+				f, src, dir := windowsPair(t, on)
+				e := newLinEngine(t, f.qdb, src.resolve)
+				items := []string{dir}
+				if kind == "files" {
+					items = []string{src.join("F", "r:1.txt")}
+				}
+				useHook(t, failNames("*"))
+				e.StartTransfer(context.Background(), OpMove, src.fs, items, NewLocalFileSource(), f.dst, ConflictOverwrite, 1, 0)
+				waitIdle(t, e.TransferEngine)
+				first := jobIDs(t, f.qdb)[0]
+				useHook(t, failNames())
+				if _, err := f.qdb.db.Exec(`CREATE TRIGGER boom BEFORE INSERT ON queue_items WHEN NEW.status = 'LINEAGE' BEGIN SELECT RAISE(ABORT, 'boom'); END`); err != nil {
+					t.Fatal(err)
+				}
+				if err := e.RetryFailedItems(first); err == nil {
+					t.Fatal("the retry started without its lineage")
+				}
+				waitIdle(t, e.TransferEngine)
+				if got := jobIDs(t, f.qdb); len(got) != 1 {
+					t.Fatalf("jobs = %v, want no row left behind", got)
+				}
+				if got := contents(t, f.dst); len(got) != 0 {
+					t.Fatalf("target = %q", got)
+				}
+			})
+		}
+	})
 }
 
 func TestUnrecordedJobDoesNotStart(t *testing.T) {
-	f, dir := windowsPair(t)
-	e := newLinEngine(t, f.qdb, nil)
-	if _, err := f.qdb.db.Exec(`CREATE TRIGGER boom BEFORE INSERT ON queue_jobs BEGIN SELECT RAISE(ABORT, 'boom'); END`); err != nil {
-		t.Fatal(err)
-	}
-	startMove(t, e, OpMove, dir, f.dst, ConflictOverwrite)
-	if got := contents(t, f.dst); len(got) != 0 {
-		t.Fatalf("target = %q", got)
-	}
-	if !e.logged("ERROR", "boom") {
-		t.Fatalf("no clear message: %q", e.logs)
-	}
+	eachOddSource(t, func(t *testing.T, on func(string) oddNames) {
+		f, src, dir := windowsPair(t, on)
+		e := newLinEngine(t, f.qdb, src.resolve)
+		if _, err := f.qdb.db.Exec(`CREATE TRIGGER boom BEFORE INSERT ON queue_jobs BEGIN SELECT RAISE(ABORT, 'boom'); END`); err != nil {
+			t.Fatal(err)
+		}
+		startMoveFrom(t, e, OpMove, src.fs, dir, f.dst, ConflictOverwrite)
+		if got := contents(t, f.dst); len(got) != 0 {
+			t.Fatalf("target = %q", got)
+		}
+		if !e.logged("ERROR", "boom") {
+			t.Fatalf("no clear message: %q", e.logs)
+		}
+	})
 }
 
 func TestClosedQueueDatabaseStopsBeforeWriting(t *testing.T) {
-	f, dir := windowsPair(t)
-	e := newLinEngine(t, f.qdb, nil)
-	_ = f.qdb.Close()
-	startMove(t, e, OpMove, dir, f.dst, ConflictOverwrite)
-	if got := contents(t, f.dst); len(got) != 0 {
-		t.Fatalf("target = %q", got)
-	}
-	if got := contents(t, dir); len(got) != 2 {
-		t.Fatalf("sources = %q", got)
-	}
+	eachOddSource(t, func(t *testing.T, on func(string) oddNames) {
+		f, src, dir := windowsPair(t, on)
+		e := newLinEngine(t, f.qdb, src.resolve)
+		_ = f.qdb.Close()
+		startMoveFrom(t, e, OpMove, src.fs, dir, f.dst, ConflictOverwrite)
+		if got := contents(t, f.dst); len(got) != 0 {
+			t.Fatalf("target = %q", got)
+		}
+		if got := contents(t, src.host(dir)); len(got) != 2 {
+			t.Fatalf("sources = %q", got)
+		}
+	})
 }
 
 func TestClearingKeepsRunningAndQueuedJobs(t *testing.T) {
-	f, dir := windowsPair(t)
-	finished := make(chan TransferFinishEvent, 8)
-	m := NewManager(nil, func(string, string) {}, func(_ string, d interface{}) {
-		if fe, ok := d.(TransferFinishEvent); ok {
-			finished <- fe
+	eachOddSource(t, func(t *testing.T, on func(string) oddNames) {
+		f, src, dir := windowsPair(t, on)
+		finished := make(chan TransferFinishEvent, 8)
+		m := NewManager(nil, func(string, string) {}, func(_ string, d interface{}) {
+			if fe, ok := d.(TransferFinishEvent); ok {
+				finished <- fe
+			}
+		})
+		m.transferEngine.SetQueueDB(f.qdb)
+		e := m.transferEngine
+		e.SourceResolver = src.resolve
+		blocked, release := make(chan struct{}), make(chan struct{})
+		var held atomic.Bool
+		useHook(t, func(task TransferTask) error {
+			if task.SourceName == "r?1.txt" && held.CompareAndSwap(false, true) {
+				close(blocked)
+				<-release
+			}
+			return nil
+		})
+		e.StartTransfer(context.Background(), OpMove, src.fs, []string{dir}, NewLocalFileSource(), f.dst, ConflictOverwrite, 1, 0)
+		<-blocked
+		other := filepath.Join(f.root, "other.txt")
+		writeTestFile(t, other, "other")
+		e.StartTransfer(context.Background(), OpCopy, NewLocalFileSource(), []string{other}, NewLocalFileSource(), f.dst, ConflictOverwrite, 1, 0)
+		if err := m.ClearUnfinishedJobs(); err != nil {
+			t.Fatal(err)
 		}
-	})
-	m.transferEngine.SetQueueDB(f.qdb)
-	e := m.transferEngine
-	blocked, release := make(chan struct{}), make(chan struct{})
-	var held atomic.Bool
-	useHook(t, func(task TransferTask) error {
-		if task.SourceName == "r?1.txt" && held.CompareAndSwap(false, true) {
-			close(blocked)
-			<-release
+		if err := e.clearKeepingLiveJobs(func(live []string) error { return f.qdb.ClearAllJobs(live...) }); err != nil {
+			t.Fatal(err)
 		}
-		return nil
+		if got := jobIDs(t, f.qdb); len(got) != 2 {
+			t.Fatalf("jobs after clearing = %v, want the running and the queued one", got)
+		}
+		close(release)
+		fe := waitFinished(t, m, finished)
+		waitIdle(t, e)
+		if len(fe.Errors) != 0 {
+			t.Fatalf("errors = %v", fe.Errors)
+		}
+		assertBothSurvive(t, f.dst)
 	})
-	e.StartTransfer(context.Background(), OpMove, NewLocalFileSource(), []string{dir}, NewLocalFileSource(), f.dst, ConflictOverwrite, 1, 0)
-	<-blocked
-	other := filepath.Join(f.root, "other.txt")
-	writeTestFile(t, other, "other")
-	e.StartTransfer(context.Background(), OpCopy, NewLocalFileSource(), []string{other}, NewLocalFileSource(), f.dst, ConflictOverwrite, 1, 0)
-	if err := m.ClearUnfinishedJobs(); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.clearKeepingLiveJobs(func(live []string) error { return f.qdb.ClearAllJobs(live...) }); err != nil {
-		t.Fatal(err)
-	}
-	if got := jobIDs(t, f.qdb); len(got) != 2 {
-		t.Fatalf("jobs after clearing = %v, want the running and the queued one", got)
-	}
-	close(release)
-	fe := waitFinished(t, m, finished)
-	waitIdle(t, e)
-	if len(fe.Errors) != 0 {
-		t.Fatalf("errors = %v", fe.Errors)
-	}
-	assertBothSurvive(t, f.dst)
 }
 
 func TestRetryAllQueuesAFileOnce(t *testing.T) {
-	f, dir := windowsPair(t)
-	e := newLinEngine(t, f.qdb, nil)
-	useHook(t, failNames("*"))
-	startMove(t, e, OpCopy, dir, f.dst, ConflictKeepBoth)
-	retry(t, e, jobIDs(t, f.qdb)[0])
-	before := len(jobIDs(t, f.qdb))
-	useHook(t, failNames())
-	retry(t, e, "")
-	if got := len(jobIDs(t, f.qdb)) - before; got != 1 {
-		t.Fatalf("retry all started %d jobs for one lineage", got)
-	}
-	if got := contents(t, f.dst); len(got) != 2 {
-		t.Fatalf("target = %q", got)
-	}
+	eachOddSource(t, func(t *testing.T, on func(string) oddNames) {
+		f, src, dir := windowsPair(t, on)
+		e := newLinEngine(t, f.qdb, src.resolve)
+		useHook(t, failNames("*"))
+		startMoveFrom(t, e, OpCopy, src.fs, dir, f.dst, ConflictKeepBoth)
+		retry(t, e, jobIDs(t, f.qdb)[0])
+		before := len(jobIDs(t, f.qdb))
+		useHook(t, failNames())
+		retry(t, e, "")
+		if got := len(jobIDs(t, f.qdb)) - before; got != 1 {
+			t.Fatalf("retry all started %d jobs for one lineage", got)
+		}
+		if got := contents(t, f.dst); len(got) != 2 {
+			t.Fatalf("target = %q", got)
+		}
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -839,28 +866,29 @@ func TestUnconfirmedRelayMessageNamesTheNextStep(t *testing.T) {
 
 // A file name may contain the claim separator.
 func TestClaimOfANameWithTheSeparator(t *testing.T) {
-	f := newRetryFixture(t)
-	a, b := filepath.Join(f.src, "a", "n\x1f1.txt"), filepath.Join(f.src, "b", "n\x1f1.txt")
-	writeTestFile(t, a, contentA)
-	writeTestFile(t, b, contentB)
-	e := newLinEngine(t, f.qdb, nil)
-	only := func(src string) func(TransferTask) error {
-		return func(task TransferTask) error {
-			if task.SourcePath != src {
-				return errors.New("offline")
+	eachOddSource(t, func(t *testing.T, on func(string) oddNames) {
+		f := newRetryFixture(t)
+		src := on(f.src)
+		a, b := src.write(t, contentA, "a", "n\x1f1.txt"), src.write(t, contentB, "b", "n\x1f1.txt")
+		e := newLinEngine(t, f.qdb, src.resolve)
+		only := func(p string) func(TransferTask) error {
+			return func(task TransferTask) error {
+				if task.SourcePath != p {
+					return errors.New("offline")
+				}
+				return nil
 			}
-			return nil
 		}
-	}
-	useHook(t, failNames("*"))
-	e.StartTransfer(context.Background(), OpMove, NewLocalFileSource(), []string{a, b}, NewLocalFileSource(), f.dst, ConflictOverwrite, 1, 0)
-	waitIdle(t, e.TransferEngine)
-	first := jobIDs(t, f.qdb)[0]
-	useHook(t, only(a))
-	retry(t, e, first)
-	useHook(t, only(b))
-	retry(t, e, first)
-	assertBothSurvive(t, f.dst)
+		useHook(t, failNames("*"))
+		e.StartTransfer(context.Background(), OpMove, src.fs, []string{a, b}, NewLocalFileSource(), f.dst, ConflictOverwrite, 1, 0)
+		waitIdle(t, e.TransferEngine)
+		first := jobIDs(t, f.qdb)[0]
+		useHook(t, only(a))
+		retry(t, e, first)
+		useHook(t, only(b))
+		retry(t, e, first)
+		assertBothSurvive(t, f.dst)
+	})
 }
 
 func TestClaimEncoding(t *testing.T) {
