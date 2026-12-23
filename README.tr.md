@@ -208,7 +208,7 @@ bash scripts/build_full_distribution.sh
 ## CI / CD (GitHub Actions)
 
 - **[`.github/workflows/ci.yml`](.github/workflows/ci.yml):** `master` / `main` dalına yapılan her `push` ve `pull_request` işleminde `windows-latest` üzerinde `npm ci`, frontend regresyon testleri, `npm run build`, `go test -v -count=1 ./...` ve `wails build` doğrulamasını çalıştırır.
-- **[`.github/workflows/release.yml`](.github/workflows/release.yml):** `v*` etiketlerinde (`git tag v3.6.5`) otomatik üretim derlemesi alıp `GDriveTools.exe` ve `GDriveTools-v*-windows-amd64.zip` paketlerini GitHub Releases sayfasında yayınlar.
+- **Sürüm paketleri:** GitHub sürüm derlemez. Paketler yerelde `scripts/build_full_distribution.sh` ile derlenir ve gerekirse Releases sayfasına elle yüklenir.
 
 ---
 
