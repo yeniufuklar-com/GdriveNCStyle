@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"gdrive_mirror_wails/pkg/config"
+	"gdrive_mirror_wails/pkg/fsutil"
 	"gdrive_mirror_wails/pkg/dropbox"
 	"gdrive_mirror_wails/pkg/gdrive"
 	"gdrive_mirror_wails/pkg/i18n"
@@ -333,7 +334,7 @@ func (m *Manager) RegisterRemoteProfile(profile config.RemoteServerProfile) File
 			}
 		}
 		if profile.ID == "" {
-			profile.ID = fmt.Sprintf("remote_%d", time.Now().UnixNano())
+			profile.ID = fmt.Sprintf("remote_%d", fsutil.UniqueNano())
 		}
 	}
 

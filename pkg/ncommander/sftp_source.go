@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"gdrive_mirror_wails/pkg/config"
+	"gdrive_mirror_wails/pkg/fsutil"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
@@ -321,7 +322,7 @@ func (s *SFTPFileSource) Upload(ctx context.Context, source io.Reader, remotePat
 	// WP5: no per-file MkdirAll (one Stat round trip per file); the engine
 	// ensures every target folder once per job. Nothing has been read from
 	// source yet, so a missing parent is created and the create retried once.
-	partPath := fmt.Sprintf("%s.part.%d", cleanPath, time.Now().UnixNano())
+	partPath := fmt.Sprintf("%s.part.%d", cleanPath, fsutil.UniqueNano())
 	dstFile, err := c.Create(partPath)
 	if err != nil && parentDir != "/" && parentDir != "." {
 		if mkErr := c.MkdirAll(parentDir); mkErr != nil {

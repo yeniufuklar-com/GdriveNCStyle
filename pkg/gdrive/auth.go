@@ -215,7 +215,7 @@ func GetTokenFilePath() string {
 		return legacyRoot
 	}
 
-	return filepath.Join(tokensDir, fmt.Sprintf("token_acc_%d.json", time.Now().UnixMilli()))
+	return filepath.Join(tokensDir, fmt.Sprintf("token_acc_%d.json", fsutil.UniqueMilli()))
 }
 
 func RemoveTokenFile() error {

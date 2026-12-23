@@ -141,7 +141,7 @@ func (m *AccountManager) loadOrMigrate() {
 				if profs[i].ID == "default" || baseName == "token_default.json" || baseName == "token.json" {
 					newID := profs[i].ID
 					if newID == "default" {
-						newID = fmt.Sprintf("acc_%d", time.Now().UnixMilli())
+						newID = fmt.Sprintf("acc_%d", fsutil.UniqueMilli())
 					}
 					newTokenFile := fmt.Sprintf("token_%s.json", newID)
 					newTokenPath := filepath.Join(tokensDir, newTokenFile)
@@ -209,7 +209,7 @@ func (m *AccountManager) loadOrMigrate() {
 	}
 
 	if sourceLegacyToken != "" {
-		newID := fmt.Sprintf("acc_%d", time.Now().UnixMilli())
+		newID := fmt.Sprintf("acc_%d", fsutil.UniqueMilli())
 		newTokenFile := fmt.Sprintf("token_%s.json", newID)
 		newTokenPath := filepath.Join(tokensDir, newTokenFile)
 		if err := os.Rename(sourceLegacyToken, newTokenPath); err != nil {
@@ -416,7 +416,7 @@ func (m *AccountManager) RemoveAccount(id string) error {
 
 // AddNewAccount performs browser-based OAuth authorization, creates new profile, and returns it
 func (m *AccountManager) AddNewAccount(ctx context.Context) (*GDriveAccountProfile, error) {
-	accountID := fmt.Sprintf("acc_%d", time.Now().UnixNano()/int64(time.Millisecond))
+	accountID := fmt.Sprintf("acc_%d", fsutil.UniqueMilli())
 	tokenFileName := fmt.Sprintf("token_%s.json", accountID)
 	tokensDir := GetTokensDirPath()
 	destTokenPath := filepath.Join(tokensDir, tokenFileName)

@@ -18,6 +18,7 @@ import (
 
 	"gdrive_mirror_wails/pkg/cloudrelay"
 	"gdrive_mirror_wails/pkg/dropbox"
+	"gdrive_mirror_wails/pkg/fsutil"
 	"gdrive_mirror_wails/pkg/gdrive"
 	"gdrive_mirror_wails/pkg/i18n"
 )
@@ -1708,7 +1709,7 @@ func (e *TransferEngine) startTransferDetailsWithOptions(
 		cleanPaths[i] = d.Path
 	}
 
-	jobID := fmt.Sprintf("job_%d_%d", time.Now().UnixNano(), os.Getpid())
+	jobID := fmt.Sprintf("job_%d_%d", fsutil.UniqueNano(), os.Getpid())
 	itemsBytes, _ := json.Marshal(details)
 	srcLabel := getSourceKindLabel(srcFs)
 	tgtLabel := getSourceKindLabel(tgtFs)
@@ -4622,7 +4623,7 @@ func (e *TransferEngine) generateUniqueName(ctx context.Context, targetFs FileSo
 	errCount := 0
 	for {
 		if ctx != nil && ctx.Err() != nil {
-			cand := fmt.Sprintf("%s_%d%s", nameOnly, time.Now().UnixNano(), ext)
+			cand := fmt.Sprintf("%s_%d%s", nameOnly, fsutil.UniqueNano(), ext)
 			return cand, func() {}
 		}
 		candidate := fmt.Sprintf("%s (%d)%s", nameOnly, counter, ext)
@@ -4639,7 +4640,7 @@ func (e *TransferEngine) generateUniqueName(ctx context.Context, targetFs FileSo
 			// Already reserved by another worker in-flight
 			counter++
 			if counter > 9999 {
-				cand := fmt.Sprintf("%s_%d%s", nameOnly, time.Now().UnixNano(), ext)
+				cand := fmt.Sprintf("%s_%d%s", nameOnly, fsutil.UniqueNano(), ext)
 				return cand, func() {}
 			}
 			continue
@@ -4659,13 +4660,13 @@ func (e *TransferEngine) generateUniqueName(ctx context.Context, targetFs FileSo
 		if err != nil {
 			errCount++
 			if errCount >= 3 {
-				cand := fmt.Sprintf("%s_%d%s", nameOnly, time.Now().UnixNano(), ext)
+				cand := fmt.Sprintf("%s_%d%s", nameOnly, fsutil.UniqueNano(), ext)
 				return cand, func() {}
 			}
 		}
 		counter++
 		if counter > 9999 {
-			cand := fmt.Sprintf("%s_%d%s", nameOnly, time.Now().UnixNano(), ext)
+			cand := fmt.Sprintf("%s_%d%s", nameOnly, fsutil.UniqueNano(), ext)
 			return cand, func() {}
 		}
 	}

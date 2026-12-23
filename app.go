@@ -21,6 +21,7 @@ import (
 	"gdrive_mirror_wails/pkg/cloudrelay"
 	"gdrive_mirror_wails/pkg/config"
 	"gdrive_mirror_wails/pkg/dropbox"
+	"gdrive_mirror_wails/pkg/fsutil"
 	"gdrive_mirror_wails/pkg/gdrive"
 	"gdrive_mirror_wails/pkg/gmail"
 	"gdrive_mirror_wails/pkg/i18n"
@@ -3276,7 +3277,7 @@ func (a *App) NCSaveRemoteProfile(profile config.RemoteServerProfile) error {
 	}
 
 	if profile.ID == "" {
-		profile.ID = fmt.Sprintf("remote_%d", time.Now().UnixNano())
+		profile.ID = fmt.Sprintf("remote_%d", fsutil.UniqueNano())
 	}
 
 	found := false
@@ -3359,7 +3360,7 @@ func (a *App) NCConnectRemote(profile config.RemoteServerProfile) (string, error
 	}
 
 	if profile.ID == "" {
-		profile.ID = fmt.Sprintf("remote_%d", time.Now().UnixNano())
+		profile.ID = fmt.Sprintf("remote_%d", fsutil.UniqueNano())
 	}
 
 	a.ncManager.RegisterRemoteProfile(profile)

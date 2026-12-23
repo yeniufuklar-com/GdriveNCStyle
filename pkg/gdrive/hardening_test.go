@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"gdrive_mirror_wails/pkg/fsutil"
+
 	"golang.org/x/oauth2"
 	"google.golang.org/api/drive/v3"
 	"google.golang.org/api/option"
@@ -709,6 +711,36 @@ func TestLoadOrMigrate_LoadedProfiles_MigratesOnlyReferencedLegacyToken(t *testi
 	}
 	if _, err := os.Stat(legacyRoot); err != nil {
 		t.Errorf("ilgisiz legacy token.json silinmemeliydi: %v", err)
+	}
+}
+
+// Two profiles migrated within one step of a coarse (Windows) clock must not
+// share an ID: the second token would replace the first one on disk.
+func TestLoadOrMigrate_TwoLegacyProfilesInOneClockStep(t *testing.T) {
+	at := time.Now().UnixNano()
+	defer fsutil.SetClockForTest(func() int64 { return at })()
+	exeDir, _, _ := isolateHooks(t)
+	accFile := filepath.Join(exeDir, "accounts.json")
+	writeExpiredToken(t, filepath.Join(exeDir, "tokens", "token_default.json"))
+	writeExpiredToken(t, filepath.Join(exeDir, "token.json"))
+	writeProfiles(t, accFile, []GDriveAccountProfile{
+		{ID: "default", Email: "a@b.c", IsDefault: true, TokenPath: "tokens/token_default.json"},
+		{ID: "default", Email: "d@e.f", TokenPath: "token.json"},
+	})
+
+	var mu sync.Mutex
+	var logs []string
+	mgr := newTestManager(accFile, &logs, &mu)
+	mgr.loadOrMigrate()
+
+	accs := mgr.GetAccounts()
+	if len(accs) != 2 || accs[0].ID == accs[1].ID {
+		t.Fatalf("accounts share an ID: %+v", accs)
+	}
+	for _, a := range accs {
+		if _, err := os.Stat(filepath.Join(exeDir, filepath.FromSlash(a.TokenPath))); err != nil {
+			t.Errorf("token of %s is gone: %v", a.Email, err)
+		}
 	}
 }
 

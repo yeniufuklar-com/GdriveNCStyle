@@ -182,7 +182,7 @@ func (m *AccountManager) AddNewAccount(ctx context.Context, mode AccessMode) (*A
 	if _, err := AppKeyForMode(mode); err != nil {
 		return nil, err
 	}
-	id := fmt.Sprintf("dropbox_%d", time.Now().UnixNano())
+	id := fmt.Sprintf("dropbox_%d", fsutil.UniqueNano())
 	tokenAbs := m.tokenFilePathForID(id)
 	if err := os.MkdirAll(filepath.Dir(tokenAbs), 0o700); err != nil {
 		return nil, fmt.Errorf("Dropbox token dizini oluşturulamadı: %w", err)

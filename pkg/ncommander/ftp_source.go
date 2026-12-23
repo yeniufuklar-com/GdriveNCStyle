@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"gdrive_mirror_wails/pkg/config"
+	"gdrive_mirror_wails/pkg/fsutil"
 	"github.com/jlaffaye/ftp"
 )
 
@@ -375,7 +376,7 @@ func (s *FTPFileSource) Upload(ctx context.Context, source io.Reader, remotePath
 	cleanPath := s.normalizeFTPPath(remotePath)
 	parentDir := path.Dir(cleanPath)
 
-	partPath := fmt.Sprintf("%s.part.%d", cleanPath, time.Now().UnixNano())
+	partPath := fmt.Sprintf("%s.part.%d", cleanPath, fsutil.UniqueNano())
 
 	upReader, cr, readCalled := newFTPUploadReader(ctx, source, totalBytes, progress)
 
