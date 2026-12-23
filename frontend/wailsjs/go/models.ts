@@ -805,6 +805,7 @@ export namespace dropbox {
 	    storage_used: number;
 	    storage_total: number;
 	    token_path: string;
+	    app_key?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new AccountProfile(source);
@@ -821,11 +822,19 @@ export namespace dropbox {
 	        this.storage_used = source["storage_used"];
 	        this.storage_total = source["storage_total"];
 	        this.token_path = source["token_path"];
+	        this.app_key = source["app_key"];
 	    }
 	}
 	export class IntegrationStatus {
 	    full_configured: boolean;
 	    app_folder_configured: boolean;
+	    full_source: string;
+	    app_folder_source: string;
+	    full_key: string;
+	    app_folder_key: string;
+	    keys_error: string;
+	    redirect_url: string;
+	    scopes: string[];
 	
 	    static createFrom(source: any = {}) {
 	        return new IntegrationStatus(source);
@@ -835,6 +844,13 @@ export namespace dropbox {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.full_configured = source["full_configured"];
 	        this.app_folder_configured = source["app_folder_configured"];
+	        this.full_source = source["full_source"];
+	        this.app_folder_source = source["app_folder_source"];
+	        this.full_key = source["full_key"];
+	        this.app_folder_key = source["app_folder_key"];
+	        this.keys_error = source["keys_error"];
+	        this.redirect_url = source["redirect_url"];
+	        this.scopes = source["scopes"];
 	    }
 	}
 

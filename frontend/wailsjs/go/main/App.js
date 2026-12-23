@@ -26,6 +26,10 @@ export function EnsureDriveAuthenticated() {
   return window['go']['main']['App']['EnsureDriveAuthenticated']();
 }
 
+export function ExportDropboxAppKeysFile() {
+  return window['go']['main']['App']['ExportDropboxAppKeysFile']();
+}
+
 export function GetAllEngineStates() {
   return window['go']['main']['App']['GetAllEngineStates']();
 }
@@ -96,6 +100,10 @@ export function GetSubfolders(arg1) {
 
 export function GetSyncState() {
   return window['go']['main']['App']['GetSyncState']();
+}
+
+export function ImportDropboxAppKeysFile() {
+  return window['go']['main']['App']['ImportDropboxAppKeysFile']();
 }
 
 export function InstallShareService() {
@@ -522,6 +530,10 @@ export function NCUpdateLocalShare(arg1, arg2) {
   return window['go']['main']['App']['NCUpdateLocalShare'](arg1, arg2);
 }
 
+export function OpenDropboxAppConsole() {
+  return window['go']['main']['App']['OpenDropboxAppConsole']();
+}
+
 export function OpenGoogleCloudConsole() {
   return window['go']['main']['App']['OpenGoogleCloudConsole']();
 }
@@ -656,6 +668,10 @@ export function ResumeUpload() {
 
 export function SaveConfig(arg1) {
   return window['go']['main']['App']['SaveConfig'](arg1);
+}
+
+export function SaveDropboxAppKeys(arg1, arg2) {
+  return window['go']['main']['App']['SaveDropboxAppKeys'](arg1, arg2);
 }
 
 export function SaveFavorites(arg1) {

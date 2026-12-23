@@ -21,6 +21,8 @@ export function EnsureAuthenticated():Promise<boolean>;
 
 export function EnsureDriveAuthenticated():Promise<boolean>;
 
+export function ExportDropboxAppKeysFile():Promise<boolean>;
+
 export function GetAllEngineStates():Promise<Record<string, any>>;
 
 export function GetAppVersion():Promise<string>;
@@ -56,6 +58,8 @@ export function GetShareServiceStatus():Promise<shareservice.StatusInfo>;
 export function GetSubfolders(arg1:string):Promise<Array<gdrive.DriveItem>>;
 
 export function GetSyncState():Promise<Record<string, any>>;
+
+export function ImportDropboxAppKeysFile():Promise<boolean>;
 
 export function InstallShareService():Promise<shareservice.StatusInfo>;
 
@@ -269,6 +273,8 @@ export function NCUninstallTailscale():Promise<void>;
 
 export function NCUpdateLocalShare(arg1:string,arg2:ncommander.NCShareUpdateRequest):Promise<ncommander.NCShareInfo>;
 
+export function OpenDropboxAppConsole():Promise<void>;
+
 export function OpenGoogleCloudConsole():Promise<void>;
 
 export function OpenShareServiceLogsFolder():Promise<void>;
@@ -336,6 +342,8 @@ export function ResumeSync():Promise<void>;
 export function ResumeUpload():Promise<void>;
 
 export function SaveConfig(arg1:config.AppConfig):Promise<void>;
+
+export function SaveDropboxAppKeys(arg1:string,arg2:string):Promise<void>;
 
 export function SaveFavorites(arg1:config.FavoritesData):Promise<void>;
 

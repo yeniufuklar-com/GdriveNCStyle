@@ -2430,6 +2430,140 @@ func (a *App) GetDropboxIntegrationStatus() dropbox.IntegrationStatus {
 	return dropbox.GetIntegrationStatus()
 }
 
+// SaveDropboxAppKeys stores the app keys typed in the guide; an empty field
+// removes the user's key of that mode.
+func (a *App) SaveDropboxAppKeys(full, appFolder string) error {
+	if err := dropbox.SetAppKeys(dropbox.AppKeys{Full: full, AppFolder: appFolder}); err != nil {
+		a.LogToUI("ERROR", i18n.Tf("log_app_127", "Dropbox App Key kaydedilemedi: %v", err))
+		return err
+	}
+	a.dropboxAppKeysChanged()
+	return nil
+}
+
+// ImportDropboxAppKeysFile displays an OS file dialog and imports the app keys
+// of a dropbox_app_keys.json file.
+func (a *App) ImportDropboxAppKeysFile() (bool, error) {
+	rctx := a.runtimeCtx()
+	if rctx == nil {
+		return false, fmt.Errorf("uygulama henüz hazır değil")
+	}
+	selectedFile, err := runtime.OpenFileDialog(rctx, runtime.OpenDialogOptions{
+		Title:   i18n.T("log_app_128", "Dropbox App Key dosyasını seçin"),
+		Filters: []runtime.FileFilter{{DisplayName: "JSON (*.json)", Pattern: "*.json"}},
+	})
+	if err != nil {
+		return false, err
+	}
+	if selectedFile == "" {
+		return false, nil // user cancelled dialog
+	}
+	if err := a.importDropboxAppKeys(selectedFile); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (a *App) importDropboxAppKeys(path string) error {
+	data, err := os.ReadFile(path)
+	if err == nil {
+		var keys dropbox.AppKeys
+		if keys, err = dropbox.ParseAppKeysFile(data); err == nil {
+			err = dropbox.MergeAppKeys(keys)
+		}
+	}
+	if err != nil {
+		a.LogToUI("ERROR", i18n.Tf("log_app_129", "Dropbox App Key dosyası içe aktarılamadı: %v", err))
+		return err
+	}
+	a.dropboxAppKeysChanged()
+	return nil
+}
+
+// ExportDropboxAppKeysFile saves the app keys in use to a file chosen by the user.
+func (a *App) ExportDropboxAppKeysFile() (bool, error) {
+	rctx := a.runtimeCtx()
+	if rctx == nil {
+		return false, fmt.Errorf("uygulama henüz hazır değil")
+	}
+	// Fail before the dialog when there is nothing to export.
+	if _, err := a.dropboxAppKeysExportData(); err != nil {
+		return false, err
+	}
+	target, err := runtime.SaveFileDialog(rctx, runtime.SaveDialogOptions{
+		Title:           i18n.T("log_app_130", "Dropbox App Key dosyasını kaydedin"),
+		DefaultFilename: dropbox.AppKeysFileName,
+		Filters:         []runtime.FileFilter{{DisplayName: "JSON (*.json)", Pattern: "*.json"}},
+	})
+	if err != nil {
+		return false, err
+	}
+	if target == "" {
+		return false, nil // user cancelled dialog
+	}
+	if err := a.exportDropboxAppKeys(target); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (a *App) dropboxAppKeysExportData() ([]byte, error) {
+	return dropbox.ExportAppKeys()
+}
+
+func (a *App) exportDropboxAppKeys(path string) error {
+	data, err := a.dropboxAppKeysExportData()
+	if err == nil {
+		err = fsutil.WriteFileAtomic(path, data, 0o600)
+	}
+	if err != nil {
+		a.LogToUI("ERROR", i18n.Tf("log_app_131", "Dropbox App Key dosyası kaydedilemedi: %v", err))
+		return err
+	}
+	a.LogToUI("INFO", i18n.Tf("log_app_132", "Dropbox App Key dosyası kaydedildi: %s", path))
+	return nil
+}
+
+// OpenDropboxAppConsole opens the Dropbox developer app list in the default browser.
+func (a *App) OpenDropboxAppConsole() {
+	if rctx := a.runtimeCtx(); rctx != nil {
+		runtime.BrowserOpenURL(rctx, "https://www.dropbox.com/developers/apps")
+	}
+}
+
+func (a *App) dropboxAppKeysChanged() {
+	a.LogToUI("INFO", i18n.T("log_app_133", "✅ Dropbox App Key kaydedildi."))
+	// A token refresh may wait for the network; do not block the caller.
+	go a.reconnectDropboxAccounts()
+}
+
+// reconnectDropboxAccounts registers accounts as NCommander sources after the
+// app keys changed: those not connected yet, and those without a stored app
+// key, whose client may have been built with the previous key.
+func (a *App) reconnectDropboxAccounts() {
+	if a.ncManager == nil {
+		return
+	}
+	m := a.dropboxAccounts()
+	for _, prof := range m.GetAccounts() {
+		if prof.AppKey != "" {
+			if _, err := a.ncManager.GetSource("dropbox:" + prof.ID); err == nil {
+				continue
+			}
+		}
+		client, err := m.ClientForAccount(a.opCtx(), prof.ID)
+		if err != nil {
+			a.LogToUI("WARNING", i18n.Tf("log_app_046", "Dropbox hesabı doğrulanamadı (%s): %v", prof.ID, err))
+			continue
+		}
+		// The account may have been removed meanwhile.
+		if _, err := m.GetAccount(prof.ID); err != nil {
+			continue
+		}
+		a.ncManager.RegisterDropboxAccount(prof.ID, prof.Email, prof.AccessMode, client)
+	}
+}
+
 // GetDropboxAccounts returns all registered Dropbox accounts.
 func (a *App) GetDropboxAccounts() []dropbox.AccountProfile {
 	return a.dropboxAccounts().GetAccounts()
