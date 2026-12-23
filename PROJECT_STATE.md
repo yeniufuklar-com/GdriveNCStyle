@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v3.11.22**
+- **Güncel Sürüm:** **v3.12.0**
 - **Sürümleme Kuralı:** SemVer (`MAJOR.MINOR.PATCH`). Hedef sürüm numarası her derleme ve sürüm artırımından önce proje sahibine sorulur (AGENTS.md); derleme, Drive senkronu ve push için ayrıca açık onay gerekir. (Eski `2.0.XX` yazımı v2.4.0 öncesine aittir.)
 - **Çalışma Alanı:** Repo kök dizini (`GdriveNCStyle/`)
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,10 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 62. Dropbox App Key içe aktarma & 3.12.0
+- **Kapsam:** Kurulum rehberinde Dropbox sekmesi (anahtar girme, içe/dışa aktarma), `dropbox_app_keys.json`, hesap başına App Key; paketlere anahtar gömülmez (`GDT_EMBED_DROPBOX_KEYS=1` hariç). Plan: `docs/superpowers/plans/2026-12-23-dropbox-anahtar-ice-aktarma.md`.
+- **Testler:** Go ve frontend testleri geçti; gerçek Dropbox hesabıyla deneme yapılmadı.
 
 ### 61. Windows düzeltmeleri & 3.11.22
 - **Kapsam:** Go testlerinin Windows'ta ilk tam çalıştırılmasında çıkan hatalar: eşsiz iş/hesap/geçici dosya kimlikleri (`fsutil.UniqueNano`), açık dosyanın üzerine kayıtta sınırlı yeniden deneme, korunan Dropbox klasörleri, NCShare sabit port denetimi.

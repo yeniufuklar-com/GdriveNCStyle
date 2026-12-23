@@ -5,6 +5,8 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [3.12.0] - 2026-12-23
+
 ### ⚠️ Yükseltmeden önce okuyun
 - **Dropbox kullananlar:** Paketlerde artık Dropbox App Key bulunmuyor. Yükseltmeden sonra anahtarınızı bir kez girin veya `dropbox_app_keys.json` dosyasından içe aktarın (Yardım > Dropbox Kurulumu). Bağlı hesaplar silinmez; anahtar girilince yeniden giriş yapmadan çalışır. Daha önce bağlanan hesaplar için aynı Dropbox uygulamasının anahtarını kullanın.
 
@@ -13,7 +15,8 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ### Changed
 - Her Dropbox hesabı bağlandığı App Key'i hatırlar; anahtarı sonradan değiştirmek eski hesapları bozmaz.
-- Derleme betikleri App Key'i yalnızca `GDT_EMBED_DROPBOX_KEYS=1` verilirse gömer; yayın iş akışı anahtar gömmez.
+- Derleme betikleri App Key'i yalnızca `GDT_EMBED_DROPBOX_KEYS=1` verilirse gömer.
+- GitHub artık `v*` etiketlerinde sürüm derleyip yayımlamaz (`release.yml` kaldırıldı). Paketler yerelde derlenir; PR ve `master` testleri çalışmaya devam eder.
 
 ## [3.11.22] - 2026-12-23
 
