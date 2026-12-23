@@ -615,7 +615,7 @@ func TestDeleteSourceIfMoveVerifiesSnapshot(t *testing.T) {
 		t.Fatalf("deleteSourceIfMove = %v, want changed skip with targetHolds", err)
 	}
 	assertFile(t, p, "after the copy started")
-	if _, tainted := e.taintedDirs.Load(filepath.Clean(filepath.Dir(p))); !tainted {
+	if !e.isTainted(SourceLocal, filepath.Dir(p)) {
 		t.Fatal("source folder must be tainted")
 	}
 
@@ -957,5 +957,35 @@ func TestDiffCleanupKeptFolderLogsInfo(t *testing.T) {
 	}
 	if !info {
 		t.Fatalf("expected an INFO line for %s; logs: %v", dDir, logs())
+	}
+}
+
+// The writer and the readers of the tainted set must build the same key for
+// every source kind; Dropbox folders used to be read back in local path form
+// (`\docs\a` on Windows), so their protection was never seen.
+func TestTaintedFolderIsFoundInEveryPathForm(t *testing.T) {
+	for _, tc := range []struct {
+		kind         FileSourceKind
+		mark, parent string
+		read, other  string
+	}{
+		{SourceDropbox, "/Docs/A", "/Docs", "Docs/A/", "/Docs/B"},
+		{SourceGDrive, "/Docs/A", "/Docs", "Docs/A/", "/Docs/B"},
+		{SourceSFTP, "/docs/a", "/docs", "/docs/a/", "/docs/b"},
+		{SourceLocal, filepath.Join(t.TempDir(), "a"), "", "", ""},
+	} {
+		e := NewTransferEngine(nil, nil)
+		e.taintDirAndAncestors(tc.kind, tc.mark)
+		if tc.kind == SourceLocal {
+			tc.parent, tc.read, tc.other = filepath.Dir(tc.mark), tc.mark+string(filepath.Separator), tc.mark+"b"
+		}
+		for _, p := range []string{tc.mark, tc.parent, tc.read} {
+			if !e.isTainted(tc.kind, p) {
+				t.Errorf("%s: %q must be protected after marking %q", tc.kind, p, tc.mark)
+			}
+		}
+		if e.isTainted(tc.kind, tc.other) {
+			t.Errorf("%s: %q was never marked", tc.kind, tc.other)
+		}
 	}
 }

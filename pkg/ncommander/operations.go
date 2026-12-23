@@ -1229,33 +1229,27 @@ func relUnder(kind FileSourceKind, parent, child string) (string, bool) {
 
 // taintDirAndAncestors marks dirPath and all its ancestor directories as tainted so they are not deleted during OpMove cleanup
 func (e *TransferEngine) taintDirAndAncestors(kind FileSourceKind, dirPath string) {
+	parentOf := filepath.Dir
 	if kind == SourceGDrive || kind == SourceDropbox {
-		dir := normalizeVirtualPath(dirPath)
-		for dir != "" && dir != "/" && dir != "." {
-			e.taintedDirs.Store(dir, true)
-			parent := path.Dir(dir)
-			if parent == dir {
-				break
-			}
-			dir = parent
-		}
-		return
+		parentOf = path.Dir
 	}
-	dir := filepath.Clean(dirPath)
-	if runtime.GOOS == "windows" {
-		dir = strings.ToLower(dir)
-	}
+	dir := sourceFolderKey(kind, dirPath)
 	for dir != "" && dir != "." && dir != "/" && dir != "\\" {
 		e.taintedDirs.Store(dir, true)
-		parent := filepath.Dir(dir)
-		if runtime.GOOS == "windows" {
-			parent = strings.ToLower(parent)
-		}
+		parent := parentOf(dir)
 		if parent == dir {
 			break
 		}
 		dir = parent
 	}
+}
+
+// isTainted reports whether dirPath was marked by taintDirAndAncestors. Every
+// reader of the tainted set must ask here: the keys have a different form per
+// source kind and OS.
+func (e *TransferEngine) isTainted(kind FileSourceKind, dirPath string) bool {
+	_, ok := e.taintedDirs.Load(sourceFolderKey(kind, dirPath))
+	return ok
 }
 
 // taintPath marks the parent directory of sourcePath and all its ancestors as tainted so they are not deleted during OpMove cleanup
@@ -2553,23 +2547,7 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 				break
 			}
 
-			isTainted := false
-			if srcFs.Kind() == SourceGDrive {
-				norm := normalizeVirtualPath(folderPath)
-				if _, ok := e.taintedDirs.Load(norm); ok {
-					isTainted = true
-				}
-			} else {
-				clean := filepath.Clean(folderPath)
-				if runtime.GOOS == "windows" {
-					clean = strings.ToLower(clean)
-				}
-				if _, ok := e.taintedDirs.Load(clean); ok {
-					isTainted = true
-				}
-			}
-
-			if isTainted {
+			if e.isTainted(srcFs.Kind(), folderPath) {
 				e.log("INFO", i18n.Tf("log_operations_021", "NCommander: Kaynak klasör korundu (içinde aktarılmayan/korunan öğeler var): '%s'", folderPath))
 				continue
 			}

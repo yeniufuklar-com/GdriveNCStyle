@@ -253,7 +253,7 @@ func TestHardening_Move_SmartSkipSameSizeAndDate_DifferentContent_KeepsSource(t 
 	if data, _ := os.ReadFile(tgtFile); string(data) != "BBBBBBBBBBBB" {
 		t.Errorf("target must stay untouched, got %q", data)
 	}
-	if _, ok := engine.taintedDirs.Load(srcDir); !ok {
+	if !engine.isTainted(SourceLocal, srcDir) {
 		t.Errorf("source dir must be tainted so it is not removed")
 	}
 }
@@ -316,7 +316,7 @@ func TestHardening_Move_CorruptedLocalTarget_KeepsSource(t *testing.T) {
 	if err == nil {
 		t.Errorf("expected an MD5 verification error")
 	}
-	if _, ok := engine.taintedDirs.Load(srcDir); !ok {
+	if !engine.isTainted(SourceLocal, srcDir) {
 		t.Errorf("source dir must be tainted")
 	}
 }
@@ -913,7 +913,7 @@ func TestHardening_CrossAccountMove_MissingMD5_KeepsSource(t *testing.T) {
 	if removals2.Load() != 0 {
 		t.Errorf("engine must not delete the source when MD5 is unavailable")
 	}
-	if _, ok := engine.taintedDirs.Load("/S"); !ok {
+	if !engine.isTainted(SourceGDrive, "/S") {
 		t.Errorf("source dir must be tainted")
 	}
 }

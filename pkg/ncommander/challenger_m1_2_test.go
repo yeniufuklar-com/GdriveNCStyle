@@ -247,7 +247,7 @@ func TestChallenge_CrossAccountMove_SourceDeleteFailures(t *testing.T) {
 			}
 
 			// 4. Verify parent dir is tainted in engine to prevent premature deletion
-			if _, ok := engine.taintedDirs.Load("/SourceDir"); !ok {
+			if !engine.isTainted(SourceGDrive, "/SourceDir") {
 				t.Errorf("expected /SourceDir to be marked as tainted in e.taintedDirs after cleanup failure")
 			}
 		})

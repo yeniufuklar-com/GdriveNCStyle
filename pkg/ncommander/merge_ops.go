@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 
@@ -176,22 +175,7 @@ func (e *TransferEngine) MergeDuplicateFolders(
 						return len(subFolders[i]) > len(subFolders[j])
 					})
 					for _, sf := range subFolders {
-						isTainted := false
-						if fs.Kind() == SourceGDrive {
-							norm := normalizeVirtualPath(sf)
-							if _, ok := e.taintedDirs.Load(norm); ok {
-								isTainted = true
-							}
-						} else {
-							clean := filepath.Clean(sf)
-							if runtime.GOOS == "windows" {
-								clean = strings.ToLower(clean)
-							}
-							if _, ok := e.taintedDirs.Load(clean); ok {
-								isTainted = true
-							}
-						}
-						if isTainted {
+						if e.isTainted(fs.Kind(), sf) {
 							continue
 						}
 						if delErr := fs.RemoveEmptyDirectory(ctx, sf); delErr != nil {
