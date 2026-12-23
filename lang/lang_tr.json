@@ -1602,6 +1602,7 @@
   "log_ncshare_server_013": "NCShare: Sabit port açılamadı (%v); geçici boş porta geçiliyor...",
   "log_ncshare_server_014": "NCShare: Kalıcı paylaşımlar için yerel sunucu başlatılamadı: %v",
   "log_ncshare_server_015": "NCShare: Magnet URI oluşturulamadı (%s / %s): %v",
+  "log_ncshare_server_016": "Sabit port kullanılamıyor; başka bir program kullanıyor veya işletim sistemi ayırmış olabilir. NCShare ayarlarından başka bir sabit port seçin (%v)",
   "log_ncshare_tailscale_001": "NCShare: Tailscale HTTPS sertifikası (%s) hazırlanamadı: %v",
   "log_ncshare_tailscale_002": "NCShare: Tailscale HTTPS sertifikası (%s) hazır ve önbelleğe alındı",
   "log_ncshare_tailscale_003": "NCShare: Tailscale Funnel başlatılamadı (%v), Tailnet TLS deneniyor",

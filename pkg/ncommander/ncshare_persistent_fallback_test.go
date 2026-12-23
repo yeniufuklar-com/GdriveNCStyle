@@ -210,3 +210,34 @@ func TestAnnotateEntriesFromShares_MagnetAndWebLink(t *testing.T) {
 		t.Fatalf("unexpected annotation for plainDir: %+v", out[3])
 	}
 }
+
+// A Windows machine: the wildcard address can be bound although another
+// program holds the port on 127.0.0.1. The port must still count as busy.
+func TestStartServer_PortHeldOnLoopbackOnly(t *testing.T) {
+	const busyPort = 45678
+	oldListen, oldProbe := listenTCP, probeLoopbackPort
+	defer func() { listenTCP, probeLoopbackPort = oldListen, oldProbe }()
+	probeLoopbackPort = true
+	busyErr := errors.New("only one usage of each socket address")
+	listenTCP = func(addr string) (net.Listener, error) {
+		if addr == "127.0.0.1:45678" {
+			return nil, busyErr
+		}
+		return net.Listen("tcp", "127.0.0.1:0")
+	}
+
+	mgr := NewNCShareHostManager()
+	defer mgr.Close()
+	mgr.SetUseTLS(false)
+	mgr.SetNetworkConfig(NCShareNetworkConfig{FixedPort: busyPort})
+	err := mgr.StartServer("")
+	if err == nil || mgr.Port() != 0 {
+		t.Fatalf("a port another program serves on 127.0.0.1 must be refused: err=%v port=%d", err, mgr.Port())
+	}
+	if !strings.Contains(err.Error(), busyErr.Error()) || !strings.Contains(err.Error(), "NCShare") {
+		t.Errorf("the message must hold the cause and the way out: %v", err)
+	}
+	if err := mgr.StartServer("0.0.0.0:0"); err != nil {
+		t.Fatalf("the fallback to a free port must work: %v", err)
+	}
+}

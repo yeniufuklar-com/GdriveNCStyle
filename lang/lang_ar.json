@@ -1602,6 +1602,7 @@
   "log_ncshare_server_013": "NCShare: تعذر فتح المنفذ الثابت (%v)؛ الانتقال إلى منفذ حر مؤقت...",
   "log_ncshare_server_014": "NCShare: تعذر تشغيل الخادم المحلي للمشاركات الدائمة: %v",
   "log_ncshare_server_015": "NCShare: تعذر إنشاء Magnet URI (%s / %s): %v",
+  "log_ncshare_server_016": "لا يمكن استخدام المنفذ الثابت؛ ربما يستخدمه برنامج آخر أو حجزه نظام التشغيل. اختر منفذًا ثابتًا آخر من إعدادات NCShare (%v)",
   "log_ncshare_tailscale_001": "NCShare: تعذر تجهيز شهادة HTTPS الخاصة بـ Tailscale (%s): %v",
   "log_ncshare_tailscale_002": "NCShare: شهادة HTTPS الخاصة بـ Tailscale (%s) جاهزة ومخزنة مؤقتاً",
   "log_ncshare_tailscale_003": "NCShare: تعذر تشغيل Tailscale Funnel (%v)، تجربة Tailnet TLS",

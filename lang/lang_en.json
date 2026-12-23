@@ -1602,6 +1602,7 @@
   "log_ncshare_server_013": "NCShare: Could not open the fixed port (%v); switching to a temporary free port...",
   "log_ncshare_server_014": "NCShare: Could not start the local server for persistent shares: %v",
   "log_ncshare_server_015": "NCShare: Could not create the magnet URI (%s / %s): %v",
+  "log_ncshare_server_016": "The fixed port cannot be used; another program may be using it or the operating system may have reserved it. Choose another fixed port in the NCShare settings (%v)",
   "log_ncshare_tailscale_001": "NCShare: Could not prepare the Tailscale HTTPS certificate (%s): %v",
   "log_ncshare_tailscale_002": "NCShare: Tailscale HTTPS certificate (%s) ready and cached",
   "log_ncshare_tailscale_003": "NCShare: Could not start Tailscale Funnel (%v), trying Tailnet TLS",

@@ -1602,6 +1602,7 @@
   "log_ncshare_server_013": "NCShare: Fester Port konnte nicht geöffnet werden (%v); Wechsel zu einem temporären freien Port...",
   "log_ncshare_server_014": "NCShare: Lokaler Server für dauerhafte Freigaben konnte nicht gestartet werden: %v",
   "log_ncshare_server_015": "NCShare: Magnet-URI konnte nicht erstellt werden (%s / %s): %v",
+  "log_ncshare_server_016": "Der feste Port kann nicht verwendet werden; möglicherweise nutzt ihn ein anderes Programm oder das Betriebssystem hat ihn reserviert. Wählen Sie in den NCShare-Einstellungen einen anderen festen Port (%v)",
   "log_ncshare_tailscale_001": "NCShare: Tailscale-HTTPS-Zertifikat (%s) konnte nicht vorbereitet werden: %v",
   "log_ncshare_tailscale_002": "NCShare: Tailscale-HTTPS-Zertifikat (%s) bereit und zwischengespeichert",
   "log_ncshare_tailscale_003": "NCShare: Tailscale Funnel konnte nicht gestartet werden (%v), Tailnet-TLS wird versucht",

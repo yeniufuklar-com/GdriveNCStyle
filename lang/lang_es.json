@@ -1602,6 +1602,7 @@
   "log_ncshare_server_013": "NCShare: No se pudo abrir el puerto fijo (%v); pasando a un puerto libre temporal...",
   "log_ncshare_server_014": "NCShare: No se pudo iniciar el servidor local para los recursos compartidos persistentes: %v",
   "log_ncshare_server_015": "NCShare: No se pudo crear el URI magnet (%s / %s): %v",
+  "log_ncshare_server_016": "No se puede usar el puerto fijo; es posible que lo use otro programa o que el sistema operativo lo haya reservado. Elija otro puerto fijo en la configuración de NCShare (%v)",
   "log_ncshare_tailscale_001": "NCShare: No se pudo preparar el certificado HTTPS de Tailscale (%s): %v",
   "log_ncshare_tailscale_002": "NCShare: Certificado HTTPS de Tailscale (%s) listo y en caché",
   "log_ncshare_tailscale_003": "NCShare: No se pudo iniciar Tailscale Funnel (%v), probando Tailnet TLS",

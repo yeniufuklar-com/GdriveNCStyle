@@ -939,6 +939,28 @@ func (m *NCShareHostManager) deleteUPnPIfNotSuperseded(
 	uCancel()
 }
 
+// Test seams of listenShareServer.
+var (
+	listenTCP         = func(addr string) (net.Listener, error) { return net.Listen("tcp", addr) }
+	probeLoopbackPort = runtime.GOOS == "windows"
+)
+
+// listenShareServer opens the server's listener. Windows lets a wildcard
+// address be bound although another program holds the same port on 127.0.0.1;
+// that program would then get the connections meant for this server (baseURL
+// and the tunnels use 127.0.0.1), so there a chosen port is tried on loopback
+// first. Elsewhere the wildcard bind itself fails.
+func listenShareServer(addr string) (net.Listener, error) {
+	if port, ok := strings.CutPrefix(addr, "0.0.0.0:"); ok && port != "0" && probeLoopbackPort {
+		probe, err := listenTCP("127.0.0.1:" + port)
+		if err != nil {
+			return nil, err
+		}
+		_ = probe.Close()
+	}
+	return listenTCP(addr)
+}
+
 // StartServer binds and starts the embedded HTTP/REST server without holding m.mu across network I/O.
 func (m *NCShareHostManager) StartServer(addr string) error {
 	m.mu.Lock()
@@ -986,8 +1008,11 @@ func (m *NCShareHostManager) StartServer(addr string) error {
 		cancel()
 	}
 
-	listener, err := net.Listen("tcp", bindAddr)
+	listener, err := listenShareServer(bindAddr)
 	if err != nil {
+		if bindingFixed {
+			err = errors.New(i18n.Tf("log_ncshare_server_016", "Sabit port kullanılamıyor; başka bir program kullanıyor veya işletim sistemi ayırmış olabilir. NCShare ayarlarından başka bir sabit port seçin (%v)", err))
+		}
 		return fmt.Errorf("failed to bind server listener on %s: %w", bindAddr, err)
 	}
 

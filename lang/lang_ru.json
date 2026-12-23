@@ -1602,6 +1602,7 @@
   "log_ncshare_server_013": "NCShare: Не удалось открыть фиксированный порт (%v); переход на временный свободный порт...",
   "log_ncshare_server_014": "NCShare: Не удалось запустить локальный сервер для постоянных ресурсов: %v",
   "log_ncshare_server_015": "NCShare: Не удалось создать magnet-URI (%s / %s): %v",
+  "log_ncshare_server_016": "Фиксированный порт недоступен; возможно, его использует другая программа или зарезервировала операционная система. Выберите другой фиксированный порт в настройках NCShare (%v)",
   "log_ncshare_tailscale_001": "NCShare: Не удалось подготовить HTTPS-сертификат Tailscale (%s): %v",
   "log_ncshare_tailscale_002": "NCShare: HTTPS-сертификат Tailscale (%s) готов и закэширован",
   "log_ncshare_tailscale_003": "NCShare: Не удалось запустить Tailscale Funnel (%v), пробуется Tailnet TLS",

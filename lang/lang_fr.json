@@ -1602,6 +1602,7 @@
   "log_ncshare_server_013": "NCShare : Impossible d'ouvrir le port fixe (%v) ; passage à un port libre temporaire...",
   "log_ncshare_server_014": "NCShare : Impossible de démarrer le serveur local des partages persistants : %v",
   "log_ncshare_server_015": "NCShare : Impossible de créer l'URI magnet (%s / %s) : %v",
+  "log_ncshare_server_016": "Le port fixe est inutilisable ; un autre programme l'utilise peut-être ou le système d'exploitation l'a réservé. Choisissez un autre port fixe dans les paramètres NCShare (%v)",
   "log_ncshare_tailscale_001": "NCShare : Impossible de préparer le certificat HTTPS Tailscale (%s) : %v",
   "log_ncshare_tailscale_002": "NCShare : Certificat HTTPS Tailscale (%s) prêt et mis en cache",
   "log_ncshare_tailscale_003": "NCShare : Impossible de démarrer Tailscale Funnel (%v), essai de Tailnet TLS",

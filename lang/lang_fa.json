@@ -1602,6 +1602,7 @@
   "log_ncshare_server_013": "NCShare: باز کردن درگاه ثابت ممکن نشد (%v)؛ رفتن به درگاه آزاد موقت...",
   "log_ncshare_server_014": "NCShare: راه‌اندازی سرور محلی برای اشتراک‌های دائمی ممکن نشد: %v",
   "log_ncshare_server_015": "NCShare: ایجاد Magnet URI ممکن نشد (%s / %s): %v",
+  "log_ncshare_server_016": "درگاه ثابت قابل استفاده نیست؛ شاید برنامهٔ دیگری از آن استفاده می‌کند یا سیستم‌عامل آن را رزرو کرده است. در تنظیمات NCShare درگاه ثابت دیگری انتخاب کنید (%v)",
   "log_ncshare_tailscale_001": "NCShare: آماده‌سازی گواهی HTTPS برای Tailscale ممکن نشد (%s): %v",
   "log_ncshare_tailscale_002": "NCShare: گواهی HTTPS برای Tailscale (%s) آماده و در حافظه موقت ذخیره شد",
   "log_ncshare_tailscale_003": "NCShare: راه‌اندازی Tailscale Funnel ممکن نشد (%v)، Tailnet TLS امتحان می‌شود",
