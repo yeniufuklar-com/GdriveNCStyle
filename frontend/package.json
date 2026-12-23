@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build && node -e \"const fs=require('fs'),path=require('path'),src='../lang',dst='../build/bin/lang'; if(fs.existsSync(src)){if(!fs.existsSync(dst))fs.mkdirSync(dst,{recursive:true}); fs.readdirSync(src).filter(f=>f.endsWith('.json')).forEach(f=>fs.copyFileSync(path.join(src,f),path.join(dst,f)));}\"",
     "preview": "vite preview",
-    "test:regression": "node test_phase3_regression.mjs && node test_shared_with_me_regression.mjs && node test_difflist_regression.mjs && node test_progress_autohide.mjs && node test_search_filter.mjs && node test_search_core.mjs && node test_search_nc_integration.mjs && node test_delete_nonempty.mjs && node test_m2_adversarial.mjs && node test_service_settings.mjs && node test_share_menu.mjs"
+    "test:regression": "node test_phase3_regression.mjs && node test_shared_with_me_regression.mjs && node test_difflist_regression.mjs && node test_progress_autohide.mjs && node test_search_filter.mjs && node test_search_core.mjs && node test_search_nc_integration.mjs && node test_delete_nonempty.mjs && node test_m2_adversarial.mjs && node test_service_settings.mjs && node test_share_menu.mjs && node test_dropbox_keys.mjs"
   },
   "devDependencies": {
     "vite": "^5.4.11"

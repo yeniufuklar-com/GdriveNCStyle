@@ -1579,13 +1579,19 @@
                     <span style="font-size: 20px;">🚀</span>
                     <div>
                         <h3 data-i18n="guide_title" style="font-size: 15px; font-weight: 700; margin: 0; color: #fff;">GDrive Araçları - İlk Kurulum & Başlangıç Rehberi</h3>
-                        <p data-i18n="guide_subtitle" style="font-size: 11.5px; color: #94a3b8; margin: 2px 0 0 0;">Google Drive & Gmail API kimlik doğrulamasını 3 basit adımda tamamlayın</p>
+                        <p id="guide-subtitle" data-i18n="guide_subtitle" style="font-size: 11.5px; color: #94a3b8; margin: 2px 0 0 0;">Google Drive & Gmail API kimlik doğrulamasını 3 basit adımda tamamlayın</p>
                     </div>
                 </div>
                 <button id="guide-btn-close-x" type="button" class="btn btn-sm btn-outline" style="border-color: rgba(255,255,255,0.25); color: #fff;">✕</button>
             </div>
             
             <div class="modal-body" style="padding: 16px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; background: var(--bg-card); flex: 1; min-height: 0;">
+                <div role="tablist" style="display: flex; gap: 6px; flex-shrink: 0;">
+                    <button id="guide-tab-google" type="button" role="tab" class="btn btn-primary btn-sm" data-i18n="guide_tab_google">Google Drive</button>
+                    <button id="guide-tab-dropbox" type="button" role="tab" class="btn btn-outline btn-sm" data-i18n="guide_tab_dropbox">Dropbox</button>
+                </div>
+
+                <div id="guide-pane-google" style="display: flex; flex-direction: column; gap: 14px; flex-shrink: 0;">
                 <!-- Step 1 -->
                 <div class="guide-step-card" style="border: 1px solid var(--border-color); border-radius: 8px; padding: 14px; background: rgba(59, 130, 246, 0.03); border-left: 4px solid #2563eb;">
                     <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 8px;">
@@ -1638,6 +1644,66 @@
                 <!-- Tip / Standalone info -->
                 <div style="font-size: 11.5px; color: var(--text-muted); background: rgba(0,0,0,0.03); border-radius: 6px; padding: 8px 12px; line-height: 1.4;">
                     💡 <strong data-i18n="guide_note_title">Not:</strong> <span data-i18n="guide_note_desc">Google hesabı bağlamadan da NCommander sekmesini kullanarak yerel diskleriniz veya FTP/SFTP sunucularınız arasında hızlı dosya yöneticisi özelliklerini kullanabilirsiniz.</span>
+                </div>
+                </div>
+
+                <div id="guide-pane-dropbox" style="display: none; flex-direction: column; gap: 14px; flex-shrink: 0;">
+                    <div class="guide-step-card" style="border: 1px solid var(--border-color); border-radius: 8px; padding: 14px; background: rgba(59, 130, 246, 0.03); border-left: 4px solid #2563eb;">
+                        <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 8px; flex-wrap: wrap;">
+                            <h4 style="margin: 0; font-size: 13.5px; font-weight: 700; color: var(--text-color); display: flex; align-items: center; gap: 6px;">
+                                <span style="background: #2563eb; color: #fff; border-radius: 50%; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; flex-shrink: 0;">1</span>
+                                <span data-i18n="dbx_guide_step1_title">Dropbox'ta uygulama oluşturun</span>
+                            </h4>
+                            <button id="guide-dbx-open-console" type="button" class="btn btn-secondary btn-sm" style="font-size: 12px; white-space: nowrap;" data-i18n="dbx_guide_console_btn">🌐 Dropbox Konsolunu Aç</button>
+                        </div>
+                        <p data-i18n="dbx_guide_step1_desc" style="font-size: 12px; color: var(--text-muted); margin: 0 0 8px 0; line-height: 1.5;">Create app &gt; Scoped access seçin. Full Dropbox ve App folder ayrı uygulamalardır; kullanacağınız tür için birer tane oluşturun.</p>
+                        <p data-i18n="dbx_guide_redirect_label" style="font-size: 12px; color: var(--text-muted); margin: 0 0 8px 0; line-height: 1.5;">Settings sekmesinde Redirect URIs alanına bu adresi ekleyin:</p>
+                        <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 8px; flex-wrap: wrap;">
+                            <code id="guide-dbx-redirect-url" dir="ltr" style="font-size: 12px; user-select: all; word-break: break-all;"></code>
+                            <button id="guide-dbx-copy-redirect" type="button" class="btn btn-outline btn-sm" style="font-size: 11px;" data-i18n="dbx_guide_copy_btn">📋 Kopyala</button>
+                        </div>
+                        <p data-i18n="dbx_guide_scopes_label" style="font-size: 12px; color: var(--text-muted); margin: 0 0 8px 0; line-height: 1.5;">Permissions sekmesinde bu izinleri işaretleyin ve Submit'e basın:</p>
+                        <code id="guide-dbx-scopes" dir="ltr" style="font-size: 12px; user-select: all; word-break: break-word;"></code>
+                    </div>
+
+                    <div class="guide-step-card" style="border: 1px solid var(--border-color); border-radius: 8px; padding: 14px; background: rgba(16, 185, 129, 0.03); border-left: 4px solid #10b981;">
+                        <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 8px; flex-wrap: wrap;">
+                            <h4 style="margin: 0; font-size: 13.5px; font-weight: 700; color: var(--text-color); display: flex; align-items: center; gap: 6px;">
+                                <span style="background: #10b981; color: #fff; border-radius: 50%; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; flex-shrink: 0;">2</span>
+                                <span data-i18n="dbx_guide_step2_title">App Key'i programa girin</span>
+                            </h4>
+                        </div>
+                        <p data-i18n="dbx_guide_step2_desc" style="font-size: 12px; color: var(--text-muted); margin: 0 0 8px 0; line-height: 1.5;">Uygulamanın Settings sekmesindeki App key değerini yapıştırıp Kaydet'e basın veya dropbox_app_keys.json dosyasını içe aktarın.</p>
+                        <label style="font-size: 12px; color: var(--text-color); display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px;">
+                            <span data-i18n="dbx_guide_full_key_label">Full Dropbox App Key</span>
+                            <input type="text" id="guide-dbx-full-key" class="form-control" dir="ltr" autocomplete="off" spellcheck="false" maxlength="64">
+                        </label>
+                        <label style="font-size: 12px; color: var(--text-color); display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px;">
+                            <span data-i18n="dbx_guide_folder_key_label">App Folder App Key</span>
+                            <input type="text" id="guide-dbx-folder-key" class="form-control" dir="ltr" autocomplete="off" spellcheck="false" maxlength="64">
+                        </label>
+                        <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px;">
+                            <button id="guide-dbx-save" type="button" class="btn btn-primary btn-sm" style="font-size: 12px;" data-i18n="dbx_guide_save_btn">💾 Kaydet</button>
+                            <button id="guide-dbx-import" type="button" class="btn btn-outline btn-sm" style="font-size: 12px;" data-i18n="dbx_guide_import_btn">📁 Dosyadan İçe Aktar</button>
+                            <button id="guide-dbx-export" type="button" class="btn btn-outline btn-sm" style="font-size: 12px;" data-i18n="dbx_guide_export_btn">📤 Dışa Aktar</button>
+                        </div>
+                        <div id="guide-dbx-status" style="font-size: 12px; padding: 6px 10px; border-radius: 6px; background: rgba(0,0,0,0.04); white-space: pre-line;"></div>
+                        <p data-i18n="dbx_guide_secret_note" style="font-size: 11.5px; color: var(--text-muted); margin: 8px 0 0 0; line-height: 1.4;">App Secret'ı buraya girmeyin ve kimseyle paylaşmayın; programın ona ihtiyacı yok.</p>
+                    </div>
+
+                    <div class="guide-step-card" style="border: 1px solid var(--border-color); border-radius: 8px; padding: 14px; background: rgba(245, 158, 11, 0.03); border-left: 4px solid #f59e0b;">
+                        <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 8px; flex-wrap: wrap;">
+                            <h4 style="margin: 0; font-size: 13.5px; font-weight: 700; color: var(--text-color); display: flex; align-items: center; gap: 6px;">
+                                <span style="background: #f59e0b; color: #fff; border-radius: 50%; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; flex-shrink: 0;">3</span>
+                                <span data-i18n="dbx_guide_step3_title">Dropbox hesabınızı bağlayın</span>
+                            </h4>
+                        </div>
+                        <p data-i18n="dbx_guide_step3_desc" style="font-size: 12px; color: var(--text-muted); margin: 0 0 8px 0; line-height: 1.5;">Anahtarı kaydettikten sonra hesabınızı bağlayın; tarayıcıda giriş yapıp izin verin.</p>
+                        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                            <button id="guide-dbx-add-full" type="button" class="btn btn-warning btn-sm" style="font-size: 12px; font-weight: 600;" data-i18n="acc_add_dropbox_full">➕ Full Dropbox Ekle</button>
+                            <button id="guide-dbx-add-appfolder" type="button" class="btn btn-warning btn-sm" style="font-size: 12px; font-weight: 600;" data-i18n="acc_add_dropbox_appfolder">➕ App Folder Ekle</button>
+                        </div>
+                    </div>
                 </div>
             </div>
 

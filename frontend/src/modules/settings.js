@@ -595,28 +595,15 @@ export function setupSettingsUI(switchTabFn = null) {
         };
     }
 
-    const setupDropboxAddButton = (id, mode) => {
+    ['btn-add-dropbox-full', 'guide-dbx-add-full'].forEach(id => {
         const btn = document.getElementById(id);
-        if (!btn) return;
-        btn.onclick = async () => {
-            if (btn.disabled) return;
-            try {
-                showAppAlert(t('acc_dropbox_browser_opening', 'Tarayıcı açılıyor. Lütfen eklemek istediğiniz Dropbox hesabına giriş yapıp izin verin...'), t('acc_dropbox_login_title', 'Dropbox Girişi'));
-                if (window.go?.main?.App?.AddNewDropboxAccount) {
-                    const newAcc = await window.go.main.App.AddNewDropboxAccount(mode);
-                    if (newAcc) {
-                        await loadAndRenderDropboxAccounts();
-                        if (window.ncReloadDropboxAccounts) window.ncReloadDropboxAccounts();
-                        showAppAlert(`${t('acc_dropbox_added', 'Dropbox hesabı başarıyla bağlandı')}: ${newAcc.email || newAcc.display_name}`, t('title_success', 'Başarılı'));
-                    }
-                }
-            } catch (err) {
-                showAppAlert(`${t('acc_add_failed', 'Hesap eklenemedi')}: ${err.message || String(err)}`, t('title_error', 'Hata'));
-            }
-        };
-    };
-    setupDropboxAddButton('btn-add-dropbox-full', 'full');
-    setupDropboxAddButton('btn-add-dropbox-appfolder', 'app_folder');
+        if (btn) btn.onclick = () => addDropboxAccount('full');
+    });
+    ['btn-add-dropbox-appfolder', 'guide-dbx-add-appfolder'].forEach(id => {
+        const btn = document.getElementById(id);
+        if (btn) btn.onclick = () => addDropboxAccount('app_folder');
+    });
+    setupDropboxGuide();
 
     if (btnCloseSettingsModal && settingsModal) {
         btnCloseSettingsModal.addEventListener('click', () => {
@@ -836,10 +823,12 @@ export async function updateGuideStatusUI() {
     } catch (_) {}
 }
 
-export async function showSetupGuideModal() {
+export async function showSetupGuideModal(tab = 'google') {
     const modal = document.getElementById('modal-credentials-guide');
     if (!modal) return;
+    showGuideTab(tab);
     await updateGuideStatusUI();
+    await refreshDropboxGuide();
     modal.style.display = 'flex';
 }
 
@@ -1039,6 +1028,144 @@ export async function loadAndRenderGDriveAccounts() {
     }
 }
 
+export function showGuideTab(tab) {
+    // The subtitle describes the Google steps only.
+    const subtitle = document.getElementById('guide-subtitle');
+    if (subtitle) subtitle.style.display = tab === 'google' ? '' : 'none';
+    ['google', 'dropbox'].forEach(name => {
+        const active = name === tab;
+        const pane = document.getElementById(`guide-pane-${name}`);
+        if (pane) pane.style.display = active ? 'flex' : 'none';
+        const button = document.getElementById(`guide-tab-${name}`);
+        if (button) {
+            button.classList.toggle('btn-primary', active);
+            button.classList.toggle('btn-outline', !active);
+            button.setAttribute('aria-selected', String(active));
+        }
+    });
+}
+
+function dropboxKeySourceText(source) {
+    if (source === 'user') return t('dbx_guide_key_user', 'kendi anahtarınız');
+    if (source === 'builtin') return t('dbx_guide_key_builtin', 'programla gelen anahtar');
+    return t('dbx_guide_key_none', 'anahtar yok');
+}
+
+function dropboxKeysErrorText(error) {
+    return tf('dbx_guide_keys_error', 'Kayıtlı anahtar dosyası okunamadı. Anahtarı yeniden kaydedin. Ayrıntı: {error}', { error });
+}
+
+async function dropboxIntegrationStatus() {
+    try {
+        return await window.go?.main?.App?.GetDropboxIntegrationStatus?.() || null;
+    } catch (_) {
+        return null;
+    }
+}
+
+// Fills the Dropbox tab of the guide from the backend.
+export async function refreshDropboxGuide() {
+    const status = await dropboxIntegrationStatus();
+    if (!status) return;
+    const set = (id, prop, value) => {
+        const el = document.getElementById(id);
+        if (el) el[prop] = value;
+    };
+    set('guide-dbx-redirect-url', 'textContent', status.redirect_url || '');
+    set('guide-dbx-scopes', 'textContent', (status.scopes || []).join(', '));
+    set('guide-dbx-full-key', 'value', status.full_key || '');
+    set('guide-dbx-folder-key', 'value', status.app_folder_key || '');
+    const lines = [
+        `${t('acc_dropbox_access_full', 'Full Dropbox')}: ${dropboxKeySourceText(status.full_source)}`,
+        `${t('acc_dropbox_access_appfolder', 'App Folder')}: ${dropboxKeySourceText(status.app_folder_source)}`
+    ];
+    if (status.keys_error) lines.push(dropboxKeysErrorText(status.keys_error));
+    set('guide-dbx-status', 'textContent', lines.join('\n'));
+}
+
+async function reloadDropboxViews() {
+    await refreshDropboxGuide();
+    await loadAndRenderDropboxAccounts();
+    if (window.ncReloadDropboxAccounts) await window.ncReloadDropboxAccounts();
+}
+
+function showDropboxKeyError(title, err) {
+    showAppAlert(`${title}: ${err.message || String(err)}`, t('title_error', 'Hata'));
+}
+
+export async function saveDropboxKeys() {
+    try {
+        const full = document.getElementById('guide-dbx-full-key')?.value || '';
+        const appFolder = document.getElementById('guide-dbx-folder-key')?.value || '';
+        await window.go.main.App.SaveDropboxAppKeys(full, appFolder);
+        await reloadDropboxViews();
+        showAppAlert(t('dbx_guide_saved_msg', 'Dropbox App Key kaydedildi.'), t('title_success', 'Başarılı'));
+    } catch (err) {
+        showDropboxKeyError(t('dbx_guide_save_failed', 'App Key kaydedilemedi'), err);
+    }
+}
+
+export async function importDropboxKeys() {
+    try {
+        if (!await window.go.main.App.ImportDropboxAppKeysFile()) return;
+        await reloadDropboxViews();
+        showAppAlert(t('dbx_guide_saved_msg', 'Dropbox App Key kaydedildi.'), t('title_success', 'Başarılı'));
+    } catch (err) {
+        showDropboxKeyError(t('import_failed', 'Dosya içe aktarılamadı'), err);
+    }
+}
+
+export async function exportDropboxKeys() {
+    try {
+        if (!await window.go.main.App.ExportDropboxAppKeysFile()) return;
+        showAppAlert(t('dbx_guide_exported_msg', 'App Key dosyası kaydedildi.'), t('title_success', 'Başarılı'));
+    } catch (err) {
+        showDropboxKeyError(t('dbx_guide_export_failed', 'App Key dosyası kaydedilemedi'), err);
+    }
+}
+
+// Signs in to Dropbox; without an app key for mode it opens the guide instead.
+export async function addDropboxAccount(mode) {
+    try {
+        const status = await dropboxIntegrationStatus();
+        const configured = !status || (mode === 'app_folder' ? status.app_folder_configured : status.full_configured);
+        if (!configured) {
+            await showSetupGuideModal('dropbox');
+            document.getElementById(mode === 'app_folder' ? 'guide-dbx-folder-key' : 'guide-dbx-full-key')?.focus();
+            return;
+        }
+        showAppAlert(t('acc_dropbox_browser_opening', 'Tarayıcı açılıyor. Lütfen eklemek istediğiniz Dropbox hesabına giriş yapıp izin verin...'), t('acc_dropbox_login_title', 'Dropbox Girişi'));
+        if (!window.go?.main?.App?.AddNewDropboxAccount) return;
+        const newAcc = await window.go.main.App.AddNewDropboxAccount(mode);
+        if (newAcc) {
+            await loadAndRenderDropboxAccounts();
+            if (window.ncReloadDropboxAccounts) window.ncReloadDropboxAccounts();
+            showAppAlert(`${t('acc_dropbox_added', 'Dropbox hesabı başarıyla bağlandı')}: ${newAcc.email || newAcc.display_name}`, t('title_success', 'Başarılı'));
+        }
+    } catch (err) {
+        showAppAlert(`${t('acc_add_failed', 'Hesap eklenemedi')}: ${err.message || String(err)}`, t('title_error', 'Hata'));
+    }
+}
+
+function setupDropboxGuide() {
+    const on = (id, handler) => document.getElementById(id)?.addEventListener('click', handler);
+    on('guide-tab-google', () => showGuideTab('google'));
+    on('guide-tab-dropbox', () => showGuideTab('dropbox'));
+    on('guide-dbx-open-console', () => window.go?.main?.App?.OpenDropboxAppConsole?.());
+    on('guide-dbx-copy-redirect', async () => {
+        const url = document.getElementById('guide-dbx-redirect-url')?.textContent || '';
+        if (!url) return;
+        try {
+            if (window.runtime?.ClipboardSetText) await window.runtime.ClipboardSetText(url);
+            else await navigator.clipboard.writeText(url);
+        } catch (_) { /* the address stays selectable */ }
+    });
+    on('guide-dbx-save', saveDropboxKeys);
+    on('guide-dbx-import', importDropboxKeys);
+    on('guide-dbx-export', exportDropboxKeys);
+    window.openDropboxSetupGuide = () => showSetupGuideModal('dropbox');
+}
+
 function dropboxAccessModeLabel(mode) {
     return String(mode || '').toLowerCase() === 'app_folder'
         ? t('acc_dropbox_access_appfolder', 'App Folder')
@@ -1048,32 +1175,22 @@ function dropboxAccessModeLabel(mode) {
 export async function loadAndRenderDropboxAccounts() {
     const listEl = document.getElementById('dropbox-accounts-list');
     if (!listEl) return;
-    const fullBtn = document.getElementById('btn-add-dropbox-full');
-    const appFolderBtn = document.getElementById('btn-add-dropbox-appfolder');
     const hintEl = document.getElementById('dropbox-integration-hint');
 
     try {
         if (!window.go?.main?.App?.GetDropboxAccounts) return;
 
-        let status = null;
-        if (window.go.main.App.GetDropboxIntegrationStatus) {
-            try {
-                status = await window.go.main.App.GetDropboxIntegrationStatus();
-            } catch (_) {
-                status = null;
-            }
-        }
-        const fullOk = status ? Boolean(status.full_configured) : true;
-        const appFolderOk = status ? Boolean(status.app_folder_configured) : true;
-        if (fullBtn) fullBtn.disabled = !fullOk;
-        if (appFolderBtn) appFolderBtn.disabled = !appFolderOk;
+        const status = await dropboxIntegrationStatus();
+        // The add buttons stay enabled: without a key they open the guide.
         if (hintEl) {
-            if (status && !fullOk && !appFolderOk) {
-                hintEl.textContent = t('acc_dropbox_not_configured', 'Dropbox entegrasyonu yapılandırılmamış. Full Dropbox ve App Folder uygulama anahtarları derleme sırasında tanımlanmalıdır.');
-                hintEl.style.display = 'block';
-            } else {
-                hintEl.style.display = 'none';
+            let hint = '';
+            if (status && status.keys_error) {
+                hint = dropboxKeysErrorText(status.keys_error);
+            } else if (status && !status.full_configured && !status.app_folder_configured) {
+                hint = t('acc_dropbox_not_configured', 'Dropbox App Key tanımlı değil. Ekle düğmesine basınca kurulum ekranı açılır.');
             }
+            hintEl.textContent = hint;
+            hintEl.style.display = hint ? 'block' : 'none';
         }
 
         const accounts = await window.go.main.App.GetDropboxAccounts() || [];

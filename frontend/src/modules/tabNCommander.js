@@ -1621,6 +1621,12 @@ export async function handleAddNewGDriveAccountFromNC(panelId) {
 
 export async function handleAddNewDropboxAccountFromNC(panelId, mode) {
     const accessMode = mode === 'app_folder' ? 'app_folder' : 'full';
+    const status = ncState.dropboxIntegrationStatus || {};
+    // Without an app key there is nothing to sign in with: open the setup guide.
+    if (!(accessMode === 'app_folder' ? status.app_folder_configured : status.full_configured)) {
+        if (window.openDropboxSetupGuide) await window.openDropboxSetupGuide();
+        return;
+    }
     try {
         logAction('INFO', t('log_ui_tabncommander_dropbox_add', 'NCommander: Yeni Dropbox hesabı ekleniyor...'));
         showAppAlert(t('acc_dropbox_browser_opening', 'Tarayıcı açılıyor. Lütfen eklemek istediğiniz Dropbox hesabına giriş yapıp izin verin...'), t('acc_dropbox_login_title', 'Dropbox Girişi'));
@@ -1670,15 +1676,11 @@ export function buildSourceOptionsHtml({ includeAddNew = true } = {}) {
     }
 
     const dbxAccounts = Array.isArray(ncState.dropboxAccounts) ? ncState.dropboxAccounts : [];
-    const dbxStatus = ncState.dropboxIntegrationStatus || {};
     let dbxAddOptions = '';
     if (includeAddNew) {
-        if (dbxStatus.full_configured) {
-            dbxAddOptions += `<option value="dropbox:add_new_full">${escapeHtml(t('nc_add_dropbox_full', '➕ Yeni Full Dropbox Hesabı Ekle...'))}</option>`;
-        }
-        if (dbxStatus.app_folder_configured) {
-            dbxAddOptions += `<option value="dropbox:add_new_app_folder">${escapeHtml(t('nc_add_dropbox_app_folder', '➕ Yeni App Folder Hesabı Ekle...'))}</option>`;
-        }
+        // Offered without an app key too: choosing one then opens the setup guide.
+        dbxAddOptions += `<option value="dropbox:add_new_full">${escapeHtml(t('nc_add_dropbox_full', '➕ Yeni Full Dropbox Hesabı Ekle...'))}</option>`;
+        dbxAddOptions += `<option value="dropbox:add_new_app_folder">${escapeHtml(t('nc_add_dropbox_app_folder', '➕ Yeni App Folder Hesabı Ekle...'))}</option>`;
     }
     if (dbxAccounts.length > 0 || dbxAddOptions) {
         const dbxGroupLabel = dbxAccounts.length > 0
