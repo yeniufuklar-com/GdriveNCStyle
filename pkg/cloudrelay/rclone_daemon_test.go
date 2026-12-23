@@ -256,6 +256,10 @@ func TestRcloneDaemonProvider_CopyFileProgressAndObscureCache(t *testing.T) {
 
 func TestRcloneDaemonProvider_CancelCallsJobStop(t *testing.T) {
 	var stoppedJobID atomic.Int64
+	// Cancel only once the job is being watched: a wall-clock deadline could
+	// expire during the start call, which is the lost-start-reply path.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
@@ -265,6 +269,7 @@ func TestRcloneDaemonProvider_CancelCallsJobStop(t *testing.T) {
 		case "/core/stats":
 			_ = json.NewEncoder(w).Encode(map[string]any{"bytes": 100, "totalBytes": 1000})
 		case "/job/status":
+			cancel()
 			_ = json.NewEncoder(w).Encode(map[string]any{"finished": stoppedJobID.Load() != 0})
 		case "/job/stop":
 			if id, ok := body["jobid"].(float64); ok {
@@ -285,9 +290,6 @@ func TestRcloneDaemonProvider_CancelCallsJobStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Millisecond)
-	defer cancel()
 
 	_, err = p.CopyFile(ctx, CopyFileRequest{
 		JobID: "cancel-job",
