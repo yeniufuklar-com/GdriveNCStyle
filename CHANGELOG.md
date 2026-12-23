@@ -23,6 +23,10 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 - **Dropbox:** Türkçe karakterli adlarda yükleme/indirme başlığı, büyük dosya oturumlarının kopma sonrası sürdürülmesi, hız sınırı beklemesi, tarih ve içerik karşılaştırması düzeltildi.
 - **E-posta:** İleti kodlaması ve başlıkları düzeltildi; Bulut Röle iş sonuçları ve uyarıları gönderilir, aynı anda biten işler tek iletide toplanır.
 - **Tünel yedeği:** Otomatik modda çalışmayan tünelden sonrakine geçilir.
+- **Windows, iş kimliği:** Aynı anda başlatılan iki aktarım aynı kimliği alabiliyordu; ikinci iş kayıtsız çalışıyor veya reddediliyordu. Aynı düzeltme geçici dosya, sunucu profili ve hesap kimliklerini de kapsar.
+- **Windows, ayarları kaydetme:** Ayar, kimlik bilgisi veya token dosyası o an başka bir programda açıksa kayıt kısa süre yeniden denenir; yine olmazsa eski dosya korunur ve hata bildirilir.
+- **Windows, Dropbox'tan taşıma:** Korunması gereken boş kaynak klasörü artık silinmez.
+- **Windows, NCShare sabit portu:** Portu yalnızca bu bilgisayarda (127.0.0.1) kullanan başka bir program artık fark edilir; dolu veya Windows'un ayırdığı portta ne yapılacağı açıkça yazılır.
 
 ### Changed
 - **MD5 vermeyen FTP/SFTP hedefleri:** Akıllı Atla aynı boyuttaki dosyayı tarihi farklı olsa da atlar; içerik değiştiyse "Üzerine yaz" seçin.
