@@ -5,6 +5,7 @@ package ncommander
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -377,4 +378,147 @@ func TestMergeFoldersWithTwins(t *testing.T) {
 			t.Fatalf("%s holds %q", id, file.Content)
 		}
 	}
+}
+
+// Two folders of one name inside a selected folder: neither is walked, one
+// FAILED item says so, everything else is transferred.
+func TestDriveNestedTwinFoldersFail(t *testing.T) {
+	for _, nested := range []string{"F", "F/x/y"} {
+		for _, target := range []string{"local", "drive"} {
+			for _, op := range []OperationType{OpCopy, OpMove} {
+				t.Run(strings.ReplaceAll(nested, "/", "_")+"_"+target+"_"+string(op), func(t *testing.T) {
+					f := newTwins(t, "seed", twinA, twinB)
+					var parents []string
+					dir := "root"
+					for _, name := range strings.Split(nested, "/") {
+						dir = f.m.AddFolder(dir, name)
+						parents = append(parents, dir)
+					}
+					subA, subB, other := f.m.AddFolder(dir, "sub"), f.m.AddFolder(dir, "sub"), f.m.AddFolder(dir, "other")
+					for id, parent := range map[string]string{"a": subA, "b": subB, "ok": dir, "c": other} {
+						f.m.AddFile(&simulation.MockFile{ID: id, Name: id + ".txt", Parents: []string{parent}, Content: []byte("content " + id)})
+					}
+					var tgt FileSource = NewLocalFileSource()
+					dst := f.dst
+					if target == "drive" {
+						f.m.AddFolder("root", "out")
+						tgt, dst = f.src, "/out"
+					}
+					at := func(rel string) bool {
+						if target == "drive" {
+							found, _ := f.m.FindPath("out/" + nested + "/" + rel)
+							return len(found) > 0
+						}
+						_, err := os.Stat(filepath.Join(dst, filepath.FromSlash(nested), filepath.FromSlash(rel)))
+						return err == nil
+					}
+					sub := "/" + nested + "/sub"
+					check := func(step string, ev TransferFinishEvent, total int64) {
+						t.Helper()
+						if len(ev.Errors) != 1 || !strings.Contains(ev.Errors[0], sub) || ev.Total != total || ev.Processed != total || f.rows(t, "FAILED") != 1 {
+							t.Fatalf("%s: finish %+v, FAILED %d", step, ev, f.rows(t, "FAILED"))
+						}
+						if !f.e.logged("ERROR", sub) {
+							t.Fatalf("%s: log %q", step, f.e.logs)
+						}
+						if !at("ok.txt") || !at("other/c.txt") || at("sub") {
+							t.Fatalf("%s: ok %v, c %v, sub %v", step, at("ok.txt"), at("other/c.txt"), at("sub"))
+						}
+						for _, id := range append([]string{"a", "b", subA, subB}, parents...) {
+							file, ok := f.m.GetFile(id)
+							if !ok || file.Trashed || (id == "a" && file.Parents[0] != subA) || (id == "b" && file.Parents[0] != subB) {
+								t.Fatalf("%s: %s did not stay: %+v", step, id, file)
+							}
+						}
+					}
+					fin := f.e.captureFinish()
+					f.e.StartTransfer(context.Background(), op, f.src, []string{"/F"}, tgt, dst, ConflictOverwrite, 2, 0)
+					waitIdle(t, f.e.TransferEngine)
+					check("first", fin.last(t), 3)
+					first := jobIDs(t, f.qdb)[0]
+
+					for i := 0; i < 2; i++ {
+						fin = f.e.captureFinish()
+						retry(t, f.e, first)
+						check("retry", fin.last(t), 1)
+					}
+
+					// Resume, even with the path among the completed ones.
+					total := int64(3)
+					if op == OpMove {
+						total = 1
+					}
+					fin = f.e.captureFinish()
+					if _, err := f.e.startTransferDetails(context.Background(), op, f.src, detailsForPaths([]string{"/F"}), tgt, dst, ConflictOverwrite, 2, 0,
+						map[string]struct{}{sub: {}, "/" + nested + "/ok.txt": {}, "/" + nested + "/other/c.txt": {}}, first, "", nil); err != nil {
+						t.Fatal(err)
+					}
+					waitIdle(t, f.e.TransferEngine)
+					check("resume", fin.last(t), total)
+				})
+			}
+		}
+	}
+}
+
+// The merge scan refuses them too, nested or directly in the merged folder.
+func TestMergeScanRefusesTwinFolders(t *testing.T) {
+	f := newTwins(t, "F/sub", twinA, twinB)
+	dir := f.folderID(t, "/F")
+	second := f.m.AddFolder(dir, "sub")
+	f.src.InvalidateFolderIndex("/F")
+	for _, item := range []QueueItemDetail{{Path: "/F"}, {Path: "/F/sub", Name: "sub", IsDir: true, DriveID: second}} {
+		tasks, _, _, err := f.e.scanAndPrepareTasksDetailed(context.Background(), OpMove, f.src, []QueueItemDetail{item}, f.src, "/out")
+		if err != nil || len(tasks) != 1 {
+			t.Fatalf("%s: %d tasks, %v", item.Path, len(tasks), err)
+		}
+		if err := f.e.executeTask(context.Background(), 1, tasks[0], ConflictSmartSkip); err == nil || !strings.Contains(err.Error(), "/F/sub") {
+			t.Fatalf("%s: %v", item.Path, err)
+		}
+	}
+	f.assertTrashed(t, map[string]bool{"one": false, "two": false})
+}
+
+func TestDriveDeleteOfOneFileDoesNotListItsFolder(t *testing.T) {
+	ctx := context.Background()
+	f := newTwins(t, "F", twinA, twinB)
+	dir := f.folderID(t, "/F")
+	for i := 0; i < 2500; i++ {
+		f.m.AddFile(&simulation.MockFile{ID: fmt.Sprintf("n%04d", i), Name: fmt.Sprintf("%04d.txt", i), Parents: []string{dir}, Content: []byte("x")})
+	}
+	f.m.AddFile(&simulation.MockFile{ID: "top", Name: "top.txt", Parents: []string{"root"}, Content: []byte("x")})
+	mgr := driveManager(f)
+	for item, id := range map[string]string{picked("/F/dup.txt", "two"): "two", picked("/top.txt", "top"): "top"} {
+		if _, err := f.src.List(ctx, "/F"); err != nil { // the panel
+			t.Fatal(err)
+		}
+		f.m.ResetCounters()
+		sum, err := mgr.DeleteSummary(ctx, "gdrive", []string{item}, 0)
+		if err != nil || sum.TotalFiles != 1 {
+			t.Fatalf("summary %+v, %v", sum, err)
+		}
+		if err := mgr.Delete(ctx, "gdrive", []string{item}); err != nil {
+			t.Fatal(err)
+		}
+		if get, list := f.m.Calls(simulation.EndpointFilesGet), f.m.Calls(simulation.EndpointFilesList); get != 2 || list != 0 {
+			t.Fatalf("%s: files.get %d, files.list %d", id, get, list)
+		}
+		f.assertTrashed(t, map[string]bool{id: true, "one": false})
+	}
+}
+
+// The picked file was renamed, moved away or trashed since: nothing is deleted.
+func TestDriveDeleteChecksThePickedFile(t *testing.T) {
+	f := newTwins(t, "F", twinA, twinB)
+	elsewhere := f.m.AddFolder("root", "G")
+	dir := f.folderID(t, "/F")
+	f.m.AddFile(&simulation.MockFile{ID: "renamed", Name: "new.txt", Parents: []string{dir}, Content: []byte("x")})
+	f.m.AddFile(&simulation.MockFile{ID: "moved", Name: "dup.txt", Parents: []string{elsewhere}, Content: []byte("x")})
+	f.m.AddFile(&simulation.MockFile{ID: "trashed", Name: "dup.txt", Parents: []string{dir}, Content: []byte("x"), Trashed: true})
+	for _, id := range []string{"renamed", "moved", "trashed", "unknown"} {
+		if err := driveManager(f).Delete(context.Background(), "gdrive", []string{picked("/F/dup.txt", id)}); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s: %v", id, err)
+		}
+	}
+	f.assertTrashed(t, map[string]bool{"renamed": false, "moved": false, "one": false, "two": false})
 }

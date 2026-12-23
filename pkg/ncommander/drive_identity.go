@@ -11,12 +11,14 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
 	"gdrive_mirror_wails/pkg/i18n"
 
 	"google.golang.org/api/drive/v3"
+	"google.golang.org/api/googleapi"
 )
 
 type listedSourceKey struct{}
@@ -141,10 +143,26 @@ func errTwinFolders(p string) error {
 	return errors.New(i18n.Tf("log_operations_088", "NCommander: '%s' yolunda aynı adlı birden fazla Drive klasörü var; içerikleri birbirinden ayırt edilemediği için aktarılmadı. Birinin adını değiştirip yeniden deneyin.", p))
 }
 
+// errNestedTwinFolders is errTwinFolders for folders found inside an item: a
+// renamed one is not part of a retry, only of a new transfer of their parent.
+func errNestedTwinFolders(p string) error {
+	return errors.New(i18n.Tf("log_operations_089", "NCommander: '%s' yolunda aynı adlı birden fazla Drive klasörü var; içerikleri birbirinden ayırt edilemediği için hiçbiri aktarılmadı. Birinin adını değiştirip üst klasörü yeniden aktarın.", p))
+}
+
+// nestedTwinFolders is the one task that reports the same-named folders at
+// child's path. It fails; a move then keeps every folder above them.
+func nestedTwinFolders(op OperationType, srcFs FileSource, child FileEntry, tgtFs FileSource, tgtDir string) TransferTask {
+	return TransferTask{SourceFs: srcFs, SourcePath: child.FullPath, SourceName: child.Name, TargetFs: tgtFs, TargetDir: tgtDir,
+		RelativePath: child.Name, Op: op, twin: true, refusal: errNestedTwinFolders(child.FullPath).Error()}
+}
+
 // driveSelection finds selected Drive items; each parent folder is listed once.
 type driveSelection struct {
-	fs    FileSource
-	lists map[string]*driveListing
+	fs FileSource
+	// single: one item is selected; a file then costs a files.get instead of
+	// the listing of its folder.
+	single bool
+	lists  map[string]*driveListing
 }
 
 // find returns the listed entry an item means (nil: no entry has its ID or
@@ -187,7 +205,20 @@ func (d *driveSelection) locate(ctx context.Context, item QueueItemDetail) (cont
 		isSharedWithMeRoot(item.Path) || normalizeVirtualPath(item.Path) == "/" {
 		return ctx, item.Path, nil
 	}
-	entry, shared, err := d.find(ctx, item)
+	var entry *FileEntry
+	var shared, known bool
+	var err error
+	if gd, ok := d.fs.(*GDriveFileSource); ok && d.single && item.DriveID != "" && !item.IsDir {
+		entry, known, err = gd.pickedFile(ctx, item)
+	}
+	if !known && err == nil {
+		entry, shared, err = d.find(ctx, item)
+	}
+	if entry != nil && item.DriveID != "" && !entry.IsDir {
+		if _, name := driveItemParent(item); entry.Name != name {
+			entry = nil // renamed since it was picked
+		}
+	}
 	switch {
 	case err != nil:
 		return ctx, "", err
@@ -199,6 +230,45 @@ func (d *driveSelection) locate(ctx context.Context, item QueueItemDetail) (cont
 		return ctx, "", errAmbiguousDrivePath(item.Path)
 	}
 	return withListedSource(ctx, entry), "id:" + entry.DriveID, nil
+}
+
+// pickedFile asks Drive for one picked file: nil when it is gone, trashed or no
+// longer in its folder. known=false: only a listing can tell.
+func (s *GDriveFileSource) pickedFile(ctx context.Context, item QueueItemDetail) (entry *FileEntry, known bool, err error) {
+	dir, _ := driveItemParent(item)
+	srv := s.Service()
+	if srv == nil || s.isSingleFileLink() || isSharedWithMeRoot(dir) {
+		return nil, false, nil
+	}
+	parentID, err := s.ResolveFolderID(ctx, dir)
+	if err != nil {
+		return nil, true, err
+	}
+	call := srv.Files.Get(item.DriveID).Context(ctx).Fields("id, name, mimeType, size, modifiedTime, md5Checksum, parents, trashed").SupportsAllDrives(true)
+	s.applyResourceKeys(call.Header())
+	f, err := call.Do()
+	var gErr *googleapi.Error
+	if errors.As(err, &gErr) && gErr.Code == 404 {
+		return nil, true, nil
+	}
+	if err != nil {
+		return nil, true, err
+	}
+	if f.Trashed {
+		return nil, true, nil
+	}
+	if f.MimeType == FolderMimeType || !slices.Contains(f.Parents, parentID) {
+		// No parents (shared items), or "root", which Drive reports by its
+		// real ID: the listing decides.
+		return nil, f.MimeType != FolderMimeType && len(f.Parents) > 0 && parentID != "root", nil
+	}
+	name := getVirtualDisplayName(f.Name, f.MimeType)
+	entry = &FileEntry{Name: name, FullPath: path.Join(dir, name), Size: f.Size, DriveID: f.Id, MimeType: f.MimeType,
+		Md5Checksum: f.Md5Checksum, driveName: f.Name, driveParentID: parentID}
+	if t, tErr := time.Parse(time.RFC3339, f.ModifiedTime); tErr == nil {
+		entry.ModifiedUtc = &t
+	}
+	return entry, true, nil
 }
 
 // setDriveSource ties the task to the listed Drive file. twin: other entries

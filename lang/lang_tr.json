@@ -1706,6 +1706,7 @@
   "log_operations_086": "NCommander: '%s' yolunda aynı adlı %d Drive dosyası var; hangisinin istendiği belli olmadığı için hepsi kopyalanıyor.",
   "log_operations_087": "NCommander: '%s': bulut rölesinin hangi Drive dosyasını kopyaladığı kanıtlanamadı (aynı yolda başka bir dosya olabilir). Kaynak silinmedi; hedefteki dosyayı kontrol edin.",
   "log_operations_088": "NCommander: '%s' yolunda aynı adlı birden fazla Drive klasörü var; içerikleri birbirinden ayırt edilemediği için aktarılmadı. Birinin adını değiştirip yeniden deneyin.",
+  "log_operations_089": "NCommander: '%s' yolunda aynı adlı birden fazla Drive klasörü var; içerikleri birbirinden ayırt edilemediği için hiçbiri aktarılmadı. Birinin adını değiştirip üst klasörü yeniden aktarın.",
   "log_relay_job_unconfirmed": "NCommander: '%s': rclone işinin bittiği doğrulanamadı; hedefe hâlâ yazıyor olabilir. Kaynak silinmedi ve yerel aktarıma geçilmedi. Hedef klasörü kontrol edin, sonra yeniden deneyin; yeniden deneme numaralı bir kopya yazar.",
   "log_operations_067": "NCommander: '%s' hedefte mevcut, Dropbox content_hash doğrulandı, aktarım atlandı.",
   "log_operations_068": "NCommander: '%s' hedefte mevcut ancak Dropbox content_hash farklı! Güvenlik için numaralandırılıyor -> '%s'",

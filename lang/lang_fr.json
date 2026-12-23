@@ -1706,6 +1706,7 @@
   "log_operations_086": "NCommander : le chemin '%s' désigne %d fichiers Drive ; impossible de savoir lequel est visé, ils sont donc tous copiés.",
   "log_operations_087": "NCommander : '%s' : impossible de prouver quel fichier Drive le relais cloud a copié (un autre fichier peut avoir le même chemin). La source n'a pas été supprimée ; vérifiez le fichier dans la cible.",
   "log_operations_088": "NCommander : il y a plusieurs dossiers Drive à '%s' ; leurs contenus ne peuvent pas être distingués, rien n'a été transféré. Renommez l'un d'eux et réessayez.",
+  "log_operations_089": "NCommander : il y a plusieurs dossiers Drive à '%s' ; leurs contenus ne peuvent pas être distingués, aucun n'a été transféré. Renommez l'un d'eux et transférez à nouveau le dossier parent.",
   "log_relay_job_unconfirmed": "NCommander : '%s' : la fin de la tâche rclone n'a pas pu être confirmée ; elle écrit peut-être encore la cible. La source n'a pas été supprimée et aucun transfert local n'a été tenté. Vérifiez le dossier cible, puis relancez ; la relance écrit une copie numérotée.",
   "log_operations_067": "NCommander : '%s' existe à la cible, content_hash Dropbox vérifié, transfert ignoré.",
   "log_operations_068": "NCommander : '%s' existe à la cible mais le content_hash Dropbox diffère ! Numérotation par sécurité -> '%s'",

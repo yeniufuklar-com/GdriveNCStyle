@@ -2931,9 +2931,12 @@ func (e *TransferEngine) streamScanAndEnqueueOpts(
 				e.log("WARNING", i18n.Tf("log_operations_086", "NCommander: '%s' yolunda aynı adlı %d Drive dosyası var; hangisinin istendiği belli olmadığı için hepsi kopyalanıyor.", itemPath, files))
 			}
 		}
-		if listing != nil && matched.IsDir && listing.dirs[matched.Name] > 1 {
-			if err := send(TransferTask{SourceFs: srcFs, SourcePath: itemPath, SourceName: baseName, TargetFs: tgtFs, TargetDir: itemTgtDir,
-				RelativePath: baseName, Op: op, twin: true, refusal: errTwinFolders(itemPath).Error()}); err != nil {
+		if listing != nil && listing.dirs[matched.Name] > 1 && (matched.IsDir || item.AllTwins) {
+			refused := nestedTwinFolders(op, srcFs, *matched, tgtFs, itemTgtDir)
+			if !item.AllTwins {
+				refused.refusal = errTwinFolders(itemPath).Error()
+			}
+			if err := send(refused); err != nil {
 				return err
 			}
 			continue
@@ -3205,8 +3208,26 @@ func (e *TransferEngine) streamScanDirRecursive(
 	}
 
 	listing := newDriveListing(srcFs.Kind(), validChildren)
+	twinFolders := map[string]bool{} // reported names
 	for _, child := range validChildren {
 		childTgtPath := joinPath(tgtFs.Kind(), currentTgtDir, targetChildName(tgtFs.Kind(), child.Name))
+
+		if child.IsDir && listing != nil && listing.dirs[child.Name] > 1 {
+			// Walking by path would read one of them for all.
+			if twinFolders[child.Name] {
+				continue
+			}
+			twinFolders[child.Name] = true
+			e.recordStreamPreviewItem(jobID, QueuePreviewItem{Name: child.Name, Path: child.FullPath, IsDir: true})
+			select {
+			case taskChan <- nestedTwinFolders(op, srcFs, child, tgtFs, currentTgtDir):
+				e.totalTasks.Add(1)
+				e.emitProgressThrottled(false)
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			continue
+		}
 
 		if child.IsDir {
 			sourceFoldersMu.Lock()
@@ -3407,6 +3428,11 @@ func (e *TransferEngine) scanAndPrepareTasksDetailed(
 			}
 		}
 
+		if matched.IsDir && listing != nil && listing.dirs[matched.Name] > 1 {
+			tasks = append(tasks, nestedTwinFolders(op, srcFs, *matched, tgtFs, itemTgtDir))
+			continue
+		}
+
 		if matched.IsDir {
 			targetPath := joinPath(tgtFs.Kind(), itemTgtDir, targetChildName(tgtFs.Kind(), matched.Name))
 			if isFolderIntoItself(srcFs, matched.FullPath, tgtFs, targetPath) {
@@ -3513,8 +3539,17 @@ func (e *TransferEngine) scanDirRecursive(
 	}
 
 	listing := newDriveListing(srcFs.Kind(), validChildren)
+	twinFolders := map[string]bool{} // reported names
 	for _, child := range validChildren {
 		childTgtPath := joinPath(tgtFs.Kind(), currentTgtDir, targetChildName(tgtFs.Kind(), child.Name))
+
+		if child.IsDir && listing != nil && listing.dirs[child.Name] > 1 {
+			if !twinFolders[child.Name] {
+				twinFolders[child.Name] = true
+				*tasks = append(*tasks, nestedTwinFolders(op, srcFs, child, tgtFs, currentTgtDir))
+			}
+			continue
+		}
 
 		if child.IsDir {
 			*sourceFolders = append(*sourceFolders, child.FullPath)

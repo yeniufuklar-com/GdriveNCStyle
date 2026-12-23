@@ -1111,7 +1111,7 @@ func (m *Manager) DeleteWithOptions(ctx context.Context, sourceKind string, item
 
 	var deletedTotal atomic.Int64
 	totalTop := len(itemPaths)
-	picked := driveSelection{fs: src}
+	picked := driveSelection{fs: src, single: len(itemPaths) == 1}
 
 	for _, raw := range itemPaths {
 		item := selectedItem(raw)

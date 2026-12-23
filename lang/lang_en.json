@@ -1706,6 +1706,7 @@
   "log_operations_086": "NCommander: '%s' names %d Drive files; it is not clear which one is meant, so all of them are being copied.",
   "log_operations_087": "NCommander: '%s': it could not be proven which Drive file the cloud relay copied (another file may have the same path). The source was not deleted; check the file at the target.",
   "log_operations_088": "NCommander: there is more than one Drive folder at '%s'; their contents cannot be told apart, so nothing was transferred. Rename one of them and try again.",
+  "log_operations_089": "NCommander: there is more than one Drive folder at '%s'; their contents cannot be told apart, so none of them was transferred. Rename one of them and transfer the parent folder again.",
   "log_relay_job_unconfirmed": "NCommander: '%s': the end of the rclone job could not be confirmed; it may still be writing the target. The source was not deleted and no local transfer was attempted. Check the target folder, then retry; a retry writes a numbered copy.",
   "log_operations_067": "NCommander: '%s' exists at the target, Dropbox content_hash verified, transfer skipped.",
   "log_operations_068": "NCommander: '%s' exists at the target but the Dropbox content_hash differs! Numbering for safety -> '%s'",

@@ -63,7 +63,7 @@ func CalculateDeleteSummary(ctx context.Context, src FileSource, items []string,
 
 	totalItemsCounted := 0
 
-	picked := driveSelection{fs: src}
+	picked := driveSelection{fs: src, single: len(items) == 1}
 	for _, raw := range items {
 		item := selectedItem(raw)
 		itemPath := item.Path

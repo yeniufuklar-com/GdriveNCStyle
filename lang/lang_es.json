@@ -1706,6 +1706,7 @@
   "log_operations_086": "NCommander: en '%s' hay %d archivos de Drive; no está claro cuál se quiere, así que se copian todos.",
   "log_operations_087": "NCommander: '%s': no se pudo demostrar qué archivo de Drive copió el relé en la nube (otro archivo puede tener la misma ruta). El origen no se eliminó; compruebe el archivo en el destino.",
   "log_operations_088": "NCommander: hay más de una carpeta de Drive en '%s'; no se puede distinguir su contenido, así que no se transfirió nada. Cambie el nombre de una de ellas e inténtelo de nuevo.",
+  "log_operations_089": "NCommander: hay más de una carpeta de Drive en '%s'; no se puede distinguir su contenido, así que no se transfirió ninguna. Cambie el nombre de una de ellas y vuelva a transferir la carpeta superior.",
   "log_relay_job_unconfirmed": "NCommander: '%s': no se pudo confirmar el fin del trabajo de rclone; puede que aún esté escribiendo en el destino. El origen no se eliminó y no se intentó una transferencia local. Revise la carpeta de destino y luego reintente; el reintento escribe una copia numerada.",
   "log_operations_067": "NCommander: '%s' existe en el destino, content_hash de Dropbox verificado; transferencia omitida.",
   "log_operations_068": "NCommander: '%s' existe en el destino, pero el content_hash de Dropbox es distinto. Se numera por seguridad -> '%s'",
