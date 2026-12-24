@@ -180,4 +180,61 @@ for (const m of pane.matchAll(/<(button|h4|p|label)\b([^>]*)>/g)) {
         `untranslated <${m[1]}> in the Dropbox pane`);
 }
 
+console.log('--- Suite 7: NCommander panel without a key ---');
+// loadPanel with its collaborators replaced; the marker and helpers come from the source.
+const fnSource = (name) => {
+    const start = ncSrc.search(new RegExp(`(export )?(async )?function ${name}\\(`));
+    assert.ok(start >= 0, `${name} not found`);
+    return ncSrc.slice(start, ncSrc.indexOf('\n}\n', start) + 2).replace(/^export /, '');
+};
+const markerDecl = ncSrc.match(/const DROPBOX_KEY_MISSING_MARKER = .*;/)?.[0] || '';
+const escapeHtml = new Function(`return ${fnSource('escapeHtml')}`)();
+
+async function listWithError(message) {
+    const button = { listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; } };
+    const tbody = {
+        innerHTML: '',
+        querySelector(sel) {
+            return sel === '.nc-dbx-setup-btn' && this.innerHTML.includes('nc-dbx-setup-btn') ? button : null;
+        },
+    };
+    const panel = { source: 'dropbox:dropbox_1', selectedItems: new Set() };
+    const ran = [];
+    let opened = 0;
+    const scope = {
+        ncState: { panels: { left: panel } },
+        document: { getElementById: (id) => (id === 'nc-left-tbody' ? tbody : null) },
+        window: { openDropboxSetupGuide: () => { opened++; } },
+        console: { error: () => {} },
+        t: (k, f) => (k === 'nc_dbx_key_missing' ? dicts.tr[k] + ' <b>' : dicts.tr[k] || f || k),
+        escapeHtml,
+        callApp: async () => { throw new Error(message); },
+        getSourceLabel: () => '', isComputerRoot: () => false, getVisibleColumnCount: () => 5,
+        updateProviderBadge: () => {}, renderBreadcrumbs: () => {}, applyColumnConfig: () => {},
+        applyFilter: () => {}, refreshPanelDiffMarks: () => {},
+        updatePanelFooter: () => ran.push('footer'), updateDiffBanner: () => ran.push('banner'),
+        isHostKeyMismatchError: () => false, isRemoteProfileSource: () => false,
+        retryPanelAfterHostKeyMismatch: () => {},
+    };
+    const loadPanel = new Function(...Object.keys(scope),
+        `${markerDecl}\n${fnSource('ncErrorText')}\nreturn ${fnSource('loadPanel')}`)(...Object.values(scope));
+    await loadPanel('left', '/');
+    assert.deepEqual(ran, ['footer', 'banner'], 'the rest of the error handling must run');
+    assert.equal(panel.isLoading, false);
+    return { html: tbody.innerHTML, button, opened: () => opened };
+}
+
+const missing = await listWithError('[DROPBOX_APP_KEY_MISSING] Dropbox anahtarı eksik.');
+assert.ok(missing.html.includes(escapeHtml(dicts.tr.nc_dbx_key_missing + ' <b>')), 'localized, escaped message');
+assert.ok(!missing.html.includes('DROPBOX_APP_KEY_MISSING'), 'the code is not shown');
+assert.ok(/<button type="button" class="btn [^"]*nc-dbx-setup-btn"/.test(missing.html));
+assert.ok(missing.html.includes(dicts.tr.nc_dbx_open_setup));
+assert.ok(!/onclick/i.test(missing.html));
+missing.button.listeners.click();
+assert.equal(missing.opened(), 1, 'the button opens the Dropbox guide');
+
+const other = await listWithError('kaynak doğrulanamadı: dropbox:dropbox_1');
+assert.ok(other.html.includes(`${dicts.tr.title_error}: kaynak doğrulanamadı: dropbox:dropbox_1`));
+assert.ok(!other.html.includes('<button'), 'other errors get no button');
+
 console.log('✅ Dropbox app key tests passed.');

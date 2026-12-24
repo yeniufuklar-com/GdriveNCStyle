@@ -2218,6 +2218,8 @@
   "nc_dropbox_accounts_group": "Dropbox ({count} λογαριασμοί)",
   "nc_add_dropbox_full": "➕ Προσθήκη νέου λογαριασμού Full Dropbox...",
   "nc_add_dropbox_app_folder": "➕ Προσθήκη νέου λογαριασμού App Folder...",
+  "nc_dbx_key_missing": "Λείπει το κλειδί του Dropbox. Εισαγάγετε το κλειδί σας από την οθόνη ρύθμισης, πληκτρολογώντας το ή από αρχείο.",
+  "nc_dbx_open_setup": "Άνοιγμα ρύθμισης",
   "log_ui_tabncommander_dropbox_add": "NCommander: Προσθήκη νέου λογαριασμού Dropbox...",
   "guide_tab_google": "Google Drive",
   "guide_tab_dropbox": "Dropbox",

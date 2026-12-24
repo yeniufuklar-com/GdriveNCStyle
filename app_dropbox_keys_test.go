@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"gdrive_mirror_wails/pkg/appdir"
@@ -116,4 +117,28 @@ func TestSavingDropboxKeysReconnectsAccounts(t *testing.T) {
 		_, err := a.ncManager.GetSource("dropbox:dropbox_1")
 		return err == nil
 	})
+}
+
+// The frontend offers the setup guide only for the coded missing-key error.
+func TestNCListEntriesCodesAMissingDropboxKey(t *testing.T) {
+	dir := cleanDropboxFiles(t)
+	if err := os.WriteFile(filepath.Join(dir, dropbox.AccountsFileName),
+		[]byte(`[{"id":"dropbox_1","access_mode":"full","email":"user@example.com","token_path":"tokens/token_dropbox_1.json"},`+
+			`{"id":"dropbox_2","access_mode":"full","email":"other@example.com","app_key":"testfullkey0001","token_path":"tokens/token_dropbox_2.json"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := isolateApp(t, NewApp())
+	a.ncManager = ncommander.NewManager(nil, nil, nil)
+
+	_, err := a.NCListEntries("dropbox:dropbox_1", "/")
+	if err == nil || !strings.HasPrefix(err.Error(), "[DROPBOX_APP_KEY_MISSING]") {
+		t.Fatalf("account without key: err = %v", err)
+	}
+	// Unknown account, and an account with its own key but no token file.
+	for _, source := range []string{"dropbox:dropbox_9", "dropbox:dropbox_2"} {
+		_, err := a.NCListEntries(source, "/")
+		if err == nil || err.Error() != "kaynak doğrulanamadı: "+source {
+			t.Fatalf("%s: err = %v", source, err)
+		}
+	}
 }

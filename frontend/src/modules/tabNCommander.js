@@ -2445,6 +2445,9 @@ export function setActivePanel(panelId) {
     updateSortIndicators(panelId);
 }
 
+// Set by App.NCListEntries for a Dropbox account without a usable app key.
+const DROPBOX_KEY_MISSING_MARKER = '[DROPBOX_APP_KEY_MISSING]';
+
 /**
  * Load directory contents for a panel
  */
@@ -2501,7 +2504,12 @@ export async function loadPanel(panelId, targetPath, keepSelection = false) {
         panel.entries = [];
         panel.filteredEntries = [];
         if (tbody) {
-            tbody.innerHTML = `<tr><td colspan="${getVisibleColumnCount(panelId)}" class="nc-error-cell">⚠️ ${escapeHtml(t('title_error', 'Hata'))}: ${escapeHtml(err.message || String(err))}</td></tr>`;
+            const keyMissing = ncErrorText(err).includes(DROPBOX_KEY_MISSING_MARKER);
+            const detail = keyMissing
+                ? `${escapeHtml(t('nc_dbx_key_missing', 'Dropbox anahtarı eksik. Kurulum ekranından anahtarınızı girin veya içe aktarın.'))}<br><button type="button" class="btn btn-primary btn-compact nc-dbx-setup-btn">${escapeHtml(t('nc_dbx_open_setup', 'Kurulumu Aç'))}</button>`
+                : `${escapeHtml(t('title_error', 'Hata'))}: ${escapeHtml(err.message || String(err))}`;
+            tbody.innerHTML = `<tr><td colspan="${getVisibleColumnCount(panelId)}" class="nc-error-cell">⚠️ ${detail}</td></tr>`;
+            tbody.querySelector?.('.nc-dbx-setup-btn')?.addEventListener('click', () => window.openDropboxSetupGuide?.());
         }
         updatePanelFooter(panelId);
         panel.diffMarks = null;

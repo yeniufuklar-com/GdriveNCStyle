@@ -2218,6 +2218,8 @@
   "nc_dropbox_accounts_group": "Dropbox ({count} Konten)",
   "nc_add_dropbox_full": "➕ Neues Full Dropbox-Konto hinzufügen...",
   "nc_add_dropbox_app_folder": "➕ Neues App Folder-Konto hinzufügen...",
+  "nc_dbx_key_missing": "Der Dropbox-App-Schlüssel fehlt. Geben Sie Ihren Schlüssel im Einrichtungsfenster ein oder importieren Sie ihn.",
+  "nc_dbx_open_setup": "Einrichtung öffnen",
   "log_ui_tabncommander_dropbox_add": "NCommander: Neues Dropbox-Konto wird hinzugefügt...",
   "guide_tab_google": "Google Drive",
   "guide_tab_dropbox": "Dropbox",

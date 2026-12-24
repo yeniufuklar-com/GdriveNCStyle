@@ -5,6 +5,9 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+### Fixed
+- App Key'i olmayan bir Dropbox hesabı panelde açıldığında "kaynak doğrulanamadı" yerine anahtarın eksik olduğu yazılır ve **Kurulumu Aç** düğmesi Dropbox kurulum sekmesini açar.
+
 ## [3.12.0] - 2026-12-23
 
 ### ⚠️ Yükseltmeden önce okuyun

@@ -2218,6 +2218,8 @@
   "nc_dropbox_accounts_group": "Dropbox ({count} аккаунтов)",
   "nc_add_dropbox_full": "➕ Добавить новый аккаунт Full Dropbox...",
   "nc_add_dropbox_app_folder": "➕ Добавить новый аккаунт App Folder...",
+  "nc_dbx_key_missing": "Отсутствует ключ Dropbox. Введите или импортируйте ключ на экране настройки.",
+  "nc_dbx_open_setup": "Открыть настройку",
   "log_ui_tabncommander_dropbox_add": "NCommander: Добавление нового аккаунта Dropbox...",
   "guide_tab_google": "Google Drive",
   "guide_tab_dropbox": "Dropbox",

@@ -2218,6 +2218,8 @@
   "nc_dropbox_accounts_group": "Dropbox ({count} Hesap)",
   "nc_add_dropbox_full": "➕ Yeni Full Dropbox Hesabı Ekle...",
   "nc_add_dropbox_app_folder": "➕ Yeni App Folder Hesabı Ekle...",
+  "nc_dbx_key_missing": "Dropbox anahtarı eksik. Kurulum ekranından anahtarınızı girin veya içe aktarın.",
+  "nc_dbx_open_setup": "Kurulumu Aç",
   "log_ui_tabncommander_dropbox_add": "NCommander: Yeni Dropbox hesabı ekleniyor...",
   "guide_tab_google": "Google Drive",
   "guide_tab_dropbox": "Dropbox",

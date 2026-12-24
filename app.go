@@ -2204,12 +2204,51 @@ func (a *App) RenameDriveFolder(folderID string, newName string) error {
 
 // --- NCOMMANDER WAILS API METHODS ---
 
+var errSourceNotAuthenticated = errors.New("kaynak doğrulanamadı")
+
+// The bracketed code is the contract with the frontend, which shows its own
+// localized text and a setup button for it.
+var errDropboxKeyMissing = errors.New("[DROPBOX_APP_KEY_MISSING] Dropbox anahtarı eksik. Kurulum ekranından anahtarınızı girin veya içe aktarın.")
+
 // NCGetDrives returns all available local Windows drives
 func (a *App) NCGetDrives() []ncommander.FileEntry {
 	if a.ncManager == nil {
 		return ncommander.GetDrives()
 	}
 	return a.ncManager.GetDrives()
+}
+
+// connectDropboxSource registers a "dropbox:<account>" source. It returns the
+// failure, already logged, so the listing can tell a missing app key apart.
+func (a *App) connectDropboxSource(source string) error {
+	accID := ""
+	if i := strings.Index(source, ":"); i >= 0 {
+		accID = strings.TrimSpace(source[i+1:])
+	}
+	if accID == "" {
+		a.LogToUI("ERROR", "Dropbox kaynağı için hesap kimliği belirtilmedi")
+		return errSourceNotAuthenticated
+	}
+	m := a.dropboxAccounts()
+	prof, err := m.GetAccount(accID)
+	if err != nil {
+		a.LogToUI("ERROR", i18n.Tf("log_app_046", "Dropbox hesabı doğrulanamadı (%s): %v", accID, err))
+		return err
+	}
+	if a.ncManager == nil {
+		a.LogToUI("ERROR", "NCommander yöneticisi başlatılmadı")
+		return errSourceNotAuthenticated
+	}
+	if _, getErr := a.ncManager.GetSource(source); getErr == nil {
+		return nil
+	}
+	client, err := m.ClientForAccount(a.opCtx(), prof.ID)
+	if err != nil {
+		a.LogToUI("ERROR", i18n.Tf("log_app_046", "Dropbox hesabı doğrulanamadı (%s): %v", prof.ID, err))
+		return err
+	}
+	a.ncManager.RegisterDropboxAccount(prof.ID, prof.Email, prof.AccessMode, client)
+	return nil
 }
 
 func (a *App) ensureSourceAuthenticated(sourceKind string) bool {
@@ -2237,35 +2276,7 @@ func (a *App) ensureSourceAuthenticated(sourceKind string) bool {
 	}
 
 	if k == "dropbox" || strings.HasPrefix(k, "dropbox:") {
-		if k == "dropbox" {
-			a.LogToUI("ERROR", "Dropbox kaynağı için hesap kimliği belirtilmedi")
-			return false
-		}
-		accID := strings.TrimSpace(trimmed[len("dropbox:"):])
-		if accID == "" {
-			a.LogToUI("ERROR", "Dropbox kaynağı için hesap kimliği belirtilmedi")
-			return false
-		}
-		m := a.dropboxAccounts()
-		prof, err := m.GetAccount(accID)
-		if err != nil {
-			a.LogToUI("ERROR", i18n.Tf("log_app_046", "Dropbox hesabı doğrulanamadı (%s): %v", accID, err))
-			return false
-		}
-		if a.ncManager == nil {
-			a.LogToUI("ERROR", "NCommander yöneticisi başlatılmadı")
-			return false
-		}
-		if _, getErr := a.ncManager.GetSource(trimmed); getErr == nil {
-			return true
-		}
-		client, err := m.ClientForAccount(a.opCtx(), prof.ID)
-		if err != nil {
-			a.LogToUI("ERROR", i18n.Tf("log_app_046", "Dropbox hesabı doğrulanamadı (%s): %v", prof.ID, err))
-			return false
-		}
-		a.ncManager.RegisterDropboxAccount(prof.ID, prof.Email, prof.AccessMode, client)
-		return true
+		return a.connectDropboxSource(trimmed) == nil
 	}
 
 	profID := trimmed
@@ -2613,7 +2624,17 @@ func (a *App) RefreshDropboxAccountQuota(accountID string) (*dropbox.AccountProf
 
 // NCListEntries lists files and folders for the given source kind and path
 func (a *App) NCListEntries(sourceKind string, targetPath string) ([]ncommander.FileEntry, error) {
-	if !a.ensureSourceAuthenticated(sourceKind) {
+	authenticated := false
+	if trimmed := strings.TrimSpace(sourceKind); strings.HasPrefix(strings.ToLower(trimmed), "dropbox:") {
+		err := a.connectDropboxSource(trimmed)
+		if errors.Is(err, dropbox.ErrNotConfigured) {
+			return nil, errDropboxKeyMissing
+		}
+		authenticated = err == nil
+	} else {
+		authenticated = a.ensureSourceAuthenticated(sourceKind)
+	}
+	if !authenticated {
 		return nil, fmt.Errorf("kaynak doğrulanamadı: %s", sourceKind)
 	}
 	entries, err := a.ncManager.ListEntries(a.opCtx(), sourceKind, targetPath)

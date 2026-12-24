@@ -2218,6 +2218,8 @@
   "nc_dropbox_accounts_group": "Dropbox ({count} حسابات)",
   "nc_add_dropbox_full": "➕ إضافة حساب Full Dropbox جديد...",
   "nc_add_dropbox_app_folder": "➕ إضافة حساب App Folder جديد...",
+  "nc_dbx_key_missing": "مفتاح Dropbox مفقود. أدخل مفتاحك أو استورده من شاشة الإعداد.",
+  "nc_dbx_open_setup": "فتح الإعداد",
   "log_ui_tabncommander_dropbox_add": "NCommander: جارٍ إضافة حساب Dropbox جديد...",
   "guide_tab_google": "Google Drive",
   "guide_tab_dropbox": "Dropbox",

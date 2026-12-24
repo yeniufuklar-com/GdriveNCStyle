@@ -2218,6 +2218,8 @@
   "nc_dropbox_accounts_group": "Dropbox ({count} حساب)",
   "nc_add_dropbox_full": "➕ افزودن حساب Full Dropbox جدید...",
   "nc_add_dropbox_app_folder": "➕ افزودن حساب App Folder جدید...",
+  "nc_dbx_key_missing": "کلید Dropbox وجود ندارد. کلید خود را از صفحه راه‌اندازی وارد یا درون‌ریزی کنید.",
+  "nc_dbx_open_setup": "باز کردن راه‌اندازی",
   "log_ui_tabncommander_dropbox_add": "NCommander: در حال افزودن حساب جدید Dropbox...",
   "guide_tab_google": "Google Drive",
   "guide_tab_dropbox": "Dropbox",
