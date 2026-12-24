@@ -110,6 +110,7 @@
   "log_all_deselected": "Tüm seçimler kaldırıldı.",
   "log_all_selected": "Tüm görünen klasörler seçildi.",
   "log_download_starting": "{count} klasör hedefli indirme senkronizasyonu başlatılıyor...",
+  "log_ftp_001": "FTP: %s IPv6 üzerinden yanıt vermedi, IPv4 ile devam ediliyor.",
   "log_items_dropped": "Sürükle & Bırak ile {count} adet öğe listeye eklendi.",
   "log_lang_changed": "Dil değiştirildi: {lang}",
   "log_list_cleared": "Yüklenecek klasörler listesi temizlendi.",

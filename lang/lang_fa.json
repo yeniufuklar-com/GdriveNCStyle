@@ -110,6 +110,7 @@
   "log_all_deselected": "تمامی انتخاب‌ها لغو شدند.",
   "log_all_selected": "تمامی پوشه‌های قابل مشاهده انتخاب شدند.",
   "log_download_starting": "شروع دانلود همگام‌سازی برای {count} پوشه...",
+  "log_ftp_001": "FTP: %s از طریق IPv6 پاسخ نداد، با IPv4 ادامه داده می‌شود.",
   "log_items_dropped": "{count} مورد از طریق کشیدن و رها کردن به فهرست بارگذاری اضافه شد.",
   "log_lang_changed": "تغییر زبان: {lang}",
   "log_list_cleared": "لیست آپلود پاکسازی شد.",

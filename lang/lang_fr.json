@@ -110,6 +110,7 @@
   "log_all_deselected": "Toutes les sélections ont été retirées.",
   "log_all_selected": "Tous les dossiers visibles sélectionnés.",
   "log_download_starting": "Démarrage du téléchargement pour {count} dossiers...",
+  "log_ftp_001": "FTP : %s n'a pas répondu en IPv6, poursuite en IPv4.",
   "log_items_dropped": "{count} élément(s) ajouté(s) à la liste de téléversement par glisser-déposer.",
   "log_lang_changed": "Langue changée: {lang}",
   "log_list_cleared": "Liste d'envoi vidée.",

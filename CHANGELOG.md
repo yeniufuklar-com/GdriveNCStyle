@@ -5,6 +5,9 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+### Fixed
+- Alan adıyla tanımlı FTP/FTPS hesabında IPv6 veri bağlantısı çalışmazsa program bir kez IPv4 ile yeniden dener ve o sunucuda 1 saat IPv4 kullanır. Hesapta alan adı kalır, FTPS sertifikası alan adıyla doğrulanır; geçiş İşlem Günlüğü'ne yazılır.
+
 ## [3.12.1] - 2026-12-24
 
 > Aşağıdaki röle düzeltmeleri için **röle sunucusunun da güncellenmesi** gerekir.

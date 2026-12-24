@@ -110,6 +110,7 @@
   "log_all_deselected": "Todas las selecciones eliminadas.",
   "log_all_selected": "Todas las carpetas visibles seleccionadas.",
   "log_download_starting": "Iniciando descarga de sincronización para {count} carpetas...",
+  "log_ftp_001": "FTP: %s no respondió por IPv6, se continúa con IPv4.",
   "log_items_dropped": "{count} elemento(s) agregado(s) a la lista de subida mediante arrastrar y soltar.",
   "log_lang_changed": "Idioma cambiado: {lang}",
   "log_list_cleared": "Lista de subida limpiada.",

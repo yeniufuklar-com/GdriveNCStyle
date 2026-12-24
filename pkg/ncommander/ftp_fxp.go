@@ -28,12 +28,19 @@ func dialFXPControl(ctx context.Context, profile config.RemoteServerProfile) (*F
 	if port == 0 {
 		port = 21
 	}
-	addr := fmt.Sprintf("%s:%d", profile.Host, port)
+	addr := ftpHostAddr(profile.Host, port)
+	// PASV/PORT carry IPv4 addresses only.
+	dialAddr := addr
+	if !ftpIsIPLiteral(profile.Host) {
+		if ip, err := ftpLookupIPv4(ctx, profile.Host); err == nil {
+			dialAddr = net.JoinHostPort(ip.String(), strconv.Itoa(port))
+		}
+	}
 
 	var d net.Dialer
 	d.Timeout = 15 * time.Second
 
-	rawConn, err := d.DialContext(ctx, "tcp", addr)
+	rawConn, err := d.DialContext(ctx, "tcp", dialAddr)
 	if err != nil {
 		return nil, fmt.Errorf("FTP bağlantı hatası (%s): %w", addr, err)
 	}

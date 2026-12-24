@@ -110,6 +110,7 @@
   "log_all_deselected": "All selections removed.",
   "log_all_selected": "All visible folders selected.",
   "log_download_starting": "Starting download sync for {count} folders...",
+  "log_ftp_001": "FTP: %s did not respond over IPv6, continuing with IPv4.",
   "log_items_dropped": "{count} item(s) added to the upload list via Drag & Drop.",
   "log_lang_changed": "Language changed: {lang}",
   "log_list_cleared": "Upload list cleared.",

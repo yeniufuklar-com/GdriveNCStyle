@@ -363,7 +363,9 @@ func (m *Manager) RegisterRemoteProfile(profile config.RemoteServerProfile) File
 		}
 		src = gdSrc
 	} else {
-		src = NewFTPFileSource(profile)
+		ftpSrc := NewFTPFileSource(profile)
+		ftpSrc.SetLogger(m.logCurrent)
+		src = ftpSrc
 	}
 
 	m.remoteSources[profile.ID] = src
@@ -457,6 +459,7 @@ func (m *Manager) TestConnection(ctx context.Context, profile config.RemoteServe
 	} else {
 		ftpSrc := NewFTPFileSource(profile)
 		defer ftpSrc.Close()
+		ftpSrc.SetLogger(m.logCurrent)
 		src = ftpSrc
 	}
 
@@ -1518,6 +1521,13 @@ func (m *Manager) shareLogger() func(string, string) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.logger
+}
+
+// logCurrent writes to whatever logger is set at call time (SetCallbacks).
+func (m *Manager) logCurrent(level, msg string) {
+	if logger := m.shareLogger(); logger != nil {
+		logger(level, msg)
+	}
 }
 
 // GetShareLinks returns the web links of the given Drive items.

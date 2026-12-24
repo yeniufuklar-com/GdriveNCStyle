@@ -110,6 +110,7 @@
   "log_all_deselected": "تم إلغاء تحديد جميع المجلدات.",
   "log_all_selected": "تم تحديد جميع المجلدات الظاهرة.",
   "log_download_starting": "جاري بدء تنزيل المزامنة لـ {count} مجلدات...",
+  "log_ftp_001": "FTP: لم يستجب %s عبر IPv6، تتم المتابعة عبر IPv4.",
   "log_items_dropped": "تمت إضافة {count} عنصر/عناصر إلى قائمة الرفع عبر السحب والإفلات.",
   "log_lang_changed": "تم تغيير اللغة: {lang}",
   "log_list_cleared": "تم مسح قائمة الرفع.",

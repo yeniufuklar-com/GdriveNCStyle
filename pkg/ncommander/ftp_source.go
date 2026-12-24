@@ -7,10 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/netip"
 	"net/textproto"
 	"os"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,8 +41,20 @@ type FTPFileSource struct {
 	closed   bool
 	// gen is bumped by ResetConnections; connections dialed under an older
 	// generation are closed instead of being returned to the pool.
-	gen     uint64
-	connGen map[*ftp.ServerConn]uint64
+	gen      uint64
+	connInfo map[*ftp.ServerConn]ftpConnInfo
+	// freed wakes a caller waiting at maxConns when a connection was closed
+	// instead of being pooled.
+	freed  chan struct{}
+	logger func(level, msg string)
+}
+
+type ftpConnInfo struct {
+	gen uint64
+	v6  bool
+	// byIPv4 marks a connection dialed to the A record instead of the host
+	// name; it is retired with the IPv4 preference.
+	byIPv4 bool
 }
 
 func NewFTPFileSource(profile config.RemoteServerProfile) *FTPFileSource {
@@ -54,6 +69,7 @@ func NewFTPFileSource(profile config.RemoteServerProfile) *FTPFileSource {
 		profile:  profile,
 		pool:     make(chan *ftp.ServerConn, maxConns),
 		maxConns: maxConns,
+		freed:    make(chan struct{}, maxConns),
 	}
 }
 
@@ -65,8 +81,21 @@ func (s *FTPFileSource) GetProfile() config.RemoteServerProfile {
 	return s.profile
 }
 
+// dialNewConn dials the IPv4 address the server is preferred on, else the host
+// name.
 func (s *FTPFileSource) dialNewConn() (*ftp.ServerConn, error) {
-	addr := fmt.Sprintf("%s:%d", s.profile.Host, s.profile.Port)
+	ip, _ := ftpPreferredIPv4(s.profile.Host, s.profile.Port)
+	return s.dialConn(ip)
+}
+
+// dialConn connects to ip, or to the host name when ip is the zero value. The
+// certificate is always checked against the host name.
+func (s *FTPFileSource) dialConn(ip netip.Addr) (*ftp.ServerConn, error) {
+	addr := ftpHostAddr(s.profile.Host, s.profile.Port)
+	dialAddr := addr
+	if ip.IsValid() {
+		dialAddr = net.JoinHostPort(ip.String(), strconv.Itoa(s.profile.Port))
+	}
 	opts := []ftp.DialOption{
 		ftp.DialWithTimeout(15 * time.Second),
 		ftp.DialWithDisabledEPSV(!s.profile.Passive),
@@ -87,8 +116,12 @@ func (s *FTPFileSource) dialNewConn() (*ftp.ServerConn, error) {
 		}))
 	}
 
-	c, err := ftp.Dial(addr, opts...)
+	c, err := ftp.Dial(dialAddr, opts...)
 	if err != nil {
+		var reply *textproto.Error
+		if ip.IsValid() && !errors.As(err, &reply) && (pin == nil || pin.lastErr() == nil) {
+			ftpForgetIPv4(s.profile.Host, s.profile.Port)
+		}
 		if pin != nil {
 			if pinErr := pin.lastErr(); pinErr != nil {
 				return nil, fmt.Errorf("FTPS sunucu sertifikası doğrulanamadı (%s): %w", addr, pinErr)
@@ -115,26 +148,46 @@ func (s *FTPFileSource) dialNewConn() (*ftp.ServerConn, error) {
 }
 
 func (s *FTPFileSource) acquireConn(ctx context.Context) (*ftp.ServerConn, error) {
+	return s.acquire(ctx, netip.Addr{})
+}
+
+// acquire is acquireConn that, with a valid forced address, only hands out an
+// IPv4 connection.
+func (s *FTPFileSource) acquire(ctx context.Context, forced netip.Addr) (*ftp.ServerConn, error) {
+	var pooled *ftp.ServerConn
 	for {
-		s.mu.Lock()
-		if s.closed {
+		ip := forced
+		if !ip.IsValid() {
+			ip, _ = ftpPreferredIPv4(s.profile.Host, s.profile.Port)
+		}
+		if pooled != nil {
+			s.mu.Lock()
+			info := s.connInfo[pooled]
 			s.mu.Unlock()
+			usable := !info.byIPv4
+			if ip.IsValid() {
+				usable = !info.v6
+			}
+			if usable && pooled.NoOp() == nil {
+				return pooled, nil
+			}
+			s.mu.Lock()
+			s.closeConnLocked(pooled)
+			s.mu.Unlock()
+			pooled = nil
+		}
+
+		s.mu.Lock()
+		closed := s.closed
+		s.mu.Unlock()
+		if closed {
 			return nil, fmt.Errorf("FTP bağlantı havuzu kapatıldı")
 		}
-		s.mu.Unlock()
 
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case c := <-s.pool:
-			if err := c.NoOp(); err == nil {
-				return c, nil
-			}
-			_ = c.Quit()
-			s.mu.Lock()
-			s.curConns--
-			delete(s.connGen, c)
-			s.mu.Unlock()
+		case pooled = <-s.pool:
 			continue
 		default:
 		}
@@ -150,18 +203,19 @@ func (s *FTPFileSource) acquireConn(ctx context.Context) (*ftp.ServerConn, error
 			gen := s.gen
 			s.mu.Unlock()
 
-			c, err := s.dialNewConn()
+			c, err := s.dialConn(ip)
 			if err != nil {
 				s.mu.Lock()
 				s.curConns--
+				s.signalFreedLocked()
 				s.mu.Unlock()
 				return nil, err
 			}
 			s.mu.Lock()
-			if s.connGen == nil {
-				s.connGen = make(map[*ftp.ServerConn]uint64)
+			if s.connInfo == nil {
+				s.connInfo = make(map[*ftp.ServerConn]ftpConnInfo)
 			}
-			s.connGen[c] = gen
+			s.connInfo[c] = ftpConnInfo{gen: gen, v6: ftpIsIPv6Conn(c), byIPv4: ip.IsValid()}
 			s.mu.Unlock()
 			return c, nil
 		}
@@ -170,16 +224,23 @@ func (s *FTPFileSource) acquireConn(ctx context.Context) (*ftp.ServerConn, error
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case c := <-s.pool:
-			if err := c.NoOp(); err == nil {
-				return c, nil
-			}
-			_ = c.Quit()
-			s.mu.Lock()
-			s.curConns--
-			delete(s.connGen, c)
-			s.mu.Unlock()
+		case pooled = <-s.pool:
+		case <-s.freed:
 		}
+	}
+}
+
+func (s *FTPFileSource) closeConnLocked(c *ftp.ServerConn) {
+	_ = c.Quit()
+	s.curConns--
+	delete(s.connInfo, c)
+	s.signalFreedLocked()
+}
+
+func (s *FTPFileSource) signalFreedLocked() {
+	select {
+	case s.freed <- struct{}{}:
+	default:
 	}
 }
 
@@ -187,23 +248,21 @@ func (s *FTPFileSource) releaseConn(c *ftp.ServerConn, opErr error) {
 	if c == nil {
 		return
 	}
+	_, preferIPv4 := ftpPreferredIPv4(s.profile.Host, s.profile.Port)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.closed || opErr != nil || s.connGen[c] != s.gen {
-		_ = c.Quit()
-		s.curConns--
-		delete(s.connGen, c)
+	info := s.connInfo[c]
+	if s.closed || opErr != nil || info.gen != s.gen || (preferIPv4 && info.v6) {
+		s.closeConnLocked(c)
 		return
 	}
 
 	select {
 	case s.pool <- c:
 	default:
-		_ = c.Quit()
-		s.curConns--
-		delete(s.connGen, c)
+		s.closeConnLocked(c)
 	}
 }
 
@@ -228,10 +287,8 @@ func (s *FTPFileSource) drainPool() {
 	for {
 		select {
 		case c := <-s.pool:
-			_ = c.Quit()
 			s.mu.Lock()
-			s.curConns--
-			delete(s.connGen, c)
+			s.closeConnLocked(c)
 			s.mu.Unlock()
 		default:
 			return
@@ -271,22 +328,20 @@ func ftpListEntry(cleanPath string, entry *ftp.Entry) FileEntry {
 }
 
 func (s *FTPFileSource) List(ctx context.Context, targetPath string) (results []FileEntry, err error) {
-	c, acqErr := s.acquireConn(ctx)
-	if acqErr != nil {
-		return nil, acqErr
-	}
-	defer func() {
-		s.releaseConn(c, err)
-	}()
-
 	cleanPath := s.normalizeFTPPath(targetPath)
 	if cleanPath == "" {
 		cleanPath = "/"
 	}
 
-	entries, listErr := c.List(cleanPath)
-	if listErr != nil {
-		err = fmt.Errorf("FTP listeleme hatası (%s): %w", cleanPath, listErr)
+	var entries []*ftp.Entry
+	err = s.withConn(ctx, ftpRetry{listing: true}, func(c *ftp.ServerConn) error {
+		var listErr error
+		if entries, listErr = c.List(cleanPath); listErr != nil {
+			return fmt.Errorf("FTP listeleme hatası (%s): %w", cleanPath, listErr)
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 
@@ -308,139 +363,118 @@ func (s *FTPFileSource) List(ctx context.Context, targetPath string) (results []
 	return results, nil
 }
 
-func (s *FTPFileSource) Download(ctx context.Context, remotePath string, target io.Writer, progress func(transferred int64, total int64)) (err error) {
-	c, acqErr := s.acquireConn(ctx)
-	if acqErr != nil {
-		return acqErr
-	}
-	defer func() {
-		s.releaseConn(c, err)
-	}()
-
+func (s *FTPFileSource) Download(ctx context.Context, remotePath string, target io.Writer, progress func(transferred int64, total int64)) error {
 	cleanPath := s.normalizeFTPPath(remotePath)
-	resp, retrErr := c.Retr(cleanPath)
-	if retrErr != nil {
-		err = fmt.Errorf("FTP indirme hatası (%s): %w", cleanPath, retrErr)
-		return err
-	}
-	defer resp.Close()
-
-	bufPtr := ftpIOBufPool.Get().(*[]byte)
-	defer ftpIOBufPool.Put(bufPtr)
-	buf := *bufPtr
-	var transferred int64
-
-	for {
-		if ctx != nil && ctx.Err() != nil {
-			err = ctx.Err()
-			return err
+	received := false
+	return s.withConn(ctx, ftpRetry{repeatable: func() bool { return !received }}, func(c *ftp.ServerConn) error {
+		resp, retrErr := c.Retr(cleanPath)
+		if retrErr != nil {
+			return fmt.Errorf("FTP indirme hatası (%s): %w", cleanPath, retrErr)
 		}
+		defer resp.Close()
 
-		n, rErr := resp.Read(buf)
-		if n > 0 {
-			wN, wErr := target.Write(buf[:n])
-			if wErr != nil {
-				err = wErr
-				return err
+		bufPtr := ftpIOBufPool.Get().(*[]byte)
+		defer ftpIOBufPool.Put(bufPtr)
+		buf := *bufPtr
+		var transferred int64
+
+		for {
+			if ctx != nil && ctx.Err() != nil {
+				return ctx.Err()
 			}
-			if wN < n {
-				err = io.ErrShortWrite
-				return err
+
+			n, rErr := resp.Read(buf)
+			if n > 0 {
+				received = true
+				wN, wErr := target.Write(buf[:n])
+				if wErr != nil {
+					return wErr
+				}
+				if wN < n {
+					return io.ErrShortWrite
+				}
+				transferred += int64(wN)
+				if progress != nil {
+					progress(transferred, -1)
+				}
 			}
-			transferred += int64(wN)
-			if progress != nil {
-				progress(transferred, -1)
+			if rErr != nil {
+				if rErr == io.EOF {
+					return nil
+				}
+				return rErr
 			}
 		}
-		if rErr != nil {
-			if rErr == io.EOF {
-				break
-			}
-			err = rErr
-			return err
-		}
-	}
-
-	return nil
+	})
 }
 
-func (s *FTPFileSource) Upload(ctx context.Context, source io.Reader, remotePath string, totalBytes int64, modTime *time.Time, progress func(transferred int64, total int64)) (err error) {
-	c, acqErr := s.acquireConn(ctx)
-	if acqErr != nil {
-		return acqErr
-	}
-	defer func() {
-		s.releaseConn(c, err)
-	}()
-
+func (s *FTPFileSource) Upload(ctx context.Context, source io.Reader, remotePath string, totalBytes int64, modTime *time.Time, progress func(transferred int64, total int64)) error {
 	cleanPath := s.normalizeFTPPath(remotePath)
 	parentDir := path.Dir(cleanPath)
 
-	partPath := fmt.Sprintf("%s.part.%d", cleanPath, fsutil.UniqueNano())
-
 	upReader, cr, readCalled := newFTPUploadReader(ctx, source, totalBytes, progress)
 
-	bufferedCr := bufio.NewReaderSize(upReader, 1024*1024)
-	var ensureParent func() error
-	if parentDir != "/" && parentDir != "." {
-		ensureParent = func() error { return s.createDirRecursive(c, parentDir) }
-	}
-	storErr := storWithParentFallback(
-		func() error { return c.Stor(partPath, bufferedCr) },
-		readCalled,
-		ensureParent,
-	)
-	if storErr != nil {
-		_ = c.Delete(partPath)
-		err = fmt.Errorf("FTP yükleme hatası (%s): %w", cleanPath, storErr)
-		return err
-	}
+	return s.withConn(ctx, ftpRetry{repeatable: func() bool { return !readCalled() }}, func(c *ftp.ServerConn) error {
+		partPath := fmt.Sprintf("%s.part.%d", cleanPath, fsutil.UniqueNano())
 
-	if totalBytes >= 0 && cr.transferred != totalBytes {
-		_ = c.Delete(partPath)
-		err = fmt.Errorf("eksik FTP yazımı: beklenen %d, yazılan %d bayt", totalBytes, cr.transferred)
-		return err
-	}
-
-	// Rename .part to destination
-	keepPart, commitErr := commitPartUpload(partPath, cleanPath,
-		[]func(from, to string) error{c.Rename}, c.Delete)
-	if commitErr != nil {
-		if !keepPart {
-			_ = c.Delete(partPath)
+		bufferedCr := bufio.NewReaderSize(upReader, 1024*1024)
+		var ensureParent func() error
+		if parentDir != "/" && parentDir != "." {
+			ensureParent = func() error { return s.createDirRecursive(c, parentDir) }
 		}
-		err = fmt.Errorf("FTP: %w", commitErr)
-		return err
-	}
+		storErr := storWithParentFallback(
+			func() error { return c.Stor(partPath, bufferedCr) },
+			readCalled,
+			ensureParent,
+		)
+		if storErr != nil {
+			_ = c.Delete(partPath)
+			return fmt.Errorf("FTP yükleme hatası (%s): %w", cleanPath, storErr)
+		}
 
-	return nil
+		if totalBytes >= 0 && cr.transferred != totalBytes {
+			_ = c.Delete(partPath)
+			return fmt.Errorf("eksik FTP yazımı: beklenen %d, yazılan %d bayt", totalBytes, cr.transferred)
+		}
+
+		// Rename .part to destination
+		keepPart, commitErr := commitPartUpload(partPath, cleanPath,
+			[]func(from, to string) error{c.Rename}, c.Delete)
+		if commitErr != nil {
+			if !keepPart {
+				_ = c.Delete(partPath)
+			}
+			return fmt.Errorf("FTP: %w", commitErr)
+		}
+
+		return nil
+	})
 }
 
-func (s *FTPFileSource) Delete(ctx context.Context, itemPath string) (err error) {
-	c, acqErr := s.acquireConn(ctx)
-	if acqErr != nil {
-		return acqErr
-	}
-	defer func() {
-		s.releaseConn(c, err)
-	}()
-
+func (s *FTPFileSource) Delete(ctx context.Context, itemPath string) error {
 	cleanPath := s.normalizeFTPPath(itemPath)
+	removed := false
+	retry := ftpRetry{listing: true, repeatable: func() bool { return !removed }}
 
-	// Try file delete first
-	err = c.Delete(cleanPath)
-	if err == nil {
-		return nil
-	}
+	return s.withConn(ctx, retry, func(c *ftp.ServerConn) error {
+		// Try file delete first
+		if c.Delete(cleanPath) == nil {
+			return nil
+		}
 
-	// If file delete failed, try directory recursive delete
-	err = c.RemoveDirRecur(cleanPath)
-	if err == nil {
-		return nil
-	}
+		// If file delete failed, try directory recursive delete
+		recurErr := ftpRemoveDirRecur(c, cleanPath, &removed)
+		if recurErr == nil {
+			return nil
+		}
 
-	err = c.RemoveDir(cleanPath)
-	return err
+		err := c.RemoveDir(cleanPath)
+		if err != nil && ftpDataPathFailed(recurErr, true) {
+			// "not empty" alone would hide why the folder could not be listed.
+			return errors.Join(recurErr, err)
+		}
+		return err
+	})
 }
 
 func (s *FTPFileSource) RemoveEmptyDirectory(ctx context.Context, dirPath string) (err error) {
@@ -594,79 +628,71 @@ func (s *FTPFileSource) CreateDirectoryTracked(ctx context.Context, dirPath stri
 }
 
 func (s *FTPFileSource) Exists(ctx context.Context, itemPath string) (exists bool, err error) {
-	c, acqErr := s.acquireConn(ctx)
-	if acqErr != nil {
-		return false, acqErr
-	}
-	defer func() {
-		s.releaseConn(c, err)
-	}()
-
 	cleanPath := s.normalizeFTPPath(itemPath)
-	if cleanPath == "/" || cleanPath == "." || cleanPath == "" {
-		return true, nil
-	}
-
-	parent := path.Dir(cleanPath)
-	base := path.Base(cleanPath)
-
-	entries, listErr := c.List(parent)
-	if listErr != nil {
-		return false, listErr
-	}
-
-	for _, e := range entries {
-		if strings.EqualFold(e.Name, base) {
-			return true, nil
+	err = s.withConn(ctx, ftpRetry{listing: true}, func(c *ftp.ServerConn) error {
+		if cleanPath == "/" || cleanPath == "." || cleanPath == "" {
+			exists = true
+			return nil
 		}
-	}
-	return false, nil
+
+		parent := path.Dir(cleanPath)
+		base := path.Base(cleanPath)
+
+		entries, listErr := c.List(parent)
+		if listErr != nil {
+			return listErr
+		}
+
+		for _, e := range entries {
+			if strings.EqualFold(e.Name, base) {
+				exists = true
+				break
+			}
+		}
+		return nil
+	})
+	return exists, err
 }
 
 func (s *FTPFileSource) Stat(ctx context.Context, itemPath string) (entry *FileEntry, err error) {
-	c, acqErr := s.acquireConn(ctx)
-	if acqErr != nil {
-		return nil, acqErr
-	}
-	defer func() {
-		s.releaseConn(c, err)
-	}()
-
 	cleanPath := s.normalizeFTPPath(itemPath)
-	if cleanPath == "/" || cleanPath == "." || cleanPath == "" {
-		return &FileEntry{
-			Name:        "/",
-			FullPath:    "/",
-			IsDir:       true,
-			TypeLabel:   "FTP Klasörü",
-			SizeDisplay: "-",
-		}, nil
-	}
-
-	parent := path.Dir(cleanPath)
-	base := path.Base(cleanPath)
-
-	entries, listErr := c.List(parent)
-	if listErr != nil {
-		err = listErr
-		return nil, err
-	}
-
-	for _, e := range entries {
-		if strings.EqualFold(e.Name, base) {
-			t := e.Time
-			return &FileEntry{
-				Name:        e.Name,
-				FullPath:    itemPath,
-				Size:        int64(e.Size),
-				IsDir:       e.Type == ftp.EntryTypeFolder,
-				ModifiedUtc: &t,
-				Extension:   strings.TrimPrefix(path.Ext(e.Name), "."),
-			}, nil
+	err = s.withConn(ctx, ftpRetry{listing: true}, func(c *ftp.ServerConn) error {
+		if cleanPath == "/" || cleanPath == "." || cleanPath == "" {
+			entry = &FileEntry{
+				Name:        "/",
+				FullPath:    "/",
+				IsDir:       true,
+				TypeLabel:   "FTP Klasörü",
+				SizeDisplay: "-",
+			}
+			return nil
 		}
-	}
-	err = fmt.Errorf("FTP öğesi bulunamadı (%s): %w", itemPath, os.ErrNotExist)
-	return nil, err
+
+		parent := path.Dir(cleanPath)
+		base := path.Base(cleanPath)
+
+		entries, listErr := c.List(parent)
+		if listErr != nil {
+			return listErr
+		}
+
+		for _, e := range entries {
+			if strings.EqualFold(e.Name, base) {
+				t := e.Time
+				entry = &FileEntry{
+					Name:        e.Name,
+					FullPath:    itemPath,
+					Size:        int64(e.Size),
+					IsDir:       e.Type == ftp.EntryTypeFolder,
+					ModifiedUtc: &t,
+					Extension:   strings.TrimPrefix(path.Ext(e.Name), "."),
+				}
+				return nil
+			}
+		}
+		return fmt.Errorf("FTP öğesi bulunamadı (%s): %w", itemPath, os.ErrNotExist)
+	})
+	return entry, err
 }
 
 func (s *FTPFileSource) Rename(ctx context.Context, oldPath string, newName string) (err error) {
