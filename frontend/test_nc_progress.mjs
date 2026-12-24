@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { formatElapsed, progressFileLine, requestStop } from './src/modules/ncProgressCore.js';
 
-const read = (p) => fs.readFileSync(new URL(p, import.meta.url), 'utf8');
+const read = (p) => fs.readFileSync(new URL(p, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const tr = JSON.parse(read('../lang/lang_tr.json'));
 const tf = (k, f, vars) => String(tr[k] || f).replace(/\{(\w+)\}/g, (m, n) => (n in vars ? String(vars[n]) : m));
 

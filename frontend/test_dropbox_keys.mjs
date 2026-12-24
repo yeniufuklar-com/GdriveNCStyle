@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
-const read = (p) => fs.readFileSync(path.join(rootDir, p), 'utf8');
+// Windows checkouts have CRLF line ends; the source is cut at line ends below.
+const read = (p) => fs.readFileSync(path.join(rootDir, p), 'utf8').replace(/\r\n/g, '\n');
 
 const html = read('frontend/index.html');
 const settingsSrc = read('frontend/src/modules/settings.js');
