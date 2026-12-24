@@ -2164,6 +2164,7 @@
   "relay_status_paused": "PAUSIERT",
   "relay_status_paused_quota": "KONTINGENT",
   "relay_status_completed": "ABGESCHLOSSEN",
+  "relay_status_completed_kept": "Fertig: {count} Quelldateien nicht gelöscht",
   "relay_status_failed": "FEHLGESCHLAGEN",
   "relay_status_cancelled": "ABGEBROCHEN",
   "relay_op_copy": "F5 Kopieren",

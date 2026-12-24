@@ -2164,6 +2164,7 @@
   "relay_status_paused": "EN PAUSE",
   "relay_status_paused_quota": "QUOTA",
   "relay_status_completed": "TERMINÉ",
+  "relay_status_completed_kept": "Terminé : {count} sources non supprimées",
   "relay_status_failed": "ÉCHOUÉ",
   "relay_status_cancelled": "ANNULÉ",
   "relay_op_copy": "F5 Copier",

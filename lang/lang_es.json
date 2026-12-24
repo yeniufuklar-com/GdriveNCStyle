@@ -2164,6 +2164,7 @@
   "relay_status_paused": "PAUSADO",
   "relay_status_paused_quota": "CUOTA",
   "relay_status_completed": "COMPLETADO",
+  "relay_status_completed_kept": "Terminado: {count} orígenes sin eliminar",
   "relay_status_failed": "FALLIDO",
   "relay_status_cancelled": "CANCELADO",
   "relay_op_copy": "F5 Copiar",

@@ -2164,6 +2164,7 @@
   "relay_status_paused": "DURAKLATILDI",
   "relay_status_paused_quota": "KOTA",
   "relay_status_completed": "TAMAMLANDI",
+  "relay_status_completed_kept": "Bitti: {count} kaynak silinmedi",
   "relay_status_failed": "HATALI",
   "relay_status_cancelled": "İPTAL",
   "relay_op_copy": "F5 Kopyala",

@@ -668,8 +668,11 @@ func (s *Store) CreateJob(
 	var totalBytes int64
 	if scanMode == ScanModeManifest {
 		for _, it := range req.ManifestItems {
+			if it.IsDir {
+				continue // total_items counts files only
+			}
 			totalItems++
-			if !it.IsDir && it.Size > 0 {
+			if it.Size > 0 {
 				totalBytes += it.Size
 			}
 		}
@@ -837,8 +840,11 @@ func (s *Store) AppendManifestItems(jobID string, items []SubmitRootItem, markRe
 			return err
 		}
 		for _, it := range items {
+			if it.IsDir {
+				continue
+			}
 			addItems++
-			if !it.IsDir && it.Size > 0 {
+			if it.Size > 0 {
 				addBytes += it.Size
 			}
 		}
@@ -847,11 +853,12 @@ func (s *Store) AppendManifestItems(jobID string, items []SubmitRootItem, markRe
 	newStatus := status
 	var shred bool
 	if markReady && status == JobStatusScanning {
-		var totalAfter int64
-		if err := tx.QueryRow(`SELECT total_items + ? FROM relay_jobs WHERE id = ?`, addItems, jobID).Scan(&totalAfter); err != nil {
+		// Folders count too: a tree of empty folders still has to be created.
+		var hasItems bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM relay_items WHERE job_id = ?)`, jobID).Scan(&hasItems); err != nil {
 			return err
 		}
-		if totalAfter == 0 {
+		if !hasItems {
 			newStatus = JobStatusCompleted
 			shred = true
 		} else {
@@ -1052,7 +1059,7 @@ func (s *Store) enrichJobLiveSummary(j *RelayJob) {
 			j.LastCompletedPath = p
 		}
 	}
-	if j.Status == JobStatusScanning && j.TotalItems > 0 {
+	if j.Status == JobStatusScanning {
 		var p string
 		err := s.db.QueryRow(`
 			SELECT src_rel_path

@@ -2,7 +2,7 @@
 // 24/7 Cloud Relay Hub panel + Supervisor controls + live file progress + expandable summary drawer
 
 import { EventsOn } from '../../wailsjs/runtime/runtime.js';
-import { t } from './i18n.js';
+import { t, tf } from './i18n.js';
 import { escapeHtml, formatBytesProgress } from './state.js';
 import { showAppAlert, showAppConfirm } from './dialogs.js';
 import { isRelaySupervisorActive, updateSupervisorUI } from './cloudRelaySettings.js';
@@ -12,7 +12,8 @@ let expandedJobId = null;
 let summaryCache = new Map();
 let jobSpeedMap = new Map();
 
-function statusBadgeHTML(status) {
+function statusBadgeHTML(job) {
+    const status = job.status;
     const map = {
         PENDING: ['#f59e0b', `⏳ ${escapeHtml(t('relay_status_pending', 'BEKLİYOR'))}`],
         SCANNING: ['#3b82f6', `🔎 ${escapeHtml(t('relay_status_scanning', 'TARANIYOR'))}`],
@@ -23,6 +24,10 @@ function statusBadgeHTML(status) {
         FAILED: ['#dc2626', `❌ ${escapeHtml(t('relay_status_failed', 'HATALI'))}`],
         CANCELLED: ['#6b7280', `⛔ ${escapeHtml(t('relay_status_cancelled', 'İPTAL'))}`]
     };
+    // In a move, a skipped item is a source that was kept: not a plain success.
+    if (status === 'COMPLETED' && job.op_type === 'move' && job.skipped_items > 0) {
+        map.COMPLETED = ['#d97706', `⚠️ ${escapeHtml(tf('relay_status_completed_kept', 'Bitti: {count} kaynak silinmedi', { count: job.skipped_items }))}`];
+    }
     const [color, label] = map[status] || ['#64748b', escapeHtml(status || '?')];
     return `<span style="background:${color};color:#fff;padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:600;white-space:nowrap;">${label}</span>`;
 }
@@ -291,7 +296,8 @@ export async function refreshRelayJobsModal() {
 
         const nowMs = Date.now();
         listEl.innerHTML = jobs.map(j => {
-            const pct = j.total_bytes > 0
+            // A finished job is at 100% even if proven files transferred no bytes.
+            const pct = j.status === 'COMPLETED' ? 100 : j.total_bytes > 0
                 ? Math.min(100, Math.round((j.transferred_bytes || 0) * 100 / j.total_bytes))
                 : (j.total_items > 0 ? Math.min(100, Math.round(((j.completed_items || 0) + (j.skipped_items || 0)) * 100 / j.total_items)) : 0);
             const deviceLabel = j.client_name || j.client_id || '?';
@@ -318,7 +324,7 @@ export async function refreshRelayJobsModal() {
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
                     <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;">
                         <span style="font-size:11px;color:var(--text-muted);">${chevron}</span>
-                        ${statusBadgeHTML(j.status)}
+                        ${statusBadgeHTML(j)}
                         <strong title="${escapeHtml(titleText)}" style="font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(titleText)}</strong>
                         <span style="font-size:11px;color:var(--text-muted);white-space:nowrap;">💻 ${escapeHtml(deviceLabel)}</span>
                     </div>

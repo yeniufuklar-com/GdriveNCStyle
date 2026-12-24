@@ -2164,6 +2164,7 @@
   "relay_status_paused": "PAUSED",
   "relay_status_paused_quota": "QUOTA",
   "relay_status_completed": "COMPLETED",
+  "relay_status_completed_kept": "Done: {count} sources not deleted",
   "relay_status_failed": "FAILED",
   "relay_status_cancelled": "CANCELLED",
   "relay_op_copy": "F5 Copy",

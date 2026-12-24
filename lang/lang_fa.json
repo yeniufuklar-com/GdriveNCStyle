@@ -2164,6 +2164,7 @@
   "relay_status_paused": "متوقف‌شده",
   "relay_status_paused_quota": "سهمیه",
   "relay_status_completed": "تکمیل‌شده",
+  "relay_status_completed_kept": "پایان: {count} فایل مبدأ حذف نشد",
   "relay_status_failed": "ناموفق",
   "relay_status_cancelled": "لغوشده",
   "relay_op_copy": "F5 کپی",

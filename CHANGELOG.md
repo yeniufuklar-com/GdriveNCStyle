@@ -5,7 +5,12 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+> Aşağıdaki röle düzeltmeleri için **röle sunucusunun da güncellenmesi** gerekir.
+
 ### Fixed
+- F6 + Akıllı Atla: FTP/SFTP gibi MD5 bildirmeyen bir tarafta aynı boyutlu dosya varsa röle içeriği indirip karşılaştırır. Aynıysa kaynak **artık gerçekten silinir**; farklıysa numaralı adla kopyalanır. Karşılaştırılamazsa kaynak eskisi gibi korunur. Bu karşılaştırma büyük dosyalarda zaman ve bant genişliği harcar.
+- İçeriği doğrulanıp kaynağı silinen dosyalar "atlandı" değil "tamamlandı" sayılır; boşalan kaynak klasörleri temizlenir.
+- İş kartında klasörler dosya sayısına katılmaz, biten iş %100 görünür ve kaynak silinmeden biten taşıma sarı "Bitti: N kaynak silinmedi" rozetiyle gösterilir.
 - App Key'i olmayan bir Dropbox hesabı panelde açıldığında "kaynak doğrulanamadı" yerine anahtarın eksik olduğu yazılır ve **Kurulumu Aç** düğmesi Dropbox kurulum sekmesini açar.
 
 ## [3.12.0] - 2026-12-23

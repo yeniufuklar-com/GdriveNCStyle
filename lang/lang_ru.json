@@ -2164,6 +2164,7 @@
   "relay_status_paused": "ПАУЗА",
   "relay_status_paused_quota": "КВОТА",
   "relay_status_completed": "ЗАВЕРШЕНО",
+  "relay_status_completed_kept": "Готово: не удалено исходных файлов: {count}",
   "relay_status_failed": "ОШИБКА",
   "relay_status_cancelled": "ОТМЕНЕНО",
   "relay_op_copy": "F5 Копировать",

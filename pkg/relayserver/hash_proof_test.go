@@ -231,8 +231,43 @@ func TestEngine_AllVerifiedMoveRemovesEmptySourceDirs(t *testing.T) {
 	job, _ := r.done(j.ID)
 	mb.mu.Lock()
 	defer mb.mu.Unlock()
-	if !reflect.DeepEqual(mb.removedDirs, []string{"d"}) {
-		t.Fatalf("job=%+v removed=%v, want [d]", job, mb.removedDirs)
+	if job.TotalItems != 1 || !reflect.DeepEqual(mb.removedDirs, []string{"d"}) {
+		t.Fatalf("total=%d removed=%v, want 1 and [d]", job.TotalItems, mb.removedDirs)
+	}
+}
+
+func TestStore_TotalItemsCountsFilesOnly(t *testing.T) {
+	st := openTestStore(t)
+	dir := SubmitRootItem{Path: "d", Name: "d", IsDir: true}
+	file := SubmitRootItem{Path: "d/a", Name: "a", RelTarget: "d", Size: 1}
+	whole, _, err := st.CreateJob("pc", "PC", CreateJobRequest{ScanMode: ScanModeManifest, ManifestComplete: true, ManifestItems: []SubmitRootItem{dir, file}}, []byte("x"), time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.GetJob(whole.ID); got.TotalItems != 1 || whole.TotalItems != 1 {
+		t.Fatalf("created total_items = %d/%d, want 1", got.TotalItems, whole.TotalItems)
+	}
+
+	for name, c := range map[string]struct {
+		items  []SubmitRootItem
+		total  int64
+		status string
+	}{
+		"with a file":  {[]SubmitRootItem{dir, file}, 1, JobStatusPending},
+		"only folders": {[]SubmitRootItem{dir}, 0, JobStatusPending},
+		"nothing":      {nil, 0, JobStatusCompleted},
+	} {
+		j, _, err := st.CreateJob("pc", "PC", CreateJobRequest{ScanMode: ScanModeManifest}, []byte("x"), time.Now().Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.AppendManifestItems(j.ID, c.items, true); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := st.GetJob(j.ID)
+		if got.TotalItems != c.total || got.Status != c.status {
+			t.Errorf("%s: total=%d status=%s, want %d %s", name, got.TotalItems, got.Status, c.total, c.status)
+		}
 	}
 }
 

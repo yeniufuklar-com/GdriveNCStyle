@@ -2164,6 +2164,7 @@
   "relay_status_paused": "متوقف مؤقتاً",
   "relay_status_paused_quota": "الحصة",
   "relay_status_completed": "مكتمل",
+  "relay_status_completed_kept": "انتهى: لم تُحذف {count} من ملفات المصدر",
   "relay_status_failed": "فشل",
   "relay_status_cancelled": "ملغى",
   "relay_op_copy": "F5 نسخ",

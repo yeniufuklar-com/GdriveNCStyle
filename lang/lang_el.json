@@ -2164,6 +2164,7 @@
   "relay_status_paused": "ΣΕ ΠΑΥΣΗ",
   "relay_status_paused_quota": "ΟΡΙΟ",
   "relay_status_completed": "ΟΛΟΚΛΗΡΩΘΗΚΕ",
+  "relay_status_completed_kept": "Ολοκληρώθηκε: {count} αρχεία προέλευσης δεν διαγράφηκαν",
   "relay_status_failed": "ΑΠΟΤΥΧΙΑ",
   "relay_status_cancelled": "ΑΚΥΡΩΘΗΚΕ",
   "relay_op_copy": "F5 Αντιγραφή",
