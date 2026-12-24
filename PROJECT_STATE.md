@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v3.12.3**
+- **Güncel Sürüm:** **v3.12.4**
 - **Sürümleme Kuralı:** SemVer (`MAJOR.MINOR.PATCH`). Hedef sürüm numarası her derleme ve sürüm artırımından önce proje sahibine sorulur (AGENTS.md); derleme, Drive senkronu ve push için ayrıca açık onay gerekir. (Eski `2.0.XX` yazımı v2.4.0 öncesine aittir.)
 - **Çalışma Alanı:** Repo kök dizini (`GdriveNCStyle/`)
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,10 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 66. NCShare atma ve durdurma & 3.12.4
+- **Kapsam:** Misafiri atmak ve paylaşımı durdurmak süren tüm aktarımları keser (web bağlantısı, ZIP ve düzenleyici kaydı dahil); yarım yükleme asıl adıyla kaydedilmez; `test/ncshare_e2e` Go paketi onarıldı. Plan: `docs/superpowers/plans/2026-12-24-ncshare-atma.md`.
+- **Not:** Röle kodu değişmedi; 3.12.1 röle yeterlidir. Kökteki `e2e_ncshare_app_test.go` derlenmiyor ve `frontend_e2e.mjs` kısmen kalıyor (CI dışında).
 
 ### 65. FTP beklemeleri, bağlantı sınırı & 3.12.3
 - **Kapsam:** Boştaki FTP bağlantısının süreli yoklanması; FXP başlangıcı 10 sn ve olmayan çiftin program kapanana kadar hatırlanması; tek iş parçacığında FXP kapalı ve FTP hesabı başına en çok 2 bağlantı; yavaş adımların günlüğe yazılması. Plan: `docs/superpowers/plans/2026-12-24-ftp-bekleme.md`.

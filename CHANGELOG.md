@@ -5,6 +5,8 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [3.12.4] - 2026-12-24
+
 ### Fixed
 - NCShare'de misafiri atmak ve paylaşımı durdurmak artık yalnızca son başlayanı değil, süren tüm indirme ve yüklemeleri keser (web bağlantısı dosya ve ZIP indirmeleri dahil); veri almayı veya göndermeyi bırakan karşı taraf da beklenmez.
 - Kesilen yükleme asıl adıyla kaydedilmez ve geçici dosya bırakmaz; üzerine yazılacak eski dosya korunur.
