@@ -1160,6 +1160,16 @@ func (a *App) StopAllOperations() {
 	}
 }
 
+// confirmsClose reads the answer of the close dialog: the Windows and GTK
+// dialogs answer "Yes"/"No", macOS returns the button text.
+func confirmsClose(answer string) bool {
+	switch strings.ToLower(strings.TrimSpace(answer)) {
+	case "yes", "evet", "kapat":
+		return true
+	}
+	return false
+}
+
 // beforeClose intercepts window close events and prompts the user if any operation is running
 func (a *App) beforeClose(ctx context.Context) (prevent bool) {
 	if ctx == nil {
@@ -1171,15 +1181,21 @@ func (a *App) beforeClose(ctx context.Context) (prevent bool) {
 			// behave like a failed dialog: keep the window open.
 			return true
 		}
+		// Windows ignores Buttons, shows Yes/No and selects "No" only when the
+		// default button is literally "No".
+		defaultButton := "Hayır"
+		if goruntime.GOOS == "windows" {
+			defaultButton = "No"
+		}
 		res, err := runtime.MessageDialog(ctx, runtime.MessageDialogOptions{
 			Type:          runtime.QuestionDialog,
 			Title:         "Aktif İşlem Devam Ediyor",
-			Message:       "Arka planda devam eden dosya aktarım veya eşitleme işlemleri bulunmaktadır.\n\nUygulamayı yine de kapatmak istiyor musunuz?",
-			Buttons:       []string{"Kapat", "Vazgeç"},
-			DefaultButton: "Vazgeç",
-			CancelButton:  "Vazgeç",
+			Message:       "Arka planda devam eden dosya aktarım veya eşitleme işlemleri bulunmaktadır.\n\nUygulama yine de kapatılsın mı?",
+			Buttons:       []string{"Evet", "Hayır"},
+			DefaultButton: defaultButton,
+			CancelButton:  "Hayır",
 		})
-		if err != nil || res != "Kapat" {
+		if err != nil || !confirmsClose(res) {
 			return true // Do not close window
 		}
 		a.StopAllOperations()

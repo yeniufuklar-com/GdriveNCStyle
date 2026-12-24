@@ -11,6 +11,7 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 - FXP hedefe geçici `.part` dosyasıyla yazar ve boyutu doğruladıktan sonra asıl ada geçirir; yarıda kalan üzerine yazmada eski dosya korunur.
 - FXP sırasında işlem çubuğu ilerler; boyut okunamıyorsa "Sunucudan sunucuya aktarılıyor" yazar. Durdur'a basılınca hemen "Durduruluyor…" görünür.
 - FTPS hesaplarında FXP denenmez (veri şifresiz giderdi); FXP'ye izin vermeyen sunucu çifti 1 saat denenmez.
+- Windows: aktarım sürerken kapatma sorusunda "Evet" artık programı kapatıyor; varsayılan yanıt "Hayır".
 
 ## [3.12.1] - 2026-12-24
 
