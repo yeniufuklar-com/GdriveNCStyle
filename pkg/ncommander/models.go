@@ -265,6 +265,10 @@ type TransferProgress struct {
 	ConcurrencyMode  string `json:"concurrency_mode,omitempty"`
 	ConcurrencyLimit int    `json:"concurrency_limit,omitempty"`
 	ConcurrencyMax   int    `json:"concurrency_max,omitempty"`
+	// ServerToServer: an FXP transfer runs whose progress cannot be read;
+	// RunningFiles is set only then.
+	ServerToServer bool `json:"server_to_server,omitempty"`
+	RunningFiles   int  `json:"running_files,omitempty"`
 }
 
 // TransferFinishEvent represents the final summary event of a transfer operation

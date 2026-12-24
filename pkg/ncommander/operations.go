@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"gdrive_mirror_wails/pkg/config"
 	"gdrive_mirror_wails/pkg/cloudrelay"
 	"gdrive_mirror_wails/pkg/dropbox"
 	"gdrive_mirror_wails/pkg/fsutil"
@@ -104,6 +105,8 @@ type TransferEngine struct {
 	processedBytes atomic.Int64
 	totalBytes     atomic.Int64
 	activeWorkers  atomic.Int32
+	// fxpUnreadable: running FXP transfers whose progress cannot be read.
+	fxpUnreadable atomic.Int32
 
 	RateLimiter *gdrive.RateLimiter
 
@@ -1362,6 +1365,7 @@ func (e *TransferEngine) prepareJobState(job TransferJob) (TransferJob, string, 
 	e.processedBytes.Store(0)
 	e.totalBytes.Store(0)
 	e.activeWorkers.Store(0)
+	e.fxpUnreadable.Store(0)
 
 	srcLabel := getSourceKindLabel(job.SrcFs)
 	tgtLabel := getSourceKindLabel(job.TgtFs)
@@ -4231,11 +4235,13 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 		srcFtp, okSrc := task.SourceFs.(*FTPFileSource)
 		tgtFtp, okTgt := task.TargetFs.(*FTPFileSource)
 		if okSrc && okTgt {
-			e.log("INFO", i18n.Tf("log_operations_060", "[Worker #%d] ⚡ [FXP Doğrudan Sunucu Transferi Deneniyor] '%s' ➔ '%s' (0 KB İnternet)...", workerID, task.SourceName, finalTargetDir))
-			fxpErr := TryFXPTransfer(ctx, srcFtp.GetProfile(), task.SourcePath, tgtFtp.GetProfile(), targetPath, task.Size)
-			if fxpErr == nil {
-				e.processedBytes.Add(task.Size)
-				e.emitProgressThrottled(true)
+			copied, fxpErr := e.tryFXPTask(ctx, workerID, task, srcFtp.GetProfile(), tgtFtp.GetProfile(), finalTargetDir, targetPath)
+			if fxpErr != nil {
+				e.log("WARNING", fmt.Sprintf("[Worker #%d] 🛑 %s durduruldu: '%s'", workerID, opLabel, task.SourceName))
+				return fxpErr
+			}
+			if copied {
+				markTaskWritten(ctx)
 				duration := time.Since(startTime).Round(time.Millisecond)
 				e.log("INFO", i18n.Tf("log_operations_061", "[Worker #%d] ✅ [FXP Sunucular Arası Aktarım] %s tamamlandı: '%s' (%s - Süre: %v)",
 					workerID, opLabel, finalTargetName, sizeStr, duration))
@@ -4244,7 +4250,6 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 				// sides are hashed separately (download) before the source may be deleted.
 				return e.verifyMoveAndDeleteSource(ctx, task, targetPath, nil, "FXP Başarılı Aktarım")
 			}
-			e.log("INFO", i18n.Tf("log_operations_062", "[Worker #%d] ℹ️ Sunucu FXP kısıtlaması nedeniyle (%v) güvenli tamponlu aktarıma geçiliyor...", workerID, fxpErr))
 		}
 	}
 
@@ -4357,6 +4362,73 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 	e.log("INFO", i18n.Tf("log_operations_063", "[Worker #%d] ✅ %s tamamlandı: '%s' (Süre: %v)", workerID, opLabel, finalTargetName, duration))
 
 	return e.verifyMoveAndDeleteSource(ctx, task, targetPath, srcHash, "Başarılı Aktarım")
+}
+
+// tryFXPTask copies task server to server where that is possible. copied=false
+// with a nil error means the caller has to transfer the file itself; an error
+// is returned only when the user stopped the job.
+func (e *TransferEngine) tryFXPTask(ctx context.Context, workerID int, task TransferTask,
+	src, tgt config.RemoteServerProfile, targetDir, targetPath string) (copied bool, err error) {
+	if fxpUsesTLS(src) || fxpUsesTLS(tgt) {
+		return false, nil
+	}
+	if skip, first := fxpPairSkipped(src, tgt); skip {
+		if first {
+			e.log("INFO", i18n.Tf("log_operations_090", "NCommander: FXP bu sunucu çiftinde olmadı (%s); 1 saat denenmeyecek, dosyalar bu bilgisayar üzerinden aktarılıyor.", fxpPairKey(src, tgt)))
+		}
+		return false, nil
+	}
+	e.log("INFO", i18n.Tf("log_operations_060", "[Worker #%d] ⚡ [FXP Doğrudan Sunucu Transferi Deneniyor] '%s' ➔ '%s' (0 KB İnternet)...", workerID, task.SourceName, targetDir))
+
+	var counted int64
+	unreadable := false
+	setUnreadable := func(v bool) {
+		if v == unreadable {
+			return
+		}
+		unreadable = v
+		if v {
+			e.fxpUnreadable.Add(1)
+		} else {
+			e.fxpUnreadable.Add(-1)
+		}
+		e.emitProgressThrottled(true)
+	}
+	defer setUnreadable(false)
+
+	err = TryFXPTransfer(ctx, src, task.readPath(), tgt, targetPath, task.Size, fxpObserver{
+		Progress: func(n int64) {
+			if n = min(n, task.Size); n > counted {
+				e.processedBytes.Add(n - counted)
+				counted = n
+				e.emitProgressThrottled(false)
+			}
+		},
+		Unreadable: setUnreadable,
+		Tick:       func() { e.emitProgressThrottled(false) },
+		CleanupFailed: func(part string, derr error) {
+			e.log("WARNING", i18n.Tf("log_operations_091", "NCommander: Yarım kalan geçici dosya hedefte silinemedi ('%s'): %v", part, derr))
+		},
+	})
+	if err == nil {
+		e.processedBytes.Add(task.Size - counted)
+		e.emitProgressThrottled(true)
+		return true, nil
+	}
+	e.processedBytes.Add(-counted)
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	if e.stopRequested.Load() {
+		return false, context.Canceled
+	}
+	var pairErr *fxpPairError
+	if errors.As(err, &pairErr) {
+		fxpRememberFailure(src, tgt)
+	}
+	e.log("INFO", i18n.Tf("log_operations_062", "[Worker #%d] ℹ️ Sunucu FXP kısıtlaması nedeniyle (%v) güvenli tamponlu aktarıma geçiliyor...", workerID, err))
+	e.emitProgressThrottled(true)
+	return false, nil
 }
 
 // streamCopyFile streams bytes using direct file I/O (when Local is involved) or temporary spool buffer (Remote to Remote)
@@ -4791,8 +4863,19 @@ func (e *TransferEngine) emitProgressThrottled(force bool) {
 		return true
 	})
 
+	serverToServer := e.fxpUnreadable.Load() > 0
+	runningFiles := 0
+	if serverToServer {
+		e.currentFiles.Range(func(_, _ interface{}) bool {
+			runningFiles++
+			return true
+		})
+	}
+
 	concMode, concLimit, concMax := e.concurrencyProgress()
 	e.emit("nc:progress", TransferProgress{
+		ServerToServer:   serverToServer,
+		RunningFiles:     runningFiles,
 		BytesTransferred: curBytes,
 		TotalBytes:       totBytes,
 		Percent:          percent,

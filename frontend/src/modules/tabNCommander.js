@@ -15,6 +15,7 @@ import {
 import { logAction } from './logger.js';
 import { scheduleAutoHide, cancelAutoHide } from './progressAutoHide.js';
 import { isCleanFinish } from './progressAutoHideCore.js';
+import { progressFileLine, requestStop } from './ncProgressCore.js';
 import { matchWildcard } from './filterUtils.js';
 import { openSearchDialog, isSearchDialogOpen, onSearchStatus, setSearchWorkerCountProvider, resetSearchDialogForLanguage } from './searchDialog.js';
 import { ncSearchShortcut, searchRootFor, searchPillText, searchRootFromView } from './searchEntry.js';
@@ -5340,6 +5341,8 @@ export function executeNCFunction(fKey) {
  * Progress Bar UI helpers
  */
 let ncSyncStatusTimeout = null;
+// Progress card of the running job: stop pending, and its start time.
+const ncRun = { stopping: false, startedAt: 0 };
 
 // Operation label of a progress card / queue job (diff list jobs add 'delete').
 function ncOpLabel(opType, fkeyStyle = false) {
@@ -5362,6 +5365,8 @@ function formatNCOperationTitle(meta) {
 export function showOperationProgress(opType, srcKind, tgtKind, workers, totalFiles, queuedJobs = 0) {
     ncState.isBusy = true;
     cancelAutoHide('nc');
+    ncRun.stopping = false;
+    ncRun.startedAt = Date.now();
     ncState.activeOpMeta = {
         opType: opType || 'copy',
         srcKind: srcKind || 'local',
@@ -5454,8 +5459,10 @@ export function updateOperationProgress(p) {
 
     if (pEl) pEl.textContent = `${percent}% (${p.current_index || 0} / ${p.total_files || 0})${bytesFormatted}`;
     if (bEl) bEl.style.width = `${percent}%`;
-    if (p.current_file && fEl) {
-        setProgressFileText(fEl, p.current_file);
+    if (!ncRun.startedAt) ncRun.startedAt = Date.now();
+    const fileLine = progressFileLine(p, { stopping: ncRun.stopping, elapsedMs: Date.now() - ncRun.startedAt }, tf);
+    if (fileLine && fEl) {
+        setProgressFileText(fEl, fileLine);
     }
     if (sBadge && p.speed_str) {
         sBadge.style.display = 'inline-block';
@@ -5470,6 +5477,8 @@ export function updateOperationProgress(p) {
 
 export function onTransferFinished(finishData) {
     ncState.isBusy = false;
+    ncRun.stopping = false;
+    ncRun.startedAt = 0;
     if (ncState.activeOpMeta) {
         ncState.activeOpMeta.queuedJobs = 0;
         const tEl = document.getElementById('nc-op-title');
@@ -6928,16 +6937,22 @@ function setupDOMListeners() {
         }
     });
 
-    document.getElementById('btn-nc-stop-op')?.addEventListener('click', async () => {
-        try {
-            const btnStop = document.getElementById('btn-nc-stop-op');
-            if (btnStop) btnStop.disabled = true;
-            await callApp('NCStopTransfer');
-            const fEl = document.getElementById('nc-op-current-filename');
-            if (fEl) setProgressFileText(fEl, '🛑 ' + t('msg_sync_stopped', 'Durduruluyor...'));
-        } catch (err) {
-            console.error('Stop error:', err);
-        }
+    document.getElementById('btn-nc-stop-op')?.addEventListener('click', () => {
+        const btnStop = document.getElementById('btn-nc-stop-op');
+        const fEl = document.getElementById('nc-op-current-filename');
+        const before = fEl ? fEl.textContent : '';
+        requestStop(ncRun, {
+            call: () => callApp('NCStopTransfer'),
+            showStopping: () => {
+                if (btnStop) btnStop.disabled = true;
+                if (fEl) setProgressFileText(fEl, '🛑 ' + t('nc_status_stopping', 'Durduruluyor…'));
+            },
+            showFailed: (err) => {
+                if (btnStop) btnStop.disabled = false;
+                if (fEl) setProgressFileText(fEl, before);
+                console.error('Stop error:', err);
+            }
+        });
     });
 
     document.getElementById('btn-nc-close-op')?.addEventListener('click', () => {
@@ -8177,7 +8192,7 @@ function setupWailsEventListeners() {
         const fEl = document.getElementById('nc-op-current-filename');
         if (fEl && data) {
             // Avoid flickering: only show scanning folder if no file is currently transferring
-            if (!activeTransferFile) {
+            if (!activeTransferFile && !ncRun.stopping) {
                 const found = data.found_files || 0;
                 const bytesFmt = formatBytes(data.found_bytes || 0);
                 const scanPrefix = `🔍 ${t('progress_processing', 'Taranıyor')}:`;
