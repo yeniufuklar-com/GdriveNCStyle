@@ -21,6 +21,7 @@ import (
 
 	"gdrive_mirror_wails/pkg/config"
 	"gdrive_mirror_wails/pkg/fsutil"
+	"gdrive_mirror_wails/pkg/i18n"
 	"github.com/jlaffaye/ftp"
 )
 
@@ -31,6 +32,15 @@ var ftpIOBufPool = sync.Pool{
 	},
 }
 
+// Variables so that tests can shorten them.
+var (
+	// A pooled connection is probed within ftpProbeTimeout; one idle longer
+	// than ftpIdleMax is not worth probing.
+	ftpProbeTimeout = 3 * time.Second
+	ftpIdleMax      = time.Minute
+	ftpSlowStep     = 5 * time.Second
+)
+
 // FTPFileSource implements FileSource for standard FTP and FTPS protocols with concurrent connection pooling
 type FTPFileSource struct {
 	profile  config.RemoteServerProfile
@@ -38,7 +48,11 @@ type FTPFileSource struct {
 	pool     chan *ftp.ServerConn
 	maxConns int
 	curConns int
-	closed   bool
+	// limit, when not zero, lowers maxConns while a job runs.
+	limit  int
+	closed bool
+	// done is closed by Close, to wake callers waiting for a connection.
+	done chan struct{}
 	// gen is bumped by ResetConnections; connections dialed under an older
 	// generation are closed instead of being returned to the pool.
 	gen      uint64
@@ -54,7 +68,8 @@ type ftpConnInfo struct {
 	v6  bool
 	// byIPv4 marks a connection dialed to the A record instead of the host
 	// name; it is retired with the IPv4 preference.
-	byIPv4 bool
+	byIPv4    bool
+	idleSince time.Time
 }
 
 func NewFTPFileSource(profile config.RemoteServerProfile) *FTPFileSource {
@@ -70,6 +85,7 @@ func NewFTPFileSource(profile config.RemoteServerProfile) *FTPFileSource {
 		pool:     make(chan *ftp.ServerConn, maxConns),
 		maxConns: maxConns,
 		freed:    make(chan struct{}, maxConns),
+		done:     make(chan struct{}),
 	}
 }
 
@@ -155,6 +171,8 @@ func (s *FTPFileSource) acquireConn(ctx context.Context) (*ftp.ServerConn, error
 // IPv4 connection.
 func (s *FTPFileSource) acquire(ctx context.Context, forced netip.Addr) (*ftp.ServerConn, error) {
 	var pooled *ftp.ServerConn
+	var waited time.Duration
+	defer func() { s.logSlow(waited, "log_ftp_step_wait", "boş bağlantı bekleme") }()
 	for {
 		ip := forced
 		if !ip.IsValid() {
@@ -168,13 +186,16 @@ func (s *FTPFileSource) acquire(ctx context.Context, forced netip.Addr) (*ftp.Se
 			if ip.IsValid() {
 				usable = !info.v6
 			}
-			if usable && pooled.NoOp() == nil {
+			if usable && ftpNow().Sub(info.idleSince) <= ftpIdleMax && ftpProbe(ctx, pooled) == nil {
 				return pooled, nil
 			}
 			s.mu.Lock()
 			s.closeConnLocked(pooled)
 			s.mu.Unlock()
 			pooled = nil
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 		}
 
 		s.mu.Lock()
@@ -198,12 +219,14 @@ func (s *FTPFileSource) acquire(ctx context.Context, forced netip.Addr) (*ftp.Se
 			return nil, fmt.Errorf("FTP bağlantı havuzu kapatıldı")
 		}
 
-		if s.curConns < s.maxConns {
+		if s.curConns < s.maxLocked() {
 			s.curConns++
 			gen := s.gen
 			s.mu.Unlock()
 
+			start := time.Now()
 			c, err := s.dialConn(ip)
+			s.logSlow(time.Since(start), "log_ftp_step_connect", "bağlanma")
 			if err != nil {
 				s.mu.Lock()
 				s.curConns--
@@ -221,11 +244,72 @@ func (s *FTPFileSource) acquire(ctx context.Context, forced netip.Addr) (*ftp.Se
 		}
 		s.mu.Unlock()
 
+		start := time.Now()
 		select {
 		case <-ctx.Done():
+			waited += time.Since(start)
 			return nil, ctx.Err()
 		case pooled = <-s.pool:
 		case <-s.freed:
+		case <-s.done:
+		}
+		waited += time.Since(start)
+	}
+}
+
+// ftpProbe is c.NoOp bounded in time: the library has no deadline. On an error
+// the caller closes the connection, which also ends a probe still waiting.
+func ftpProbe(ctx context.Context, c *ftp.ServerConn) error {
+	reply := make(chan error, 1)
+	go func() { reply <- c.NoOp() }()
+	timer := time.NewTimer(ftpProbeTimeout)
+	defer timer.Stop()
+	select {
+	case err := <-reply:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return os.ErrDeadlineExceeded
+	}
+}
+
+// logSlow writes one line for a step that took longer than ftpSlowStep.
+func (s *FTPFileSource) logSlow(d time.Duration, stepKey, step string) {
+	if d > ftpSlowStep {
+		s.log("INFO", i18n.Tf("log_ftp_002", "FTP: %s: '%s' adımı %d sn sürdü.",
+			s.profile.Host, i18n.T(stepKey, step), int(d.Seconds())))
+	}
+}
+
+func (s *FTPFileSource) maxLocked() int {
+	if s.limit > 0 && s.limit < s.maxConns {
+		return s.limit
+	}
+	return s.maxConns
+}
+
+// limitConns lowers the pool to n connections until restore is called. Surplus
+// idle ones are closed now, busy ones when released.
+func (s *FTPFileSource) limitConns(n int) (restore func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.limit = n
+surplus:
+	for s.curConns > n {
+		select {
+		case c := <-s.pool:
+			s.closeConnLocked(c)
+		default:
+			break surplus
+		}
+	}
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.limit = 0
+		for range s.maxConns {
+			s.signalFreedLocked()
 		}
 	}
 }
@@ -254,10 +338,12 @@ func (s *FTPFileSource) releaseConn(c *ftp.ServerConn, opErr error) {
 	defer s.mu.Unlock()
 
 	info := s.connInfo[c]
-	if s.closed || opErr != nil || info.gen != s.gen || (preferIPv4 && info.v6) {
+	if s.closed || opErr != nil || info.gen != s.gen || (preferIPv4 && info.v6) || s.curConns > s.maxLocked() {
 		s.closeConnLocked(c)
 		return
 	}
+	info.idleSince = ftpNow()
+	s.connInfo[c] = info
 
 	select {
 	case s.pool <- c:
@@ -268,6 +354,9 @@ func (s *FTPFileSource) releaseConn(c *ftp.ServerConn, opErr error) {
 
 func (s *FTPFileSource) Close() {
 	s.mu.Lock()
+	if !s.closed && s.done != nil {
+		close(s.done)
+	}
 	s.closed = true
 	s.mu.Unlock()
 	s.drainPool()
@@ -327,6 +416,12 @@ func ftpListEntry(cleanPath string, entry *ftp.Entry) FileEntry {
 	return fe
 }
 
+func (s *FTPFileSource) list(c *ftp.ServerConn, dir string) ([]*ftp.Entry, error) {
+	start := time.Now()
+	defer func() { s.logSlow(time.Since(start), "log_ftp_step_list", "klasör listeleme") }()
+	return c.List(dir)
+}
+
 func (s *FTPFileSource) List(ctx context.Context, targetPath string) (results []FileEntry, err error) {
 	cleanPath := s.normalizeFTPPath(targetPath)
 	if cleanPath == "" {
@@ -336,7 +431,7 @@ func (s *FTPFileSource) List(ctx context.Context, targetPath string) (results []
 	var entries []*ftp.Entry
 	err = s.withConn(ctx, ftpRetry{listing: true}, func(c *ftp.ServerConn) error {
 		var listErr error
-		if entries, listErr = c.List(cleanPath); listErr != nil {
+		if entries, listErr = s.list(c, cleanPath); listErr != nil {
 			return fmt.Errorf("FTP listeleme hatası (%s): %w", cleanPath, listErr)
 		}
 		return nil
@@ -541,7 +636,13 @@ func storWithParentFallback(stor func() error, consumed func() bool, ensureParen
 // (missing parent) and otherwise returned (e.g. permission denied). Errors are
 // never swallowed.
 func (s *FTPFileSource) createDirRecursive(c ftpDirClient, dirPath string) error {
+	defer s.timeCreateDir()()
 	return ftpEnsureDir(c, s.normalizeFTPPath(dirPath))
+}
+
+func (s *FTPFileSource) timeCreateDir() func() {
+	start := time.Now()
+	return func() { s.logSlow(time.Since(start), "log_ftp_step_mkdir", "klasör oluşturma") }
 }
 
 func ftpEnsureDir(c ftpDirClient, dir string) error {
@@ -621,6 +722,7 @@ func (s *FTPFileSource) CreateDirectoryTracked(ctx context.Context, dirPath stri
 	defer func() {
 		s.releaseConn(c, err)
 	}()
+	defer s.timeCreateDir()()
 	err = ftpEnsureDirTracked(c, s.normalizeFTPPath(dirPath), func(p string) {
 		created = append(created, CreatedDir{Path: p})
 	})
@@ -638,7 +740,7 @@ func (s *FTPFileSource) Exists(ctx context.Context, itemPath string) (exists boo
 		parent := path.Dir(cleanPath)
 		base := path.Base(cleanPath)
 
-		entries, listErr := c.List(parent)
+		entries, listErr := s.list(c, parent)
 		if listErr != nil {
 			return listErr
 		}
@@ -671,7 +773,7 @@ func (s *FTPFileSource) Stat(ctx context.Context, itemPath string) (entry *FileE
 		parent := path.Dir(cleanPath)
 		base := path.Base(cleanPath)
 
-		entries, listErr := c.List(parent)
+		entries, listErr := s.list(c, parent)
 		if listErr != nil {
 			return listErr
 		}

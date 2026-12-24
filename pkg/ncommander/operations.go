@@ -107,6 +107,8 @@ type TransferEngine struct {
 	activeWorkers  atomic.Int32
 	// fxpUnreadable: running FXP transfers whose progress cannot be read.
 	fxpUnreadable atomic.Int32
+	// fxpOff: the running job has one worker.
+	fxpOff, fxpOffLogged atomic.Bool
 
 	RateLimiter *gdrive.RateLimiter
 
@@ -2109,6 +2111,13 @@ func (e *TransferEngine) executeTransferJob(job TransferJob, srcLabel string, tg
 	// Size Drive upload chunks for this job's real concurrency (memory budget).
 	setUploadConcurrencyHint(tgtFs, workerCount)
 	setUploadConcurrencyHint(srcFs, workerCount)
+
+	e.fxpOff.Store(workerCount == 1)
+	e.fxpOffLogged.Store(false)
+	if workerCount == 1 {
+		// Shared hosts may ban a client with many connections.
+		defer limitFTPConns(srcFs, tgtFs)()
+	}
 
 	// WP5: folder metadata used or created by this job does not expire while
 	// it runs (no periodic re-listing in long jobs), and every target folder
@@ -4364,6 +4373,29 @@ func (e *TransferEngine) executeTaskWithDirs(ctx context.Context, workerID int, 
 	return e.verifyMoveAndDeleteSource(ctx, task, targetPath, srcHash, "Başarılı Aktarım")
 }
 
+// limitFTPConns allows each FTP account among sources 2 connections until
+// restore is called. No caller holds one while it asks for another, so 1 each
+// is enough when two sources share an account.
+func limitFTPConns(sources ...FileSource) (restore func()) {
+	accounts := map[*FTPFileSource]string{}
+	shared := map[string]int{}
+	for _, fs := range sources {
+		if s, ok := fs.(*FTPFileSource); ok && accounts[s] == "" {
+			accounts[s] = fsIdentity(s)
+			shared[accounts[s]]++
+		}
+	}
+	var restores []func()
+	for s, account := range accounts {
+		restores = append(restores, s.limitConns(max(1, 2/shared[account])))
+	}
+	return func() {
+		for _, r := range restores {
+			r()
+		}
+	}
+}
+
 // tryFXPTask copies task server to server where that is possible. copied=false
 // with a nil error means the caller has to transfer the file itself; an error
 // is returned only when the user stopped the job.
@@ -4372,9 +4404,16 @@ func (e *TransferEngine) tryFXPTask(ctx context.Context, workerID int, task Tran
 	if fxpUsesTLS(src) || fxpUsesTLS(tgt) {
 		return false, nil
 	}
-	if skip, first := fxpPairSkipped(src, tgt); skip {
+	if e.fxpOff.Load() {
+		if e.fxpOffLogged.CompareAndSwap(false, true) {
+			e.log("INFO", i18n.T("log_operations_092", "NCommander: Tek iş parçacığında FXP (sunucudan sunucuya doğrudan aktarım) kapalıdır; kullanmak için 2 veya daha fazla iş parçacığı seçin."))
+		}
+		return false, nil
+	}
+	pairKey := fxpPairKey(ctx, src, tgt)
+	if skip, first := fxpPairSkipped(pairKey); skip {
 		if first {
-			e.log("INFO", i18n.Tf("log_operations_090", "NCommander: FXP bu sunucu çiftinde olmadı (%s); 1 saat denenmeyecek, dosyalar bu bilgisayar üzerinden aktarılıyor.", fxpPairKey(src, tgt)))
+			e.log("INFO", i18n.Tf("log_operations_090", "NCommander: FXP bu sunucu çiftinde olmadı (%s); program kapanana kadar denenmeyecek, dosyalar bu bilgisayar üzerinden aktarılıyor.", fxpPairName(src, tgt)))
 		}
 		return false, nil
 	}
@@ -4424,7 +4463,7 @@ func (e *TransferEngine) tryFXPTask(ctx context.Context, workerID int, task Tran
 	}
 	var pairErr *fxpPairError
 	if errors.As(err, &pairErr) {
-		fxpRememberFailure(src, tgt)
+		fxpRememberFailure(pairKey)
 	}
 	e.log("INFO", i18n.Tf("log_operations_062", "[Worker #%d] ℹ️ Sunucu FXP kısıtlaması nedeniyle (%v) güvenli tamponlu aktarıma geçiliyor...", workerID, err))
 	e.emitProgressThrottled(true)

@@ -29,10 +29,12 @@ type fxpFTP struct {
 	conns []io.Closer
 
 	// Set before use.
-	early150 bool
-	noSize   bool
-	hang     string            // command that gets no reply; "GREETING"; "TRANSFER": RETR stops halfway
-	reply    map[string]string // command -> reply instead of handling it
+	countSessions bool          // keep live and peak
+	listDelay     time.Duration // before the listing is sent
+	early150      bool
+	noSize        bool
+	hang          string            // command that gets no reply; "GREETING"; "TRANSFER": RETR stops halfway
+	reply         map[string]string // command -> reply instead of handling it
 	// Source side, PORT mode only:
 	truncate bool          // sends one byte less
 	corrupt  bool          // sends the right size, wrong content
@@ -43,6 +45,8 @@ type fxpFTP struct {
 	ports    atomic.Int32  // PORT commands
 	retrs    atomic.Int32  // RETR over a passive connection
 	sessions atomic.Int32
+	live     atomic.Int32
+	peak     atomic.Int32
 }
 
 func startFXPFTP(t *testing.T, files map[string]string, setup func(*fxpFTP)) *fxpFTP {
@@ -150,6 +154,15 @@ func (s *fxpFTP) serve(c net.Conn) {
 	s.mu.Unlock() //nolint:staticcheck
 	r := bufio.NewReader(c)
 	say := func(f string, a ...any) { fmt.Fprintf(c, f+"\r\n", a...) }
+	if s.countSessions {
+		// The client closes a connection before it dials the next one; give
+		// that session time to end before this one is counted.
+		time.Sleep(30 * time.Millisecond)
+		n := s.live.Add(1)
+		defer s.live.Add(-1)
+		for p := s.peak.Load(); n > p && !s.peak.CompareAndSwap(p, n); p = s.peak.Load() {
+		}
+	}
 	if s.hang == "GREETING" {
 		s.block()
 		return
@@ -279,6 +292,7 @@ func (s *fxpFTP) serve(c net.Conn) {
 				continue
 			}
 			say("150 opening")
+			time.Sleep(s.listDelay)
 			io.WriteString(d, s.listing(arg))
 			d.Close()
 			say("226 done")
@@ -354,7 +368,7 @@ func fxpTestTimers(t *testing.T) {
 		fxpPollInterval, fxpSmallPollDelay, fxpProgressMinSize, fxpCleanupTimeout
 	reset := func() {
 		fxpPairsMu.Lock()
-		fxpPairs = map[string]*fxpPairState{}
+		fxpPairs, fxpHosts = map[string]bool{}, map[string]*fxpHost{}
 		fxpPairsMu.Unlock()
 	}
 	reset()
@@ -625,7 +639,7 @@ func TestFXPEngine_StopWithSixStuckWorkers(t *testing.T) {
 	}
 
 	next := startFXPFTP(t, map[string]string{"/n.bin": fxpBody}, nil)
-	f.start(t, OpCopy, next, tgt, []string{"/n.bin"}, 1)
+	f.start(t, OpCopy, next, tgt, []string{"/n.bin"}, 2)
 	f.wait(t)
 	if got, _ := tgt.content("/dst/n.bin"); got != fxpBody {
 		t.Fatalf("following job: %q", got)
@@ -638,7 +652,10 @@ func TestFXPEngine_RefusingPairIsRememberedAndProgressStaysWithinTotal(t *testin
 	src := startFXPFTP(t, files, func(s *fxpFTP) { s.reply = map[string]string{"PORT": "500 Illegal PORT command"} })
 	tgt := startFXPFTP(t, nil, nil)
 	f := newFXPEngine()
-	f.start(t, OpCopy, src, tgt, items, 1)
+	// One file first: two workers could both try before the pair is remembered.
+	f.start(t, OpCopy, src, tgt, items[:1], 2)
+	f.wait(t)
+	f.start(t, OpCopy, src, tgt, items[1:], 2)
 	f.wait(t)
 	if got, _ := tgt.content("/dst/f2.bin"); got != fxpBody {
 		t.Fatalf("buffered copy: %q", got)
@@ -646,7 +663,7 @@ func TestFXPEngine_RefusingPairIsRememberedAndProgressStaysWithinTotal(t *testin
 	if n := src.ports.Load(); n != 1 {
 		t.Fatalf("PORT sent %d times, want 1", n)
 	}
-	if n := len(f.log.find("1 saat")); n != 1 {
+	if n := len(f.log.find("kapanana kadar")); n != 1 {
 		t.Fatalf("pair lines = %d", n)
 	}
 }
@@ -658,7 +675,7 @@ func TestFXPEngine_FallbackTakesBackCountedBytes(t *testing.T) {
 	})
 	tgt := startFXPFTP(t, nil, nil)
 	f := newFXPEngine()
-	f.start(t, OpCopy, src, tgt, []string{"/a.bin"}, 1)
+	f.start(t, OpCopy, src, tgt, []string{"/a.bin"}, 2)
 	f.wait(t)
 	if got, _ := tgt.content("/dst/a.bin"); got != fxpBody {
 		t.Fatalf("target = %q", got)
@@ -682,7 +699,7 @@ func TestFXPEngine_FlagsUnreadableProgress(t *testing.T) {
 	src := startFXPFTP(t, map[string]string{"/a.bin": fxpBody}, func(s *fxpFTP) { s.pause = 400 * time.Millisecond })
 	tgt := startFXPFTP(t, nil, func(s *fxpFTP) { s.noSize = true })
 	f := newFXPEngine()
-	f.start(t, OpCopy, src, tgt, []string{"/a.bin"}, 1)
+	f.start(t, OpCopy, src, tgt, []string{"/a.bin"}, 2)
 	f.wait(t)
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -700,7 +717,7 @@ func TestFXPEngine_MoveKeepsUnverifiedSource(t *testing.T) {
 	src := startFXPFTP(t, map[string]string{"/a.bin": fxpBody}, func(s *fxpFTP) { s.corrupt = true })
 	tgt := startFXPFTP(t, nil, nil)
 	f := newFXPEngine()
-	f.start(t, OpMove, src, tgt, []string{"/a.bin"}, 1)
+	f.start(t, OpMove, src, tgt, []string{"/a.bin"}, 2)
 	f.wait(t)
 	if got, ok := src.content("/a.bin"); !ok || got != fxpBody {
 		t.Fatalf("unverified source was removed (%v %q)", ok, got)
@@ -739,14 +756,14 @@ func TestFXPEngine_UserCancelAndFileErrorDoNotMarkThePair(t *testing.T) {
 	if _, err := f.e.tryFXPTask(ctx, 1, task, src.profile(), tgt.profile(), "/", "/b.bin"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}
-	if skip, _ := fxpPairSkipped(src.profile(), tgt.profile()); skip {
+	if skip, _ := fxpPairSkipped(fxpPairKey(context.Background(), src.profile(), tgt.profile())); skip {
 		t.Fatal("cancel marked the pair")
 	}
 	missing := startFXPFTP(t, nil, nil)
 	if copied, err := f.e.tryFXPTask(context.Background(), 1, task, missing.profile(), tgt.profile(), "/", "/b.bin"); copied || err != nil {
 		t.Fatalf("copied=%v err=%v", copied, err)
 	}
-	if skip, _ := fxpPairSkipped(missing.profile(), tgt.profile()); skip {
+	if skip, _ := fxpPairSkipped(fxpPairKey(context.Background(), missing.profile(), tgt.profile())); skip {
 		t.Fatal("550 marked the pair")
 	}
 }

@@ -25,7 +25,7 @@ var pasvRegex = regexp.MustCompile(`\(([0-9]+),([0-9]+),([0-9]+),([0-9]+),([0-9]
 var (
 	fxpReplyTimeout = 20 * time.Second
 	// fxpStartTimeout: both servers must have answered STOR / RETR.
-	fxpStartTimeout = 30 * time.Second
+	fxpStartTimeout = 10 * time.Second
 	// fxpStallTimeout: the target stopped growing, or one server finished and
 	// the other stays silent.
 	fxpStallTimeout = 60 * time.Second
@@ -37,8 +37,6 @@ var (
 	fxpQuitTimeout           = 2 * time.Second
 	// Kept short: a user stop waits for it.
 	fxpCleanupTimeout = 1500 * time.Millisecond
-	fxpPairMemory     = time.Hour
-	fxpNow            = time.Now
 )
 
 // FXPControlConn represents an active RFC 959 control connection for FXP transactions
@@ -233,17 +231,62 @@ func fxpPairFailure(err error) error {
 	return err
 }
 
-type fxpPairState struct {
-	until  time.Time
-	logged bool
-}
-
+// Remembered until the program exits.
 var (
 	fxpPairsMu sync.Mutex
-	fxpPairs   = map[string]*fxpPairState{}
+	// fxpPairs holds the failed pairs; the value says the skip was logged.
+	fxpPairs = map[string]bool{}
+	fxpHosts = map[string]*fxpHost{}
 )
 
-func fxpPairKey(src, tgt config.RemoteServerProfile) string {
+// fxpHost is the single lookup of one host name.
+type fxpHost struct {
+	done     chan struct{}
+	addr     string
+	canceled bool
+}
+
+// fxpHostAddr is the IPv4 address of host, or host in lower case when it has
+// none.
+func fxpHostAddr(ctx context.Context, host string) string {
+	host = strings.ToLower(host)
+	if ftpIsIPLiteral(host) {
+		return host
+	}
+	for {
+		fxpPairsMu.Lock()
+		h := fxpHosts[host]
+		if h == nil {
+			h = &fxpHost{done: make(chan struct{}), addr: host}
+			fxpHosts[host] = h
+			fxpPairsMu.Unlock()
+			ip, err := ftpLookupIPv4(ctx, host)
+			fxpPairsMu.Lock()
+			defer fxpPairsMu.Unlock()
+			defer close(h.done)
+			if err == nil {
+				h.addr = ip.String()
+			} else if ctx.Err() != nil {
+				// A stopped job says nothing about the name.
+				h.canceled = true
+				delete(fxpHosts, host)
+			}
+			return h.addr
+		}
+		fxpPairsMu.Unlock()
+		select {
+		case <-h.done:
+			if !h.canceled {
+				return h.addr
+			}
+		case <-ctx.Done():
+			return host
+		}
+	}
+}
+
+// fxpPairName names a pair by the hosts of its profiles.
+func fxpPairName(src, tgt config.RemoteServerProfile) string {
 	addr := func(p config.RemoteServerProfile) string {
 		if p.Port == 0 {
 			p.Port = 21
@@ -253,26 +296,31 @@ func fxpPairKey(src, tgt config.RemoteServerProfile) string {
 	return addr(src) + " -> " + addr(tgt)
 }
 
-func fxpRememberFailure(src, tgt config.RemoteServerProfile) {
+// fxpPairKey is the pair by address, so that a host name and its IP are one.
+func fxpPairKey(ctx context.Context, src, tgt config.RemoteServerProfile) string {
+	src.Host, tgt.Host = fxpHostAddr(ctx, src.Host), fxpHostAddr(ctx, tgt.Host)
+	return fxpPairName(src, tgt)
+}
+
+func fxpRememberFailure(key string) {
 	fxpPairsMu.Lock()
 	defer fxpPairsMu.Unlock()
-	key := fxpPairKey(src, tgt)
-	if st := fxpPairs[key]; st == nil || !fxpNow().Before(st.until) {
-		fxpPairs[key] = &fxpPairState{until: fxpNow().Add(fxpPairMemory)}
+	if _, ok := fxpPairs[key]; !ok {
+		fxpPairs[key] = false
 	}
 }
 
-// fxpPairSkipped reports whether the pair failed recently; first is true once
-// per remembered failure, for the log line.
-func fxpPairSkipped(src, tgt config.RemoteServerProfile) (skip, first bool) {
+// fxpPairSkipped reports whether the pair failed before; first is true once per
+// pair, for the log line.
+func fxpPairSkipped(key string) (skip, first bool) {
 	fxpPairsMu.Lock()
 	defer fxpPairsMu.Unlock()
-	st := fxpPairs[fxpPairKey(src, tgt)]
-	if st == nil || !fxpNow().Before(st.until) {
+	logged, ok := fxpPairs[key]
+	if !ok {
 		return false, false
 	}
-	first, st.logged = !st.logged, true
-	return true, first
+	fxpPairs[key] = true
+	return true, !logged
 }
 
 // fxpUsesTLS: FXP does not encrypt the data channel between the servers.

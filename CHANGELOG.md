@@ -5,6 +5,12 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+### Fixed
+- Yanıt vermeyen bekleyen bir FTP bağlantısı kopyalamayı artık süresiz bekletmiyor: bağlantı en çok 3 saniye yoklanır, 1 dakikadan uzun boşta kalan yoklanmadan yenilenir.
+- FXP başlamıyorsa 30 yerine 10 saniye sonra normal aktarıma geçilir; olmayan sunucu çifti program kapanana kadar denenmez (alan adı ve IP adresi aynı sunucu sayılır).
+- Tek iş parçacığıyla FXP denenmez ve her FTP hesabına en çok 2 bağlantı açılır (paylaşımlı sunucular çok bağlantıda engelleyebiliyor). FXP için 2 veya daha fazla iş parçacığı seçin.
+- 5 saniyeden uzun süren FTP bağlanma, boş bağlantı bekleme, klasör listeleme ve oluşturma adımları İşlem Günlüğü'ne yazılır.
+
 ## [3.12.2] - 2026-12-24
 
 ### Fixed

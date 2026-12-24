@@ -50,7 +50,9 @@ type dualSide struct {
 
 	tlsCert atomic.Pointer[tls.Certificate]
 
-	controls, logins, transfers atomic.Int32
+	controls, logins, transfers, noops atomic.Int32
+	// silentNoop leaves NOOP unanswered.
+	silentNoop atomic.Bool
 }
 
 func (d *dualSide) mode() string     { v, _ := d.data.Load().(string); return v }
@@ -172,7 +174,12 @@ func (d *dualSide) serve(c net.Conn) {
 			say("230 ok")
 		case "FEAT":
 			say("211-Features:\r\n211 End")
-		case "TYPE", "PBSZ", "PROT", "NOOP":
+		case "NOOP":
+			d.noops.Add(1)
+			if !d.silentNoop.Load() {
+				say("200 ok")
+			}
+		case "TYPE", "PBSZ", "PROT":
 			say("200 ok")
 		case "EPSV", "PASV":
 			if d.mode() == "425" {
