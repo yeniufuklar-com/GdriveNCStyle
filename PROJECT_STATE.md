@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v3.12.1**
+- **Güncel Sürüm:** **v3.12.2**
 - **Sürümleme Kuralı:** SemVer (`MAJOR.MINOR.PATCH`). Hedef sürüm numarası her derleme ve sürüm artırımından önce proje sahibine sorulur (AGENTS.md); derleme, Drive senkronu ve push için ayrıca açık onay gerekir. (Eski `2.0.XX` yazımı v2.4.0 öncesine aittir.)
 - **Çalışma Alanı:** Repo kök dizini (`GdriveNCStyle/`)
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,10 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 64. FTP IPv4 geçişi, FXP düzeltmeleri & 3.12.2
+- **Kapsam:** IPv6 veri bağlantısı çalışmayan FTP sunucusunda IPv4'e geçiş; FXP kilitlenmesi, durdurma, ilerleme ve `.part` ile güvenli yazma; Windows'ta aktarım sürerken kapanma. Planlar: `docs/superpowers/plans/2026-12-24-ftp-ipv4-gecisi.md`, `docs/superpowers/plans/2026-12-24-fxp-durdurma-ve-kapanis.md`.
+- **Not:** Röle kodu değişmedi; 3.12.1 röle yeterlidir. Gerçek FTP sunucularıyla deneme yapılmadı.
 
 ### 63. Rölede içerik kanıtı & 3.12.1
 - **Kapsam:** F6 + Akıllı Atla, MD5 bildirmeyen tarafta (FTP/SFTP) MD5'i rölede `operations/hashsumfile` ile hesaplar; eşitlik kanıtlanırsa kaynak silinir. Silmeden önce kaynak ve hedef yeniden okunur. Klasörler dosya sayısına katılmaz. Eksik Dropbox App Key için açık mesaj ve kurulum düğmesi.

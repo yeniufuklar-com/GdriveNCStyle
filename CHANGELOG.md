@@ -5,6 +5,8 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [3.12.2] - 2026-12-24
+
 ### Fixed
 - Alan adıyla tanımlı FTP/FTPS hesabında IPv6 veri bağlantısı çalışmazsa program bir kez IPv4 ile yeniden dener ve o sunucuda 1 saat IPv4 kullanır. Hesapta alan adı kalır, FTPS sertifikası alan adıyla doğrulanır; geçiş İşlem Günlüğü'ne yazılır.
 - FTP → FTP doğrudan aktarım (FXP) bazı sunucularda artık kilitlenmiyor; Durdur birkaç saniyede sonuç veriyor, yanıt vermeyen sunucuda süre sınırıyla normal aktarıma geçiliyor.
