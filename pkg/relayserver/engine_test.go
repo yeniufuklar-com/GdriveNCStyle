@@ -34,7 +34,9 @@ type mockBackend struct {
 	afterCopyErr  func() error                // the written copy is reported as failed
 	writing       map[string]int              // target key -> copies in flight
 	duplicates    []string                    // Drive-like: concurrent creations of one name
-	overlaps      []string                    // two copies writing one target at once
+	hashHook      func(ctx context.Context, label, relPath string) (string, error)
+	hashCalls     []string // "label:relPath" of every FileMD5 call
+	overlaps      []string // two copies writing one target at once
 }
 
 func newMockBackend() *mockBackend {
@@ -183,6 +185,17 @@ func (m *mockBackend) CopyFile(ctx context.Context, jobID string, _ int64, src, 
 		onProgress(cloudrelay.TransferProgress{Bytes: dstEntry.Size, Size: dstEntry.Size, Percentage: 100})
 	}
 	return 1001, nil
+}
+
+// FileMD5 fails unless a test says otherwise, like a file that cannot be read.
+func (m *mockBackend) FileMD5(ctx context.Context, _ string, _ int64, spec cloudrelay.RemoteSpec, relPath string) (string, error) {
+	m.mu.Lock()
+	m.hashCalls = append(m.hashCalls, spec.Label+":"+relPath)
+	m.mu.Unlock()
+	if m.hashHook != nil {
+		return m.hashHook(ctx, spec.Label, relPath)
+	}
+	return "", errors.New("hash unavailable")
 }
 
 func (m *mockBackend) DeleteFile(_ context.Context, spec cloudrelay.RemoteSpec, relPath string) error {
@@ -726,8 +739,8 @@ func TestEngine_SmartSkipVerifiedMoveDeletesSource(t *testing.T) {
 	t.Run("deleted", func(t *testing.T) {
 		mb := setup()
 		_, items := runSmartSkipJob(t, mb, OpTypeMove, JobStatusCompleted, "a.rar")
-		if mb.hasFile("src", "a.rar") || items[0].Status != ItemStatusSkipped {
-			t.Fatalf("expected source removed and item SKIPPED, got %+v", items[0])
+		if mb.hasFile("src", "a.rar") || items[0].Status != ItemStatusCompleted {
+			t.Fatalf("expected source removed and item COMPLETED, got %+v", items[0])
 		}
 	})
 

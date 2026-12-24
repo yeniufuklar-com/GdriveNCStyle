@@ -703,6 +703,43 @@ func decideSmartSkip(src, dst *RemoteEntry, expectedSize int64, op string) smart
 	return smartSkipRename
 }
 
+// compareByHash settles a same-size conflict by computing the MD5s the remotes
+// do not report. Without both it keeps the source.
+func (e *Engine) compareByHash(ctx context.Context, job *RelayJob, item *RelayItem, env *CredentialEnvelope, src, dst *RemoteEntry, dstRel string) smartSkipDecision {
+	srcMD5, dstMD5 := src.MD5, dst.MD5
+	var err error
+	if srcMD5 == "" {
+		srcMD5, err = e.backend.FileMD5(ctx, job.ID, item.ID, env.Src, item.SrcRelPath)
+	}
+	if err == nil && dstMD5 == "" {
+		dstMD5, err = e.backend.FileMD5(ctx, job.ID, item.ID, env.Dst, dstRel)
+	}
+	if err != nil || srcMD5 == "" || dstMD5 == "" {
+		if ctx.Err() == nil {
+			log.Printf("[relay-engine] içerik karşılaştırılamadı, kaynak korunuyor (öğe %d): %s", item.ID, hashFailure(err))
+		}
+		return smartSkipKeepSource
+	}
+	if strings.EqualFold(srcMD5, dstMD5) {
+		return smartSkipVerified
+	}
+	return smartSkipRename
+}
+
+// hashFailure names why hashing failed. rclone's own messages can carry host
+// names and account details, so they are not logged.
+func hashFailure(err error) string {
+	var failed *rcJobError
+	switch {
+	case err == nil || errors.Is(err, errNoMD5):
+		return errNoMD5.Error()
+	case errors.As(err, &failed):
+		return "rclone hash işi hata verdi"
+	default:
+		return "rclone hash işi başlatılamadı veya izlenemedi"
+	}
+}
+
 func (e *Engine) finish(job *RelayJob, itemID int64, status string, bytes int64, note string) {
 	e.finishWritten(job, itemID, status, bytes, note, "")
 }
@@ -881,13 +918,28 @@ func (e *Engine) executeItem(ctx context.Context, job *RelayJob, item *RelayItem
 				e.maybeFinalizeJob(job, &env)
 				return
 			}
-			switch decideSmartSkip(srcEntry, dstEntry, expectedSize, job.OpType) {
-			case smartSkipVerified:
-				// Content proven identical; for F6 move it is safe to remove the source.
-				if job.OpType == OpTypeMove && !e.removeSource(ctx, job, item, &env, srcEntry, dstRel, "", "kaynak silinemedi: ") {
+			decision := decideSmartSkip(srcEntry, dstEntry, expectedSize, job.OpType)
+			// A move would have to keep the source only because a side (FTP,
+			// SFTP) reports no MD5: compute it and decide on the content.
+			if decision == smartSkipKeepSource && job.OpType == OpTypeMove && (srcEntry.MD5 == "" || dstEntry.MD5 == "") {
+				decision = e.compareByHash(ctx, job, item, &env, srcEntry, dstEntry, dstRel)
+				if ctx.Err() != nil {
+					e.requeue(item.ID)
 					return
 				}
-				e.finish(job, item.ID, ItemStatusSkipped, 0, "")
+			}
+			switch decision {
+			case smartSkipVerified:
+				// Content proven identical; for F6 move it is safe to remove the source.
+				// A moved item is COMPLETED: in a move, SKIPPED means the source was kept.
+				status := ItemStatusSkipped
+				if job.OpType == OpTypeMove {
+					if !e.removeSource(ctx, job, item, &env, srcEntry, dstRel, "", "kaynak silinemedi: ") {
+						return
+					}
+					status = ItemStatusCompleted
+				}
+				e.finish(job, item.ID, status, 0, "")
 				e.maybeFinalizeJob(job, &env)
 				return
 			case smartSkipKeepSource:

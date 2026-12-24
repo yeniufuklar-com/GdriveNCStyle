@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,6 +23,21 @@ const (
 	rcloneStopJobTimeout = 3 * time.Second
 )
 
+var md5HexRe = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
+
+// errNoMD5 means rclone finished hashing without a usable MD5.
+var errNoMD5 = errors.New("rclone geçerli bir MD5 döndürmedi")
+
+// rcJobError is an async rc job that ran and reported failure.
+type rcJobError struct {
+	id  int64
+	msg string
+}
+
+func (e *rcJobError) Error() string {
+	return fmt.Sprintf("rclone aktarım hatası (job %d): %s", e.id, e.msg)
+}
+
 var rcGroupSanitizeRe = regexp.MustCompile(`[^a-zA-Z0-9_-]+`)
 
 // TransferBackend abstracts the underlying loopback Rclone RC daemon so the engine
@@ -32,6 +48,8 @@ type TransferBackend interface {
 	Stat(ctx context.Context, spec cloudrelay.RemoteSpec, relPath string) (*RemoteEntry, bool, error)
 	CopyFile(ctx context.Context, jobID string, itemID int64, src, dst cloudrelay.RemoteSpec, srcRel, dstRel string, expectedSize int64, onProgress func(cloudrelay.TransferProgress)) (int64, error)
 	DeleteFile(ctx context.Context, spec cloudrelay.RemoteSpec, relPath string) error
+	// FileMD5 reads the whole file to hash it, for remotes that report no MD5.
+	FileMD5(ctx context.Context, jobID string, itemID int64, spec cloudrelay.RemoteSpec, relPath string) (string, error)
 	MakeDir(ctx context.Context, spec cloudrelay.RemoteSpec, relPath string) error
 	RemoveEmptyDir(ctx context.Context, spec cloudrelay.RemoteSpec, relPath string) error
 }
@@ -349,74 +367,99 @@ func (r *RcloneBackend) CopyFile(
 		"_config":   cloudrelay.CopyFileConfig(),
 	}
 
+	remoteJobID, err := r.startJob(ctx, "operations/copyfile", payload, group)
+	if err != nil {
+		return 0, err
+	}
+	defer r.deleteStatsGroup(group)
+
+	var lastBytes int64
+	var onTick func()
+	if onProgress != nil {
+		onTick = func() {
+			var statsResp struct {
+				Bytes      int64   `json:"bytes"`
+				TotalBytes int64   `json:"totalBytes"`
+				Speed      float64 `json:"speed"`
+			}
+			if sErr := r.postRC(ctx, "core/stats", map[string]any{"group": group}, &statsResp); sErr != nil {
+				return
+			}
+			if statsResp.Bytes > lastBytes {
+				lastBytes = statsResp.Bytes
+			}
+			total := expectedSize
+			if statsResp.TotalBytes > total {
+				total = statsResp.TotalBytes
+			}
+			var pct float64
+			if total > 0 {
+				pct = float64(lastBytes) * 100.0 / float64(total)
+				if pct > 100 {
+					pct = 100
+				}
+			}
+			onProgress(cloudrelay.TransferProgress{
+				Bytes:      lastBytes,
+				Size:       total,
+				SpeedBps:   statsResp.Speed,
+				Percentage: pct,
+			})
+		}
+	}
+	if _, err := r.waitJob(ctx, remoteJobID, group, onTick); err != nil {
+		return remoteJobID, err
+	}
+	return remoteJobID, cloudrelay.ConfirmTransfer(ctx, group, r.postRC)
+}
+
+// startJob starts an _async rc call whose payload carries the unique group.
+func (r *RcloneBackend) startJob(ctx context.Context, rcPath string, payload map[string]any, group string) (int64, error) {
 	var startResp struct {
 		JobID int64 `json:"jobid"`
 	}
-	if err := r.postRC(ctx, "operations/copyfile", payload, &startResp); err != nil {
+	if err := r.postRC(ctx, rcPath, payload, &startResp); err != nil {
 		return 0, cloudrelay.AbandonStart(r.postRC, group, err)
 	}
 	if startResp.JobID <= 0 {
 		return 0, cloudrelay.AbandonStart(r.postRC, group, fmt.Errorf("rclone geçerli bir jobid döndürmedi"))
 	}
-	remoteJobID := startResp.JobID
-	defer r.deleteStatsGroup(group)
+	return startResp.JobID, nil
+}
 
+// waitJob polls an async job until it ends and returns its output. It stops
+// the job when ctx is cancelled or its status cannot be read.
+func (r *RcloneBackend) waitJob(ctx context.Context, remoteJobID int64, group string, onTick func()) (json.RawMessage, error) {
 	ticker := time.NewTicker(r.pollInterval)
 	defer ticker.Stop()
 
-	var lastBytes int64
 	statusErrors := 0
 	for {
 		select {
 		case <-ctx.Done():
-			return remoteJobID, cloudrelay.AbandonJob(r.postRC, remoteJobID, group, ctx.Err())
+			return nil, cloudrelay.AbandonJob(r.postRC, remoteJobID, group, ctx.Err())
 		case <-ticker.C:
-			if onProgress != nil {
-				var statsResp struct {
-					Bytes      int64   `json:"bytes"`
-					TotalBytes int64   `json:"totalBytes"`
-					Speed      float64 `json:"speed"`
-				}
-				if sErr := r.postRC(ctx, "core/stats", map[string]any{"group": group}, &statsResp); sErr == nil {
-					if statsResp.Bytes > lastBytes {
-						lastBytes = statsResp.Bytes
-					}
-					total := expectedSize
-					if statsResp.TotalBytes > total {
-						total = statsResp.TotalBytes
-					}
-					var pct float64
-					if total > 0 {
-						pct = float64(lastBytes) * 100.0 / float64(total)
-						if pct > 100 {
-							pct = 100
-						}
-					}
-					onProgress(cloudrelay.TransferProgress{
-						Bytes:      lastBytes,
-						Size:       total,
-						SpeedBps:   statsResp.Speed,
-						Percentage: pct,
-					})
-				}
+			if onTick != nil {
+				onTick()
 			}
 
 			var statusResp struct {
-				Finished bool   `json:"finished"`
-				Success  bool   `json:"success"`
-				Error    string `json:"error"`
+				Finished bool            `json:"finished"`
+				Success  bool            `json:"success"`
+				Error    string          `json:"error"`
+				Output   json.RawMessage `json:"output"`
 			}
 			if stErr := r.postRC(ctx, "job/status", map[string]any{"jobid": remoteJobID}, &statusResp); stErr != nil {
 				if ctx.Err() != nil {
-					return remoteJobID, cloudrelay.AbandonJob(r.postRC, remoteJobID, group, ctx.Err())
+					return nil, cloudrelay.AbandonJob(r.postRC, remoteJobID, group, ctx.Err())
 				}
 				if cloudrelay.IsJobNotFound(stErr) {
-					return remoteJobID, fmt.Errorf("%w: %v", cloudrelay.ErrTransferNotProven, stErr)
+					return nil, fmt.Errorf("%w: %v", cloudrelay.ErrTransferNotProven, stErr)
 				}
 				if statusErrors++; statusErrors < cloudrelay.StatusErrorLimit {
 					continue
 				}
-				return remoteJobID, cloudrelay.AbandonJob(r.postRC, remoteJobID, group, stErr)
+				return nil, cloudrelay.AbandonJob(r.postRC, remoteJobID, group, stErr)
 			}
 			statusErrors = 0
 			if statusResp.Finished {
@@ -425,12 +468,46 @@ func (r *RcloneBackend) CopyFile(
 					if msg == "" {
 						msg = "bilinmeyen aktarım hatası"
 					}
-					return remoteJobID, fmt.Errorf("rclone aktarım hatası (job %d): %s", remoteJobID, msg)
+					return nil, &rcJobError{id: remoteJobID, msg: msg}
 				}
-				return remoteJobID, cloudrelay.ConfirmTransfer(ctx, group, r.postRC)
+				return statusResp.Output, nil
 			}
 		}
 	}
+}
+
+// FileMD5 hashes one file by downloading it through rclone. It can take
+// minutes, so it runs as a job that ctx can stop.
+func (r *RcloneBackend) FileMD5(ctx context.Context, jobID string, itemID int64, spec cloudrelay.RemoteSpec, relPath string) (string, error) {
+	fsMap, err := r.materializeSpec(ctx, spec)
+	if err != nil {
+		return "", err
+	}
+	group := cloudrelay.UniqueStatsGroup(fmt.Sprintf(relayGroupPrefix+"%s_%d", sanitizeRCGroup(jobID), itemID))
+	remoteJobID, err := r.startJob(ctx, "operations/hashsumfile", map[string]any{
+		"fs":       fsMap,
+		"remote":   strings.Trim(strings.ReplaceAll(relPath, "\\", "/"), "/"),
+		"hashType": "md5",
+		"download": true,
+		"_async":   true,
+		"_group":   group,
+	}, group)
+	if err != nil {
+		return "", err
+	}
+	defer r.deleteStatsGroup(group)
+
+	output, err := r.waitJob(ctx, remoteJobID, group, nil)
+	if err != nil {
+		return "", err
+	}
+	var resp struct {
+		Hash string `json:"hash"`
+	}
+	if json.Unmarshal(output, &resp) != nil || !md5HexRe.MatchString(resp.Hash) {
+		return "", errNoMD5
+	}
+	return strings.ToLower(resp.Hash), nil
 }
 
 // StopOrphanJobs ends copies that an earlier run of the relay left in rclone.
