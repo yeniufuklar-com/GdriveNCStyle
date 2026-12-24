@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v3.12.0**
+- **Güncel Sürüm:** **v3.12.1**
 - **Sürümleme Kuralı:** SemVer (`MAJOR.MINOR.PATCH`). Hedef sürüm numarası her derleme ve sürüm artırımından önce proje sahibine sorulur (AGENTS.md); derleme, Drive senkronu ve push için ayrıca açık onay gerekir. (Eski `2.0.XX` yazımı v2.4.0 öncesine aittir.)
 - **Çalışma Alanı:** Repo kök dizini (`GdriveNCStyle/`)
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,10 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 63. Rölede içerik kanıtı & 3.12.1
+- **Kapsam:** F6 + Akıllı Atla, MD5 bildirmeyen tarafta (FTP/SFTP) MD5'i rölede `operations/hashsumfile` ile hesaplar; eşitlik kanıtlanırsa kaynak silinir. Silmeden önce kaynak ve hedef yeniden okunur. Klasörler dosya sayısına katılmaz. Eksik Dropbox App Key için açık mesaj ve kurulum düğmesi.
+- **Not:** Röle sunucusu da 3.12.1 olmalıdır.
 
 ### 62. Dropbox App Key içe aktarma & 3.12.0
 - **Kapsam:** Kurulum rehberinde Dropbox sekmesi (anahtar girme, içe/dışa aktarma), `dropbox_app_keys.json`, hesap başına App Key; paketlere anahtar gömülmez (`GDT_EMBED_DROPBOX_KEYS=1` hariç). Plan: `docs/superpowers/plans/2026-12-23-dropbox-anahtar-ice-aktarma.md`.

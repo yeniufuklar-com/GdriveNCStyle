@@ -5,6 +5,8 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [3.12.1] - 2026-12-24
+
 > Aşağıdaki röle düzeltmeleri için **röle sunucusunun da güncellenmesi** gerekir.
 
 ### Fixed
