@@ -197,6 +197,32 @@ func TestEngine_HashThenSourceChangedKeepsSource(t *testing.T) {
 	}
 }
 
+// The target can vanish or change during a long hash; the source may then be
+// the only copy.
+func TestEngine_HashThenTargetChangedKeepsSource(t *testing.T) {
+	changes := map[string]func(*mockBackend){
+		"deleted": func(mb *mockBackend) {
+			_ = mb.DeleteFile(context.Background(), cloudrelay.RemoteSpec{Type: "drive", Label: "dst"}, "a.rar")
+		},
+		"replaced": func(mb *mockBackend) { mb.putFile("dst", "a.rar", 500, md5B, time.Now().UTC()) },
+	}
+	for name, change := range changes {
+		t.Run(name, func(t *testing.T) {
+			mb := noMD5Pair()
+			mb.hashHook = func(context.Context, string, string) (string, error) {
+				change(mb)
+				return md5A, nil
+			}
+			r := newSafetyRig(t, mb, 1)
+			j := r.submit(OpTypeMove, ConflictSmartSkip, "src", "dst", item("a.rar", ""))
+			_, items := r.done(j.ID)
+			if !mb.hasFile("src", "a.rar") || items[0].Status != ItemStatusSkipped {
+				t.Fatalf("DATA LOSS: the source must stay, got %+v", items[0])
+			}
+		})
+	}
+}
+
 func TestEngine_NoHashWhenNotNeeded(t *testing.T) {
 	now := time.Now().UTC()
 	for name, c := range map[string]struct{ op, srcMD5, dstMD5 string }{

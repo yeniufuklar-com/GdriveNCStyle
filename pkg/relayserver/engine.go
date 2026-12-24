@@ -720,10 +720,19 @@ func (e *Engine) compareByHash(ctx context.Context, job *RelayJob, item *RelayIt
 		}
 		return smartSkipKeepSource
 	}
-	if strings.EqualFold(srcMD5, dstMD5) {
-		return smartSkipVerified
+	if !strings.EqualFold(srcMD5, dstMD5) {
+		return smartSkipRename
 	}
-	return smartSkipRename
+	// Hashing can take minutes: the target must still be the file that was
+	// compared, or the source may be the only copy left.
+	cur, exists, err := e.backend.Stat(ctx, env.Dst, dstRel)
+	if err != nil || !exists || cur == nil || !sameSource(dst, cur) {
+		if ctx.Err() == nil {
+			log.Printf("[relay-engine] hedef karşılaştırma sırasında değişti veya okunamadı, kaynak korunuyor (öğe %d)", item.ID)
+		}
+		return smartSkipKeepSource
+	}
+	return smartSkipVerified
 }
 
 // hashFailure names why hashing failed. rclone's own messages can carry host
