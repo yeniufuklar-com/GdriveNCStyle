@@ -572,7 +572,7 @@ function renderGuestsTable(shareID, sessions) {
         kickBtn.textContent = t('nc_share_btn_kick', 'Bağlantıyı Kes (Kick)');
         kickBtn.addEventListener('click', async () => {
             const guestName = s.client_name || s.client_id || 'Misafir';
-            const confirmMsg = t('nc_share_kick_confirm', "'{name}' misafirinin bağlantısını kesmek istediğinize emin misiniz?").replace('{name}', guestName);
+            const confirmMsg = t('nc_share_kick_confirm', "'{name}' misafirinin bağlantısını kesmek istediğinize emin misiniz? Bağlantıyı bilen misafir yeniden bağlanabilir. Kalıcı olarak engellemek için PIN'i değiştirin veya paylaşımı durdurup yeni bir bağlantı verin.").replace('{name}', guestName);
             const confirmed = await showAppConfirm(confirmMsg, t('nc_share_btn_kick', 'Bağlantıyı Kes'));
             if (!confirmed) return;
 

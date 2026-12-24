@@ -513,7 +513,7 @@
   "nc_share_group": "group",
   "nc_share_inherited": "inherited access",
   "nc_share_invalid_emails": "Invalid email address: {emails}",
-  "nc_share_kick_confirm": "Are you sure you want to disconnect '{name}'?",
+  "nc_share_kick_confirm": "Are you sure you want to disconnect '{name}'? A guest who knows the link can connect again. To block them for good, change the PIN, or stop the share and give out a new link.",
   "nc_share_link_copied": "Link copied",
   "nc_share_links_copied": "{count} links copied",
   "nc_share_links_failed": "Couldn't get the links for {count} items: {error}",

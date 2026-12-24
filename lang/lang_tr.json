@@ -513,7 +513,7 @@
   "nc_share_group": "grup",
   "nc_share_inherited": "devralınan erişim",
   "nc_share_invalid_emails": "Geçersiz e-posta adresi: {emails}",
-  "nc_share_kick_confirm": "'{name}' misafirinin bağlantısını kesmek istediğinize emin misiniz?",
+  "nc_share_kick_confirm": "'{name}' misafirinin bağlantısını kesmek istediğinize emin misiniz? Bağlantıyı bilen misafir yeniden bağlanabilir. Kalıcı olarak engellemek için PIN'i değiştirin veya paylaşımı durdurup yeni bir bağlantı verin.",
   "nc_share_link_copied": "Bağlantı kopyalandı",
   "nc_share_links_copied": "{count} bağlantı kopyalandı",
   "nc_share_links_failed": "{count} öğenin bağlantısı alınamadı: {error}",

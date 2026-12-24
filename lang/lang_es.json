@@ -513,7 +513,7 @@
   "nc_share_group": "grupo",
   "nc_share_inherited": "acceso heredado",
   "nc_share_invalid_emails": "Dirección de correo no válida: {emails}",
-  "nc_share_kick_confirm": "¿Está seguro de que desea desconectar al invitado '{name}'?",
+  "nc_share_kick_confirm": "¿Está seguro de que desea desconectar al invitado '{name}'? Un invitado que conozca el enlace puede volver a conectarse. Para bloquearlo definitivamente, cambie el PIN o detenga el recurso compartido y entregue un enlace nuevo.",
   "nc_share_link_copied": "Enlace copiado",
   "nc_share_links_copied": "{count} enlaces copiados",
   "nc_share_links_failed": "No se pudieron obtener los enlaces de {count} elementos: {error}",

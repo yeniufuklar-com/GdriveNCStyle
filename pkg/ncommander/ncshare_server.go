@@ -254,6 +254,8 @@ type NCShareHostInstance struct {
 	TunnelURL     string                   `json:"tunnel_url,omitempty"`
 
 	activeDownloads int                        `json:"-"`
+	transfers       []*ncShareTransfer         `json:"-"`
+	stopped         bool                       `json:"-"`
 	TunnelMgr       *TunnelManager             `json:"-"`
 	Sessions        map[string]*NCShareSession `json:"-"` // session_id -> session
 	ClientSess      map[string]string          `json:"-"` // client_id -> session_id
@@ -1027,6 +1029,9 @@ func (m *NCShareHostManager) StartServer(addr string) error {
 		Handler:           m,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			return context.WithValue(ctx, ncShareConnKey{}, c)
+		},
 	}
 	if withTLS {
 		srv.TLSConfig = &tls.Config{
@@ -1978,6 +1983,7 @@ func (m *NCShareHostManager) StopShare(shareID string) error {
 		delete(m.sharesByPath, inst.LocalPath)
 	}
 	delete(m.sharesByToken, inst.Token)
+	inst.stopTransfers()
 
 	if inst.ShareKind == NCShareKindWebLink {
 		entry := archiveEntryFromInstance(inst, NCWebLinkArchiveReasonStopped, time.Now())
@@ -2036,6 +2042,7 @@ func (m *NCShareHostManager) StopAllShares() error {
 			m.appendWebLinkArchiveLocked(archiveEntryFromInstance(inst, NCWebLinkArchiveReasonStopped, now))
 		}
 		delete(m.shares, shareID)
+		inst.stopTransfers()
 	}
 
 	m.sharesByPath = make(map[string]string)
@@ -2221,8 +2228,10 @@ func (m *NCShareHostManager) KickSession(shareID string, sessionID string) error
 	}
 
 	sess.Revoked = true
-	if sess.CancelFunc != nil {
-		sess.CancelFunc()
+	for _, t := range inst.transfers {
+		if t.sessionID == sessionID {
+			inst.abortTransferLocked(t)
+		}
 	}
 	if sess.ClientID != "" {
 		inst.RevokedIDs[sess.ClientID] = true
@@ -3130,25 +3139,12 @@ func (m *NCShareHostManager) handleDownload(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Register transfer cancellation on session
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-
-	inst.mu.Lock()
-	if sess, ok := inst.Sessions[sessID]; ok {
-		sess.CancelFunc = cancel
-		sess.ActiveTransfer = relPath
+	ctx, xfer, ok := inst.beginTransfer(w, r, sessID, relPath, false)
+	if !ok {
+		writeNCShareError(w, http.StatusGone, NCShareErrSessionRevoked, "session has been revoked by host")
+		return
 	}
-	inst.mu.Unlock()
-
-	defer func() {
-		inst.mu.Lock()
-		if sess, ok := inst.Sessions[sessID]; ok {
-			sess.CancelFunc = nil
-			sess.ActiveTransfer = ""
-		}
-		inst.mu.Unlock()
-	}()
+	defer inst.endTransfer(xfer)
 
 	m.activityBuffer.Add(NCShareActivityEvent{
 		ShareID:   inst.ShareID,
@@ -3176,6 +3172,10 @@ func (m *NCShareHostManager) handleDownload(w http.ResponseWriter, r *http.Reque
 			ErrorMsg:  "transfer aborted: session terminated",
 			Timestamp: time.Now(),
 		})
+		if inst.endTransfer(xfer) {
+			// A normal return could end the response as if it were complete.
+			panic(http.ErrAbortHandler)
+		}
 		return
 	}
 
@@ -3224,26 +3224,12 @@ func (m *NCShareHostManager) handleUpload(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Register transfer cancellation on session
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	r = r.WithContext(ctx)
-
-	inst.mu.Lock()
-	if sess, ok := inst.Sessions[sessID]; ok {
-		sess.CancelFunc = cancel
-		sess.ActiveTransfer = relPath
+	ctx, xfer, ok := inst.beginTransfer(w, r, sessID, relPath, true)
+	if !ok {
+		writeNCShareError(w, http.StatusGone, NCShareErrSessionRevoked, "session has been revoked by host")
+		return
 	}
-	inst.mu.Unlock()
-
-	defer func() {
-		inst.mu.Lock()
-		if sess, ok := inst.Sessions[sessID]; ok {
-			sess.CancelFunc = nil
-			sess.ActiveTransfer = ""
-		}
-		inst.mu.Unlock()
-	}()
+	defer inst.endTransfer(xfer)
 
 	targetDir := filepath.Dir(safePath)
 	if err := os.MkdirAll(targetDir, 0755); err != nil {
@@ -3262,7 +3248,18 @@ func (m *NCShareHostManager) handleUpload(w http.ResponseWriter, r *http.Request
 	cr := &contextReader{ctx: ctx, r: r.Body}
 	written, err := io.Copy(tmp, cr)
 	_ = tmp.Close()
-	if ctx.Err() != nil {
+
+	// Atomic rename to destination. Kick and stop abort under inst.mu, so
+	// nothing appears under the final name once they have returned.
+	var renameErr error
+	inst.mu.Lock()
+	aborted := ctx.Err() != nil
+	if !aborted && err == nil {
+		renameErr = os.Rename(tmpName, safePath)
+	}
+	inst.mu.Unlock()
+
+	if aborted {
 		m.activityBuffer.Add(NCShareActivityEvent{
 			ShareID:   inst.ShareID,
 			Action:    NCShareActionUpload,
@@ -3272,6 +3269,9 @@ func (m *NCShareHostManager) handleUpload(w http.ResponseWriter, r *http.Request
 			ErrorMsg:  "transfer aborted: session terminated",
 			Timestamp: time.Now(),
 		})
+		if r.ProtoMajor == 1 {
+			w.Header().Set("Connection", "close") // the read deadline has passed
+		}
 		writeNCShareError(w, http.StatusForbidden, NCShareErrSessionRevoked, "session terminated during transfer")
 		return
 	}
@@ -3280,9 +3280,8 @@ func (m *NCShareHostManager) handleUpload(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Atomic rename to destination
-	if err := os.Rename(tmpName, safePath); err != nil {
-		writeNCShareError(w, http.StatusInternalServerError, "RENAME_ERROR", err.Error())
+	if renameErr != nil {
+		writeNCShareError(w, http.StatusInternalServerError, "RENAME_ERROR", renameErr.Error())
 		return
 	}
 

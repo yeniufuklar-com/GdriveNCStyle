@@ -758,7 +758,7 @@ func TestNCShareInfoJSON(t *testing.T) {
 func TestNCShareExtendedModelsJSON(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 
-	t.Run("session_json_and_cancelfunc_omission", func(t *testing.T) {
+	t.Run("session_json_round_trip", func(t *testing.T) {
 		session := NCShareSession{
 			SessionID:       "sess-guest-1",
 			ClientID:        "client-uuid-999",
@@ -773,17 +773,11 @@ func TestNCShareExtendedModelsJSON(t *testing.T) {
 			TransferPercent: 20.0,
 			TransferSpeed:   2.5,
 			Revoked:         false,
-			CancelFunc:      func() {},
 		}
 
 		bytes, err := json.Marshal(session)
 		if err != nil {
 			t.Fatalf("json.Marshal(NCShareSession) failed: %v", err)
-		}
-
-		rawJSON := string(bytes)
-		if strings.Contains(rawJSON, "CancelFunc") || strings.Contains(rawJSON, "cancelFunc") {
-			t.Errorf("Private cancelFunc was not ignored by JSON serializer: %s", rawJSON)
 		}
 
 		var decoded NCShareSession

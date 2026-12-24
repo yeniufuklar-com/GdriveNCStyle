@@ -513,7 +513,7 @@
   "nc_share_group": "groupe",
   "nc_share_inherited": "accès hérité",
   "nc_share_invalid_emails": "Adresse e-mail non valide : {emails}",
-  "nc_share_kick_confirm": "Êtes-vous sûr de vouloir déconnecter l'invité '{name}' ?",
+  "nc_share_kick_confirm": "Êtes-vous sûr de vouloir déconnecter l'invité '{name}' ? Un invité qui connaît le lien peut se reconnecter. Pour le bloquer définitivement, changez le code PIN ou arrêtez le partage et diffusez un nouveau lien.",
   "nc_share_link_copied": "Lien copié",
   "nc_share_links_copied": "{count} liens copiés",
   "nc_share_links_failed": "Impossible d'obtenir les liens de {count} éléments : {error}",

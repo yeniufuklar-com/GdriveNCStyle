@@ -894,6 +894,13 @@ func (m *NCShareHostManager) handleWebLinkRaw(
 		return
 	}
 
+	ctx, xfer, ok := inst.beginTransfer(w, r, "", relPath, false)
+	if !ok {
+		writeWebErrorPage(w, http.StatusGone, "Paylaşım Sonlandırıldı", "Bu indirme bağlantısı sahibi tarafından sonlandırılmıştır.")
+		return
+	}
+	defer inst.endTransfer(xfer)
+
 	credited := isCreditableDownloadRequest(r, fi.Size())
 	if credited {
 		allowed, count, max, expired := m.tryConsumeDownloadCredit(w, r, inst, relPath, fi.Size())
@@ -916,10 +923,10 @@ func (m *NCShareHostManager) handleWebLinkRaw(
 
 	setAttachmentHeaders(w, fi.Name())
 	w.Header().Set("Content-Type", "application/octet-stream")
-	crs := &contextReadSeeker{ctx: r.Context(), r: f}
+	crs := &contextReadSeeker{ctx: ctx, r: f}
 	http.ServeContent(w, r, fi.Name(), fi.ModTime(), crs)
 
-	if credited && r.Context().Err() == nil {
+	if credited && ctx.Err() == nil {
 		m.activityBuffer.Add(NCShareActivityEvent{
 			ShareID:   inst.ShareID,
 			RemoteIP:  extractWebClientIP(r),
@@ -929,6 +936,9 @@ func (m *NCShareHostManager) handleWebLinkRaw(
 			Size:      fi.Size(),
 			Timestamp: time.Now(),
 		})
+	}
+	if inst.endTransfer(xfer) {
+		panic(http.ErrAbortHandler) // never end an aborted response as complete
 	}
 }
 
@@ -980,6 +990,13 @@ func (m *NCShareHostManager) handleWebLinkZip(
 		return
 	}
 
+	ctx, xfer, ok := inst.beginTransfer(w, r, "", "/"+zipName, false)
+	if !ok {
+		writeWebErrorPage(w, http.StatusGone, "Paylaşım Sonlandırıldı", "Bu indirme bağlantısı sahibi tarafından sonlandırılmıştır.")
+		return
+	}
+	defer inst.endTransfer(xfer)
+
 	totalBytes, _ := summarizeFolderForWeb(inst.LocalPath)
 	allowed, count, max, expired := m.tryConsumeDownloadCredit(w, r, inst, "/"+zipName, totalBytes)
 	if expired {
@@ -1004,7 +1021,6 @@ func (m *NCShareHostManager) handleWebLinkZip(
 
 	zw := zip.NewWriter(w)
 	buf := make([]byte, 64*1024)
-	ctx := r.Context()
 
 	walkErr := filepath.WalkDir(inst.LocalPath, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -1084,6 +1100,9 @@ func (m *NCShareHostManager) handleWebLinkZip(
 			Size:      totalBytes,
 			Timestamp: time.Now(),
 		})
+	}
+	if inst.endTransfer(xfer) {
+		panic(http.ErrAbortHandler) // otherwise the chunked ZIP ends cleanly
 	}
 }
 

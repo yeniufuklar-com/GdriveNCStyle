@@ -513,7 +513,7 @@
   "nc_share_group": "Gruppe",
   "nc_share_inherited": "übernommener Zugriff",
   "nc_share_invalid_emails": "Ungültige E-Mail-Adresse: {emails}",
-  "nc_share_kick_confirm": "Möchten Sie den Gast '{name}' wirklich trennen?",
+  "nc_share_kick_confirm": "Möchten Sie den Gast '{name}' wirklich trennen? Ein Gast, der den Link kennt, kann sich erneut verbinden. Um ihn dauerhaft zu sperren, ändern Sie die PIN oder beenden Sie die Freigabe und geben Sie einen neuen Link aus.",
   "nc_share_link_copied": "Link kopiert",
   "nc_share_links_copied": "{count} Links kopiert",
   "nc_share_links_failed": "Die Links für {count} Elemente konnten nicht abgerufen werden: {error}",

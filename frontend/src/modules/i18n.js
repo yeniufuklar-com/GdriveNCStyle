@@ -493,7 +493,7 @@ export const fallbackTranslations = {
         nc_share_col_current_path: "Konum",
         nc_share_col_action: "İşlem / Transfer",
         nc_share_btn_kick: "Bağlantıyı Kes (Kick)",
-        nc_share_kick_confirm: "'{name}' misafirinin bağlantısını kesmek istediğinize emin misiniz?",
+        nc_share_kick_confirm: "'{name}' misafirinin bağlantısını kesmek istediğinize emin misiniz? Bağlantıyı bilen misafir yeniden bağlanabilir. Kalıcı olarak engellemek için PIN'i değiştirin veya paylaşımı durdurup yeni bir bağlantı verin.",
         nc_share_no_activity: "Henüz işlem veya dosya transferi gerçekleşmedi.",
         nc_share_global_pill: "📡 {shares} Paylaşım ({online} Online)",
         shared_with_me_folder: "Benimle Paylaşılanlar",

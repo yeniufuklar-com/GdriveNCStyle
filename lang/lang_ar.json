@@ -513,7 +513,7 @@
   "nc_share_group": "مجموعة",
   "nc_share_inherited": "وصول موروث",
   "nc_share_invalid_emails": "عنوان بريد إلكتروني غير صالح: {emails}",
-  "nc_share_kick_confirm": "هل أنت متأكد من رغبتك في فصل الضيف '{name}'؟",
+  "nc_share_kick_confirm": "هل أنت متأكد من رغبتك في فصل الضيف '{name}'؟ يمكن للضيف الذي يعرف الرابط الاتصال مرة أخرى. لمنعه نهائيًا، غيّر رمز PIN، أو أوقف المشاركة وأصدر رابطًا جديدًا.",
   "nc_share_link_copied": "تم نسخ الرابط",
   "nc_share_links_copied": "تم نسخ {count} روابط",
   "nc_share_links_failed": "تعذّر الحصول على روابط {count} عناصر: {error}",

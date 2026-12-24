@@ -1,7 +1,6 @@
 package ncommander
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -313,20 +312,19 @@ type NCShareDetailedStatus struct {
 
 // NCShareSession represents a connected guest client session.
 type NCShareSession struct {
-	SessionID       string             `json:"session_id"`
-	ClientID        string             `json:"client_id"`
-	ClientName      string             `json:"client_name"`
-	RemoteIP        string             `json:"remote_ip"`
-	ConnectedAt     time.Time          `json:"connected_at"`
-	LastSeen        time.Time          `json:"last_seen"`
-	CurrentPath     string             `json:"current_path"`
-	ActiveTransfer  string             `json:"active_transfer,omitempty"`
-	TransferBytes   int64              `json:"transfer_bytes,omitempty"`
-	TransferTotal   int64              `json:"transfer_total,omitempty"`
-	TransferPercent float64            `json:"transfer_percent,omitempty"`
-	TransferSpeed   float64            `json:"transfer_speed,omitempty"`
-	Revoked         bool               `json:"revoked"`
-	CancelFunc      context.CancelFunc `json:"-"`
+	SessionID       string    `json:"session_id"`
+	ClientID        string    `json:"client_id"`
+	ClientName      string    `json:"client_name"`
+	RemoteIP        string    `json:"remote_ip"`
+	ConnectedAt     time.Time `json:"connected_at"`
+	LastSeen        time.Time `json:"last_seen"`
+	CurrentPath     string    `json:"current_path"`
+	ActiveTransfer  string    `json:"active_transfer,omitempty"`
+	TransferBytes   int64     `json:"transfer_bytes,omitempty"`
+	TransferTotal   int64     `json:"transfer_total,omitempty"`
+	TransferPercent float64   `json:"transfer_percent,omitempty"`
+	TransferSpeed   float64   `json:"transfer_speed,omitempty"`
+	Revoked         bool      `json:"revoked"`
 }
 
 // NCShareActivityLog records a discrete event performed by a guest in the ring buffer.

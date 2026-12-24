@@ -513,7 +513,7 @@
   "nc_share_group": "گروه",
   "nc_share_inherited": "دسترسی به‌ارث‌رسیده",
   "nc_share_invalid_emails": "نشانی ایمیل نامعتبر: {emails}",
-  "nc_share_kick_confirm": "آیا مطمئن هستید که می‌خواهید مهمان '{name}' را قطع اتصال کنید؟",
+  "nc_share_kick_confirm": "آیا مطمئن هستید که می‌خواهید مهمان '{name}' را قطع اتصال کنید؟ مهمانی که پیوند را می‌داند می‌تواند دوباره متصل شود. برای مسدود کردن دائمی، PIN را تغییر دهید یا اشتراک‌گذاری را متوقف کنید و پیوند جدیدی بدهید.",
   "nc_share_link_copied": "پیوند کپی شد",
   "nc_share_links_copied": "{count} پیوند کپی شد",
   "nc_share_links_failed": "پیوند {count} مورد دریافت نشد: {error}",
