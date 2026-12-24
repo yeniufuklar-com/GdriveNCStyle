@@ -21,9 +21,9 @@ func TestE2E_F1_Tier1_AppConfigNCShareFields(t *testing.T) {
 		cfgPath := filepath.Join(t.TempDir(), "config.json")
 		in := &config.AppConfig{
 			NCSharePublicHost:      "share.example.com",
-			NCShareFixedPort:       8443,
+			NCShareFixedPort:       intPtr(8443),
 			NCShareIncludePublicIP: boolPtr(false),
-			NCShareEnableUPnP:      true,
+			NCShareEnableUPnP:      boolPtr(true),
 			NCShareCloudflareToken: "cf-tok-123",
 		}
 		if err := config.SaveConfigToPath(in, cfgPath); err != nil {
@@ -55,9 +55,9 @@ func TestE2E_F1_Tier1_AppConfigNCShareFields(t *testing.T) {
 			t.Fatalf("LoadConfigFromPath: %v", err)
 		}
 		if got.NCSharePublicHost != "share.example.com" ||
-			got.NCShareFixedPort != 8443 ||
+			got.NCShareFixedPortValue() != 8443 ||
 			got.NCShareIncludePublicIP == nil || *got.NCShareIncludePublicIP != false ||
-			!got.NCShareEnableUPnP ||
+			!got.NCShareEnableUPnPEnabled() ||
 			got.NCShareCloudflareToken != "cf-tok-123" {
 			t.Fatalf("round-trip mismatch: got=%+v", got)
 		}
@@ -70,9 +70,9 @@ func TestE2E_F1_Tier1_AppConfigNCShareFields(t *testing.T) {
 			t.Fatalf("expected nil error on missing config, got %v", err)
 		}
 		if got.NCSharePublicHost != "" ||
-			got.NCShareFixedPort != 0 ||
+			got.NCShareFixedPortValue() != config.DefaultNCShareFixedPort ||
 			got.NCShareIncludePublicIP == nil || !*got.NCShareIncludePublicIP ||
-			got.NCShareEnableUPnP ||
+			!got.NCShareEnableUPnPEnabled() ||
 			got.NCShareCloudflareToken != "" {
 			t.Fatalf("unexpected defaults: %+v", got)
 		}
@@ -90,7 +90,7 @@ func TestE2E_F1_Tier1_AppConfigNCShareFields(t *testing.T) {
 		if got.SelectedLanguage != "en" || got.ConcurrentWorkers != 8 {
 			t.Fatalf("legacy fields lost: lang=%q workers=%d", got.SelectedLanguage, got.ConcurrentWorkers)
 		}
-		if !got.NCShareIncludePublicIPEnabled() || got.NCShareFixedPort != 0 || got.NCSharePublicHost != "" {
+		if !got.NCShareIncludePublicIPEnabled() || got.NCShareFixedPortValue() != config.DefaultNCShareFixedPort || got.NCSharePublicHost != "" {
 			t.Fatalf("unexpected NCShare defaults on legacy config: %+v", got)
 		}
 	})
@@ -99,9 +99,9 @@ func TestE2E_F1_Tier1_AppConfigNCShareFields(t *testing.T) {
 		cfgPath := filepath.Join(t.TempDir(), "config.json")
 		in := &config.AppConfig{
 			NCSharePublicHost:      "",
-			NCShareFixedPort:       0,
+			NCShareFixedPort:       intPtr(0),
 			NCShareIncludePublicIP: boolPtr(true),
-			NCShareEnableUPnP:      false,
+			NCShareEnableUPnP:      boolPtr(false),
 			NCShareCloudflareToken: "",
 		}
 		if err := config.SaveConfigToPath(in, cfgPath); err != nil {
@@ -115,10 +115,16 @@ func TestE2E_F1_Tier1_AppConfigNCShareFields(t *testing.T) {
 		if err := json.Unmarshal(raw, &doc); err != nil {
 			t.Fatal(err)
 		}
-		for _, omitted := range []string{"ncshare_public_host", "ncshare_fixed_port", "ncshare_enable_upnp", "ncshare_cloudflare_token"} {
+		for _, omitted := range []string{"ncshare_public_host", "ncshare_cloudflare_token"} {
 			if _, exists := doc[omitted]; exists {
 				t.Fatalf("expected zero-value key %q to be omitted by omitempty", omitted)
 			}
+		}
+		if v, exists := doc["ncshare_fixed_port"]; !exists || v != float64(0) {
+			t.Fatalf("expected ncshare_fixed_port=0 to be serialized, got %v (exists=%v)", v, exists)
+		}
+		if v, exists := doc["ncshare_enable_upnp"]; !exists || v != false {
+			t.Fatalf("expected ncshare_enable_upnp=false to be serialized, got %v (exists=%v)", v, exists)
 		}
 		if v, exists := doc["ncshare_include_public_ip"]; !exists || v != true {
 			t.Fatalf("expected ncshare_include_public_ip=true to be serialized, got %v (exists=%v)", v, exists)
@@ -155,21 +161,21 @@ func TestE2E_F1_Tier2_AppConfigBoundariesAndErrors(t *testing.T) {
 		cfgPath := filepath.Join(t.TempDir(), "config.json")
 		in := &config.AppConfig{
 			NCSharePublicHost:      "  a.com  ",
-			NCShareFixedPort:       70000,
+			NCShareFixedPort:       intPtr(70000),
 			NCShareIncludePublicIP: nil,
 			NCShareCloudflareToken: "\ttok\n",
 		}
 		if err := config.SaveConfigToPath(in, cfgPath); err != nil {
 			t.Fatalf("SaveConfigToPath: %v", err)
 		}
-		if in.NCSharePublicHost != "  a.com  " || in.NCShareFixedPort != 70000 || in.NCShareIncludePublicIP != nil || in.NCShareCloudflareToken != "\ttok\n" {
+		if in.NCSharePublicHost != "  a.com  " || in.NCShareFixedPort == nil || *in.NCShareFixedPort != 70000 || in.NCShareIncludePublicIP != nil || in.NCShareCloudflareToken != "\ttok\n" {
 			t.Fatalf("SaveConfigToPath mutated caller struct: %+v", in)
 		}
 		got, err := config.LoadConfigFromPath(cfgPath)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.NCSharePublicHost != "a.com" || got.NCShareFixedPort != 0 || !got.NCShareIncludePublicIPEnabled() || got.NCShareCloudflareToken != "tok" {
+		if got.NCSharePublicHost != "a.com" || got.NCShareFixedPort == nil || *got.NCShareFixedPort != 0 || !got.NCShareIncludePublicIPEnabled() || got.NCShareCloudflareToken != "tok" {
 			t.Fatalf("saved normalized fields mismatch: %+v", got)
 		}
 	})
@@ -186,14 +192,14 @@ func TestE2E_F1_Tier2_AppConfigBoundariesAndErrors(t *testing.T) {
 
 	t.Run("T2-F1-04_NestedNonExistentParentDir", func(t *testing.T) {
 		cfgPath := filepath.Join(t.TempDir(), "nested", "sub", "config.json")
-		if err := config.SaveConfigToPath(&config.AppConfig{NCShareFixedPort: 9443}, cfgPath); err != nil {
+		if err := config.SaveConfigToPath(&config.AppConfig{NCShareFixedPort: intPtr(9443)}, cfgPath); err != nil {
 			t.Fatalf("SaveConfigToPath: %v", err)
 		}
 		got, err := config.LoadConfigFromPath(cfgPath)
 		if err != nil {
 			t.Fatalf("LoadConfigFromPath: %v", err)
 		}
-		if got.NCShareFixedPort != 9443 {
+		if got.NCShareFixedPortValue() != 9443 {
 			t.Fatalf("expected port 9443, got %d", got.NCShareFixedPort)
 		}
 	})
@@ -261,10 +267,10 @@ func TestE2E_F2_Tier1_NormalizationAndKeepBackendOnlySettings(t *testing.T) {
 
 	t.Run("T1-F2-02_ValidPortPreservation", func(t *testing.T) {
 		for _, port := range []int{0, 1, 8443, 65535} {
-			cfg := &config.AppConfig{NCShareFixedPort: port}
+			cfg := &config.AppConfig{NCShareFixedPort: intPtr(port)}
 			config.NormalizeConfig(cfg)
-			if cfg.NCShareFixedPort != port {
-				t.Fatalf("valid port %d changed to %d", port, cfg.NCShareFixedPort)
+			if cfg.NCShareFixedPort == nil || *cfg.NCShareFixedPort != port {
+				t.Fatalf("valid port %d changed to %v", port, cfg.NCShareFixedPortValue())
 			}
 		}
 	})
@@ -332,8 +338,8 @@ func TestE2E_F2_Tier2_NormalizationBoundaries(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.NCShareFixedPort != 0 {
-				t.Fatalf("out-of-range port %d clamped to %d, want 0", port, got.NCShareFixedPort)
+			if got.NCShareFixedPort == nil || *got.NCShareFixedPort != 0 {
+				t.Fatalf("out-of-range port %d clamped to %d, want 0", port, got.NCShareFixedPortValue())
 			}
 		}
 	})
@@ -355,23 +361,23 @@ func TestE2E_F2_Tier2_NormalizationBoundaries(t *testing.T) {
 	t.Run("T2-F2-04_UIClearingMustNotRestoreOnDisk", func(t *testing.T) {
 		onDisk := &config.AppConfig{
 			NCSharePublicHost:      "old.ddns.net",
-			NCShareFixedPort:       8443,
+			NCShareFixedPort:       intPtr(8443),
 			NCShareIncludePublicIP: boolPtr(true),
-			NCShareEnableUPnP:      true,
+			NCShareEnableUPnP:      boolPtr(true),
 			NCShareCloudflareToken: "old-token",
 		}
 		in := config.AppConfig{
 			NCSharePublicHost:      "",
-			NCShareFixedPort:       0,
+			NCShareFixedPort:       intPtr(0),
 			NCShareIncludePublicIP: boolPtr(false),
-			NCShareEnableUPnP:      false,
+			NCShareEnableUPnP:      boolPtr(false),
 			NCShareCloudflareToken: "",
 		}
 		config.KeepBackendOnlySettings(&in, onDisk)
-		if in.NCSharePublicHost != "" || in.NCShareFixedPort != 0 || in.NCShareEnableUPnP || in.NCShareCloudflareToken != "" || in.NCShareIncludePublicIPEnabled() {
+		if in.NCSharePublicHost != "" || in.NCShareFixedPort == nil || *in.NCShareFixedPort != 0 || in.NCShareEnableUPnPEnabled() || in.NCShareCloudflareToken != "" || in.NCShareIncludePublicIPEnabled() {
 			t.Fatalf("cleared UI fields resurrected from onDisk: %+v", in)
 		}
-		if onDisk.NCSharePublicHost != "old.ddns.net" || onDisk.NCShareFixedPort != 8443 {
+		if onDisk.NCSharePublicHost != "old.ddns.net" || onDisk.NCShareFixedPortValue() != 8443 {
 			t.Fatalf("onDisk mutated: %+v", onDisk)
 		}
 	})
@@ -394,9 +400,9 @@ func TestE2E_T3_02_KeepBackendOnlySettingsMixedLifecycle(t *testing.T) {
 	limit := 123
 	initial := &config.AppConfig{
 		NCSharePublicHost:      "host.old",
-		NCShareFixedPort:       9000,
+		NCShareFixedPort:       intPtr(9000),
 		NCShareIncludePublicIP: boolPtr(false),
-		NCShareEnableUPnP:      true,
+		NCShareEnableUPnP:      boolPtr(true),
 		NCShareCloudflareToken: "secret",
 		DailyUploadSoftLimitGB: &limit,
 	}
@@ -412,8 +418,8 @@ func TestE2E_T3_02_KeepBackendOnlySettingsMixedLifecycle(t *testing.T) {
 	// Step 1: older payload omits NCShareIncludePublicIP and DailyUploadSoftLimitGB (nil)
 	partial := config.AppConfig{
 		NCSharePublicHost:      "host.old",
-		NCShareFixedPort:       9000,
-		NCShareEnableUPnP:      true,
+		NCShareFixedPort:       intPtr(9000),
+		NCShareEnableUPnP:      boolPtr(true),
 		NCShareCloudflareToken: "secret",
 	}
 	config.KeepBackendOnlySettings(&partial, onDisk)
@@ -434,9 +440,9 @@ func TestE2E_T3_02_KeepBackendOnlySettingsMixedLifecycle(t *testing.T) {
 	// Step 2: modern UI payload explicitly clears all 4 UI fields and sets IncludePublicIP=true
 	cleared := config.AppConfig{
 		NCSharePublicHost:      "",
-		NCShareFixedPort:       0,
+		NCShareFixedPort:       intPtr(0),
 		NCShareIncludePublicIP: boolPtr(true),
-		NCShareEnableUPnP:      false,
+		NCShareEnableUPnP:      boolPtr(false),
 		NCShareCloudflareToken: "",
 	}
 	config.KeepBackendOnlySettings(&cleared, reloaded)
@@ -447,7 +453,7 @@ func TestE2E_T3_02_KeepBackendOnlySettingsMixedLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if finalCfg.NCSharePublicHost != "" || finalCfg.NCShareFixedPort != 0 || finalCfg.NCShareEnableUPnP || finalCfg.NCShareCloudflareToken != "" {
+	if finalCfg.NCSharePublicHost != "" || finalCfg.NCShareFixedPort == nil || *finalCfg.NCShareFixedPort != 0 || finalCfg.NCShareEnableUPnPEnabled() || finalCfg.NCShareCloudflareToken != "" {
 		t.Fatalf("Step 2: expected 4 cleared UI fields, got %+v", finalCfg)
 	}
 	if !finalCfg.NCShareIncludePublicIPEnabled() {

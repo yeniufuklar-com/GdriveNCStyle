@@ -27,6 +27,10 @@ func boolPtr(v bool) *bool {
 	return &v
 }
 
+func intPtr(v int) *int {
+	return &v
+}
+
 // withIsolatedAppDir overrides appdir.Dir() for the duration of the test and restores e2eBaseAppDir.
 func withIsolatedAppDir(t *testing.T) string {
 	t.Helper()

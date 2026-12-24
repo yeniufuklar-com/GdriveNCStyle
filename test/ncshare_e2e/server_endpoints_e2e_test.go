@@ -758,7 +758,7 @@ func TestE2E_T3_01_ConfigClampingToHostManagerRebind(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
 	if err := config.SaveConfigToPath(&config.AppConfig{
 		NCSharePublicHost:      "  ddns.example  ",
-		NCShareFixedPort:       70000,
+		NCShareFixedPort:       intPtr(70000),
 		NCShareCloudflareToken: " tok ",
 	}, cfgPath); err != nil {
 		t.Fatal(err)
@@ -767,7 +767,7 @@ func TestE2E_T3_01_ConfigClampingToHostManagerRebind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.NCShareFixedPort != 0 || loaded.NCSharePublicHost != "ddns.example" || loaded.NCShareCloudflareToken != "tok" {
+	if loaded.NCShareFixedPort == nil || *loaded.NCShareFixedPort != 0 || loaded.NCSharePublicHost != "ddns.example" || loaded.NCShareCloudflareToken != "tok" {
 		t.Fatalf("unexpected clamped/trimmed config: %+v", loaded)
 	}
 
@@ -1168,7 +1168,7 @@ func TestE2E_T4_S1_HomeNASDDNSFixedPortPersistentRestartAndGuestRoundTrip(t *tes
 	port := reserveFreeTCPPort(t)
 	if err := config.SaveConfigToPath(&config.AppConfig{
 		NCSharePublicHost:      "nas.example.net",
-		NCShareFixedPort:       port,
+		NCShareFixedPort:       intPtr(port),
 		NCShareIncludePublicIP: boolPtr(true),
 	}, cfgPath); err != nil {
 		t.Fatal(err)
@@ -1184,11 +1184,11 @@ func TestE2E_T4_S1_HomeNASDDNSFixedPortPersistentRestartAndGuestRoundTrip(t *tes
 	var boundPort int
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
-			cfg.NCShareFixedPort = reserveFreeTCPPort(t)
+			cfg.NCShareFixedPort = intPtr(reserveFreeTCPPort(t))
 		}
 		mgr1.SetNetworkConfig(ncommander.NCShareNetworkConfig{
 			PublicHost:      cfg.NCSharePublicHost,
-			FixedPort:       cfg.NCShareFixedPort,
+			FixedPort:       cfg.NCShareFixedPortValue(),
 			IncludePublicIP: cfg.NCShareIncludePublicIPEnabled(),
 		})
 		if err := mgr1.StartServer(""); err == nil {
@@ -1293,7 +1293,7 @@ func TestE2E_T4_S2_PrivacyFirstNamedTunnelDropShareNoWANLeak(t *testing.T) {
 	_ = config.SaveConfigToPath(&config.AppConfig{
 		NCSharePublicHost:      "drop.myteam.example",
 		NCShareIncludePublicIP: boolPtr(false),
-		NCShareEnableUPnP:      false,
+		NCShareEnableUPnP:      boolPtr(false),
 		NCShareCloudflareToken: "cf-prod-tok",
 	}, cfgPath)
 	cfg, _ := config.LoadConfigFromPath(cfgPath)
@@ -1301,9 +1301,9 @@ func TestE2E_T4_S2_PrivacyFirstNamedTunnelDropShareNoWANLeak(t *testing.T) {
 	mgr := newTestHostManager(t, true)
 	mgr.SetNetworkConfig(ncommander.NCShareNetworkConfig{
 		PublicHost:      cfg.NCSharePublicHost,
-		FixedPort:       cfg.NCShareFixedPort,
+		FixedPort:       cfg.NCShareFixedPortValue(),
 		IncludePublicIP: cfg.NCShareIncludePublicIPEnabled(),
-		EnableUPnP:      cfg.NCShareEnableUPnP,
+		EnableUPnP:      cfg.NCShareEnableUPnPEnabled(),
 		CloudflareToken: cfg.NCShareCloudflareToken,
 	})
 
@@ -1595,9 +1595,9 @@ func TestE2E_T4_S5_UpgradeMixedSettingsLifecycleAndLivePropagation(t *testing.T)
 	// Full UI save clearing 4 fields & enabling IncludePublicIP
 	fullClear := config.AppConfig{
 		NCSharePublicHost:      "",
-		NCShareFixedPort:       0,
+		NCShareFixedPort:       intPtr(0),
 		NCShareIncludePublicIP: boolPtr(true),
-		NCShareEnableUPnP:      false,
+		NCShareEnableUPnP:      boolPtr(false),
 		NCShareCloudflareToken: "",
 	}
 	config.KeepBackendOnlySettings(&fullClear, afterPartial)
@@ -1607,9 +1607,9 @@ func TestE2E_T4_S5_UpgradeMixedSettingsLifecycleAndLivePropagation(t *testing.T)
 	mgr := newTestHostManager(t, false)
 	mgr.SetNetworkConfig(ncommander.NCShareNetworkConfig{
 		PublicHost:      finalCfg.NCSharePublicHost,
-		FixedPort:       finalCfg.NCShareFixedPort,
+		FixedPort:       finalCfg.NCShareFixedPortValue(),
 		IncludePublicIP: finalCfg.NCShareIncludePublicIPEnabled(),
-		EnableUPnP:      finalCfg.NCShareEnableUPnP,
+		EnableUPnP:      finalCfg.NCShareEnableUPnPEnabled(),
 		CloudflareToken: finalCfg.NCShareCloudflareToken,
 	})
 	netCfg := mgr.GetNetworkConfig()
