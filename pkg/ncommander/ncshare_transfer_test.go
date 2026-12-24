@@ -487,3 +487,49 @@ func TestNCShareTransfer_RegisterRefusedAfterKickOrStop(t *testing.T) {
 		t.Error("registered on a stopped share")
 	}
 }
+
+func TestNCShareKick_StalledEditorSave(t *testing.T) {
+	forEachProto(t, func(t *testing.T, f *transferFixture) {
+		target := filepath.Join(f.dir, "note.txt")
+		if err := os.WriteFile(target, []byte("old content"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		pr, pw := io.Pipe()
+		t.Cleanup(func() { _ = pw.Close() })
+		go func() {
+			if resp, err := f.client.Do(f.request(http.MethodPut, "content?path=note.txt", "guest-a", pr)); err == nil {
+				resp.Body.Close()
+			}
+		}()
+		_, _ = pw.Write([]byte("new content"))
+		f.waitRunning(1)
+		deadline := time.Now().Add(2 * time.Second)
+		for f.sessionTransfer("guest-a") == "" {
+			if time.Now().After(deadline) {
+				t.Fatal("the save is not a running transfer")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+
+		f.kick("guest-a")
+		f.waitRunning(0)
+		if got, _ := os.ReadFile(target); string(got) != "old content" {
+			t.Errorf("note.txt = %q after the kick", got)
+		}
+	})
+}
+
+// sessionTransfer is session().ActiveTransfer, or "" before the session exists.
+func (f *transferFixture) sessionTransfer(clientID string) string {
+	f.t.Helper()
+	status, err := f.mgr.GetShareStatus(f.info.ShareID)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	for _, s := range status.Sessions {
+		if s.ClientID == clientID {
+			return s.ActiveTransfer
+		}
+	}
+	return ""
+}

@@ -2885,7 +2885,7 @@ func (m *NCShareHostManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "rename":
 		m.handleRename(w, r, inst, snap)
 	case "content":
-		m.handleContent(w, r, inst, snap)
+		m.handleContent(w, r, inst, snap, sessID)
 	case "heartbeat":
 		m.handleHeartbeat(w, r, inst, snap, sessID)
 	default:
@@ -3506,7 +3506,7 @@ func (m *NCShareHostManager) handleRename(w http.ResponseWriter, r *http.Request
 	writeNCShareJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func (m *NCShareHostManager) handleContent(w http.ResponseWriter, r *http.Request, inst *NCShareHostInstance, snap NCShareSettingsSnapshot) {
+func (m *NCShareHostManager) handleContent(w http.ResponseWriter, r *http.Request, inst *NCShareHostInstance, snap NCShareSettingsSnapshot, sessID string) {
 	relPath := r.URL.Query().Get("path")
 
 	if r.Method == http.MethodGet {
@@ -3556,7 +3556,21 @@ func (m *NCShareHostManager) handleContent(w http.ResponseWriter, r *http.Reques
 			Content string `json:"content"`
 		}
 
+		ctx, xfer, ok := inst.beginTransfer(w, r, sessID, relPath, true)
+		if !ok {
+			writeNCShareError(w, http.StatusGone, NCShareErrSessionRevoked, "session has been revoked by host")
+			return
+		}
+		defer inst.endTransfer(xfer)
+
 		bodyBytes, err := io.ReadAll(r.Body)
+		if ctx.Err() != nil {
+			if r.ProtoMajor == 1 {
+				w.Header().Set("Connection", "close") // the read deadline has passed
+			}
+			writeNCShareError(w, http.StatusForbidden, NCShareErrSessionRevoked, "session terminated during transfer")
+			return
+		}
 		if err != nil {
 			writeNCShareError(w, http.StatusBadRequest, "INVALID_BODY", err.Error())
 			return
