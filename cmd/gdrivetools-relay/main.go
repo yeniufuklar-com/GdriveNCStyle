@@ -24,7 +24,7 @@ import (
 	"gdrive_mirror_wails/pkg/relayserver"
 )
 
-const RelayServerVersion = "3.12.2"
+const RelayServerVersion = "3.12.3"
 
 const installedRelayEnvFile = "/etc/gdrivetools-relay/relay.env"
 

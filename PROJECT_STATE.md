@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v3.12.2**
+- **Güncel Sürüm:** **v3.12.3**
 - **Sürümleme Kuralı:** SemVer (`MAJOR.MINOR.PATCH`). Hedef sürüm numarası her derleme ve sürüm artırımından önce proje sahibine sorulur (AGENTS.md); derleme, Drive senkronu ve push için ayrıca açık onay gerekir. (Eski `2.0.XX` yazımı v2.4.0 öncesine aittir.)
 - **Çalışma Alanı:** Repo kök dizini (`GdriveNCStyle/`)
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,10 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 65. FTP beklemeleri, bağlantı sınırı & 3.12.3
+- **Kapsam:** Boştaki FTP bağlantısının süreli yoklanması; FXP başlangıcı 10 sn ve olmayan çiftin program kapanana kadar hatırlanması; tek iş parçacığında FXP kapalı ve FTP hesabı başına en çok 2 bağlantı; yavaş adımların günlüğe yazılması. Plan: `docs/superpowers/plans/2026-12-24-ftp-bekleme.md`.
+- **Not:** Röle kodu değişmedi; 3.12.1 röle yeterlidir. Gerçek FTP sunucularıyla deneme yapılmadı.
 
 ### 64. FTP IPv4 geçişi, FXP düzeltmeleri & 3.12.2
 - **Kapsam:** IPv6 veri bağlantısı çalışmayan FTP sunucusunda IPv4'e geçiş; FXP kilitlenmesi, durdurma, ilerleme ve `.part` ile güvenli yazma; Windows'ta aktarım sürerken kapanma. Planlar: `docs/superpowers/plans/2026-12-24-ftp-ipv4-gecisi.md`, `docs/superpowers/plans/2026-12-24-fxp-durdurma-ve-kapanis.md`.
