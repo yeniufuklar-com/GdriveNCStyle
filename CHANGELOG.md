@@ -5,6 +5,8 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+## [3.12.5] - 2026-12-25
+
 ### Fixed
 - Gömülü Tailscale'i aynı anda yalnızca bir program çalıştırır. Paylaşım servisi çalışırken uygulama aynı kimlikle ikinci bir bağlantı açmaz; servis sonradan başlarsa uygulama kendi bağlantısını ona bırakır.
 - Gömülü Tailscale üzerinden (`100.x` ve `*.ts.net`) gelen NCShare misafirleri artık kendi IP adresleriyle görünür; yanlış PIN yalnızca onu gireni engeller.

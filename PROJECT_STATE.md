@@ -6,7 +6,7 @@
 
 ## 📌 Proje Genel Bilgisi
 - **Proje Adı:** GDrive Araçları (gdrive_mirror_wails)
-- **Güncel Sürüm:** **v3.12.4**
+- **Güncel Sürüm:** **v3.12.5**
 - **Sürümleme Kuralı:** SemVer (`MAJOR.MINOR.PATCH`). Hedef sürüm numarası her derleme ve sürüm artırımından önce proje sahibine sorulur (AGENTS.md); derleme, Drive senkronu ve push için ayrıca açık onay gerekir. (Eski `2.0.XX` yazımı v2.4.0 öncesine aittir.)
 - **Çalışma Alanı:** Repo kök dizini (`GdriveNCStyle/`)
 - **Hedef Platformlar:** Linux (`linux/amd64`) ve Windows (`windows/amd64`)
@@ -16,6 +16,10 @@
 ---
 
 ## ✅ Bu Oturumda Tamamlanan Tüm İşlemler
+
+### 67. NCShare gömülü Tailscale & 3.12.5
+- **Kapsam:** Gömülü Tailscale'i aynı anda tek süreç çalıştırır (`tsnet-state.lock`); servis çalışırken Ayarlar'daki Tailscale işlemleri IPC üzerinden yürür; Tailscale misafirleri kendi IP'leriyle görünür ve sahte adres başlıkları yok sayılır. Plan: `docs/superpowers/plans/2026-12-25-ncshare-tailscale-kimlik.md`.
+- **Not:** Uygulama ve servis birlikte güncellenmelidir. Röle kodu değişmedi; 3.12.1 röle yeterlidir. Gerçek Tailscale ve Windows servisiyle deneme yapılmadı.
 
 ### 66. NCShare atma ve durdurma & 3.12.4
 - **Kapsam:** Misafiri atmak ve paylaşımı durdurmak süren tüm aktarımları keser (web bağlantısı, ZIP ve düzenleyici kaydı dahil); yarım yükleme asıl adıyla kaydedilmez; `test/ncshare_e2e` Go paketi onarıldı. Plan: `docs/superpowers/plans/2026-12-24-ncshare-atma.md`.
