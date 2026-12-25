@@ -5,6 +5,18 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) standardına ve 
 
 ## [Unreleased]
 
+### Fixed
+- Gömülü Tailscale'i aynı anda yalnızca bir program çalıştırır. Paylaşım servisi çalışırken uygulama aynı kimlikle ikinci bir bağlantı açmaz; servis sonradan başlarsa uygulama kendi bağlantısını ona bırakır.
+- Gömülü Tailscale üzerinden (`100.x` ve `*.ts.net`) gelen NCShare misafirleri artık kendi IP adresleriyle görünür; yanlış PIN yalnızca onu gireni engeller.
+
+### Security
+- Gömülü Tailscale üzerinden gelen misafir, istek başlıklarıyla IP adresini sahte gösterip engelden veya IP listesinden kaçamaz.
+
+### Changed
+- Servis çalışırken Ayarlar'daki Tailscale durumu, girişi, Funnel'ı ve çıkışı servis üzerinden yönetilir; servis eskiyse güncellenmesi istenir.
+- IP izin listesine Tailscale misafirleri için `127.0.0.1` yazdıysanız yerine `100.64.0.0/10` yazın.
+- Servis çalışırken başkasının çıplak `100.x` adresli paylaşımını uygulamadan açmak için bilgisayarda kurulu Tailscale gerekir; `*.ts.net` adresleri etkilenmez.
+
 ## [3.12.4] - 2026-12-24
 
 ### Fixed
