@@ -519,6 +519,10 @@ export const fallbackTranslations = {
         settings_ncshare_ts_missing: "⚪ Devre Dışı (Gömülü tsnet Hazır)",
         settings_ncshare_ts_installed_msg: "Gömülü Tailscale bağlantısı aktif:",
         settings_ncshare_ts_uninstalled_msg: "Tailscale oturumu kapatıldı ve Funnel devre dışı bırakıldı.",
+        settings_ncshare_ts_busy: "⏳ Gömülü Tailscale şu anda başka bir süreçte kullanılıyor",
+        settings_ncshare_ts_unavailable: "⚠️ Tailscale durumu alınamıyor (paylaşım servisi yanıt vermiyor)",
+        settings_ncshare_ts_service_outdated: "⚠️ Paylaşım servisi eski: Tailscale'i yönetmek için servisi güncelleyin",
+        settings_ncshare_uninstall_ts_service_note: "Tailscale üzerinden bağlı misafirlerin bağlantısı kesilecek.",
         settings_ncshare_uninstall_ts_confirm: "Tailscale oturumunu kapatmak ve Funnel özelliğini devre dışı bırakmak istediğinize emin misiniz?"
     }
 };

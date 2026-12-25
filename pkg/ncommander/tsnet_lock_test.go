@@ -186,7 +186,14 @@ func TestTsnetLock_OtherProcessOwnsNodeUntilKilled(t *testing.T) {
 	}
 
 	kill()
-	if _, err := getOrStartTsnetServer(""); err != nil {
+	// Windows may release a killed process's lock a little later.
+	deadline := time.Now().Add(5 * time.Second)
+	_, err := getOrStartTsnetServer("")
+	for errors.Is(err, ErrTailscaleNodeBusy) && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+		_, err = getOrStartTsnetServer("")
+	}
+	if err != nil {
 		t.Fatalf("start after the owner was killed: %v", err)
 	}
 	if got, _ := startLockHelper(t); got != "BUSY" {

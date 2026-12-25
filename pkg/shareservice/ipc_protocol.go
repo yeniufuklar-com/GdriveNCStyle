@@ -70,6 +70,18 @@ type SSEEvent struct {
 	Data json.RawMessage `json:"data"`
 }
 
+// TailscaleLoginRequest is the body of POST /v1/tailscale/login.
+type TailscaleLoginRequest struct {
+	AuthKey string `json:"auth_key"`
+}
+
+// TailscaleActionResponse answers a login or Funnel call. OpenURL is the page
+// the caller's desktop has to show: the service has none.
+type TailscaleActionResponse struct {
+	Result  string `json:"result"`
+	OpenURL string `json:"open_url,omitempty"`
+}
+
 // windowsIPCEndpoint stores the active loopback port for Windows IPC discovery.
 type windowsIPCEndpoint struct {
 	Addr string `json:"addr"`

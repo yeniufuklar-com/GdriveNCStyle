@@ -28,6 +28,7 @@ type IPCServer struct {
 	cleanup     func()
 	sseMu       sync.Mutex
 	subscribers map[chan SSEEvent]struct{}
+	tailscale   TailscaleOps
 }
 
 // NewIPCServer creates an IPCServer bound to daemon.
@@ -37,6 +38,7 @@ func NewIPCServer(daemon *Daemon, dataDir string, token string) *IPCServer {
 		dataDir:     dataDir,
 		token:       token,
 		subscribers: make(map[chan SSEEvent]struct{}),
+		tailscale:   defaultTailscaleOps(),
 	}
 }
 
@@ -183,6 +185,7 @@ func (s *IPCServer) routes() http.Handler {
 	mux.HandleFunc("/v1/cloudrelay/jobs", s.handleCloudRelayJobs)
 	mux.HandleFunc("/v1/cloudrelay/sync-now", s.handleCloudRelaySyncNow)
 	mux.HandleFunc("/v1/events", s.handleEvents)
+	s.tailscaleRoutes(mux)
 	return mux
 }
 

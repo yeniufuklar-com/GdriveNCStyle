@@ -521,8 +521,17 @@ func GetTailscaleStatus(ctx context.Context) NCShareTailscaleStatus {
 	return st
 }
 
+// OpenInDefaultBrowser opens url on this computer's desktop.
+func OpenInDefaultBrowser(url string) error { return launchDefaultApp(url) }
+
 // EnableTailscaleFunnel opens Tailscale's interactive Funnel/HTTPS activation URL in the default browser.
 func EnableTailscaleFunnel(ctx context.Context) (string, error) {
+	return EnableTailscaleFunnelWith(ctx, launchDefaultApp)
+}
+
+// EnableTailscaleFunnelWith hands the activation URL to open; the share service
+// has no desktop and only passes the address on.
+func EnableTailscaleFunnelWith(ctx context.Context, open func(string) error) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -556,18 +565,23 @@ func EnableTailscaleFunnel(ctx context.Context) (string, error) {
 			return "enabled", nil
 		}
 		if u := strings.TrimSpace(info.URL); u != "" {
-			_ = launchDefaultApp(u)
+			_ = open(u)
 			return u, nil
 		}
 	}
 
 	fallbackURL := "https://login.tailscale.com/admin/dns"
-	_ = launchDefaultApp(fallbackURL)
+	_ = open(fallbackURL)
 	return fallbackURL, nil
 }
 
 // LoginTailscale starts the embedded tsnet node and authenticates via AuthKey or interactive browser login URL.
 func LoginTailscale(ctx context.Context, authKey string) (string, error) {
+	return LoginTailscaleWith(ctx, authKey, launchDefaultApp)
+}
+
+// LoginTailscaleWith is LoginTailscale with the login URL handed to open.
+func LoginTailscaleWith(ctx context.Context, authKey string, open func(string) error) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -636,7 +650,7 @@ func LoginTailscale(ctx context.Context, authKey string) (string, error) {
 		return "connected", nil
 	}
 	if st.AuthURL != "" {
-		_ = launchDefaultApp(st.AuthURL)
+		_ = open(st.AuthURL)
 		return st.AuthURL, nil
 	}
 
@@ -673,7 +687,7 @@ func LoginTailscale(ctx context.Context, authKey string) (string, error) {
 			return "connected", nil
 		}
 		if cur.AuthURL != "" {
-			_ = launchDefaultApp(cur.AuthURL)
+			_ = open(cur.AuthURL)
 			return cur.AuthURL, nil
 		}
 		// Fallback only if freshly started tsnet didn't yield an AuthURL within 3 seconds

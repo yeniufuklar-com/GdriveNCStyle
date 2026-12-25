@@ -1126,6 +1126,8 @@ export namespace main {
 	    tailscale_funnel_url?: string;
 	    tailscale_funnel_ready: boolean;
 	    tailscale_funnel_reason?: string;
+	    tailscale_via_service: boolean;
+	    tailscale_service_state?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new NCTunnelCapabilities(source);
@@ -1148,6 +1150,8 @@ export namespace main {
 	        this.tailscale_funnel_url = source["tailscale_funnel_url"];
 	        this.tailscale_funnel_ready = source["tailscale_funnel_ready"];
 	        this.tailscale_funnel_reason = source["tailscale_funnel_reason"];
+	        this.tailscale_via_service = source["tailscale_via_service"];
+	        this.tailscale_service_state = source["tailscale_service_state"];
 	    }
 	}
 	export class SetupStatus {

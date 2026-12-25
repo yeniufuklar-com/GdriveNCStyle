@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -26,6 +25,8 @@ type IPCClient struct {
 	token      string
 	httpClient *http.Client
 	sseClient  *http.Client
+	// A Tailscale sign-in may take 25s, more than the shared limit.
+	loginClient *http.Client
 }
 
 // NewIPCClientFromDataDir creates an IPCClient configured for dataDir (or appdir.Dir() if empty).
@@ -42,19 +43,23 @@ func NewIPCClientFromDataDir(dataDir string) (*IPCClient, error) {
 		conn, _, derr := dialIPC(ctx, dir)
 		return conn, derr
 	}
-	return &IPCClient{
-		dataDir: dir,
-		token:   tok,
-		httpClient: &http.Client{
-			Timeout: 20 * time.Second,
+	limited := func(limit time.Duration) *http.Client {
+		return &http.Client{
+			Timeout: limit,
 			Transport: &http.Transport{
 				DialContext:           dialFn,
 				DisableKeepAlives:     false,
 				MaxIdleConnsPerHost:   4,
 				IdleConnTimeout:       30 * time.Second,
-				ResponseHeaderTimeout: 20 * time.Second,
+				ResponseHeaderTimeout: limit,
 			},
-		},
+		}
+	}
+	return &IPCClient{
+		dataDir:     dir,
+		token:       tok,
+		httpClient:  limited(20 * time.Second),
+		loginClient: limited(40 * time.Second),
 		sseClient: &http.Client{
 			Transport: &http.Transport{
 				DialContext: dialFn,
@@ -63,7 +68,19 @@ func NewIPCClientFromDataDir(dataDir string) (*IPCClient, error) {
 	}, nil
 }
 
+// ipcStatusError is an HTTP error answer of the service.
+type ipcStatusError struct {
+	status    int
+	code, msg string
+}
+
+func (e *ipcStatusError) Error() string { return e.msg }
+
 func (c *IPCClient) doJSON(ctx context.Context, method, path string, reqBody interface{}, out interface{}) error {
+	return c.doJSONWith(c.httpClient, ctx, method, path, reqBody, out)
+}
+
+func (c *IPCClient) doJSONWith(hc *http.Client, ctx context.Context, method, path string, reqBody interface{}, out interface{}) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -90,7 +107,7 @@ func (c *IPCClient) doJSON(ctx context.Context, method, path string, reqBody int
 		req.Header.Set("Content-Type", "application/json")
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return err
 	}
@@ -103,9 +120,9 @@ func (c *IPCClient) doJSON(ctx context.Context, method, path string, reqBody int
 	if resp.StatusCode >= 400 {
 		var ierr IPCError
 		if json.Unmarshal(respBytes, &ierr) == nil && ierr.Error != "" {
-			return errors.New(ierr.Error)
+			return &ipcStatusError{status: resp.StatusCode, code: ierr.Code, msg: ierr.Error}
 		}
-		return fmt.Errorf("IPC HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
+		return &ipcStatusError{status: resp.StatusCode, msg: fmt.Sprintf("IPC HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))}
 	}
 	if out != nil && len(respBytes) > 0 {
 		return json.Unmarshal(respBytes, out)

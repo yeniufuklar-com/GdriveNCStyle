@@ -25,6 +25,21 @@ import {
 
 let autoSaveTimer = null;
 let tailscaleLoginPollTimer = null;
+let lastTailscaleCaps = null;
+
+// With the share service running, logging out also drops its Tailscale guests.
+export function tailscaleLogoutConfirmText(caps) {
+    const base = t('settings_ncshare_uninstall_ts_confirm') || 'Tailscale oturumunu kapatmak ve Funnel özelliğini devre dışı bırakmak istediğinize emin misiniz?';
+    if (!caps?.tailscale_via_service) return base;
+    return `${base}\n\n${t('settings_ncshare_uninstall_ts_service_note', 'Tailscale üzerinden bağlı misafirlerin bağlantısı kesilecek.')}`;
+}
+
+// States in which the login can neither be told nor changed.
+const TAILSCALE_SERVICE_STATES = {
+    busy: ['settings_ncshare_ts_busy', '⏳ Gömülü Tailscale şu anda başka bir süreçte kullanılıyor'],
+    unavailable: ['settings_ncshare_ts_unavailable', '⚠️ Tailscale durumu alınamıyor (paylaşım servisi yanıt vermiyor)'],
+    outdated: ['settings_ncshare_ts_service_outdated', "⚠️ Paylaşım servisi eski: Tailscale'i yönetmek için servisi güncelleyin"]
+};
 
 function stopTailscaleLoginPolling() {
     if (tailscaleLoginPollTimer) {
@@ -470,7 +485,7 @@ export function setupSettingsUI(switchTabFn = null) {
     const btnLogoutTs = document.getElementById('btn-uninstall-tailscale');
     if (btnLogoutTs) {
         btnLogoutTs.addEventListener('click', async () => {
-            if (!confirm(t('settings_ncshare_uninstall_ts_confirm') || 'Tailscale oturumunu kapatmak ve Funnel özelliğini devre dışı bırakmak istediğinize emin misiniz?')) {
+            if (!confirm(tailscaleLogoutConfirmText(lastTailscaleCaps))) {
                 return;
             }
             btnLogoutTs.disabled = true;
@@ -1284,7 +1299,16 @@ export async function refreshNCShareTunnelCapabilities() {
     const tsLogoutBtn = document.getElementById('btn-uninstall-tailscale');
 
     const updateTailscaleUI = (caps) => {
+        lastTailscaleCaps = caps;
         if (!tsStatusEl) return;
+        const serviceState = TAILSCALE_SERVICE_STATES[caps?.tailscale_service_state];
+        if (serviceState) {
+            tsStatusEl.textContent = t(serviceState[0], serviceState[1]);
+            tsStatusEl.style.color = '#d97706';
+            tsStatusEl.title = '';
+            [tsLoginBtn, tsEnableFunnelBtn, tsLogoutBtn].forEach(btn => { if (btn) btn.style.display = 'none'; });
+            return;
+        }
         if (caps && caps.tailscale_logged_in) {
             if (caps.tailscale_funnel_ready) {
                 const details = [caps.tailscale_ip, caps.tailscale_funnel_url].filter(Boolean).join(' · ');

@@ -139,6 +139,8 @@ type App struct {
 	shareSvcSSECancel context.CancelFunc
 
 	tsYield tailscaleYield
+	// Test seam; nil opens the default browser.
+	tsOpenURL func(string) error
 
 	// Direct-mode background SSE+delta sync (active only when gdrivetools-service is not attached).
 	directRelayMu     sync.Mutex
@@ -4062,6 +4064,10 @@ type NCTunnelCapabilities struct {
 	TailscaleFunnelURL    string `json:"tailscale_funnel_url,omitempty"`
 	TailscaleFunnelReady  bool   `json:"tailscale_funnel_ready"`
 	TailscaleFunnelReason string `json:"tailscale_funnel_reason,omitempty"`
+	// The share service owns the node; a state ("outdated", "unavailable",
+	// "busy") means the login state cannot be told or changed now.
+	TailscaleViaService   bool   `json:"tailscale_via_service"`
+	TailscaleServiceState string `json:"tailscale_service_state,omitempty"`
 }
 
 func (a *App) applyNCShareNetworkConfig(cfg *config.AppConfig) {
@@ -4114,7 +4120,7 @@ func (a *App) applyCloudRelayConfig(cfg *config.AppConfig) {
 // NCGetTunnelCapabilities reports whether cloudflared, embedded Tailscale Funnel and SSH reverse tunneling are available.
 func (a *App) NCGetTunnelCapabilities() NCTunnelCapabilities {
 	binPath := ncommander.ResolveCloudflaredBinary()
-	tsSt := ncommander.GetTailscaleStatus(a.opCtx())
+	tsSt, viaService, serviceState := a.embeddedTailscaleStatus()
 	primaryIP := ""
 	for _, ip := range tsSt.TailscaleIPs {
 		if strings.TrimSpace(ip) != "" {
@@ -4138,24 +4144,26 @@ func (a *App) NCGetTunnelCapabilities() NCTunnelCapabilities {
 		TailscaleFunnelURL:    tsSt.FunnelURL,
 		TailscaleFunnelReady:  tsSt.FunnelAvailable,
 		TailscaleFunnelReason: tsSt.FunnelReason,
+		TailscaleViaService:   viaService,
+		TailscaleServiceState: serviceState,
 	}
 }
 
 // NCEnableTailscaleFunnel opens Tailscale's Funnel/HTTPS activation flow in the user's browser.
 func (a *App) NCEnableTailscaleFunnel() (string, error) {
 	a.LogToUI("INFO", i18n.T("log_app_115", "NCShare: Tailscale Funnel etkinleştirme sayfası açılıyor..."))
-	res, err := ncommander.EnableTailscaleFunnel(a.opCtx())
+	res, err := a.enableEmbeddedTailscaleFunnel()
 	if err != nil {
 		a.LogToUI("ERROR", i18n.Tf("log_app_116", "NCShare: Tailscale Funnel etkinleştirilemedi: %v", err))
 		return "", err
 	}
-	a.LogToUI("INFO", i18n.Tf("log_app_117", "NCShare: Tailscale Funnel etkinleştirme sonucu: %s", res))
+	a.LogToUI("INFO", i18n.Tf("log_app_117", "NCShare: Tailscale Funnel etkinleştirme sonucu: %s", tailscaleLogResult(res)))
 	return res, nil
 }
 
 // NCLogoutTailscale logs out embedded Tailscale Funnel, stops tsnet, and clears saved credentials.
 func (a *App) NCLogoutTailscale() error {
-	if err := ncommander.LogoutTailscale(a.opCtx()); err != nil {
+	if err := a.logoutEmbeddedTailscale(); err != nil {
 		a.LogToUI("ERROR", i18n.Tf("log_app_118", "NCShare: Gömülü Tailscale oturumu kapatılamadı: %v", err))
 		return err
 	}
@@ -4171,12 +4179,15 @@ func (a *App) NCUninstallTailscale() error {
 // NCLoginTailscale signs in to embedded Tailscale silently via AuthKey or opens the interactive browser login URL.
 func (a *App) NCLoginTailscale(authKey string) (string, error) {
 	a.LogToUI("INFO", i18n.T("log_app_120", "NCShare: Tailscale oturum işlemi başlatılıyor..."))
-	res, err := ncommander.LoginTailscale(a.opCtx(), authKey)
+	res, err := a.loginEmbeddedTailscale(authKey)
 	if err != nil {
+		if msg := shareservice.RedactTailscaleSecrets(err.Error(), authKey); msg != err.Error() {
+			err = errors.New(msg)
+		}
 		a.LogToUI("ERROR", i18n.Tf("log_app_121", "NCShare: Tailscale oturumu açılamadı: %v", err))
 		return "", err
 	}
-	a.LogToUI("INFO", i18n.Tf("log_app_122", "NCShare: Tailscale oturum sonucu: %s", res))
+	a.LogToUI("INFO", i18n.Tf("log_app_122", "NCShare: Tailscale oturum sonucu: %s", tailscaleLogResult(res)))
 	return res, nil
 }
 
