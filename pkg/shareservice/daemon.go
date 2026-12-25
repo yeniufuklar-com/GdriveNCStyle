@@ -11,7 +11,15 @@ import (
 
 	"gdrive_mirror_wails/pkg/appdir"
 	"gdrive_mirror_wails/pkg/config"
+	"gdrive_mirror_wails/pkg/i18n"
 	"gdrive_mirror_wails/pkg/ncommander"
+)
+
+// How long loading waits for another process (the app) to give up the embedded
+// Tailscale node. Variables so tests need no real lock.
+var (
+	tailscaleNodeWait = 15 * time.Second
+	waitTailscaleFree = ncommander.WaitEmbeddedTailscaleFree
 )
 
 // Daemon runs the 24/7 headless NCShare service, security guard, watchdog, logger, mailer, and IPC server.
@@ -183,6 +191,9 @@ func (d *Daemon) Start(parent context.Context) error {
 		defer d.wg.Done()
 		defer close(d.sharesLoaded)
 
+		if !d.waitForTailscaleNode(ctx) {
+			return
+		}
 		loaded, loadErr := d.hostMgr.LoadPersistentShares()
 		if loadErr != nil {
 			d.logger.Log("ERROR", "service", fmt.Sprintf("Kalıcı paylaşımlar yüklenirken hata: %v", loadErr))
@@ -213,6 +224,27 @@ func (d *Daemon) Start(parent context.Context) error {
 	}()
 
 	return nil
+}
+
+// waitForTailscaleNode gives the app time to close its node, so persistent
+// shares start with Tailscale. It returns false only when ctx ended meanwhile.
+func (d *Daemon) waitForTailscaleNode(ctx context.Context) bool {
+	d.mu.RLock()
+	authKey := strings.TrimSpace(d.cfg.NCShareTailscaleAuthKey)
+	d.mu.RUnlock()
+	if authKey == "" && !ncommander.HasSavedTailscaleLogin() {
+		return true
+	}
+	wctx, cancel := context.WithTimeout(ctx, tailscaleNodeWait)
+	defer cancel()
+	err := waitTailscaleFree(wctx)
+	if ctx.Err() != nil {
+		return false
+	}
+	if err != nil {
+		d.logger.Log("WARN", "service", i18n.Tf("log_shareservice_tailscale_001", "Gömülü Tailscale kullanılamıyor, paylaşımlar yine de yükleniyor: %v", err))
+	}
+	return true
 }
 
 // Shutdown gracefully drains HTTP transfers, stops background workers, and closes IPC.

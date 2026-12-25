@@ -41,7 +41,10 @@ func (a *App) attachShareServiceClient(client *shareservice.IPCClient) {
 	oldCancel := a.shareSvcSSECancel
 	a.shareSvcClient = client
 	a.shareSvcSSECancel = sseCancel
+	// Flipped under the lock, so it always matches the final client state.
+	ncommander.SetEmbeddedTailscaleBlocked(true)
 	a.shareSvcMu.Unlock()
+	go a.giveWayTailscaleNode()
 
 	if oldCancel != nil {
 		oldCancel()
@@ -86,6 +89,7 @@ func (a *App) detachShareService() {
 	cancel := a.shareSvcSSECancel
 	a.shareSvcSSECancel = nil
 	a.shareSvcClient = nil
+	ncommander.SetEmbeddedTailscaleBlocked(false)
 	a.shareSvcMu.Unlock()
 	if cancel != nil {
 		cancel()

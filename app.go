@@ -138,6 +138,8 @@ type App struct {
 	shareSvcClient    *shareservice.IPCClient
 	shareSvcSSECancel context.CancelFunc
 
+	tsYield tailscaleYield
+
 	// Direct-mode background SSE+delta sync (active only when gdrivetools-service is not attached).
 	directRelayMu     sync.Mutex
 	directRelayCancel context.CancelFunc
@@ -908,6 +910,7 @@ func (a *App) startup(ctx context.Context) {
 
 	// Background watcher for minimize to system tray (RAM cache based, zero disk I/O)
 	a.startTrayWatcher(500 * time.Millisecond)
+	a.startTailscaleYieldWatcher(tailscaleYieldInterval)
 }
 
 // quotaResumeCheckInterval is how often paused jobs are checked for their
@@ -1092,6 +1095,7 @@ func (a *App) stopTrayWatcher() <-chan struct{} {
 func (a *App) shutdown(ctx context.Context) {
 	a.dropSessionOnlySupervisorToken()
 	a.stopDirectRelaySyncLoop()
+	a.stopTailscaleYieldWatcher()
 	a.detachShareService()
 	a.stopTrayWatcher()
 	a.stopQuotaResumeWatcher()

@@ -56,6 +56,8 @@ var (
 	tsnetServer     *tsnet.Server
 	tsnetState      string // tracked stateDir so dir changes (tests/migration) reset cleanly
 	tsnetForwarders = make(map[int]net.Listener)
+	tsnetHeld       *tsnetLock    // held while tsnetServer lives
+	tsnetClosing    chan struct{} // set while a node closes; closed once its lock is free
 
 	tsnetLogMu sync.RWMutex
 	tsnetLogFn func(level, msg string)
@@ -68,6 +70,12 @@ var (
 
 	canDialEmbeddedTailscaleFunc = hasSavedTsnetState
 	embeddedTailscaleDialFunc    = dialEmbeddedTailscaleReal
+
+	// Seams: tests run the node's life cycle without a real tsnet server.
+	tsnetStartFunc  = func(s *tsnet.Server) error { return s.Start() }
+	tsnetCloseFunc  = func(s *tsnet.Server) error { return s.Close() }
+	tsnetLogoutFunc = logoutTsnetServer
+	tsnetCloseWait  = 10 * time.Second
 )
 
 // SetTailscaleLogFunc registers an optional UI logger callback for embedded tsnet events.
@@ -202,40 +210,57 @@ func getOrStartTsnetServer(authKey string) (*tsnet.Server, error) {
 func getOrStartTsnetServerEx(authKey string) (*tsnet.Server, bool, error) {
 	dir := tsnetStateDir()
 	trimmedKey := strings.TrimSpace(authKey)
+	waitUntil := time.Now().Add(tsnetCloseWait)
 
 	tsnetMu.Lock()
 	defer tsnetMu.Unlock()
 
-	if tsnetServer != nil && tsnetState == dir {
-		if trimmedKey != "" && tsnetServer.AuthKey == "" {
-			tsnetServer.AuthKey = trimmedKey
-		}
-		return tsnetServer, false, nil
-	}
-	var oldSrv *tsnet.Server
-	if tsnetServer != nil {
-		closeAllTailnetForwardersLocked()
-		clearCertWarmCache()
-		oldSrv = tsnetServer
-		tsnetServer = nil
-		tsnetState = ""
-	}
-	if oldSrv != nil {
-		tsnetMu.Unlock()
-		resetSharedTsnetFunnel()
-		_ = oldSrv.Close()
-		tsnetMu.Lock()
-		// Re-check if another goroutine created tsnetServer while unlocked
+	for {
 		if tsnetServer != nil && tsnetState == dir {
 			if trimmedKey != "" && tsnetServer.AuthKey == "" {
 				tsnetServer.AuthKey = trimmedKey
 			}
 			return tsnetServer, false, nil
 		}
+		if tsnetClosing != nil {
+			if err := waitTsnetCloseLocked(waitUntil); err != nil {
+				return nil, false, err
+			}
+			continue
+		}
+		if tsnetServer == nil {
+			break
+		}
+		// The state directory changed: end the old node first.
+		old := detachTsnetLocked()
+		tsnetMu.Unlock()
+		resetSharedTsnetFunnel()
+		_ = old.close()
+		tsnetMu.Lock()
 	}
 
+	if tsnetBlocked.Load() {
+		return nil, false, ErrTailscaleNodeBusy
+	}
+	lock, err := acquireTsnetLock(tsnetLockPath())
+	if err != nil {
+		return nil, false, err
+	}
+	srv, err := startTsnetNode(dir, trimmedKey)
+	if err != nil {
+		lock.release()
+		return nil, false, err
+	}
+
+	tsnetServer = srv
+	tsnetState = dir
+	tsnetHeld = lock
+	return srv, true, nil
+}
+
+func startTsnetNode(dir, authKey string) (*tsnet.Server, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, false, fmt.Errorf("tailscale durum dizini oluşturulamadı: %w", err)
+		return nil, fmt.Errorf("tailscale durum dizini oluşturulamadı: %w", err)
 	}
 
 	lastCapturedAuthMu.Lock()
@@ -245,7 +270,7 @@ func getOrStartTsnetServerEx(authKey string) (*tsnet.Server, bool, error) {
 	srv := &tsnet.Server{
 		Dir:      dir,
 		Hostname: tsnetHostname(),
-		AuthKey:  trimmedKey,
+		AuthKey:  authKey,
 		Logf:     func(string, ...any) {},
 		UserLogf: func(format string, args ...any) {
 			msg := fmt.Sprintf(format, args...)
@@ -257,14 +282,59 @@ func getOrStartTsnetServerEx(authKey string) (*tsnet.Server, bool, error) {
 		},
 	}
 
-	if err := srv.Start(); err != nil {
-		_ = srv.Close()
-		return nil, false, fmt.Errorf("gömülü tailscale başlatılamadı: %w", err)
+	if err := tsnetStartFunc(srv); err != nil {
+		_ = tsnetCloseFunc(srv)
+		return nil, fmt.Errorf("gömülü tailscale başlatılamadı: %w", err)
 	}
+	return srv, nil
+}
 
-	tsnetServer = srv
-	tsnetState = dir
-	return srv, true, nil
+// tsnetNode is a node taken out of service. Until finish, its lock stays held
+// and new starts in this process wait.
+type tsnetNode struct {
+	srv  *tsnet.Server
+	lock *tsnetLock
+	done chan struct{}
+}
+
+// detachTsnetLocked takes the running node out of service. tsnetMu is held; the
+// node must be closed without it.
+func detachTsnetLocked() tsnetNode {
+	closeAllTailnetForwardersLocked()
+	clearCertWarmCache()
+	n := tsnetNode{srv: tsnetServer, lock: tsnetHeld, done: make(chan struct{})}
+	tsnetServer, tsnetState, tsnetHeld = nil, "", nil
+	tsnetClosing = n.done
+	return n
+}
+
+func (n tsnetNode) finish() {
+	n.lock.release()
+	tsnetMu.Lock()
+	tsnetClosing = nil
+	close(n.done)
+	tsnetMu.Unlock()
+}
+
+func (n tsnetNode) close() error {
+	defer n.finish()
+	return tsnetCloseFunc(n.srv)
+}
+
+// waitTsnetCloseLocked waits for the running close. tsnetMu is held on entry
+// and on return.
+func waitTsnetCloseLocked(until time.Time) error {
+	done := tsnetClosing
+	tsnetMu.Unlock()
+	defer tsnetMu.Lock()
+	timer := time.NewTimer(time.Until(until))
+	defer timer.Stop()
+	select {
+	case <-done:
+		return nil
+	case <-timer.C:
+		return errors.New(i18n.T("log_ncshare_tailscale_010", "Gömülü Tailscale hâlâ kapanıyor; biraz sonra yeniden deneyin"))
+	}
 }
 
 func extractTailscaleStatusFromIPN(st *ipnstate.Status) NCShareTailscaleStatus {
@@ -412,12 +482,16 @@ func GetTailscaleStatus(ctx context.Context) NCShareTailscaleStatus {
 		var err error
 		srv, err = getOrStartTsnetServer("")
 		if err != nil {
+			state := "Stopped"
+			if errors.Is(err, ErrTailscaleNodeBusy) {
+				state = "Busy"
+			}
 			return NCShareTailscaleStatus{
 				Installed:    true,
 				Managed:      true,
 				BinaryPath:   "embedded:tsnet",
 				Hostname:     tsnetHostname(),
-				BackendState: "Stopped",
+				BackendState: state,
 				LoggedIn:     false,
 			}
 		}
@@ -619,48 +693,95 @@ func LoginTailscale(ctx context.Context, authKey string) (string, error) {
 // CloseEmbeddedTailscale stops the in-process tsnet server without erasing persisted credentials.
 func CloseEmbeddedTailscale() error {
 	resetSharedTsnetFunnel()
+	waitUntil := time.Now().Add(tsnetCloseWait)
 
 	tsnetMu.Lock()
+	for tsnetClosing != nil {
+		if err := waitTsnetCloseLocked(waitUntil); err != nil {
+			tsnetMu.Unlock()
+			return err
+		}
+	}
+	if tsnetServer == nil {
+		closeAllTailnetForwardersLocked()
+		clearCertWarmCache()
+		tsnetMu.Unlock()
+		return nil
+	}
+	node := detachTsnetLocked()
+	tsnetMu.Unlock()
+	return node.close()
+}
+
+// takeTsnetForLogout returns the running node, or just the lock when none runs
+// here, so that nobody can use the state directory until finish.
+func takeTsnetForLogout() (tsnetNode, error) {
+	waitUntil := time.Now().Add(tsnetCloseWait)
+	tsnetMu.Lock()
+	defer tsnetMu.Unlock()
+	for {
+		if tsnetClosing != nil {
+			if err := waitTsnetCloseLocked(waitUntil); err != nil {
+				return tsnetNode{}, err
+			}
+			continue
+		}
+		if tsnetServer == nil {
+			break
+		}
+		if tsnetState == tsnetStateDir() {
+			return detachTsnetLocked(), nil
+		}
+		old := detachTsnetLocked()
+		tsnetMu.Unlock()
+		resetSharedTsnetFunnel()
+		_ = old.close()
+		tsnetMu.Lock()
+	}
+	if tsnetBlocked.Load() {
+		return tsnetNode{}, ErrTailscaleNodeBusy
+	}
+	lock, err := acquireTsnetLock(tsnetLockPath())
+	if err != nil {
+		return tsnetNode{}, err
+	}
 	closeAllTailnetForwardersLocked()
 	clearCertWarmCache()
-	srv := tsnetServer
-	tsnetServer = nil
-	tsnetState = ""
-	tsnetMu.Unlock()
+	node := tsnetNode{lock: lock, done: make(chan struct{})}
+	tsnetClosing = node.done
+	return node, nil
+}
 
-	if srv != nil {
-		return srv.Close()
+func logoutTsnetServer(ctx context.Context, srv *tsnet.Server) {
+	if lc, err := srv.LocalClient(); err == nil && lc != nil {
+		lCtx, lCancel := context.WithTimeout(ctx, 2*time.Second)
+		defer lCancel()
+		_ = lc.Logout(lCtx)
 	}
-	return nil
 }
 
 // LogoutTailscale logs out the embedded Tailscale node, shuts down tsnet, and wipes persisted credentials.
+// It changes nothing while another process owns the node.
 func LogoutTailscale(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
-	resetSharedTsnetFunnel()
+	node, err := takeTsnetForLogout()
+	if err != nil {
+		return err
+	}
+	defer node.finish()
 
-	tsnetMu.Lock()
-	closeAllTailnetForwardersLocked()
-	clearCertWarmCache()
-	srv := tsnetServer
-	tsnetServer = nil
-	tsnetState = ""
-	tsnetMu.Unlock()
+	resetSharedTsnetFunnel()
 
 	lastCapturedAuthMu.Lock()
 	lastCapturedAuthURL = ""
 	lastCapturedAuthMu.Unlock()
 
-	if srv != nil {
-		if lc, err := srv.LocalClient(); err == nil && lc != nil {
-			lCtx, lCancel := context.WithTimeout(ctx, 2*time.Second)
-			_ = lc.Logout(lCtx)
-			lCancel()
-		}
-		_ = srv.Close()
+	if node.srv != nil {
+		tsnetLogoutFunc(ctx, node.srv)
+		_ = tsnetCloseFunc(node.srv)
 	}
 
 	stateDir := tsnetStateDir()
@@ -747,6 +868,9 @@ func acceptAndPipeTailnet(ln net.Listener, localPort int) {
 // CanDialEmbeddedTailscale reports whether an authenticated/saved embedded tsnet state is available for outbound dials.
 func CanDialEmbeddedTailscale() bool {
 	if canDialEmbeddedTailscaleFunc == nil {
+		return false
+	}
+	if tsnetBlocked.Load() && !EmbeddedTailscaleRunning() {
 		return false
 	}
 	return canDialEmbeddedTailscaleFunc()
