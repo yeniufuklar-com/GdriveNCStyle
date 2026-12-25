@@ -363,6 +363,10 @@ func extractWebClientIP(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
+	// A forwarded tailnet guest writes the headers itself; never consult them.
+	if ip := forwardedGuestIP(r); ip != "" {
+		return ip
+	}
 	direct := ExtractClientIP(r.RemoteAddr)
 	if ip := net.ParseIP(direct); ip != nil && ip.IsLoopback() {
 		if cfIP := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cfIP != "" {

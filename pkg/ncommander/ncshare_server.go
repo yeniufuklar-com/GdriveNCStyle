@@ -1030,12 +1030,20 @@ func (m *NCShareHostManager) StartServer(addr string) error {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			ctx = context.WithValue(ctx, ncSharePeerKey{}, &ncSharePeer{})
 			return context.WithValue(ctx, ncShareConnKey{}, c)
 		},
 	}
 	if withTLS {
 		srv.TLSConfig = &tls.Config{
 			Certificates: []tls.Certificate{*tlsCert},
+			// Look the guest up on the ClientHello, before the server writes anything.
+			GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+				if p, ok := hello.Context().Value(ncSharePeerKey{}).(*ncSharePeer); ok {
+					p.resolve(hello.Conn.RemoteAddr().String())
+				}
+				return nil, nil
+			},
 		}
 	}
 
@@ -2799,7 +2807,7 @@ func (m *NCShareHostManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 5. Session & Revocation Check
 	clientID := r.Header.Get(HeaderNCShareClientID)
 	if clientID == "" {
-		clientID = "client-" + ExtractClientIP(r.RemoteAddr)
+		clientID = "client-" + clientIP
 	}
 
 	inst.mu.RLock()
@@ -2842,7 +2850,7 @@ func (m *NCShareHostManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			SessionID:   sessID,
 			ClientID:    clientID,
 			ClientName:  r.Header.Get(HeaderNCShareClientName),
-			RemoteIP:    ExtractClientIP(r.RemoteAddr),
+			RemoteIP:    clientIP,
 			ConnectedAt: time.Now(),
 			LastSeen:    time.Now(),
 		}

@@ -890,6 +890,23 @@ var (
 	tsnetFunnelStartDone chan struct{}
 )
 
+type funnelSourceKey struct{}
+
+// funnelSourceIP returns the guest behind a proxy connection. On a Funnel
+// connection RemoteAddr is Tailscale's relay; the guest is FunnelConn.Src.
+func funnelSourceIP(c net.Conn) string {
+	for inner := c; ; {
+		if fc, ok := inner.(*ipn.FunnelConn); ok && fc.Src.IsValid() {
+			return fc.Src.Addr().WithZone("").Unmap().String()
+		}
+		u, ok := inner.(interface{ NetConn() net.Conn })
+		if !ok {
+			return guestAddrIP(c.RemoteAddr())
+		}
+		inner = u.NetConn()
+	}
+}
+
 func shutdownSharedTsnetFunnel(sf *sharedTsnetFunnel) {
 	if sf == nil {
 		return
@@ -1044,15 +1061,19 @@ func acquireSharedTsnetFunnelCtx(
 			}
 
 			targetURL, _ := url.Parse(fmt.Sprintf("%s://127.0.0.1:%d", scheme, localPort))
-			proxy := httputil.NewSingleHostReverseProxy(targetURL)
-			origDirector := proxy.Director
-			proxy.Director = func(req *http.Request) {
-				origDirector(req)
-				req.Header.Set("X-Forwarded-Proto", "https")
-				if clientIP := ExtractClientIP(req.RemoteAddr); clientIP != "" && req.Header.Get("X-Real-IP") == "" {
-					req.Header.Set("X-Real-IP", clientIP)
+			// Rewrite runs after hop-by-hop headers are removed, so the guest cannot
+			// strip ours by naming it in Connection. It also drops Forwarded and X-Forwarded-*.
+			proxy := &httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
+				pr.Out.URL.RawQuery = pr.In.URL.RawQuery
+				pr.SetURL(targetURL)
+				pr.Out.Host = pr.In.Host
+				pr.Out.Header.Set("X-Forwarded-Proto", "https")
+				pr.Out.Header.Del("CF-Connecting-IP")
+				pr.Out.Header.Del("X-Real-IP")
+				if ip, _ := pr.In.Context().Value(funnelSourceKey{}).(string); ip != "" {
+					pr.Out.Header.Set("X-Real-IP", ip)
 				}
-			}
+			}}
 			proxy.FlushInterval = -1
 			if scheme == "https" {
 				proxy.Transport = &http.Transport{
@@ -1063,6 +1084,9 @@ func acquireSharedTsnetFunnelCtx(
 			proxySrv := &http.Server{
 				Handler:           proxy,
 				ReadHeaderTimeout: 60 * time.Second,
+				ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+					return context.WithValue(ctx, funnelSourceKey{}, funnelSourceIP(c))
+				},
 			}
 
 			sf := &sharedTsnetFunnel{
@@ -1323,6 +1347,52 @@ func (p *TailscaleFunnelProvider) serveTailscaleListenerOrFallbackCtx(
 	return "", errors.New("gömülü tailscale adresi (IP veya MagicDNS) alınamadı")
 }
 
+// tailnetSources maps the local address of a forwarder's loopback connection,
+// which the share server sees as RemoteAddr, to the tailnet guest's address.
+var tailnetSources sync.Map
+
+// guestAddrIP returns the bare IP of a guest's address, or "" if it has none.
+func guestAddrIP(addr net.Addr) string {
+	if addr == nil {
+		return ""
+	}
+	ap, err := netip.ParseAddrPort(addr.String())
+	if err != nil {
+		return ""
+	}
+	return ap.Addr().WithZone("").Unmap().String()
+}
+
+type ncSharePeerKey struct{}
+
+// ncSharePeer keeps a forwarded guest's address for the life of a server
+// connection: the forwarder can drop its record (guest gone) while the server
+// still works through buffered requests.
+type ncSharePeer struct{ ip atomic.Pointer[string] }
+
+func (p *ncSharePeer) resolve(remoteAddr string) string {
+	if ip := p.ip.Load(); ip != nil {
+		return *ip
+	}
+	v, ok := tailnetSources.Load(remoteAddr)
+	if !ok {
+		return ""
+	}
+	ip := v.(string)
+	p.ip.Store(&ip)
+	return ip
+}
+
+// forwardedGuestIP returns the tailnet address behind r, if the forwarder carried it.
+func forwardedGuestIP(r *http.Request) string {
+	if p, ok := r.Context().Value(ncSharePeerKey{}).(*ncSharePeer); ok {
+		return p.resolve(r.RemoteAddr)
+	}
+	v, _ := tailnetSources.Load(r.RemoteAddr)
+	ip, _ := v.(string)
+	return ip
+}
+
 func pipeLocalConn(src net.Conn, targetAddr string) {
 	defer src.Close()
 	dst, err := net.DialTimeout("tcp", targetAddr, 5*time.Second)
@@ -1330,6 +1400,13 @@ func pipeLocalConn(src net.Conn, targetAddr string) {
 		return
 	}
 	defer dst.Close()
+
+	// Recorded before the first byte is copied, removed before dst frees its port.
+	if ip := guestAddrIP(src.RemoteAddr()); ip != "" {
+		key := dst.LocalAddr().String()
+		tailnetSources.Store(key, ip)
+		defer tailnetSources.CompareAndDelete(key, ip)
+	}
 
 	var wg sync.WaitGroup
 	wg.Add(2)
